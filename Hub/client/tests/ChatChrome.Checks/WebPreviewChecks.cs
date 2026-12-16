@@ -13,8 +13,10 @@ using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Preview;
 using HarnessHub.Client.ViewModels.Resources;
 using HarnessHub.Client.Views.Chat;
@@ -83,6 +85,26 @@ internal static class WebPreviewChecks
             AttachmentExport.SaveFolderPickerOverride = prevSaveFolder;
             WebCardPreviewRenderer.RendererOverride = prevCardRenderer;
             WebCardPreviewRenderer.MaxMemoryCacheEntriesOverride = prevCardLru;
+            try { Directory.Delete(tempRoot, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    public static void RunBrowserPreviewOnly(string? screenshots)
+    {
+        var tempRoot = Directory.CreateTempSubdirectory("hh-browser-preview-only-").FullName;
+        try
+        {
+            CheckBrowserPreviewWindow(screenshots);
+            CheckBrowserPreviewEnglish804AndMinimum460x380(screenshots);
+            CheckBrowserPreviewStreamingAndAutoPopup(tempRoot);
+            CheckBrowserPreviewWsBlockedHttpFallback(tempRoot);
+            BrowserPreviewInteractionChecks.Run(tempRoot, screenshots);
+            Console.WriteLine("PASS: BrowserPreviewWindow (empty/Light/Dark/HighContrast/narrow/settings-popup, live/1:1/pause/closed/invalidated, streaming/auto-popup, WS fallback, takeover & sites)");
+        }
+        finally
+        {
+            BrowserPreviewWindow.CloseAll();
+            Drain();
             try { Directory.Delete(tempRoot, recursive: true); } catch (IOException) { }
         }
     }
@@ -1408,12 +1430,42 @@ internal static class WebPreviewChecks
             window.ShowInTaskbar = false;
             Drain();
 
-            // 1. Empty state + secondary design system compliance.
+            // 1. Empty state + secondary design system compliance + Light / Dark / HighContrast empty screenshots.
             Assert(!HarnessHub.Client.Behaviors.HubWindowChrome.GetUseBackdrop(window), "BrowserPreviewWindow must disable see-through backdrop");
             Assert(!window.HasFrameForTest && window.EmptyTitleTextForTest.Contains("暂无运行中", StringComparison.Ordinal),
                 $"expected empty state initially, got '{window.EmptyTitleTextForTest}'");
+            var footerBar = (Border)window.FindName("FooterBar")!;
+            var emptyListenPill = (Border)window.FindName("EmptyListenPill")!;
+            var previewPicker = (ComboBox)window.FindName("PreviewPicker")!;
+            var initialPauseBtn = (Button)window.FindName("PauseToggleButton")!;
+            var initialTakeoverBtn = (Button)window.FindName("TakeoverToggleButton")!;
+            Assert(!footerBar.IsVisible && emptyListenPill.IsVisible, "empty state should collapse FooterBar and show EmptyListenPill");
+            Assert(previewPicker.Items.Count == 0 && !previewPicker.IsEnabled, "empty PreviewPicker should keep Items.Count == 0");
+            Assert(!initialPauseBtn.IsEnabled && !initialTakeoverBtn.IsEnabled, "Pause/Takeover buttons should start disabled when no preview session exists");
+            foreach (var focusTarget in new FrameworkElement[]
+            {
+                (FrameworkElement)window.FindName("FitZoomRadio")!,
+                (FrameworkElement)window.FindName("ActualZoomRadio")!,
+                initialPauseBtn,
+                (FrameworkElement)window.FindName("SettingsButton")!,
+                (FrameworkElement)window.FindName("RefreshButton")!,
+                initialTakeoverBtn
+            })
+            {
+                Assert(focusTarget.FocusVisualStyle is not null, $"{focusTarget.Name} must preserve FocusVisualStyle");
+            }
 
-            // 2. Frame seq=1 arrives -> decoded, displayed, ReadCount=1.
+            Save(window, screenshots, "browser-preview-empty-light.png");
+            SwitchPalette("Dark");
+            Drain();
+            Save(window, screenshots, "browser-preview-empty-dark.png");
+            SwitchPalette("HighContrast");
+            Drain();
+            Save(window, screenshots, "browser-preview-empty-hc.png");
+            SwitchPalette("Light");
+            Drain();
+
+            // 2. Frame seq=1 arrives -> decoded, displayed, ReadCount=1, FooterBar becomes visible, Fit/1:1 toggle works.
             var view1 = new BrowserPreviewView
             {
                 PreviewId = previewId,
@@ -1432,6 +1484,19 @@ internal static class WebPreviewChecks
             source.SetSessions([view1], (previewId, new BrowserPreviewFrameView(view1, "image/png", frame1Png)));
             WaitTask(window.RefreshNowForTestAsync());
             Drain();
+            Assert(footerBar.IsVisible, "active session should show FooterBar");
+            var actualZoomRadio = (RadioButton)window.FindName("ActualZoomRadio")!;
+            var fitZoomRadio = (RadioButton)window.FindName("FitZoomRadio")!;
+            var actualScroll = (ScrollViewer)window.FindName("ActualSizeScroll")!;
+            var fitImage = (Image)window.FindName("BrowserFrame")!;
+            actualZoomRadio.IsChecked = true;
+            Drain();
+            Assert(window.IsActualSizeForTest && actualScroll.IsVisible && !fitImage.IsVisible,
+                "switching to 1:1 radio must reveal ActualSizeScroll and collapse fit view");
+            fitZoomRadio.IsChecked = true;
+            Drain();
+            Assert(!window.IsActualSizeForTest && fitImage.IsVisible && !actualScroll.IsVisible,
+                "switching back to Fit radio must reveal BrowserFrame and collapse 1:1 scroll view");
 
             Assert(window.HasFrameForTest && window.DisplayedSequenceForTest == 1 && source.ReadCount == 1,
                 $"expected seq=1 frame displayed with ReadCount=1 (seq={window.DisplayedSequenceForTest}, reads={source.ReadCount})");
@@ -1512,6 +1577,23 @@ internal static class WebPreviewChecks
                 $"closed browser session state mismatch (empty='{window.EmptyTitleTextForTest}', notice='{window.NoticeBannerTextForTest}')");
             Save(window, screenshots, "browser-preview-closed.png");
 
+            // Narrow empty layout with SettingsPopup open should keep toolbar dividers tidy and keep popup within window bounds.
+            window.Width = 460;
+            window.Height = 600;
+            Drain();
+            Save(window, screenshots, "browser-preview-empty-narrow.png");
+
+            var settingsBtn = (Button)window.FindName("SettingsButton")!;
+            ((IInvokeProvider)new ButtonAutomationPeer(settingsBtn).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            var settingsPopup = (System.Windows.Controls.Primitives.Popup)window.FindName("SettingsPopup")!;
+            Assert(settingsPopup.IsOpen && Equals(settingsBtn.Tag, "active"), "SettingsPopup should open and mark SettingsButton active");
+            var popupLeftInWindow = settingsBtn.TranslatePoint(new Point(settingsPopup.HorizontalOffset, 0), window).X;
+            Assert(popupLeftInWindow >= 0 && popupLeftInWindow + 292 <= window.ActualWidth + 1,
+                $"SettingsPopup clipped narrow window bounds: left={popupLeftInWindow}, winW={window.ActualWidth}");
+            settingsPopup.IsOpen = false;
+            Drain();
+
             // 9. Connection generation invalidated state.
             source.Generation++;
             WaitTask(window.RefreshNowForTestAsync());
@@ -1530,6 +1612,145 @@ internal static class WebPreviewChecks
         }
     }
 
+    private static void CheckBrowserPreviewEnglish804AndMinimum460x380(string? screenshots)
+    {
+        var originalChoice = AppLocalization.Current.Choice;
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var previewId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var membershipId = Guid.NewGuid();
+        var framePng = Convert.ToBase64String(CreateBrowserMockPng(640, 400, Color.FromRgb(42, 118, 96)));
+
+        AppLocalization.Current.Apply(LanguageChoice.EnUs);
+        var source = new SyntheticBrowserPreviewSource
+        {
+            SupportsWebsiteSettings = true,
+            SupportsBrowserSites = true,
+            SiteMembers = [new BrowserSiteMemberChoice(membershipId, "Review fixture", AgentId: agentId)]
+        };
+        var window = BrowserPreviewWindow.OpenWithSource(source, projectId, branchId, "Synthetic browser review", owner: null, autoPoll: false);
+        try
+        {
+            window.ShowActivated = false;
+            window.ShowInTaskbar = false;
+            window.Width = 460;
+            window.Height = 380;
+            Drain();
+
+            Assert(window.IsWebsiteAccountsButtonVisibleForTest && window.IsSitesButtonVisibleForTest,
+                "both WebsiteAccountsButton and SitesButton must remain visible in 460x380 repro");
+
+            static void AssertInsideVertical(FrameworkElement child, FrameworkElement container, string label)
+            {
+                Assert(child.IsVisible, $"{label} must be visible");
+                var topLeft = child.TransformToAncestor(container).Transform(new Point(0, 0));
+                var bottom = topLeft.Y + child.ActualHeight;
+                Assert(topLeft.Y >= -0.5 && bottom <= container.ActualHeight + 0.5,
+                    $"{label} clipped vertically: top={topLeft.Y:F1}, bottom={bottom:F1}, containerH={container.ActualHeight:F1}");
+            }
+
+            var viewportSurface = (FrameworkElement)window.FindName("ViewportSurface")!;
+            var emptyScroll = (ScrollViewer)window.FindName("EmptyStateScroll")!;
+            var emptyIconTile = (FrameworkElement)window.FindName("EmptyIconTile")!;
+            var emptyTitle = (FrameworkElement)window.FindName("EmptyTitleText")!;
+            var emptySubtitle = (FrameworkElement)window.FindName("EmptySubtitleText")!;
+            var emptyListenPill = (FrameworkElement)window.FindName("EmptyListenPill")!;
+            var noticeBanner = (FrameworkElement)window.FindName("NoticeBanner")!;
+
+            // 1. Minimum 460x380 empty state keeps icon, title, subtitle, and listen pill unclipped without overflow.
+            AssertInsideVertical(emptyIconTile, viewportSurface, "EmptyIconTile@460x380");
+            AssertInsideVertical(emptyTitle, viewportSurface, "EmptyTitleText@460x380");
+            AssertInsideVertical(emptySubtitle, viewportSurface, "EmptySubtitleText@460x380");
+            AssertInsideVertical(emptyListenPill, viewportSurface, "EmptyListenPill@460x380");
+            Assert(emptyScroll.ExtentHeight <= emptyScroll.ViewportHeight + 0.5,
+                $"empty state should fit 460x380 without scrolling: extent={emptyScroll.ExtentHeight:F1}, viewport={emptyScroll.ViewportHeight:F1}");
+            Save(window, screenshots, "browser-empty-460x380.png");
+
+            // 2. English toolbar with both site chips at 804/803/900 DIP never clips PreviewPicker dropdown chevron or long title ellipsis.
+            var view = new BrowserPreviewView
+            {
+                PreviewId = previewId,
+                MembershipId = membershipId,
+                AgentId = agentId,
+                AgentName = "Review fixture",
+                BranchId = branchId,
+                Sequence = 1,
+                Title = "Synthetic browser review with a very long page title for ellipsis verification",
+                Entry = "index.html",
+                Width = 640,
+                Height = 400,
+                Action = "open",
+                UpdatedAt = DateTimeOffset.UtcNow
+            };
+            source.SetSessions([view], (previewId, new BrowserPreviewFrameView(view, "image/png", framePng)));
+            WaitTask(window.RefreshNowForTestAsync());
+            Drain();
+
+            var previewPicker = (ComboBox)window.FindName("PreviewPicker")!;
+            var toolbarLeftSlot = (FrameworkElement)window.FindName("ToolbarLeftSlot")!;
+            foreach (var testWidth in new[] { 804d, 803d, 900d })
+            {
+                window.Width = testWidth;
+                window.Height = 460;
+                Drain();
+
+                var pickerLeft = previewPicker.TransformToAncestor(window).Transform(new Point(0, 0)).X;
+                var pickerRight = pickerLeft + previewPicker.ActualWidth;
+                var slotRight = toolbarLeftSlot.TransformToAncestor(window).Transform(new Point(0, 0)).X + toolbarLeftSlot.ActualWidth;
+                Assert(pickerRight <= slotRight + 0.5 && pickerRight <= window.ActualWidth - 10,
+                    $"PreviewPicker overflowed ToolbarLeftSlot at {testWidth} DIP: pickerRight={pickerRight:F1}, slotRight={slotRight:F1}");
+
+                var chevron = Descendants<TextBlock>(previewPicker).FirstOrDefault(tb => tb.Name == "ChevronGlyph");
+                Assert(chevron is { IsVisible: true }, $"PreviewPicker ChevronGlyph missing/hidden at {testWidth} DIP");
+                var chevronTopLeft = chevron!.TransformToAncestor(window).Transform(new Point(0, 0));
+                Assert(chevronTopLeft.X + chevron.ActualWidth <= pickerRight + 0.5 && chevronTopLeft.X + chevron.ActualWidth <= slotRight + 0.5,
+                    $"PreviewPicker ChevronGlyph clipped at {testWidth} DIP: chevronRight={chevronTopLeft.X + chevron.ActualWidth:F1}, pickerRight={pickerRight:F1}, slotRight={slotRight:F1}");
+
+                var selectedText = Descendants<TextBlock>(previewPicker)
+                    .FirstOrDefault(tb => tb.Name != "ChevronGlyph" && tb.Name != "PlaceholderText" && tb.IsVisible);
+                Assert(selectedText is not null && selectedText.TextTrimming == TextTrimming.CharacterEllipsis,
+                    $"PreviewPicker selected label must set CharacterEllipsis at {testWidth} DIP");
+                var textRight = selectedText!.TransformToAncestor(window).Transform(new Point(0, 0)).X + selectedText.ActualWidth;
+                Assert(textRight <= chevronTopLeft.X + 1.0,
+                    $"PreviewPicker selected label overlapped chevron at {testWidth} DIP: textRight={textRight:F1}, chevronLeft={chevronTopLeft.X:F1}");
+
+                previewPicker.IsDropDownOpen = true;
+                Drain();
+                Assert(previewPicker.IsDropDownOpen, $"PreviewPicker dropdown failed to open at {testWidth} DIP");
+                previewPicker.IsDropDownOpen = false;
+                Drain();
+
+                if (Math.Abs(testWidth - 804d) < 0.1)
+                {
+                    Save(window, screenshots, "browser-width-804.png");
+                }
+            }
+
+            // 3. Minimum 460x380 closed/disconnected state keeps NoticeBanner, title, subtitle, and listen pill unclipped.
+            source.SetSessions([]);
+            window.Width = 460;
+            window.Height = 380;
+            WaitTask(window.RefreshNowForTestAsync());
+            Drain();
+
+            Assert(noticeBanner.IsVisible, "NoticeBanner must be visible in closed session state");
+            AssertInsideVertical(emptyTitle, viewportSurface, "Closed EmptyTitleText@460x380");
+            AssertInsideVertical(emptySubtitle, viewportSurface, "Closed EmptySubtitleText@460x380");
+            AssertInsideVertical(emptyListenPill, viewportSurface, "Closed EmptyListenPill@460x380");
+            Assert(emptyScroll.ExtentHeight <= emptyScroll.ViewportHeight + 0.5,
+                $"closed empty state should fit 460x380 without scrolling: extent={emptyScroll.ExtentHeight:F1}, viewport={emptyScroll.ViewportHeight:F1}");
+            Save(window, screenshots, "browser-closed-460x380.png");
+        }
+        finally
+        {
+            window.Close();
+            Drain();
+            AppLocalization.Current.Apply(originalChoice);
+            Drain();
+        }
+    }
+
     private sealed class SyntheticBrowserPreviewSource : IBrowserPreviewSource
     {
         private IReadOnlyList<BrowserPreviewView> sessions = [];
@@ -1537,8 +1758,15 @@ internal static class WebPreviewChecks
 
         public object ScopeIdentity => this;
         public long Generation { get; set; } = 1;
+        public bool SupportsWebsiteSettings { get; set; }
+        public bool SupportsBrowserSites { get; set; }
+        public IReadOnlyList<BrowserSiteMemberChoice> SiteMembers { get; set; } = [];
         public int ReadCount { get; private set; }
         public long LastAfterSequence { get; private set; } = -1;
+
+        public IReadOnlyList<BrowserSiteMemberChoice> GetBrowserSiteMembers() => SiteMembers;
+        public Task<IReadOnlyList<BrowserSiteMemberChoice>> LoadBrowserSiteMembersAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken) =>
+            Task.FromResult(SiteMembers);
 
         public void SetSessions(IReadOnlyList<BrowserPreviewView> nextSessions, params (Guid Id, BrowserPreviewFrameView? Frame)[] nextFrames)
         {

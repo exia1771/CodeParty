@@ -909,20 +909,13 @@ public partial class BrowserPreviewWindow
         var requesting = controlSession.Phase == BrowserControlPhase.RequestingTakeover;
 
         TakeoverToggleButton.IsEnabled = canControl && !requesting && (!heldByOtherViewer || controlling);
+        TakeoverToggleButton.Tag = controlling ? "controlling" : requesting ? "requesting" : null;
         if (controlling)
         {
             TakeoverToggleText.Text = Loc.T("Preview.0226");
             TakeoverToggleButton.ToolTip = Loc.T("Preview.0228");
             System.Windows.Automation.AutomationProperties.SetName(TakeoverToggleButton, Loc.T("Preview.0226"));
-            TakeoverToggleButton.Background = TryFindResource("Brush.AccentSoft") as Brush ?? TakeoverToggleButton.Background;
-            TakeoverToggleButton.BorderBrush = TryFindResource("Brush.Accent") as Brush ?? TakeoverToggleButton.BorderBrush;
-            var accentFg = TryFindResource("Brush.AccentStrong") as Brush;
-            if (accentFg is not null)
-            {
-                TakeoverToggleIcon.Foreground = accentFg;
-                TakeoverToggleText.Foreground = accentFg;
-            }
-            ViewportContainer.BorderBrush = TryFindResource("Brush.Accent") as Brush ?? ViewportContainer.BorderBrush;
+            ViewportContainer.SetResourceReference(BorderBrushProperty, "Brush.Accent");
         }
         else
         {
@@ -931,10 +924,6 @@ public partial class BrowserPreviewWindow
                 ? Loc.T("Preview.0237")
                 : canControl ? Loc.T("Preview.0227") : Loc.T("Preview.0232");
             System.Windows.Automation.AutomationProperties.SetName(TakeoverToggleButton, TakeoverToggleText.Text);
-            TakeoverToggleButton.ClearValue(BackgroundProperty);
-            TakeoverToggleButton.ClearValue(BorderBrushProperty);
-            TakeoverToggleIcon.SetResourceReference(ForegroundProperty, "Brush.TextMuted");
-            TakeoverToggleText.ClearValue(ForegroundProperty);
             ViewportContainer.SetResourceReference(BorderBrushProperty, "Brush.Border");
         }
 
@@ -980,19 +969,19 @@ public partial class BrowserPreviewWindow
                 break;
             default:
                 LiveModeBadgeText.Text = Loc.T("Preview.0109");
-                SetBadgeSurface("Brush.Surface.Sunken", "Brush.Border", "Brush.TextMuted");
-                SetLiveDot(BrowserFrame.Source is not null || currentStreamState is { Connected: true }
-                    ? "Brush.AccentStrong"
-                    : "Brush.TextSubtle");
+                SetBadgeSurface("Brush.AccentSoft", "Brush.SelectedOutline", "Brush.AccentStrong");
+                SetLiveDot(isStreamFallbackToHttp || isStreamReconnecting || currentStreamState is { Capable: true, Connected: false }
+                    ? "Brush.Warning"
+                    : "Brush.Presence.Working");
                 break;
         }
     }
 
     private void SetBadgeSurface(string bgKey, string borderKey, string fgKey)
     {
-        if (TryFindResource(bgKey) is Brush bg) LiveModeBadgeBorder.Background = bg;
-        if (TryFindResource(borderKey) is Brush border) LiveModeBadgeBorder.BorderBrush = border;
-        if (TryFindResource(fgKey) is Brush fg) LiveModeBadgeText.Foreground = fg;
+        LiveModeBadgeBorder.SetResourceReference(BackgroundProperty, bgKey);
+        LiveModeBadgeBorder.SetResourceReference(BorderBrushProperty, borderKey);
+        LiveModeBadgeText.SetResourceReference(ForegroundProperty, fgKey);
     }
 
     private void SetControlFeedbackNotice(string text, bool isAccent)
@@ -1038,15 +1027,15 @@ public partial class BrowserPreviewWindow
         NoticeBannerText.Text = text;
         if (isAccent)
         {
-            if (TryFindResource("Brush.AccentSoft") is Brush bg) NoticeBanner.Background = bg;
-            if (TryFindResource("Brush.Accent") is Brush border) NoticeBanner.BorderBrush = border;
-            if (TryFindResource("Brush.AccentStrong") is Brush fg) NoticeBannerText.Foreground = fg;
+            NoticeBanner.SetResourceReference(BackgroundProperty, "Brush.AccentSoft");
+            NoticeBanner.SetResourceReference(BorderBrushProperty, "Brush.Accent");
+            NoticeBannerText.SetResourceReference(ForegroundProperty, "Brush.AccentStrong");
         }
         else
         {
-            if (TryFindResource("Brush.WarningSoft") is Brush bg) NoticeBanner.Background = bg;
-            if (TryFindResource("Brush.Warning") is Brush border) NoticeBanner.BorderBrush = border;
-            if (TryFindResource("Brush.Warning") is Brush fg) NoticeBannerText.Foreground = fg;
+            NoticeBanner.SetResourceReference(BackgroundProperty, "Brush.WarningSoft");
+            NoticeBanner.SetResourceReference(BorderBrushProperty, "Brush.Warning");
+            NoticeBannerText.SetResourceReference(ForegroundProperty, "Brush.Warning");
         }
         NoticeBanner.Visibility = Visibility.Visible;
     }

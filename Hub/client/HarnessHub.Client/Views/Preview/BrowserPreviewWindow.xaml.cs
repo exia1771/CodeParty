@@ -7,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
@@ -122,6 +123,7 @@ public partial class BrowserPreviewWindow : Window
     private readonly BrowserPreviewPreferencesStore? preferencesStore;
     private readonly Guid projectId;
     private readonly Guid branchId;
+    private readonly string conversationName;
     private readonly long connectionGeneration;
     private readonly CancellationTokenSource lifetime = new();
     private readonly DispatcherTimer timer;
@@ -186,12 +188,16 @@ public partial class BrowserPreviewWindow : Window
         this.projectId = projectId;
         this.branchId = branchId;
         connectionGeneration = source.Generation;
+        conversationName = conversation;
         preferredPreviewId = initialPreviewId;
         currentPreferences = (this.preferencesStore?.Current ?? new()).Normalize();
 
         Title = $"Browser Use · {conversation}";
         ConversationText.Text = conversation;
         StatusText.Text = Loc.T("Preview.0124");
+        UpdateModeBadge();
+        UpdatePauseButtonAvailability();
+        UpdateFooterVisibility();
 
         if (owner is { IsLoaded: true })
         {
@@ -232,12 +238,20 @@ public partial class BrowserPreviewWindow : Window
 
         StateChanged += (_, _) => UpdateCaptionMaximizeButtons();
         SizeChanged += (_, _) => ApplyResponsiveLayout();
+        ToolbarActionsPanel.SizeChanged += (_, _) => UpdateToolbarDividers();
+        ViewportSurface.SizeChanged += (_, _) => UpdateEmptyStateCompactLayout();
+        ZoomSegment.SizeChanged += (_, _) => ApplyResponsiveLayout();
+        WebsiteAccountsButton.SizeChanged += (_, _) => ApplyResponsiveLayout();
+        SitesButton.SizeChanged += (_, _) => ApplyResponsiveLayout();
+        TakeoverToggleButton.SizeChanged += (_, _) => ApplyResponsiveLayout();
         Activated += (_, _) => ShowActivated = true;
         SourceInitialized += OnSourceInitialized;
         PreviewKeyDown += OnPreviewKeyDown;
         Loaded += (_, _) =>
         {
             ApplyResponsiveLayout();
+            UpdateEmptyStateCompactLayout();
+            UpdateToolbarDividers();
             UpdateCaptionMaximizeButtons();
             if (autoPollEnabled && !isPaused && !isInvalidated && !isStreamMode) timer.Start();
             statusTimer.Start();
@@ -504,7 +518,22 @@ public partial class BrowserPreviewWindow : Window
     {
         if (closed || isInvalidated) return;
         UpdateSettingsUiAvailability();
+        if (!SettingsPopup.IsOpen && SettingsButton.IsLoaded && ActualWidth > 0)
+        {
+            var buttonTopLeft = SettingsButton.TranslatePoint(new Point(0, 0), this);
+            const double popupWidth = 292;
+            const double margin = 12;
+            var desiredOffset = SettingsButton.ActualWidth - popupWidth;
+            var minOffset = margin - buttonTopLeft.X;
+            var maxOffset = Math.Max(minOffset, ActualWidth - margin - popupWidth - buttonTopLeft.X);
+            SettingsPopup.HorizontalOffset = Math.Clamp(desiredOffset, minOffset, maxOffset);
+        }
         SettingsPopup.IsOpen = !SettingsPopup.IsOpen;
+    }
+
+    private void OnSettingsPopupOpenedOrClosed(object? sender, EventArgs args)
+    {
+        SettingsButton.Tag = SettingsPopup.IsOpen ? "active" : null;
     }
 
     private void OnStreamSettingChanged(object sender, RoutedEventArgs args)
@@ -722,7 +751,8 @@ public partial class BrowserPreviewWindow : Window
             timer.Stop();
             presentedTimestamps.Clear();
             PauseToggleIcon.Kind = "Play";
-            PauseToggleText.Text = Loc.T("Chat.0665");
+            PauseToggleButton.Tag = "active";
+            PauseToggleButton.ToolTip = Loc.T("Preview.0125");
             System.Windows.Automation.AutomationProperties.SetName(PauseToggleButton, Loc.T("Preview.0125"));
             ShowNotice(Loc.T("Preview.0126"));
             if (activeStreamConnection is { } connection)
@@ -733,7 +763,8 @@ public partial class BrowserPreviewWindow : Window
         else
         {
             PauseToggleIcon.Kind = "Pause";
-            PauseToggleText.Text = Loc.T("Preview.0116");
+            PauseToggleButton.Tag = null;
+            PauseToggleButton.ToolTip = Loc.T("Preview.0114");
             System.Windows.Automation.AutomationProperties.SetName(PauseToggleButton, Loc.T("Preview.0115"));
             ClearTransientStreamNotice();
             if (isStreamMode && activeStreamConnection is { } connection)
@@ -784,7 +815,7 @@ public partial class BrowserPreviewWindow : Window
     {
         BrowserFrame.Source = image;
         BrowserFrameActual.Source = image;
-        EmptyState.Visibility = Visibility.Collapsed;
+        SetEmptyStateVisible(false);
         ApplyZoomSurfaceVisibility();
     }
 
@@ -807,9 +838,11 @@ public partial class BrowserPreviewWindow : Window
         BrowserFrame.Visibility = Visibility.Collapsed;
         ActualSizeScroll.Visibility = Visibility.Collapsed;
         SequenceText.Text = string.Empty;
-        EmptyState.Visibility = Visibility.Visible;
+        SetEmptyStateVisible(true);
         ResetControlContextOnStreamStop();
         UpdateSettingsUiAvailability();
+        UpdatePauseButtonAvailability();
+        UpdateFooterVisibility();
     }
 
     private long AdvanceTransportEpochAndClearPendingFrames()
@@ -824,12 +857,129 @@ public partial class BrowserPreviewWindow : Window
         return next;
     }
 
-    private void ShowEmpty(string title, string subtitle, string dotBrushKey = "Brush.TextSubtle")
+    private void ShowEmpty(
+        string title,
+        string subtitle,
+        string dotBrushKey = "Brush.Presence.Working",
+        string iconBrushKey = "Brush.AccentStrong",
+        string? listenText = null)
     {
         EmptyTitleText.Text = title;
         EmptySubtitleText.Text = subtitle;
-        EmptyState.Visibility = Visibility.Visible;
+        EmptySubtitleText.Visibility = string.IsNullOrWhiteSpace(subtitle) ? Visibility.Collapsed : Visibility.Visible;
+        EmptyStateIcon.SetResourceReference(ForegroundProperty, iconBrushKey);
+        if (string.IsNullOrWhiteSpace(listenText))
+        {
+            EmptyListenPill.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            EmptyListenText.Text = listenText;
+            EmptyListenDot.SetResourceReference(Shape.FillProperty, dotBrushKey);
+            EmptyListenHalo.SetResourceReference(Shape.FillProperty, dotBrushKey);
+            EmptyListenPill.Visibility = Visibility.Visible;
+        }
+        SetEmptyStateVisible(true);
         SetLiveDot(dotBrushKey);
+    }
+
+    private void SetEmptyStateVisible(bool visible)
+    {
+        var visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        EmptyStateScroll.Visibility = visibility;
+        EmptyState.Visibility = visibility;
+        if (visible)
+        {
+            UpdateEmptyStateCompactLayout();
+        }
+    }
+
+    private void UpdateEmptyStateCompactLayout()
+    {
+        if (EmptyState.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        var viewportHeight = ViewportSurface.ActualHeight;
+        if (viewportHeight <= 0)
+        {
+            return;
+        }
+
+        if (viewportHeight < 180)
+        {
+            // Ultra-compact mode for minimum 380px height with NoticeBanner/Tabs: prioritize full text + status pill.
+            EmptyState.Margin = new Thickness(14, 4, 14, 4);
+            EmptyIconTile.Visibility = Visibility.Collapsed;
+            EmptyTitleText.Margin = new Thickness(0);
+            EmptyTitleText.FontSize = 13.5;
+            EmptySubtitleText.Margin = new Thickness(0, 4, 0, 0);
+            EmptySubtitleText.FontSize = 11.5;
+            EmptySubtitleText.LineHeight = 15.5;
+            EmptyListenPill.Margin = new Thickness(0, 6, 0, 0);
+            EmptyListenPill.Height = 24;
+            EmptyListenPill.CornerRadius = new CornerRadius(12);
+            EmptyListenText.FontSize = 11.5;
+        }
+        else if (viewportHeight < 250)
+        {
+            // Compact mode for 380px empty height: keep reduced icon tile, title, subtitle, and listen pill unclipped.
+            EmptyState.Margin = new Thickness(16, 8, 16, 8);
+            EmptyIconTile.Visibility = Visibility.Visible;
+            EmptyIconTile.Width = 36;
+            EmptyIconTile.Height = 36;
+            EmptyIconTile.CornerRadius = new CornerRadius(10);
+            EmptyStateIcon.Width = 18;
+            EmptyStateIcon.Height = 18;
+            EmptyTitleText.Margin = new Thickness(0, 8, 0, 0);
+            EmptyTitleText.FontSize = 14;
+            EmptySubtitleText.Margin = new Thickness(0, 4, 0, 0);
+            EmptySubtitleText.FontSize = 12;
+            EmptySubtitleText.LineHeight = 17;
+            EmptyListenPill.Margin = new Thickness(0, 8, 0, 0);
+            EmptyListenPill.Height = 24;
+            EmptyListenPill.CornerRadius = new CornerRadius(12);
+            EmptyListenText.FontSize = 11.5;
+        }
+        else
+        {
+            EmptyState.Margin = new Thickness(28);
+            EmptyIconTile.Visibility = Visibility.Visible;
+            EmptyIconTile.Width = 56;
+            EmptyIconTile.Height = 56;
+            EmptyIconTile.CornerRadius = new CornerRadius(16);
+            EmptyStateIcon.Width = 24;
+            EmptyStateIcon.Height = 24;
+            EmptyTitleText.Margin = new Thickness(0, 16, 0, 0);
+            EmptyTitleText.FontSize = 15;
+            EmptySubtitleText.Margin = new Thickness(0, 6, 0, 0);
+            EmptySubtitleText.FontSize = 12.5;
+            EmptySubtitleText.LineHeight = 20;
+            EmptyListenPill.Margin = new Thickness(0, 16, 0, 0);
+            EmptyListenPill.Height = 28;
+            EmptyListenPill.CornerRadius = new CornerRadius(14);
+            EmptyListenText.FontSize = 12;
+        }
+    }
+
+    private void UpdatePauseButtonAvailability()
+    {
+        PauseToggleButton.IsEnabled = !closed && !isInvalidated && (currentPreview is not null || isPaused);
+    }
+
+    private void UpdateFooterVisibility()
+    {
+        FooterBar.Visibility = currentPreview is not null && !isInvalidated ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdateEntryTextVisibility()
+    {
+        var width = ActualWidth > 0 ? ActualWidth : Width;
+        var narrow = width > 0 && width < NarrowHeaderThreshold;
+        EntryText.Visibility = narrow || string.IsNullOrWhiteSpace(EntryText.Text)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
     }
 
     private void ShowNotice(string text) => ShowStyledNotice(text, isAccent: false);
@@ -854,10 +1004,7 @@ public partial class BrowserPreviewWindow : Window
 
     private void SetLiveDot(string brushKey)
     {
-        if (TryFindResource(brushKey) is Brush brush)
-        {
-            LiveIndicatorDot.Fill = brush;
-        }
+        LiveIndicatorDot.SetResourceReference(Shape.FillProperty, brushKey);
     }
 
     private async Task RefreshListOnlyAsync()
@@ -986,6 +1133,7 @@ public partial class BrowserPreviewWindow : Window
         var supported = source.SupportsWebsiteSettings;
         WebsiteAccountsButton.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
         WebsiteAccountsButton.IsEnabled = supported && !isInvalidated;
+        ApplyResponsiveLayout();
     }
 
     private void OnOpenWebsiteAccounts(object sender, RoutedEventArgs args)
@@ -1003,6 +1151,7 @@ public partial class BrowserPreviewWindow : Window
         var supported = source.SupportsBrowserSites;
         SitesButton.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
         SitesButton.IsEnabled = supported && !isInvalidated && GetAvailableSiteMembers().Count > 0;
+        ApplyResponsiveLayout();
     }
 
     private void OnOpenBrowserSites(object sender, RoutedEventArgs args)
@@ -1020,7 +1169,7 @@ public partial class BrowserPreviewWindow : Window
             sitesSource,
             projectId,
             branchId,
-            ConversationText.Text,
+            conversationName,
             choices,
             preferredMembershipId,
             () => !closed && !isInvalidated && source.Generation == connectionGeneration);
@@ -1061,17 +1210,18 @@ public partial class BrowserPreviewWindow : Window
                 ClearFrameOnly();
                 EntryText.Text = string.Empty;
                 EntryText.ToolTip = null;
+                UpdateEntryTextVisibility();
                 if (hadObservedSession || activeSessionDisappeared)
                 {
                     var who = string.IsNullOrWhiteSpace(lastObservedAgentName) ? Loc.T("Preview.0127") : Loc.F("Preview.0128", lastObservedAgentName);
-                    ShowEmpty(Loc.T("Preview.0129"), Loc.F("Preview.0130", who), "Brush.Warning");
+                    ShowEmpty(Loc.T("Preview.0129"), Loc.F("Preview.0130", who), "Brush.Warning", "Brush.Warning", Loc.T("Preview.0335"));
                     ShowNotice(Loc.T("Preview.0131"));
                     StatusText.Text = Loc.T("Preview.0132");
                 }
                 else
                 {
                     ClearNotice();
-                    ShowEmpty(Loc.T("Preview.0122"), Loc.T("Preview.0123"));
+                    ShowEmpty(Loc.T("Preview.0122"), Loc.T("Preview.0123"), "Brush.Presence.Working", "Brush.AccentStrong", Loc.T("Preview.0334"));
                     StatusText.Text = Loc.T("Preview.0124");
                 }
 
@@ -1084,6 +1234,8 @@ public partial class BrowserPreviewWindow : Window
                 StopActiveStream();
                 ClearFrameOnly();
                 currentPreview = row.PreviewId;
+                UpdatePauseButtonAvailability();
+                UpdateFooterVisibility();
             }
 
             observedPreviewIds.Add(row.PreviewId);
@@ -1120,7 +1272,7 @@ public partial class BrowserPreviewWindow : Window
                 if (!isPaused && !isStreamFallbackToHttp)
                 {
                     ClearNotice();
-                    SetLiveDot(BrowserFrame.Source is not null ? "Brush.AccentStrong" : "Brush.TextSubtle");
+                    UpdateModeBadge();
                 }
                 return;
             }
@@ -1144,7 +1296,7 @@ public partial class BrowserPreviewWindow : Window
                 || frame.Preview.BranchId != branchId)
             {
                 ClearFrameOnly();
-                ShowEmpty(Loc.T("Preview.0129"), Loc.F("Preview.0134", row.AgentName), "Brush.Warning");
+                ShowEmpty(Loc.T("Preview.0129"), Loc.F("Preview.0134", row.AgentName), "Brush.Warning", "Brush.Warning", Loc.T("Preview.0335"));
                 ShowNotice(Loc.T("Preview.0135"));
                 StatusText.Text = Loc.T("Preview.0132");
                 return;
@@ -1177,7 +1329,7 @@ public partial class BrowserPreviewWindow : Window
                 else
                 {
                     ClearNotice();
-                    SetLiveDot("Brush.AccentStrong");
+                    UpdateModeBadge();
                 }
             }
         }
@@ -1576,6 +1728,7 @@ public partial class BrowserPreviewWindow : Window
             !string.Equals(preview.SiteOrigin, preview.Entry, StringComparison.Ordinal)
             ? $"{preview.SiteOrigin}\n{preview.Entry}"
             : preview.Entry;
+        UpdateEntryTextVisibility();
     }
 
     private void ApplyStreamError(Guid previewId, CancellationTokenSource streamCts, string? errorCode, string? errorMessage)
@@ -1770,17 +1923,134 @@ public partial class BrowserPreviewWindow : Window
         UpdateWebsiteAccountsButtonAvailability();
         UpdateSitesButtonAvailability();
         EntryText.Text = string.Empty;
+        UpdateEntryTextVisibility();
+        UpdatePauseButtonAvailability();
+        UpdateFooterVisibility();
         UpdateModeBadge();
-        ShowEmpty(Loc.T("Preview.0138"), Loc.T("Preview.0139"), "Brush.Danger");
+        ShowEmpty(Loc.T("Preview.0138"), Loc.T("Preview.0139"), "Brush.Danger", "Brush.Danger");
         ShowNotice(Loc.T("Preview.0140"));
         StatusText.Text = Loc.T("Preview.0140");
     }
 
     private void ApplyResponsiveLayout()
     {
-        var narrow = ActualWidth > 0 && ActualWidth < NarrowHeaderThreshold;
-        ConversationText.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
-        EntryText.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+        var width = ActualWidth > 0 ? ActualWidth : Width;
+        var height = ActualHeight > 0 ? ActualHeight : Height;
+        var narrow = width > 0 && width < NarrowHeaderThreshold;
+        var compactHeight = height > 0 && height < 440;
+
+        ToolbarPanel.Padding = compactHeight ? new Thickness(12, 6, 12, 6) : new Thickness(16, 8, 16, 8);
+        NoticeBanner.Margin = compactHeight ? new Thickness(12, 6, 12, 0) : new Thickness(16, 10, 16, 0);
+        ViewportContainer.Margin = compactHeight ? new Thickness(12, 8, 12, 12) : new Thickness(16, 14, 16, 16);
+
+        ConversationSubtitlePanel.Visibility = narrow || string.IsNullOrWhiteSpace(conversationName)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+        UpdateEntryTextVisibility();
+
+        var horizontalPad = ToolbarPanel.Padding.Left + ToolbarPanel.Padding.Right
+            + WindowSurface.Padding.Left + WindowSurface.Padding.Right;
+        var availableToolbarWidth = ToolbarGrid.ActualWidth > 0
+            ? ToolbarGrid.ActualWidth
+            : (width > 0 ? Math.Max(0, width - horizontalPad) : 0);
+
+        const double minPickerSingleRowWidth = 220;
+        const double leftSlotRightMargin = 12;
+        var actionsWidth = ComputeSingleRowActionsWidth();
+        var wrapToolbar = availableToolbarWidth > 0
+            && availableToolbarWidth < (minPickerSingleRowWidth + leftSlotRightMargin + actionsWidth + 2);
+        if (wrapToolbar)
+        {
+            ToolbarActionsColumn.Width = new GridLength(0);
+            Grid.SetRow(ToolbarLeftSlot, 0);
+            Grid.SetColumn(ToolbarLeftSlot, 0);
+            ToolbarLeftSlot.Margin = compactHeight ? new Thickness(0, 0, 0, 4) : new Thickness(0, 0, 0, 8);
+
+            PreviewPicker.MinWidth = width < 520 ? 160 : minPickerSingleRowWidth;
+            PreviewPicker.MaxWidth = Math.Max(160, Math.Min(340, availableToolbarWidth));
+
+            Grid.SetRow(ToolbarActionsPanel, 1);
+            Grid.SetColumn(ToolbarActionsPanel, 0);
+            ToolbarActionsPanel.HorizontalAlignment = HorizontalAlignment.Left;
+        }
+        else
+        {
+            ToolbarActionsColumn.Width = GridLength.Auto;
+            Grid.SetRow(ToolbarLeftSlot, 0);
+            Grid.SetColumn(ToolbarLeftSlot, 0);
+            ToolbarLeftSlot.Margin = new Thickness(0, 0, leftSlotRightMargin, 0);
+
+            var maxLeftWidth = availableToolbarWidth > 0
+                ? Math.Max(minPickerSingleRowWidth, availableToolbarWidth - leftSlotRightMargin - actionsWidth)
+                : 340;
+            PreviewPicker.MinWidth = minPickerSingleRowWidth;
+            PreviewPicker.MaxWidth = Math.Min(340, maxLeftWidth);
+
+            Grid.SetRow(ToolbarActionsPanel, 0);
+            Grid.SetColumn(ToolbarActionsPanel, 1);
+            ToolbarActionsPanel.HorizontalAlignment = HorizontalAlignment.Right;
+        }
+        UpdateToolbarDividers();
+        UpdateEmptyStateCompactLayout();
+    }
+
+    private static double MeasuredElementWidth(FrameworkElement element)
+    {
+        if (element.Visibility != Visibility.Visible)
+        {
+            return 0;
+        }
+
+        var width = element.ActualWidth;
+        if (width <= 0 || !element.IsMeasureValid)
+        {
+            element.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            width = element.DesiredSize.Width;
+        }
+
+        return width > 0 ? width + element.Margin.Left + element.Margin.Right : 0;
+    }
+
+    private double ComputeSingleRowActionsWidth()
+    {
+        const double dividerWidth = 13; // Width=1 + Margin=6,0
+        var group1 = MeasuredElementWidth(ZoomSegment) + MeasuredElementWidth(PauseToggleButton);
+        var group2 = MeasuredElementWidth(WebsiteAccountsButton)
+            + MeasuredElementWidth(SitesButton)
+            + MeasuredElementWidth(SettingsButton)
+            + MeasuredElementWidth(RefreshButton);
+        var group3 = MeasuredElementWidth(TakeoverToggleButton);
+
+        var total = group1 + group2 + group3;
+        if (group1 > 0 && group2 > 0) total += dividerWidth;
+        if (group2 > 0 && group3 > 0) total += dividerWidth;
+        else if (group1 > 0 && group3 > 0) total += dividerWidth;
+        return total;
+    }
+
+    private void UpdateToolbarDividers()
+    {
+        var available = ToolbarActionsPanel.ActualWidth;
+        if (available <= 0 || ZoomSegment.ActualWidth <= 0 || TakeoverToggleButton.ActualWidth <= 0)
+        {
+            return;
+        }
+
+        const double dividerWidth = 13; // Width=1 + Margin=6,0
+        var group1 = MeasuredElementWidth(ZoomSegment) + MeasuredElementWidth(PauseToggleButton);
+        var group2Items = new FrameworkElement[] { WebsiteAccountsButton, SitesButton, SettingsButton, RefreshButton };
+        var firstGroup2 = group2Items.FirstOrDefault(item => item.Visibility == Visibility.Visible);
+        var firstGroup2Width = firstGroup2 is not null ? MeasuredElementWidth(firstGroup2) : 0;
+        var group2 = group2Items.Sum(MeasuredElementWidth);
+        var group3 = MeasuredElementWidth(TakeoverToggleButton);
+
+        ToolbarGroup1Divider.Visibility = firstGroup2Width > 0 && group1 + dividerWidth + firstGroup2Width <= available + 0.5
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        var g1Divider = ToolbarGroup1Divider.Visibility == Visibility.Visible ? dividerWidth : 0;
+        ToolbarGroup2Divider.Visibility = group3 > 0 && group1 + g1Divider + group2 + dividerWidth + group3 <= available + 0.5
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void UpdateCaptionMaximizeButtons()

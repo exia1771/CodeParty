@@ -34,18 +34,110 @@
             </Style.Triggers>
         </Style>
 
-        <Style x:Key="SegmentGroup" TargetType="Border">
-            <Setter Property="CornerRadius" Value="7" />
+        <Style x:Key="PreviewPickerStyle" TargetType="ComboBox">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
             <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Padding" Value="2" />
-            <Setter Property="Height" Value="28" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Padding" Value="12,0,28,0" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="IsTextSearchEnabled" Value="True" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="ItemContainerStyle" Value="{DynamicResource Secondary.ComboBoxItem}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid Height="{TemplateBinding Height}">
+                            <ToggleButton x:Name="DropToggle" OverridesDefaultStyle="True" Focusable="False" ClickMode="Press"
+                                          HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="Frame" CornerRadius="8"
+                                                Background="{Binding Background, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                                BorderBrush="{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                                BorderThickness="{Binding BorderThickness, RelativeSource={RelativeSource AncestorType=ComboBox}}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="26" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock x:Name="ChevronGlyph" Grid.Column="1" Text="&#xE70D;"
+                                                           FontFamily="{DynamicResource Font.Icon}" FontSize="9.5"
+                                                           Foreground="{DynamicResource Brush.TextSubtle}"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <MultiDataTrigger>
+                                                <MultiDataTrigger.Conditions>
+                                                    <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True" />
+                                                    <Condition Binding="{Binding IsEnabled, RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="True" />
+                                                </MultiDataTrigger.Conditions>
+                                                <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                                            </MultiDataTrigger>
+                                            <DataTrigger Binding="{Binding IsEnabled, RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="False">
+                                                <Setter TargetName="ChevronGlyph" Property="Foreground" Value="{DynamicResource Brush.TextFaint}" />
+                                            </DataTrigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <TextBlock x:Name="PlaceholderText" IsHitTestVisible="False"
+                                       Margin="{TemplateBinding Padding}" VerticalAlignment="Center"
+                                       Text="{loc:T Preview.0333}" FontSize="{TemplateBinding FontSize}"
+                                       Foreground="{DynamicResource Brush.TextFaint}"
+                                       TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                            <ContentPresenter x:Name="ContentSite" IsHitTestVisible="False"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
+                                              ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"
+                                              Margin="{TemplateBinding Padding}" VerticalAlignment="Center" HorizontalAlignment="Stretch"
+                                              TextElement.Foreground="{TemplateBinding Foreground}" />
+                            <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   AllowsTransparency="True" Focusable="False" PopupAnimation="None">
+                                <Border Margin="0,4,0,0" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                        CornerRadius="10" Background="{DynamicResource Brush.Surface.Card}"
+                                        BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1" Padding="2">
+                                    <ScrollViewer SnapsToDevicePixels="True" VerticalScrollBarVisibility="Auto">
+                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="SelectedItem" Value="{x:Null}">
+                                <Setter TargetName="PlaceholderText" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="SegmentGroup" TargetType="Border">
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="3" />
+            <Setter Property="Height" Value="30" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
         <Style x:Key="SegmentRadio" TargetType="RadioButton">
-            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="FontWeight" Value="Medium" />
@@ -56,18 +148,23 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Pill" CornerRadius="5" Padding="{TemplateBinding Padding}"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="Transparent" BorderThickness="1">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
+                        <Grid>
+                            <Border x:Name="Shadow" CornerRadius="6" Background="{DynamicResource Brush.Surface.Card}"
+                                    Effect="{DynamicResource Effect.Raised}" Opacity="0" IsHitTestVisible="False" />
+                            <Border x:Name="Pill" CornerRadius="6" Padding="{TemplateBinding Padding}"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="Transparent" BorderThickness="1">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Shadow" Property="Opacity" Value="1" />
                                 <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-                                <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                                <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
                                 <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
                                 <Setter Property="FontWeight" Value="SemiBold" />
                             </Trigger>
@@ -80,6 +177,7 @@
             </Setter>
         </Style>
 
+        <!-- Preserved for BrowserTabsBar selection surfaces (tested by BrowserPreviewInteractionChecks). -->
         <Style x:Key="ToolbarButton" TargetType="Button">
             <Setter Property="Height" Value="28" />
             <Setter Property="Padding" Value="9,0" />
@@ -115,9 +213,167 @@
             </Setter>
         </Style>
 
-        <Style x:Key="ToolbarIconButton" TargetType="Button" BasedOn="{StaticResource ToolbarButton}">
-            <Setter Property="Width" Value="28" />
+        <Style x:Key="ToolbarIconButton" TargetType="Button">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="32" />
             <Setter Property="Padding" Value="0" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="ToolTipService.ShowsToolTipOnKeyboardFocus" Value="True" />
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Box" CornerRadius="8" Padding="{TemplateBinding Padding}"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                            </Trigger>
+                            <Trigger Property="Tag" Value="active">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                            </DataTrigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Box" Property="Background" Value="Transparent" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.TextFaint}" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ToolbarChipButton" TargetType="Button">
+            <Setter Property="Height" Value="30" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="ToolTipService.ShowsToolTipOnKeyboardFocus" Value="True" />
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Box" CornerRadius="8" Padding="{TemplateBinding Padding}"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                            </DataTrigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Box" Property="Background" Value="Transparent" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.TextFaint}" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ToolbarPrimaryButton" TargetType="Button">
+            <Setter Property="Height" Value="30" />
+            <Setter Property="Padding" Value="14,0" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.OnAccent}" />
+            <Setter Property="Background" Value="{DynamicResource Brush.AccentStrong}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="ToolTipService.ShowsToolTipOnKeyboardFocus" Value="True" />
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="Box" CornerRadius="8"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}" />
+                            <Border x:Name="Sheen" CornerRadius="8" Background="#24FFFFFF" Opacity="0" IsHitTestVisible="False" />
+                            <Border x:Name="PressFill" CornerRadius="8" Background="{DynamicResource Brush.Pressed}" Opacity="0" IsHitTestVisible="False" />
+                            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Sheen" Property="Opacity" Value="1" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Sheen" Property="Opacity" Value="0" />
+                                <Setter TargetName="PressFill" Property="Opacity" Value="1" />
+                            </Trigger>
+                            <Trigger Property="Tag" Value="controlling">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                            </Trigger>
+                            <Trigger Property="Tag" Value="requesting">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.InfoSoft}" />
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Info}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Sheen" Property="Opacity" Value="0" />
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.TextFaint}" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding IsEnabled, RelativeSource={RelativeSource Self}}" Value="False" />
+                                    <Condition Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="True" />
+                                </MultiDataTrigger.Conditions>
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                            </MultiDataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ToolbarDivider" TargetType="Border">
+            <Setter Property="Width" Value="1" />
+            <Setter Property="Height" Value="16" />
+            <Setter Property="Margin" Value="6,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Border}" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
         </Style>
 
         <!-- Embedded close hot zone: no independent border/surface until hovered. -->
@@ -136,61 +392,94 @@
             Padding="{Binding (behaviors:HubWindowChrome.FrameMargin), RelativeSource={RelativeSource AncestorType=Window}}">
         <Grid>
             <DockPanel>
-                <!-- 1. 顶部纯标题栏（对齐通用次级窗及 UsageDashboardWindow） -->
+                <!-- 1. 顶部纯标题栏（对齐视觉规范与 UsageDashboardWindow） -->
                 <Grid x:Name="TitleBar" DockPanel.Dock="Top" Height="40" Background="{DynamicResource Brush.Surface.ReadingSolid}"
                       behaviors:WindowDrag.IsEnabled="True">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,10,0">
-                        <controls:HubIcon Kind="Globe" Style="{StaticResource Secondary.CaptionIcon}" />
-                        <TextBlock Text="Browser Use" Style="{StaticResource Secondary.CaptionText}" />
-                        <Border x:Name="LiveModeBadgeBorder" Style="{StaticResource Secondary.Badge}" Margin="8,0,0,0"
+                    <Grid Grid.Column="0" Margin="16,0,10,0" VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <controls:HubIcon Grid.Column="0" Kind="Globe" Style="{StaticResource Secondary.CaptionIcon}" />
+                        <TextBlock Grid.Column="1" Text="Browser Use" Style="{StaticResource Secondary.CaptionText}" />
+                        <Border x:Name="LiveModeBadgeBorder" Grid.Column="2" CornerRadius="11" Height="22" Padding="9,0" Margin="10,0,0,0"
+                                VerticalAlignment="Center" BorderThickness="1"
+                                Background="{DynamicResource Brush.AccentSoft}"
+                                BorderBrush="{DynamicResource Brush.SelectedOutline}"
                                 ToolTip="{loc:T Preview.0108}">
-                            <StackPanel Orientation="Horizontal">
-                                <Ellipse x:Name="LiveIndicatorDot" Width="6" Height="6" Margin="0,0,5,0" VerticalAlignment="Center"
-                                         Fill="{DynamicResource Brush.TextSubtle}" />
-                                <TextBlock x:Name="LiveModeBadgeText" Text="{loc:T Preview.0109}" FontSize="10.5" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource Brush.TextMuted}" />
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse x:Name="LiveIndicatorDot" Width="6" Height="6" Margin="0,0,6,0" VerticalAlignment="Center"
+                                         Fill="{DynamicResource Brush.Presence.Working}" />
+                                <TextBlock x:Name="LiveModeBadgeText" Text="{loc:T Preview.0109}" FontSize="11.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
                             </StackPanel>
                         </Border>
-                        <TextBlock x:Name="ConversationText" FontSize="11.5" Margin="10,0,0,0"
-                                   Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
-                                   TextTrimming="CharacterEllipsis" MaxWidth="360" />
-                    </StackPanel>
+                        <DockPanel x:Name="ConversationSubtitlePanel" Grid.Column="3" Margin="10,0,0,0" VerticalAlignment="Center" LastChildFill="True">
+                            <TextBlock x:Name="ConversationPrefix" DockPanel.Dock="Left" Text="· " FontSize="12"
+                                       Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="ConversationText" FontSize="12"
+                                       Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" MaxWidth="360" HorizontalAlignment="Left" />
+                        </DockPanel>
+                    </Grid>
 
                     <StackPanel x:Name="WindowCaptionButtons" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
                                 WindowChrome.IsHitTestVisibleInChrome="True" AutomationProperties.Name="{loc:T Ui.0122}">
-                        <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Height="34" Content="&#xE921;"
+                        <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Height="40" Content="&#xE921;"
                                 Command="{x:Static SystemCommands.MinimizeWindowCommand}" ToolTip="{loc:T Ui.0123}" AutomationProperties.Name="{loc:T Ui.0123}" />
-                        <Button x:Name="MaximizeButton" Style="{StaticResource CaptionButton}" Height="34" Content="&#xE922;"
+                        <Button x:Name="MaximizeButton" Style="{StaticResource CaptionButton}" Height="40" Content="&#xE922;"
                                 Command="{x:Static SystemCommands.MaximizeWindowCommand}" ToolTip="{loc:T Ui.0124}" AutomationProperties.Name="{loc:T Ui.0124}" />
-                        <Button x:Name="RestoreButton" Style="{StaticResource CaptionButton}" Height="34" Content="&#xE923;" Visibility="Collapsed"
+                        <Button x:Name="RestoreButton" Style="{StaticResource CaptionButton}" Height="40" Content="&#xE923;" Visibility="Collapsed"
                                 Command="{x:Static SystemCommands.RestoreWindowCommand}" ToolTip="{loc:T Ui.0125}" AutomationProperties.Name="{loc:T Ui.0125}" />
-                        <Button x:Name="CloseButton" Style="{StaticResource CaptionCloseButton}" Height="34" Content="&#xE8BB;"
+                        <Button x:Name="CloseButton" Style="{StaticResource CaptionCloseButton}" Height="40" Content="&#xE8BB;"
                                 Command="{x:Static SystemCommands.CloseWindowCommand}" ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}" />
                     </StackPanel>
                 </Grid>
 
-                <!-- 2. 专用工具栏（白底 + 1px 细分隔线，窄窗自然折行） -->
-                <Border x:Name="ToolbarPanel" DockPanel.Dock="Top" Padding="14,7,14,8"
+                <!-- 2. 专用工具栏（会话选择器 + 三组操作：缩放与暂停 | 网站账号/授权站点/设置/刷新 | 接管控制） -->
+                <Border x:Name="ToolbarPanel" DockPanel.Dock="Top" Padding="16,8"
                         Background="{DynamicResource Brush.Surface.ReadingSolid}"
-                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,1">
-                    <DockPanel LastChildFill="True">
-                        <WrapPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
-                            <Button x:Name="TakeoverToggleButton" Style="{StaticResource ToolbarButton}" Margin="0,2,8,2"
-                                    Click="OnToggleTakeover" ToolTip="{loc:T Preview.0232}"
-                                    AutomationProperties.Name="{loc:T Preview.0225}" IsEnabled="False">
-                                <StackPanel Orientation="Horizontal">
-                                    <controls:HubIcon x:Name="TakeoverToggleIcon" Kind="Desktop" Width="12" Height="12" Margin="0,0,5,0"
-                                                      Foreground="{DynamicResource Brush.TextMuted}" />
-                                    <TextBlock x:Name="TakeoverToggleText" Text="{loc:T Preview.0225}" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
+                        BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,1">
+                    <Grid x:Name="ToolbarGrid">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition x:Name="ToolbarActionsColumn" Width="Auto" />
+                        </Grid.ColumnDefinitions>
 
-                            <!-- 缩放切换：适应窗口 / 原始 1:1 -->
-                            <Border x:Name="ZoomSegment" Style="{StaticResource SegmentGroup}" Margin="0,2,8,2">
+                        <Grid x:Name="ToolbarLeftSlot" Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="PreviewPicker" Grid.Column="0" Style="{StaticResource PreviewPickerStyle}"
+                                      MinWidth="220" MaxWidth="340"
+                                      TextSearch.TextPath="Label" SelectionChanged="OnPreviewSelected"
+                                      AutomationProperties.Name="{loc:T Preview.0119}">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <TextBlock x:Name="EntryText" Grid.Column="1" Margin="10,0,0,0" FontFamily="{StaticResource Font.Code}" FontSize="11.5"
+                                       Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                        </Grid>
+
+                        <WrapPanel x:Name="ToolbarActionsPanel" Grid.Row="0" Grid.Column="1"
+                                   Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
+                            <!-- 分组 1：缩放切换与暂停 -->
+                            <Border x:Name="ZoomSegment" Style="{StaticResource SegmentGroup}" Margin="0,2,6,2">
                                 <StackPanel Orientation="Horizontal">
                                     <RadioButton x:Name="FitZoomRadio" Style="{StaticResource SegmentRadio}" GroupName="BrowserZoomMode"
                                                  IsChecked="True" Checked="OnZoomModeChanged"
@@ -205,55 +494,65 @@
                                 </StackPanel>
                             </Border>
 
-                            <Button x:Name="PauseToggleButton" Style="{StaticResource ToolbarButton}" Margin="0,2,6,2"
-                                    Click="OnTogglePause" ToolTip="{loc:T Preview.0114}"
+                            <Button x:Name="PauseToggleButton" Style="{StaticResource ToolbarIconButton}" Margin="0,2,0,2"
+                                    Click="OnTogglePause" IsEnabled="False" ToolTip="{loc:T Preview.0114}"
                                     AutomationProperties.Name="{loc:T Preview.0115}">
-                                <StackPanel Orientation="Horizontal">
-                                    <controls:HubIcon x:Name="PauseToggleIcon" Kind="Pause" Width="11" Height="11" Margin="0,0,5,0"
-                                                      Foreground="{DynamicResource Brush.TextMuted}" />
-                                    <TextBlock x:Name="PauseToggleText" Text="{loc:T Preview.0116}" VerticalAlignment="Center" />
-                                </StackPanel>
+                                <controls:HubIcon x:Name="PauseToggleIcon" Kind="Pause" Width="15" Height="15" />
                             </Button>
 
-                            <Button x:Name="WebsiteAccountsButton" Style="{StaticResource ToolbarButton}" Margin="0,2,6,2"
+                            <Border x:Name="ToolbarGroup1Divider" Style="{StaticResource ToolbarDivider}" />
+
+                            <!-- 分组 2：网站账号、授权站点、流设置、刷新 -->
+                            <Button x:Name="WebsiteAccountsButton" Style="{StaticResource ToolbarChipButton}" Margin="0,2,2,2"
                                     Click="OnOpenWebsiteAccounts" Visibility="Collapsed"
                                     ToolTip="{loc:T Preview.0298}"
                                     AutomationProperties.Name="{loc:T Preview.0298}">
                                 <StackPanel Orientation="Horizontal">
-                                    <controls:HubIcon Kind="Shield" Width="12" Height="12" Margin="0,0,5,0"
-                                                      Foreground="{DynamicResource Brush.TextMuted}" />
+                                    <controls:HubIcon Kind="Key" Width="15" Height="15" Margin="0,0,6,0" />
                                     <TextBlock Text="{loc:T Preview.0297}" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
 
-                            <Button x:Name="SitesButton" Style="{StaticResource ToolbarButton}" Margin="0,2,6,2"
+                            <Button x:Name="SitesButton" Style="{StaticResource ToolbarChipButton}" Margin="0,2,2,2"
                                     Click="OnOpenBrowserSites" Visibility="Collapsed"
                                     ToolTip="{loc:T Preview.0295}"
                                     AutomationProperties.Name="{loc:T Preview.0295}">
                                 <StackPanel Orientation="Horizontal">
-                                    <controls:HubIcon Kind="Globe" Width="12" Height="12" Margin="0,0,5,0"
-                                                      Foreground="{DynamicResource Brush.TextMuted}" />
+                                    <controls:HubIcon Kind="Shield" Width="15" Height="15" Margin="0,0,6,0" />
                                     <TextBlock Text="{loc:T Preview.0265}" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
 
-                            <Button x:Name="SettingsButton" Style="{StaticResource ToolbarIconButton}" Margin="0,2,6,2"
+                            <Button x:Name="SettingsButton" Style="{StaticResource ToolbarIconButton}" Margin="0,2,2,2"
                                     Click="OnToggleSettingsPopup" ToolTip="{loc:T Preview.0201}"
                                     AutomationProperties.Name="{loc:T Preview.0201}">
-                                <controls:HubIcon Kind="Gear" Width="14" Height="14" />
+                                <controls:HubIcon Kind="Gear" Width="16" Height="16" />
                             </Button>
 
                             <Button x:Name="RefreshButton" Style="{StaticResource ToolbarIconButton}" Margin="0,2,0,2"
                                     Click="OnRefresh" ToolTip="{loc:T Preview.0117}" AutomationProperties.Name="{loc:T Preview.0118}">
-                                <controls:HubIcon Kind="Refresh" Width="13" Height="13" />
+                                <controls:HubIcon Kind="Refresh" Width="16" Height="16" />
+                            </Button>
+
+                            <Border x:Name="ToolbarGroup2Divider" Style="{StaticResource ToolbarDivider}" />
+
+                            <!-- 分组 3：接管控制（主操作） -->
+                            <Button x:Name="TakeoverToggleButton" Style="{StaticResource ToolbarPrimaryButton}" Margin="0,2,0,2"
+                                    Click="OnToggleTakeover" ToolTip="{loc:T Preview.0232}"
+                                    AutomationProperties.Name="{loc:T Preview.0225}" IsEnabled="False">
+                                <StackPanel Orientation="Horizontal">
+                                    <controls:HubIcon x:Name="TakeoverToggleIcon" Kind="Desktop" Width="14" Height="14" Margin="0,0,6,0" />
+                                    <TextBlock x:Name="TakeoverToggleText" Text="{loc:T Preview.0225}" VerticalAlignment="Center" />
+                                </StackPanel>
                             </Button>
 
                             <Popup x:Name="SettingsPopup" PlacementTarget="{Binding ElementName=SettingsButton}"
                                    Placement="Bottom" HorizontalOffset="-236" VerticalOffset="6"
-                                   StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+                                   StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
+                                   Opened="OnSettingsPopupOpenedOrClosed" Closed="OnSettingsPopupOpenedOrClosed">
                                 <Border Background="{DynamicResource Brush.Surface.Card}"
                                         BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1"
-                                        CornerRadius="8" Padding="12" Width="292">
+                                        CornerRadius="10" Padding="12" Width="292">
                                     <Border.Effect>
                                         <DropShadowEffect BlurRadius="14" ShadowDepth="4" Direction="270" Opacity="0.16" Color="#000000" />
                                     </Border.Effect>
@@ -314,36 +613,27 @@
                                 </Border>
                             </Popup>
                         </WrapPanel>
-
-                        <DockPanel VerticalAlignment="Center" Margin="0,2,10,2">
-                            <ComboBox x:Name="PreviewPicker" DockPanel.Dock="Left" Style="{StaticResource Secondary.ComboBox}"
-                                      MinWidth="140" MaxWidth="360" MinHeight="28" Height="28" Padding="10,2,26,2"
-                                      DisplayMemberPath="Label" SelectionChanged="OnPreviewSelected"
-                                      AutomationProperties.Name="{loc:T Preview.0119}" />
-                            <TextBlock x:Name="EntryText" Margin="10,0,0,0" FontFamily="{StaticResource Font.Code}" FontSize="11.5"
-                                       Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
-                                       TextTrimming="CharacterEllipsis" />
-                        </DockPanel>
-                    </DockPanel>
+                    </Grid>
                 </Border>
 
-                <!-- 3. 失效 / 断联 / 暂停提示横幅 -->
+                <!-- 3. 多标签栏与状态提示横幅 -->
                 <Border x:Name="BrowserTabsBar" DockPanel.Dock="Top" Visibility="Collapsed"
-                        Background="{DynamicResource Brush.Surface.Sunken}" Padding="14,4"
-                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1">
+                        Background="{DynamicResource Brush.Surface.Sunken}" Padding="16,5"
+                        BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,0,0,1">
                     <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
                                   Focusable="False" CanContentScroll="False">
                         <StackPanel x:Name="BrowserTabsList" Orientation="Horizontal" />
                     </ScrollViewer>
                 </Border>
-                <Border x:Name="NoticeBanner" DockPanel.Dock="Top" Margin="14,10,14,0"
+                <Border x:Name="NoticeBanner" DockPanel.Dock="Top" Margin="16,10,16,0"
                         Style="{StaticResource Secondary.CalloutWarning}" Visibility="Collapsed">
                     <TextBlock x:Name="NoticeBannerText" FontSize="12" Foreground="{DynamicResource Brush.Warning}"
                                TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True" />
                 </Border>
 
-                <!-- 4. 固定底栏状态条 -->
-                <Border x:Name="FooterBar" DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}" Padding="14,7,14,9">
+                <!-- 4. 实时画面底栏状态条（仅活动会话时展示；空态监听状态在空态胶囊中） -->
+                <Border x:Name="FooterBar" DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}"
+                        BorderBrush="{DynamicResource Brush.BorderHairline}" Padding="16,7,16,9" Visibility="Collapsed">
                     <DockPanel>
                         <TextBlock x:Name="SequenceText" DockPanel.Dock="Right" Margin="12,0,0,0" FontFamily="{StaticResource Font.Code}"
                                    FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center"
@@ -354,9 +644,9 @@
                     </DockPanel>
                 </Border>
 
-                <!-- 5. 主体画面视口（局部灰底衬托浏览器画面；接管时承接鼠标/滚轮/键盘与中文 IME） -->
-                <Border x:Name="ViewportContainer" Margin="14,10,14,10" Background="{DynamicResource Brush.Surface.Sunken}"
-                        CornerRadius="8" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}" ClipToBounds="True">
+                <!-- 5. 主体画面视口（浅点阵背景衬托标准空态或浏览器实时画面；接管时承接鼠标/滚轮/键盘与中文 IME） -->
+                <Border x:Name="ViewportContainer" Margin="16,14,16,16" Background="{DynamicResource Brush.Surface.Sunken}"
+                        CornerRadius="12" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}" ClipToBounds="True">
                     <Grid x:Name="ViewportSurface" Focusable="True" FocusVisualStyle="{x:Null}"
                           Background="Transparent"
                           KeyboardNavigation.TabNavigation="None"
@@ -369,6 +659,31 @@
                           LostKeyboardFocus="OnViewportLostKeyboardFocus"
                           PreviewKeyDown="OnViewportPreviewKeyDown"
                           PreviewKeyUp="OnViewportPreviewKeyUp">
+                        <!-- 浅点阵画布纹理（高对比度自动隐藏） -->
+                        <Rectangle x:Name="StageDotPattern" IsHitTestVisible="False" Opacity="0.55">
+                            <Rectangle.Style>
+                                <Style TargetType="Rectangle">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Rectangle.Style>
+                            <Rectangle.Fill>
+                                <VisualBrush TileMode="Tile" Viewport="0,0,20,20" ViewportUnits="Absolute"
+                                             Viewbox="0,0,20,20" ViewboxUnits="Absolute">
+                                    <VisualBrush.Visual>
+                                        <Canvas Width="20" Height="20">
+                                            <Ellipse Width="2" Height="2" Canvas.Left="9" Canvas.Top="9"
+                                                     Fill="{DynamicResource Brush.Border}" />
+                                        </Canvas>
+                                    </VisualBrush.Visual>
+                                </VisualBrush>
+                            </Rectangle.Fill>
+                        </Rectangle>
+
                         <!-- 适应窗口视图 -->
                         <Image x:Name="BrowserFrame" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -383,20 +698,40 @@
                                    AutomationProperties.Name="{loc:T Preview.0121}" />
                         </ScrollViewer>
 
-                        <!-- 空态 / 已关闭 / 失效状态卡片 -->
-                        <StackPanel x:Name="EmptyState" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="28" MaxWidth="420">
-                            <Border Width="44" Height="44" CornerRadius="10" HorizontalAlignment="Center" Margin="0,0,0,12"
-                                    Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
-                                <controls:HubIcon x:Name="EmptyStateIcon" Kind="Globe" Width="20" Height="20"
-                                                  Foreground="{DynamicResource Brush.TextMuted}" />
-                            </Border>
-                            <TextBlock x:Name="EmptyTitleText" Text="{loc:T Preview.0122}" FontSize="15" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource Brush.Text}" HorizontalAlignment="Center" TextAlignment="Center" />
-                            <TextBlock x:Name="EmptySubtitleText" Margin="0,6,0,0"
-                                       Text="{loc:T Preview.0123}"
-                                       TextWrapping="Wrap" TextAlignment="Center" FontSize="12.5"
-                                       Foreground="{DynamicResource Brush.TextMuted}" />
-                        </StackPanel>
+                        <!-- 标准空态组件（56px 图标块 + 标题 + 一行说明 + 监听状态胶囊；矮窗口自适应紧缩且超长时可滚） -->
+                        <ScrollViewer x:Name="EmptyStateScroll" Visibility="Visible"
+                                      HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                                      Focusable="False" Style="{StaticResource AutoHideScrollViewer}">
+                            <StackPanel x:Name="EmptyState" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="28" MaxWidth="460">
+                                <Border x:Name="EmptyIconTile" Width="56" Height="56" CornerRadius="16" HorizontalAlignment="Center"
+                                        Background="{DynamicResource Brush.Surface.Card}"
+                                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                                        Effect="{DynamicResource Effect.Raised}">
+                                    <controls:HubIcon x:Name="EmptyStateIcon" Kind="Globe" Width="24" Height="24"
+                                                      Foreground="{DynamicResource Brush.AccentStrong}" />
+                                </Border>
+                                <TextBlock x:Name="EmptyTitleText" Margin="0,16,0,0" Text="{loc:T Preview.0122}" FontSize="15" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Text}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+                                <TextBlock x:Name="EmptySubtitleText" Margin="0,6,0,0"
+                                           Text="{loc:T Preview.0123}"
+                                           TextWrapping="Wrap" TextAlignment="Center" FontSize="12.5" LineHeight="20"
+                                           Foreground="{DynamicResource Brush.TextSubtle}" />
+                                <Border x:Name="EmptyListenPill" Margin="0,16,0,0" Height="28" CornerRadius="14" Padding="12,0"
+                                        HorizontalAlignment="Center" Background="{DynamicResource Brush.Surface.Card}"
+                                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Grid Width="13" Height="13" Margin="0,0,7,0" VerticalAlignment="Center">
+                                            <Ellipse x:Name="EmptyListenHalo" Width="13" Height="13"
+                                                     Fill="{DynamicResource Brush.Presence.Working}" Opacity="0.18" />
+                                            <Ellipse x:Name="EmptyListenDot" Width="7" Height="7"
+                                                     Fill="{DynamicResource Brush.Presence.Working}" />
+                                        </Grid>
+                                        <TextBlock x:Name="EmptyListenText" Text="{loc:T Preview.0334}" FontSize="12"
+                                                   Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </ScrollViewer>
                     </Grid>
                 </Border>
             </DockPanel>

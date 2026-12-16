@@ -88,6 +88,7 @@ public partial class BrowserPreviewWindow
         tabsState = tabs;
         EntryText.Text = tabs.Entry;
         EntryText.ToolTip = tabs.SiteOrigin;
+        UpdateEntryTextVisibility();
         RenderTabs(tabs);
         UpdateControlUi();
         UpdateStatusBar();
