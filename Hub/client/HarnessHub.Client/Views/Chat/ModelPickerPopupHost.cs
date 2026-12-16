@@ -125,7 +125,10 @@ public sealed class ModelPickerPopupHost : IDisposable
         var hostWidth = host.ActualWidth > 0 ? host.ActualWidth : host.Width;
         var hostHeight = host.ActualHeight > 0 ? host.ActualHeight : host.Height;
         content.ApplyHostBounds(hostWidth, hostHeight);
-        content.RestoreLeftColumnWidth(store?.ModelPickerLeftWidth, content.PopupCard.Width);
+        var cardWidth = content.PopupCard.Width;
+        var cardBorder = content.PopupCard is Border cardBorderHost ? cardBorderHost.BorderThickness : new Thickness(0);
+        content.RestoreLeftColumnWidth(store?.ModelPickerLeftWidth,
+            double.IsFinite(cardWidth) ? cardWidth - cardBorder.Left - cardBorder.Right : null);
 
         popup.PlacementTarget = anchor ?? host;
         popup.Placement = PlacementMode.Custom;

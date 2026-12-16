@@ -103,7 +103,6 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     internal Func<ConfirmRequest, Task<bool>>? Confirm { get; set; }
 
     public string HeaderTitle => Loc.T("Chat.0345");
-    public string BranchScopeTag => Loc.T("Chat.0346");
     public string BranchTitleText => group.HeaderTitle;
 
     public ModelPickerMemberItem? SelectedMember
@@ -155,7 +154,6 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
 
     public RouteModelPickerViewModel? ActivePicker => selectedMember?.Picker;
 
-    public string ActiveScopeDescription => ActivePicker?.ScopeDescription ?? Loc.T("Chat.0347");
     public string ActiveStateText
     {
         get
@@ -213,10 +211,6 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             return picker.Tone;
         }
     }
-    public string ActiveSourceText => ActivePicker?.Settings?.Effective.Source == RouteModelSources.NativeDefault
-        ? string.Empty
-        : ActivePicker?.SourceText ?? string.Empty;
-
     internal static bool IsNativeDefaultStatusActive(RouteModelPickerViewModel picker) =>
         picker.Error is null
         && !picker.IsSubmitting
@@ -570,8 +564,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         RefreshEffortSteps();
         foreach (var name in new[]
         {
-            nameof(ActivePicker), nameof(ActiveScopeDescription), nameof(ActiveStateText), nameof(ActiveTone),
-            nameof(ActiveSourceText), nameof(ActiveDisabledReason), nameof(HasDisabledReason),
+            nameof(ActivePicker), nameof(ActiveStateText), nameof(ActiveTone),
+            nameof(ActiveDisabledReason), nameof(HasDisabledReason),
             nameof(IsActiveLoading), nameof(IsSubmitting), nameof(ActiveError), nameof(HasError),
             nameof(HasCatalogModels), nameof(HasVisibleGroups), nameof(EmptyCatalogText),
             nameof(EffortText), nameof(HasEfforts), nameof(CanPickEffort), nameof(EffortSummaryHint),

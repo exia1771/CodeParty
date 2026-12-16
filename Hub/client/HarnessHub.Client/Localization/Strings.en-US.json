@@ -1901,8 +1901,6 @@
   "Chat.0343": "Synced to Hub ({0} models).",
   "Chat.0344": "Refresh model catalog from this Friend's Receiver",
   "Chat.0345": "Model & Reasoning Effort",
-  "Chat.0346": "Current branch only",
-  "Chat.0347": "Affects only the model and reasoning effort for the current branch",
   "Chat.0348": "Save failed: {0}",
   "Chat.0349": "Receiver offline; ",
   "Chat.0350": "{0}Active",

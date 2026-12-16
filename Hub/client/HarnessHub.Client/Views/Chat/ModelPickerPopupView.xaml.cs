@@ -25,6 +25,11 @@ public partial class ModelPickerPopupView : UserControl
     private static readonly TimeSpan EffortSlideDuration = TimeSpan.FromMilliseconds(160);
     private const double DefaultLeftColumnWidth = 240;
     private const double MinRightColumnWidth = 260;
+    public const double CompactLeftRailThreshold = 224;
+
+    private static readonly DependencyPropertyKey IsCompactLeftRailPropertyKey = DependencyProperty.RegisterReadOnly(
+        nameof(IsCompactLeftRail), typeof(bool), typeof(ModelPickerPopupView), new PropertyMetadata(false));
+    public static readonly DependencyProperty IsCompactLeftRailProperty = IsCompactLeftRailPropertyKey.DependencyProperty;
 
     public static readonly DependencyProperty FillsHostProperty = DependencyProperty.Register(
         nameof(FillsHost), typeof(bool), typeof(ModelPickerPopupView),
@@ -36,6 +41,8 @@ public partial class ModelPickerPopupView : UserControl
     private double preferredLeftColumnWidth = DefaultLeftColumnWidth;
     private double preDragLeftColumnWidth = DefaultLeftColumnWidth;
     private double dragStartVisibleWidth;
+    private double dragTargetVisibleWidth;
+    private bool splitterDragActive;
     private double keyStartVisibleWidth;
     private bool hasKeyStartWidth;
     private bool thumbSyncScheduled;
@@ -94,6 +101,8 @@ public partial class ModelPickerPopupView : UserControl
         set => SetValue(FillsHostProperty, value);
     }
 
+    public bool IsCompactLeftRail => (bool)GetValue(IsCompactLeftRailProperty);
+
     public event Action? CloseRequested;
 
     public event Action<double>? LeftPaneWidthCommitted;
@@ -136,7 +145,7 @@ public partial class ModelPickerPopupView : UserControl
             : 500;
         CardRoot.Width = cardWidth;
         CardRoot.Height = cardHeight;
-        ApplyPreferredLeftColumnWidth(cardWidth);
+        ApplyPreferredLeftColumnWidth(InnerSplitWidth(cardWidth));
     }
 
     /// <summary>Restores the user's preferred left pane width (clamped temporarily if the current host is narrower).</summary>
@@ -379,24 +388,54 @@ public partial class ModelPickerPopupView : UserControl
         ApplyPreferredLeftColumnWidth(width);
     }
 
+    private void OnLeftPaneSizeChanged(object sender, SizeChangedEventArgs e) =>
+        UpdateCompactLeftRail(e.NewSize.Width);
+
+    private void UpdateCompactLeftRail(double width)
+    {
+        if (width <= 0 || !double.IsFinite(width)) return;
+        var compact = width < CompactLeftRailThreshold;
+        if (IsCompactLeftRail != compact) SetValue(IsCompactLeftRailPropertyKey, compact);
+    }
+
     private double AvailableSplitWidth(double controlWidth)
     {
         if (!FillsHost)
         {
-            return CardRoot.ActualWidth > 0 ? CardRoot.ActualWidth : double.IsFinite(CardRoot.Width) ? CardRoot.Width : 0;
+            var cardWidth = CardRoot.ActualWidth > 0 ? CardRoot.ActualWidth : CardRoot.Width;
+            if (double.IsFinite(cardWidth) && cardWidth > 0) return InnerSplitWidth(cardWidth);
         }
-        if (controlWidth <= 0) return 0;
-        return Math.Max(0, controlWidth - CardRoot.BorderThickness.Left - CardRoot.BorderThickness.Right);
+        return controlWidth > 0 ? InnerSplitWidth(controlWidth) : 0;
     }
+
+    private double InnerSplitWidth(double outerWidth) =>
+        outerWidth > 0 ? Math.Max(0, outerWidth - CardRoot.BorderThickness.Left - CardRoot.BorderThickness.Right) : 0;
 
     private void OnSplitterDragStarted(object sender, DragStartedEventArgs e)
     {
         dragStartVisibleWidth = ResolveClampedVisibleLeftWidth();
+        dragTargetVisibleWidth = dragStartVisibleWidth;
+        splitterDragActive = dragStartVisibleWidth > 0;
         preDragLeftColumnWidth = preferredLeftColumnWidth;
+    }
+
+    private void OnSplitterDragDelta(object sender, DragDeltaEventArgs e)
+    {
+        if (!splitterDragActive) return;
+        var maxAllowed = MaxAllowedLeftWidth(AvailableSplitWidth(ActualWidth));
+        var target = Math.Clamp(dragTargetVisibleWidth + e.HorizontalChange, LeftColumn.MinWidth, maxAllowed);
+        dragTargetVisibleWidth = target;
+        if (!LeftColumn.Width.IsAbsolute || Math.Abs(LeftColumn.Width.Value - target) >= 0.05)
+        {
+            // GridSplitter wraps back to the drag-start width when a delta crosses the neighbor minimum;
+            // keep the visible splitter at the clamped boundary instead of letting that wrap flash through.
+            LeftColumn.Width = new GridLength(target);
+        }
     }
 
     private void OnSplitterDragCompleted(object sender, DragCompletedEventArgs e)
     {
+        splitterDragActive = false;
         if (e.Canceled)
         {
             preferredLeftColumnWidth = preDragLeftColumnWidth;
