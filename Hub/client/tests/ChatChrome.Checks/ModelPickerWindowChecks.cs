@@ -44,6 +44,7 @@ internal static class ModelPickerWindowChecks
         CheckActualModelsNoDuplicateFailureAndUnstartedMismatch();
         CheckViewLayoutScrollingSplitterAndEffortRail(screenshots);
         CheckLongModelNamesAndMarquee(screenshots);
+        CheckCompactLeftRailSelection();
         Console.WriteLine("PASS: session list active green fill, model picker unified green highlight, multi-friend draft batching and per-route receipts, close/Esc draft discard, actual receiver models, no duplicate left failure detail, unstarted/mismatch states, window host, size/splitter persistence, effort rail, scrolling, and C04 long model wrapping/marquee");
     }
 
@@ -879,16 +880,17 @@ internal static class ModelPickerWindowChecks
             // - Unknown/unreported default never guesses catalog[0] (all rows unhighlighted & unapplied).
             var popup = chat.OpenModelPickerPopup(member1)!;
             Drain();
-            var sourceLabel = (TextBlock)chat.ModelPickerView!.FindName("SourceLabelText");
+            Assert(chat.ModelPickerView!.FindName("SourceLabelText") is null && chat.ModelPickerView.FindName("BranchScopeText") is null,
+                "Model picker must not render the removed current-session/current-branch scope badges");
+            var topStateStatus = (TextBlock)chat.ModelPickerView.FindName("StateStatusText");
             var row1 = popup.Members[0];
             var row2 = popup.Members[1];
             var row3 = popup.Members[2];
             Assert(row1.Subtitle == sol && !row1.Subtitle.Contains("接收端默认", StringComparison.Ordinal)
-                && popup.ActiveSourceText.Length == 0 && !sourceLabel.IsVisible
-                && popup.ActiveStateText == "已生效" && popup.ActiveTone == "ok"
+                && popup.ActiveStateText == "已生效" && popup.ActiveTone == "ok" && !topStateStatus.IsVisible
                 && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol) is { IsHighlighted: true, IsApplied: true, IsSelected: false }
                 && popup.ProviderGroups.SelectMany(g => g.Models).Where(m => m.ModelId != sol).All(m => !m.IsHighlighted && !m.IsApplied),
-                $"Effective native model wrong: subtitle='{row1.Subtitle}', source='{popup.ActiveSourceText}', tone='{popup.ActiveTone}', state='{popup.ActiveStateText}'");
+                $"Effective native model wrong: subtitle='{row1.Subtitle}', tone='{popup.ActiveTone}', state='{popup.ActiveStateText}', topStatusVisible={topStateStatus.IsVisible}");
 
             // Staging a draft over a known default model moves highlight to the draft and restores it on ResetDraft.
             picker1.SetDraftModel("openai", astra, "high");
@@ -928,11 +930,10 @@ internal static class ModelPickerWindowChecks
             popup.SelectedMember = row2;
             Drain();
             Assert(row2.Subtitle == mini && !row2.Subtitle.Contains("配置", StringComparison.Ordinal) && !row2.Subtitle.Contains("接收端默认", StringComparison.Ordinal)
-                && popup.ActiveSourceText.Length == 0 && !sourceLabel.IsVisible
                 && popup.ActiveStateText == "未确认生效" && popup.ActiveTone == "idle"
                 && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == mini) is { IsHighlighted: true, IsApplied: false, IsSelected: false }
                 && popup.ProviderGroups.SelectMany(g => g.Models).Where(m => m.ModelId != mini).All(m => !m.IsHighlighted && !m.IsApplied),
-                $"Configured native model wrong: subtitle='{row2.Subtitle}', source='{popup.ActiveSourceText}', tone='{popup.ActiveTone}', state='{popup.ActiveStateText}'");
+                $"Configured native model wrong: subtitle='{row2.Subtitle}', tone='{popup.ActiveTone}', state='{popup.ActiveStateText}'");
             Assert(popup.CanPickEffort && popup.EffortSteps.Count == 2
                 && popup.EffortSteps.Single(step => step.IsCurrent).Value == "medium" && !popup.CanApply,
                 "inherited configured model did not display its reported effort");
@@ -944,11 +945,10 @@ internal static class ModelPickerWindowChecks
             popup.SelectedMember = row3;
             Drain();
             Assert(row3.Subtitle == "未知（未上报）" && !row3.Subtitle.Contains("接收端默认", StringComparison.Ordinal)
-                && popup.ActiveSourceText.Length == 0 && !sourceLabel.IsVisible
                 && popup.ActiveTone == "idle"
                 && popup.ActiveStateText == "接收端实际模型未知（未上报）"
                 && popup.ProviderGroups.SelectMany(g => g.Models).All(m => !m.IsHighlighted && !m.IsApplied),
-                $"Unreported native model wrong: subtitle='{row3.Subtitle}', source='{popup.ActiveSourceText}', tone='{popup.ActiveTone}', state='{popup.ActiveStateText}'");
+                $"Unreported native model wrong: subtitle='{row3.Subtitle}', tone='{popup.ActiveTone}', state='{popup.ActiveStateText}'");
 
             // Mid-review regression: NativeDefault WITH state="applied" & ModelId=null receipt (inheritance proof only)
             // MUST NOT show "已生效" or green tone when runtime is unreported or Configured, MUST highlight Configured
@@ -962,14 +962,12 @@ internal static class ModelPickerWindowChecks
             PumpTask(picker3.RefreshAsync());
             Drain();
             Assert(popup.ActiveStateText == "接收端实际模型未知（未上报）" && popup.ActiveTone == "idle"
-                && popup.ActiveSourceText.Length == 0
                 && popup.ProviderGroups.SelectMany(g => g.Models).All(m => !m.IsHighlighted && !m.IsApplied),
                 $"NativeDefault with null-model applied receipt falsely claimed 已生效 or guessed highlight when unreported: state='{popup.ActiveStateText}', tone='{popup.ActiveTone}'");
 
             ApplyRuntimeModel(member3, mini, ModelBasis.Configured);
             Drain();
             Assert(popup.ActiveStateText == "未确认生效" && popup.ActiveTone == "idle"
-                && popup.ActiveSourceText.Length == 0
                 && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == mini) is { IsHighlighted: true, IsApplied: false }
                 && popup.ProviderGroups.SelectMany(g => g.Models).All(m => !m.IsApplied),
                 $"NativeDefault with null-model applied receipt wrong for Configured model: state='{popup.ActiveStateText}', tone='{popup.ActiveTone}'");
@@ -996,8 +994,7 @@ internal static class ModelPickerWindowChecks
 
             ApplyRuntimeModel(member3, sol, ModelBasis.Effective);
             Drain();
-            Assert(popup.ActiveStateText == "已生效" && popup.ActiveTone == "ok"
-                && popup.ActiveSourceText.Length == 0
+            Assert(popup.ActiveStateText == "已生效" && popup.ActiveTone == "ok" && !topStateStatus.IsVisible
                 && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol) is { IsHighlighted: true, IsApplied: true },
                 $"NativeDefault with null-model applied receipt failed to mark reported Effective model: state='{popup.ActiveStateText}', tone='{popup.ActiveTone}'");
             ApplyRuntimeModel(member3, null, ModelBasis.Unknown);
@@ -1071,7 +1068,6 @@ internal static class ModelPickerWindowChecks
             popup.SelectedMember = row1;
             Drain();
             Assert(popup.ActiveStateText == "会话尚未启动" && popup.ActiveTone == "idle"
-                && popup.ActiveSourceText.Length == 0
                 && popup.ProviderGroups.SelectMany(g => g.Models).All(m => !m.IsHighlighted && !m.IsApplied),
                 $"unstarted NativeDefault guessed a highlight or claimed applied: state='{popup.ActiveStateText}', tone='{popup.ActiveTone}'");
 
@@ -1798,6 +1794,47 @@ internal static class ModelPickerWindowChecks
                     host2.Dispose();
                     Drain();
                 }
+
+                // 5. Dragging past the right limit clamps without wrapping back, persists on release, and reopens.
+                host.Open(hostWindow, group, anchor);
+                Drain();
+                view.UpdateLayout();
+                Drain();
+                view.CommitLeftColumnWidth(285);
+                store.WaitForPendingSavesAsync().GetAwaiter().GetResult();
+                host.Close(restoreFocus: false);
+                Drain();
+
+                host.Open(hostWindow, group, anchor);
+                Drain();
+                view.UpdateLayout();
+                Drain();
+                Assert(Math.Abs(view.LeftPaneWidth - 285) < 2,
+                    $"Dragged-width fixture did not start at 285 DIP ({view.LeftPaneWidth:0.#})");
+                var dragSteps = new List<double>();
+                DragSplitter(view, 5, 22, dragSteps.Add);
+                var draggedWidth = view.LeftPaneWidth;
+                Assert(dragSteps.Count == 22
+                    && !dragSteps.Zip(dragSteps.Skip(1)).Any(pair => pair.Second < pair.First - 0.5),
+                    "Dragging past the right limit wrapped the left pane width backwards while dragging: "
+                    + string.Join(", ", dragSteps.Select(width => width.ToString("0.#"))));
+                Assert(draggedWidth >= 370 && draggedWidth <= 380 && view.RightPaneWidth >= 259.5,
+                    $"Dragging past the right limit did not stop at the allowed right edge (left={draggedWidth:0.#}, right={view.RightPaneWidth:0.#})");
+                store.WaitForPendingSavesAsync().GetAwaiter().GetResult();
+                Assert(new ShellLayoutStore(tempDir).ModelPickerLeftWidth is { } dragSavedWidth
+                    && Math.Abs(dragSavedWidth - draggedWidth) < 1,
+                    $"Dragging past the right limit did not persist the released width ({new ShellLayoutStore(tempDir).ModelPickerLeftWidth}, released={draggedWidth:0.#})");
+                host.Close(restoreFocus: false);
+                Drain();
+
+                host.Open(hostWindow, group, anchor);
+                Drain();
+                view.UpdateLayout();
+                Drain();
+                Assert(Math.Abs(view.LeftPaneWidth - draggedWidth) < 1.5 && view.RightPaneWidth >= 259.5,
+                    $"Reopening after dragging past the right limit did not keep {draggedWidth:0.#} DIP (left={view.LeftPaneWidth:0.#}, right={view.RightPaneWidth:0.#})");
+                host.Close(restoreFocus: false);
+                Drain();
             }
             finally
             {
@@ -1843,6 +1880,13 @@ internal static class ModelPickerWindowChecks
             Assert(header is Border { Background: not null }, "PickerHeader must have a hit-testable background for DragMove");
             Assert(view.FindName("FollowFriendButton") is null, "FollowFriendButton must be removed");
             Assert(view.FindName("EffortValueText") is null, "Duplicate right-side EffortValueText must be removed");
+            Assert(view.FindName("BranchScopeText") is null && view.FindName("SourceLabelText") is null,
+                "Model picker scope badges (仅当前分支 / 仅此会话) must be removed");
+            Assert(!Descendants<TextBlock>(header).Any(tb => tb.IsVisible && tb.Text is "仅当前分支" or "仅此会话"),
+                "Model picker header still shows a branch/session scope label");
+            var stateStatusText = (TextBlock)view.FindName("StateStatusText");
+            Assert(stateStatusText is not null && !stateStatusText.IsVisible,
+                "Top duplicate applied status must be hidden while the model row keeps its applied marker");
             var effortHeaderTexts = Descendants<TextBlock>((DependencyObject)view.FindName("EffortHeaderRow"))
                 .Select(tb => tb.Text)
                 .ToArray();
@@ -2028,6 +2072,15 @@ internal static class ModelPickerWindowChecks
             Assert(view.RightPaneWidth >= 250 && view.LeftPaneWidth <= 210 && searchBox.ActualWidth >= 160 && applyButton.IsVisible,
                 $"Narrow window collapsed right pane readability (left={view.LeftPaneWidth:0.#}, right={view.RightPaneWidth:0.#}, search={searchBox.ActualWidth:0.#})");
             Assert(Math.Abs(view.PreferredLeftPaneWidth - 340) < 1, "Shrinking window clobbered preferred left pane width");
+            Assert(view.IsCompactLeftRail, "Narrow left rail did not switch to avatar-only mode");
+            var compactRow = (ListBoxItem)memberList.ItemContainerGenerator.ContainerFromIndex(1);
+            Assert(compactRow is not null, "Compact left rail did not keep the second friend row reachable");
+            var compactName = Descendants<TextBlock>(compactRow!).Single(tb => tb.Text == "哈基米");
+            var compactSubtitle = Descendants<TextBlock>(compactRow!).Single(tb => tb.Text == "gemini-4-neon");
+            var compactChevron = Descendants<HubIcon>(compactRow!).Single(icon => icon.Kind == "ChevronRight");
+            var compactAvatar = Descendants<Avatar>(compactRow!).Single();
+            Assert(!compactName.IsVisible && !compactSubtitle.IsVisible && !compactChevron.IsVisible && compactAvatar.IsVisible,
+                "Compact left rail must show only avatars and hide friend text/chevron");
             Save(window, screenshots, "model-picker-narrow-468.png");
 
             window.Width = 970;
@@ -2037,6 +2090,10 @@ internal static class ModelPickerWindowChecks
             Drain();
             Assert(Math.Abs(view.LeftPaneWidth - 340) < 1.5,
                 $"Widening back to 970x500 did not restore preferred left width 340 ({view.LeftPaneWidth:0.#})");
+            var expandedRow = (ListBoxItem)memberList.ItemContainerGenerator.ContainerFromIndex(0);
+            var expandedName = Descendants<TextBlock>(expandedRow).Single(tb => tb.Text == "Codex");
+            Assert(!view.IsCompactLeftRail && expandedName.IsVisible,
+                "Widening the left rail did not restore friend names and subtitles");
             var expectedUltraAfterWindowResize = (4 + 0.5) * (effortHost.ActualWidth / 5.0) - thumbElement.Width / 2.0;
             Assert(Math.Abs(view.EffortThumbX - expectedUltraAfterWindowResize) < 1.5,
                 "Thumb did not re-center after window resize");
@@ -2086,6 +2143,65 @@ internal static class ModelPickerWindowChecks
                 Application.Current.Resources.MergedDictionaries.Remove(dict);
                 Drain();
             }
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static void CheckCompactLeftRailSelection()
+    {
+        var fixture = new SyntheticPickerViewModel();
+        var view = new ModelPickerPopupView { FillsHost = true, DataContext = fixture };
+        var window = new Window
+        {
+            Content = view,
+            Width = 640,
+            Height = 500,
+            MinWidth = 460,
+            MinHeight = 360,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = 120,
+            Top = 100,
+            ShowInTaskbar = false,
+            ShowActivated = false,
+            Title = "模型选择器窄左栏",
+            Style = (Style)Application.Current.FindResource("MemberPanelWindow")
+        };
+        window.Show();
+        try
+        {
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            view.CommitLeftColumnWidth(200);
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            Assert(view.IsCompactLeftRail && Math.Abs(view.LeftPaneWidth - 200) < 1.5,
+                $"Left rail did not enter compact mode at 200 DIP ({view.LeftPaneWidth:0.#})");
+            var memberList = (ListBox)view.FindName("MemberList");
+            var compactRow = (ListBoxItem)memberList.ItemContainerGenerator.ContainerFromIndex(1);
+            Assert(compactRow is not null, "Compact left rail did not keep rows generated for selection");
+            var compactName = Descendants<TextBlock>(compactRow!).Single(tb => tb.Text == "哈基米");
+            var compactChevron = Descendants<HubIcon>(compactRow!).Single(icon => icon.Kind == "ChevronRight");
+            var compactAvatar = Descendants<Avatar>(compactRow!).Single();
+            Assert(!compactName.IsVisible && !compactChevron.IsVisible && compactAvatar.IsVisible,
+                "Compact left rail must show only avatars and hide friend text/chevron");
+            Click(compactRow!);
+            Assert(ReferenceEquals(fixture.SelectedMember, fixture.Members[1]),
+                "Compact left rail could not select another friend from the avatar row");
+
+            view.CommitLeftColumnWidth(240);
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            var expandedRow = (ListBoxItem)memberList.ItemContainerGenerator.ContainerFromIndex(1);
+            var expandedName = Descendants<TextBlock>(expandedRow).Single(tb => tb.Text == "哈基米");
+            var expandedChevron = Descendants<HubIcon>(expandedRow).Single(icon => icon.Kind == "ChevronRight");
+            Assert(!view.IsCompactLeftRail && expandedName.IsVisible && expandedChevron.IsVisible,
+                "Widening the left rail did not restore friend names and chevrons");
         }
         finally
         {
@@ -2272,6 +2388,38 @@ internal static class ModelPickerWindowChecks
         });
     }
 
+    private static void Click(UIElement target)
+    {
+        target.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+        {
+            RoutedEvent = UIElement.MouseLeftButtonDownEvent
+        });
+        target.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+        {
+            RoutedEvent = UIElement.MouseLeftButtonUpEvent
+        });
+        Drain();
+    }
+
+    private static void DragSplitter(ModelPickerPopupView view, double deltaPerStep, int steps, Action<double>? onStep = null)
+    {
+        var splitter = (GridSplitter)view.FindName("PaneSplitter");
+        splitter.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+        Drain();
+        for (var i = 1; i <= steps; i++)
+        {
+            splitter.RaiseEvent(new DragDeltaEventArgs(deltaPerStep, 0) { RoutedEvent = Thumb.DragDeltaEvent });
+            Drain();
+            view.UpdateLayout();
+            Drain();
+            onStep?.Invoke(view.LeftPaneWidth);
+        }
+        splitter.RaiseEvent(new DragCompletedEventArgs(deltaPerStep * steps, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
+        Drain();
+        view.UpdateLayout();
+        Drain();
+    }
+
     private static Hyperlink? FindFirstHyperlink(FlowDocument document)
     {
         foreach (var paragraph in document.Blocks.OfType<Paragraph>())
@@ -2422,11 +2570,8 @@ internal static class ModelPickerWindowChecks
         public ICommand? CycleSpeedCommand => null;
 
         public string HeaderTitle => "模型与思考级别";
-        public string BranchScopeTag => "仅当前分支";
-        public string ActiveScopeDescription => "只影响当前分支的模型与思考级别";
         public string ActiveStateText => "已生效（接收端已确认）";
         public string ActiveTone => "ok";
-        public string ActiveSourceText => "仅此会话";
         public string? ActiveDisabledReason => null;
         public bool HasDisabledReason => false;
         public bool HasVisibleGroups => ProviderGroups.Count > 0;
