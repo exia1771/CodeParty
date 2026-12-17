@@ -34,6 +34,13 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
     private string? overflowHeading;
     private bool hasHiddenWorkspaceFailures;
     private bool hasRows;
+    private bool hasWorkingRows;
+    private int workingCount;
+
+    /// <summary>Actively running members on the current branch for the main-session composer indicator popup.</summary>
+    public ObservableCollection<ActivityRowViewModel> WorkingRows { get; } = [];
+    public bool HasWorkingRows => hasWorkingRows;
+    public int WorkingCount => workingCount;
     private bool syncing;
     private bool disposed;
 
@@ -160,7 +167,7 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
     {
         // Rows use OnPropertyChanged(string.Empty) for state/name changes; a tick only raises elapsed and cannot change slot layout.
         if (args.PropertyName is "" or nameof(ActivityRowViewModel.IsWorking) or nameof(ActivityRowViewModel.HasWorkspaceWarning)
-            or nameof(ActivityRowViewModel.IsStopped) or nameof(ActivityRowViewModel.IsRecord) or nameof(ActivityRowViewModel.IsIdle)
+            or nameof(ActivityRowViewModel.Status) or nameof(ActivityRowViewModel.IsStopped) or nameof(ActivityRowViewModel.IsRecord) or nameof(ActivityRowViewModel.IsIdle)
             or nameof(ActivityRowViewModel.IsSwitchingModel) or nameof(ActivityRowViewModel.HasPendingModelSwitch)
             or nameof(ActivityRowViewModel.HasMember) or nameof(ActivityRowViewModel.Name))
         {
@@ -204,6 +211,10 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
         SyncCollection(Rows, visible);
         SyncCollection(AllMemberRows, all);
         SyncCollection(OverflowRows, all.Skip(visible.Length).ToArray());
+        var working = all.Where(row => row.IsWorking && !string.Equals(row.Status, "paused", StringComparison.Ordinal)).ToArray();
+        SyncCollection(WorkingRows, working);
+        SetProperty(ref workingCount, working.Length, nameof(WorkingCount));
+        SetProperty(ref hasWorkingRows, working.Length > 0, nameof(HasWorkingRows));
         SetProperty(ref hasOverflow, HasOverflow, nameof(HasOverflow));
         SetProperty(ref overflowText, OverflowText, nameof(OverflowText));
         SetProperty(ref overflowTip, OverflowTip, nameof(OverflowTip));

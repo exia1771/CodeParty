@@ -56,6 +56,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--running-indicator-only"))
+            {
+                ConversationBranchChecks.RunRunningIndicator(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--activity-body-only"))
             {
                 ChatRedesignPhase1Checks.CheckBodyFolding(output);
@@ -724,6 +730,7 @@ internal static class Program
             StagedAttachmentSendChecks.Run();
             ComposerReviewChecks.Run();
             ConversationBranchChecks.Run(output);
+            ConversationBranchChecks.RunRunningIndicator(output);
             ConversationBranchChecks.RunPriorityRepro();
             FriendCloneChecks.Run(output);
             UsageDashboardChecks.Run(output);
