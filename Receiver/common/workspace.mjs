@@ -335,12 +335,15 @@ async function protectMetadata(directory, file) {
   }
 }
 
-async function readValidatedSessionFile(file, { installationId, hubInstanceId, projectId, membershipId, connectorId = null, requireMatchingConnector = true }) {
+async function readValidatedSessionFile(file, { installationId, hubInstanceId, projectId, membershipId, connectorId = null, requireMatchingConnector = true, includeSnapshot = false }) {
   const existing = await lstat(file).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
   if (!existing) return null;
   if (!existing.isFile() || existing.isSymbolicLink()) throw fault('WORKSPACE_UNAVAILABLE');
-  let content;
-  try { content = JSON.parse(await readFile(file, 'utf8')); } catch { throw fault('WORKSPACE_STATE_CONFLICT'); }
+  let raw, content;
+  try {
+    raw = await readFile(file, 'utf8');
+    content = JSON.parse(raw);
+  } catch { throw fault('WORKSPACE_STATE_CONFLICT'); }
   const expected = { version: 1, installation_id: installationId, hub_instance_id: hubInstanceId,
     project_id: projectId, membership_id: membershipId };
   if (Object.entries(expected).some(([key, value]) => content?.[key] !== value) ||
@@ -352,12 +355,67 @@ async function readValidatedSessionFile(file, { installationId, hubInstanceId, p
   if (requireMatchingConnector && connectorId !== null && content.connector_id !== connectorId) {
     throw fault('WORKSPACE_STATE_CONFLICT');
   }
-  return content;
+  if (!includeSnapshot) return content;
+  return {
+    content,
+    raw,
+    stat: Object.freeze({
+      dev: existing.dev,
+      ino: existing.ino,
+      size: existing.size,
+      mtimeMs: existing.mtimeMs,
+      ctimeMs: existing.ctimeMs,
+    }),
+  };
 }
 
-export async function prepareWorkspaceSession(directory, { kind, installationId, hubInstanceId, projectId, membershipId, connectorId }) {
-  const membershipParts = ['.harness', ...[kind, installationId, hubInstanceId, projectId, membershipId].map(segment)];
+const preparedSessions = new WeakMap();
+
+function matchingPreparedSnapshot(directory, { kind, installationId, hubInstanceId, projectId, membershipId, connectorId, generation, sessionId, allowGenerationReset, resumed, prepared }) {
+  if (resumed !== true || allowGenerationReset === true) return null;
+  if (!prepared || typeof prepared !== 'object') return null;
+  const snapshot = preparedSessions.get(prepared);
+  if (!snapshot?.existing || !snapshot.existingStat) return null;
+  if (snapshot.directory !== directory) return null;
+  if (snapshot.kind !== segment(kind)) return null;
+  const saved = snapshot.existing;
+  const matches = snapshot.installationId === installationId &&
+    snapshot.hubInstanceId === hubInstanceId &&
+    snapshot.projectId === projectId &&
+    snapshot.membershipId === membershipId &&
+    snapshot.connectorId === connectorId &&
+    saved.version === 1 &&
+    saved.installation_id === installationId &&
+    saved.hub_instance_id === hubInstanceId &&
+    saved.project_id === projectId &&
+    saved.membership_id === membershipId &&
+    saved.connector_id === connectorId &&
+    saved.generation === generation &&
+    saved.native_session_id === sessionId;
+  return matches ? snapshot : null;
+}
+
+async function verifyPreparedSessionUnchanged(snapshot) {
+  for (const dir of snapshot.directories) {
+    const info = await lstat(dir).catch(() => null);
+    if (!info?.isDirectory() || info.isSymbolicLink()) return false;
+  }
+  const ignore = await lstat(path.join(snapshot.directory, '.harness', '.gitignore')).catch(() => null);
+  if (!ignore || !ignore.isFile() || ignore.isSymbolicLink()) return false;
+  const info = await lstat(snapshot.file).catch(() => null);
+  if (!info || !info.isFile() || info.isSymbolicLink()) return false;
+  const saved = snapshot.existingStat;
+  if (info.dev !== saved.dev || info.ino !== saved.ino || info.size !== saved.size ||
+      info.mtimeMs !== saved.mtimeMs || info.ctimeMs !== saved.ctimeMs) return false;
+  const raw = await readFile(snapshot.file, 'utf8').catch(() => null);
+  return raw === snapshot.existingRaw;
+}
+
+export async function prepareWorkspaceSession(directory, { kind, installationId, hubInstanceId, projectId, membershipId, connectorId }, { returnPrepared = false } = {}) {
+  const normalizedKind = segment(kind);
+  const membershipParts = ['.harness', normalizedKind, ...[installationId, hubInstanceId, projectId, membershipId].map(segment)];
   const connectorSegment = segment(connectorId);
+  const directories = [];
   let membershipFolder = directory;
   for (const part of membershipParts) {
     membershipFolder = path.join(membershipFolder, part);
@@ -365,16 +423,19 @@ export async function prepareWorkspaceSession(directory, { kind, installationId,
     catch (error) { if (error.code !== 'EEXIST') throw fault('WORKSPACE_UNAVAILABLE'); }
     const info = await lstat(membershipFolder).catch(() => null);
     if (!info?.isDirectory() || info.isSymbolicLink()) throw fault('WORKSPACE_UNAVAILABLE');
+    directories.push(membershipFolder);
   }
   const folder = path.join(membershipFolder, connectorSegment);
   try { await mkdir(folder, { mode: 0o700 }); }
   catch (error) { if (error.code !== 'EEXIST') throw fault('WORKSPACE_UNAVAILABLE'); }
   const folderInfo = await lstat(folder).catch(() => null);
   if (!folderInfo?.isDirectory() || folderInfo.isSymbolicLink()) throw fault('WORKSPACE_UNAVAILABLE');
+  directories.push(folder);
 
   const file = path.join(folder, 'session.json');
   const current = await readValidatedSessionFile(file, {
     installationId, hubInstanceId, projectId, membershipId, connectorId, requireMatchingConnector: true,
+    includeSnapshot: returnPrepared,
   });
   if (!current) {
     // Preserve compatibility with pre-isolation single-connector metadata without
@@ -388,13 +449,37 @@ export async function prepareWorkspaceSession(directory, { kind, installationId,
   try { await writeFile(probe, '', { mode: 0o600, flag: 'wx' }); }
   catch { throw fault('WORKSPACE_UNAVAILABLE'); }
   finally { await unlink(probe).catch(() => {}); }
-  return file;
+  if (!returnPrepared) return file;
+  const existing = current ? Object.freeze({ ...current.content }) : null;
+  const handle = Object.freeze({ file });
+  preparedSessions.set(handle, Object.freeze({
+    directory,
+    file,
+    directories: Object.freeze(directories),
+    kind: normalizedKind,
+    installationId,
+    hubInstanceId,
+    projectId,
+    membershipId,
+    connectorId,
+    existing,
+    existingStat: current?.stat ?? null,
+    existingRaw: current?.raw ?? null,
+  }));
+  return handle;
 }
 
-export async function writeWorkspaceSession(directory, { kind, installationId, hubInstanceId, projectId, membershipId, connectorId, generation, sessionId, allowGenerationReset = false }) {
+export async function writeWorkspaceSession(directory, { kind, installationId, hubInstanceId, projectId, membershipId, connectorId, generation, sessionId, allowGenerationReset = false, resumed = false, prepared = null }) {
   if ((typeof generation !== 'string' && !Number.isSafeInteger(generation)) || String(generation).length > 200 ||
       typeof sessionId !== 'string' || !sessionId || sessionId.length > 200 || /[\u0000-\u001f\u007f]/.test(sessionId)) throw fault('WORKSPACE_METADATA_INVALID');
-  segment(connectorId);
+  for (const part of [kind, installationId, hubInstanceId, projectId, membershipId, connectorId]) segment(part);
+  const snapshot = matchingPreparedSnapshot(directory, {
+    kind, installationId, hubInstanceId, projectId, membershipId, connectorId,
+    generation, sessionId, allowGenerationReset, resumed, prepared,
+  });
+  if (snapshot && await verifyPreparedSessionUnchanged(snapshot)) {
+    return snapshot.file;
+  }
   const file = await prepareWorkspaceSession(directory, { kind, installationId, hubInstanceId, projectId, membershipId, connectorId });
   let previous = await readValidatedSessionFile(file, {
     installationId, hubInstanceId, projectId, membershipId, connectorId, requireMatchingConnector: true,
