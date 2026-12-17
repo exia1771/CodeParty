@@ -51,12 +51,50 @@
             </Setter>
         </Style>
 
+        <Style x:Key="OverflowHeaderIconButton" TargetType="Button" BasedOn="{StaticResource IconButton}">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="Face" CornerRadius="6" Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <Border x:Name="FocusBorder" CornerRadius="6" Background="Transparent"
+                                    BorderBrush="Transparent" BorderThickness="1.5" IsHitTestVisible="False"
+                                    Visibility="{Binding IsKeyboardNavigation, Source={x:Static behaviors:FocusCue.Current}, Converter={StaticResource VisibleWhen}}" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="FocusBorder" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="OverflowRowButton" TargetType="Button">
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="Template">
@@ -73,13 +111,11 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                                <Setter TargetName="Fill" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Fill" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
                                 <Setter TargetName="FocusBorder" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -93,16 +129,16 @@
             <Setter Property="Height" Value="50" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Grid>
-                            <Border x:Name="Fill" CornerRadius="12" Background="{TemplateBinding Background}"
+                            <Border x:Name="Fill" CornerRadius="8" Background="{TemplateBinding Background}"
                                     BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" />
-                            <Border x:Name="FocusBorder" CornerRadius="12" Background="Transparent"
+                            <Border x:Name="FocusBorder" CornerRadius="8" Background="Transparent"
                                     BorderBrush="Transparent" BorderThickness="1.5" IsHitTestVisible="False"
                                     Visibility="{Binding IsKeyboardNavigation, Source={x:Static behaviors:FocusCue.Current}, Converter={StaticResource VisibleWhen}}" />
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -110,13 +146,11 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                                <Setter TargetName="Fill" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Fill" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
                                 <Setter TargetName="FocusBorder" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -216,7 +250,7 @@
                             AutomationProperties.Name="{Binding TurnTip}"
                             Visibility="{Binding HasTurn, Converter={StaticResource VisibleWhen}}">
                         <Grid Width="30" Height="30">
-                            <Ellipse x:Name="TurnDisc" Fill="{DynamicResource Brush.Surface.Card}" Stroke="{DynamicResource Brush.BorderStrong}" StrokeThickness="1.2" />
+                            <Ellipse x:Name="TurnDisc" Fill="{DynamicResource Brush.Surface.Card}" Stroke="{DynamicResource Brush.Border}" StrokeThickness="1" />
                             <controls:HubIcon x:Name="TurnIcon" Kind="Stop" Width="12" Height="12" Foreground="{DynamicResource Brush.Danger}" />
                         </Grid>
                     </Button>
@@ -342,17 +376,17 @@
                     <DockPanel x:Name="OverflowHeader" DockPanel.Dock="Top" Margin="16,12,10,10" Background="Transparent"
                                overview:FloatingTile.IsDragHandle="True">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="InviteButton" Style="{StaticResource OverflowIconButton}" Margin="0,0,4,0" VerticalAlignment="Center"
+                            <Button x:Name="InviteButton" Style="{StaticResource OverflowHeaderIconButton}" Margin="0,0,4,0" VerticalAlignment="Center"
                                     Command="{Binding EffectiveHost.OpenInviteCommand, ElementName=Root}"
                                     Click="OnInviteClick" ToolTip="{loc:T Chat.0526}" AutomationProperties.Name="{loc:T Chat.0526}"
                                     Visibility="{Binding EffectiveShowsGroupTools, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                                 <controls:HubIcon Kind="Add" />
                             </Button>
-                            <Button x:Name="OverflowMinimize" Style="{StaticResource OverflowIconButton}" Margin="0,0,4,0" VerticalAlignment="Center"
+                            <Button x:Name="OverflowMinimize" Style="{StaticResource OverflowHeaderIconButton}" Margin="0,0,4,0" VerticalAlignment="Center"
                                     Command="{x:Static SystemCommands.MinimizeWindowCommand}" Content="&#xE921;" FontFamily="{DynamicResource Font.Icon}" FontSize="12"
                                     ToolTip="{loc:T Ui.0123}" AutomationProperties.Name="{loc:T Ui.0123}"
                                     Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
-                            <Button x:Name="OverflowClose" Style="{StaticResource OverflowIconButton}" VerticalAlignment="Center"
+                            <Button x:Name="OverflowClose" Style="{StaticResource OverflowHeaderIconButton}" VerticalAlignment="Center"
                                     Click="OnCloseClick" ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}"
                                     Visibility="{Binding ShowsClose, ElementName=Root, Converter={StaticResource VisibleWhen}}">
                                 <controls:HubIcon Kind="Close" Width="12" Height="12" />
