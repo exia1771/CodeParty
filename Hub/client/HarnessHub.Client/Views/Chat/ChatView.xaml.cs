@@ -347,6 +347,7 @@ public partial class ChatView : UserControl
     {
         ClearLocateFeedback();
         CloseActivityFlyout(restoreFocus: false);
+        CloseWorkingMembersPopup(restoreFocus: false);
         MemberPanel?.CloseTaskDetailPopup(restoreFocus: false);
         MemberPanel?.CloseMemberDetailPopup(restoreFocus: false);
         RefreshWebDraftScope();
@@ -405,6 +406,7 @@ public partial class ChatView : UserControl
         InitializeComponent();
         modelPickerHost = new ModelPickerPopupHost(ModelPickerPopup, ModelPickerPopupContent);
         modelPickerHost.Closed += () => IsModelPickerOpen = false;
+        InitializeRunningIndicator();
         InitializeWebDraftObservation();
         // Esc in the composer (or on its cancel-reply button) drops a pending 回复 (bubbling, so the @ picker gets Esc first).
         KeyDown += (_, args) =>
@@ -442,9 +444,11 @@ public partial class ChatView : UserControl
             BindHistoryInventory();
             EnsureActivityLayout();
             UpdateActivityShown();
+            OnRunningIndicatorLoaded();
         };
         Unloaded += (_, _) =>
         {
+            OnRunningIndicatorUnloaded();
             CancelComposerPosition();
             ClearLocateFeedback();
             StopObservingOwner();
@@ -459,7 +463,11 @@ public partial class ChatView : UserControl
             SetActivityLayout(null);
         };
         ActivityFlyoutContent.CloseRequested += () => CloseActivityFlyout(restoreFocus: true);
-        IsVisibleChanged += (_, _) => UpdateActivityShown();
+        IsVisibleChanged += (_, _) =>
+        {
+            UpdateActivityShown();
+            OnRunningIndicatorVisibilityChanged();
+        };
         BindHistoryInventory();
     }
 
@@ -480,7 +488,7 @@ public partial class ChatView : UserControl
 
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
-            if (!IsLoaded || !IsVisible || SearchPalette.IsOpen || ListFilterPopup.IsOpen || ActivityFlyout.IsOpen || ModelPickerPopup.IsOpen)
+            if (!IsLoaded || !IsVisible || SearchPalette.IsOpen || ListFilterPopup.IsOpen || ActivityFlyout.IsOpen || ModelPickerPopup.IsOpen || WorkingMembersPopup.IsOpen)
             {
                 return;
             }
@@ -524,6 +532,7 @@ public partial class ChatView : UserControl
         if (MessageHistory.ActualWidth > 0) nextLayout?.SetAvailableWidth(ActivityWidth);
 
         ActivityLayout = nextLayout;
+        ObserveRunningActivityLayout(nextLayout);
         oldLayout?.Dispose();
     }
 
@@ -537,6 +546,7 @@ public partial class ChatView : UserControl
         ClearLocateFeedback();
         ListFilterPopup.IsOpen = false;
         CloseActivityFlyout(restoreFocus: false);
+        CloseWorkingMembersPopup(restoreFocus: false);
         if (previous is not null)
         {
             ActivityDetailWindow.CloseFor(previous);

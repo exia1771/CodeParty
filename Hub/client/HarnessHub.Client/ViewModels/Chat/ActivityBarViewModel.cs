@@ -784,6 +784,22 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         ? workspaceFailure!.ShortStatusText
         : activityText ?? stepText ?? (Status is "idle" ? null : state);
     public bool HasInline => InlineText is not null;
+
+    /// <summary>Compact Step summary for the composer running-members popup: “Step N …” when present, falling back to live status text.</summary>
+    public string? RunningStepSummary
+    {
+        get
+        {
+            if (HasStep)
+            {
+                return string.IsNullOrWhiteSpace(StepText)
+                    ? StepShortBadge
+                    : $"{StepShortBadge} {StepText}";
+            }
+
+            return InlineText;
+        }
+    }
     /// <summary>A command (its kind icon is the terminal): monospace, without a "$ " prefix.</summary>
     public bool InlineIsCode => !HasWorkspaceWarning && activityText is not null && activityIcon == "Terminal";
     public string ElapsedText => elapsed;

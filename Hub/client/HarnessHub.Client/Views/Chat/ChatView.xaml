@@ -1670,6 +1670,60 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <!-- 主会话运行提示：输入框上方居中的三点动效药丸，遵循浅/深/高对比度主题与键盘焦点环 -->
+        <Style x:Key="WorkingIndicatorButtonStyle" TargetType="Button">
+            <Setter Property="Width" Value="48" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="True" />
+            <Setter Property="IsTabStop" Value="True" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="Shadow" CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}"
+                                    Effect="{DynamicResource Effect.Card}" IsHitTestVisible="False" />
+                            <Border x:Name="Surface" CornerRadius="12"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}">
+                                <Grid>
+                                    <Border x:Name="StateFill" CornerRadius="11" Background="{DynamicResource Brush.Hover}" Opacity="0" IsHitTestVisible="False" />
+                                    <Border x:Name="OpenOutline" CornerRadius="11" BorderBrush="Transparent" BorderThickness="1" IsHitTestVisible="False" />
+                                    <ContentPresenter Margin="{TemplateBinding Padding}"
+                                                      HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                      VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                                </Grid>
+                            </Border>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="StateFill" Property="Opacity" Value="1" />
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="StateFill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                                <Setter TargetName="StateFill" Property="Opacity" Value="1" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding IsWorkingMembersOpen, RelativeSource={RelativeSource AncestorType=chatViews:ChatView}}" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                <Setter TargetName="OpenOutline" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
 
     <!-- 标题、消息、输入共用连续阅读底色，以细线区分操作区。
@@ -1924,18 +1978,47 @@
                         </Border>
                     </Grid>
 
-                    <Grid Grid.Row="1">
-                        <Button x:Name="NewMessagesButton" Style="{StaticResource SoftButton}" VerticalAlignment="Bottom" HorizontalAlignment="Center"
-                                Margin="0,0,0,14" Click="OnNewMessagesClick"
-                                AutomationProperties.Name="{loc:F Chat.NewMessagesJumpFormat, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}"
-                                Background="{DynamicResource Brush.Glass.FillDense}"
-                                Visibility="{Binding ActiveUnseenCount, ElementName=MessageHistory, Converter={StaticResource VisibleWhen}}"
-                                behaviors:Motion.RevealOffsetY="12">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="&#xE74B;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,0,6,0" />
-                                <TextBlock Text="{loc:F Branch.0161, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}" />
-                            </StackPanel>
-                        </Button>
+                    <Grid Grid.Row="1" Panel.ZIndex="10">
+                        <StackPanel VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,10">
+                            <Button x:Name="NewMessagesButton" Style="{StaticResource SoftButton}" HorizontalAlignment="Center"
+                                    Margin="0,0,0,4" Click="OnNewMessagesClick"
+                                    AutomationProperties.Name="{loc:F Chat.NewMessagesJumpFormat, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}"
+                                    Background="{DynamicResource Brush.Glass.FillDense}"
+                                    Visibility="{Binding ActiveUnseenCount, ElementName=MessageHistory, Converter={StaticResource VisibleWhen}}"
+                                    behaviors:Motion.RevealOffsetY="12">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE74B;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,0,6,0" />
+                                    <TextBlock Text="{loc:F Branch.0161, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}" />
+                                </StackPanel>
+                            </Button>
+
+                            <!-- 主会话运行提示：当前分支有人工作时在输入框正上方居中展示；作为 ReadingViewport 覆盖层保持输入框与消息区位置稳定 -->
+                            <Button x:Name="WorkingIndicatorButton" Style="{StaticResource WorkingIndicatorButtonStyle}"
+                                    HorizontalAlignment="Center"
+                                    Click="OnWorkingIndicatorClick"
+                                    LostKeyboardFocus="OnComposerActionLostFocus"
+                                    ToolTip="{loc:T Chat.WorkingIndicator.Tip}"
+                                    AutomationProperties.Name="{loc:F Chat.WorkingIndicator.Name, Arg={Binding ActivityLayout.WorkingCount, RelativeSource={RelativeSource AncestorType=chatViews:ChatView}, FallbackValue=0}}"
+                                    Visibility="{Binding ActivityLayout.HasWorkingRows, RelativeSource={RelativeSource AncestorType=chatViews:ChatView}, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+                                    <Ellipse x:Name="WorkingDot1" Width="5" Height="5" Margin="0,0,4,0" Fill="{DynamicResource Brush.AccentStrong}" Opacity="0.42">
+                                        <Ellipse.RenderTransform>
+                                            <TranslateTransform x:Name="WorkingDot1Shift" />
+                                        </Ellipse.RenderTransform>
+                                    </Ellipse>
+                                    <Ellipse x:Name="WorkingDot2" Width="5" Height="5" Margin="0,0,4,0" Fill="{DynamicResource Brush.AccentStrong}" Opacity="1">
+                                        <Ellipse.RenderTransform>
+                                            <TranslateTransform x:Name="WorkingDot2Shift" />
+                                        </Ellipse.RenderTransform>
+                                    </Ellipse>
+                                    <Ellipse x:Name="WorkingDot3" Width="5" Height="5" Fill="{DynamicResource Brush.AccentStrong}" Opacity="0.68">
+                                        <Ellipse.RenderTransform>
+                                            <TranslateTransform x:Name="WorkingDot3Shift" />
+                                        </Ellipse.RenderTransform>
+                                    </Ellipse>
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
                     </Grid>
                 </Grid>
 
@@ -2687,6 +2770,68 @@
             <!-- 模型与思考级别选择 Popup：从现有模型按钮 / 头像菜单 / 成员菜单打开，点击外部或宿主失焦即关闭 -->
             <Popup x:Name="ModelPickerPopup" Placement="Custom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="None">
                 <chatViews:ModelPickerPopupView x:Name="ModelPickerPopupContent" />
+            </Popup>
+
+            <!-- 当前分支正在工作的好友列表 Popup：从三点动效按钮上方展开，空闲/切分支/点外部/按 Esc 收起 -->
+            <Popup x:Name="WorkingMembersPopup" PlacementTarget="{Binding ElementName=WorkingIndicatorButton}"
+                   Placement="Custom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="None"
+                   Closed="OnWorkingMembersPopupClosed" PreviewKeyDown="OnWorkingMembersPopupPreviewKeyDown">
+                <Border x:Name="WorkingPopupFrame" Padding="10,10,10,6" Background="Transparent" SizeChanged="OnWorkingPopupRootSizeChanged"
+                        AutomationProperties.Name="{loc:T Chat.WorkingIndicator.PopupName}">
+                    <Grid x:Name="WorkingPopupRoot">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Border Grid.Row="0" CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}"
+                                Effect="{DynamicResource Effect.Floating}" IsHitTestVisible="False" />
+                        <Border x:Name="WorkingPopupCard" Grid.Row="0" CornerRadius="12"
+                                Background="{DynamicResource Brush.Surface.Card}"
+                                BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1"
+                                MinWidth="240" MaxWidth="360" Padding="14,4">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="260" Focusable="False">
+                                <ItemsControl x:Name="WorkingMembersList"
+                                              ItemsSource="{Binding ActivityLayout.WorkingRows, RelativeSource={RelativeSource AncestorType=chatViews:ChatView}}"
+                                              Focusable="False"
+                                              AutomationProperties.Name="{loc:T Chat.WorkingIndicator.PopupName}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate DataType="{x:Type chat:ActivityRowViewModel}">
+                                            <Border x:Name="RowSeparator" BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0" Padding="0,9"
+                                                    Loaded="OnWorkingRowLoaded">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <controls:Avatar Grid.Column="0" Size="22" Margin="0,0,8,0" VerticalAlignment="Center"
+                                                                     Initial="{Binding Member.Initial}"
+                                                                     StartColor="{Binding Member.StartColor}"
+                                                                     EndColor="{Binding Member.EndColor}"
+                                                                     ImageSource="{Binding Member.AvatarImage}" />
+                                                    <TextBlock Grid.Column="1" Text="{Binding Name}" MaxWidth="112"
+                                                               FontSize="13" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource Brush.Text}"
+                                                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                                               VerticalAlignment="Center" Margin="0,0,10,0" />
+                                                    <TextBlock Grid.Column="2" Text="{Binding RunningStepSummary}"
+                                                               FontSize="13" Foreground="{DynamicResource Brush.TextMuted}"
+                                                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </Border>
+                        <Path x:Name="WorkingPopupArrow" Grid.Row="1" Panel.ZIndex="1" Margin="0,-1,0,0" Width="14" Height="8"
+                              HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"
+                              Fill="{DynamicResource Brush.Surface.Card}"
+                              Stroke="{DynamicResource Brush.BorderStrong}" StrokeThickness="1"
+                              Data="M 0,0 L 7,7 L 14,0" Stretch="None" SnapsToDevicePixels="True" />
+                    </Grid>
+                </Border>
             </Popup>
 
             <!-- 搜索遮罩从标题栏下方开始，保留面板按钮以便直接切换或关闭。 -->
