@@ -58,8 +58,8 @@ internal static class StatusPopupRealMouseChecks
             var live = fixture.Group.ChatItems.OfType<FriendActivityBubbleViewModel>()
                 .Single(bubble => bubble.Member == fixture.Alice && !bubble.IsHistoricalSnapshot);
             var view = Descendants<FriendActivityBubbleView>(chat).Single(candidate => ReferenceEquals(candidate.DataContext, live));
-            var context = (Border)view.FindName("LiveContextMetric");
-            var speed = (Border)view.FindName("LiveThroughputMetric");
+            var context = (FrameworkElement)view.FindName("LiveContextMetric");
+            var speed = (FrameworkElement)view.FindName("LiveThroughputMetric");
             var composer = (TextBox)chat.FindName("Composer");
             var history = (FrameworkElement)chat.FindName("MessageHistory");
             Assert(context.IsVisible && speed.IsVisible && composer.IsVisible && history.IsVisible,

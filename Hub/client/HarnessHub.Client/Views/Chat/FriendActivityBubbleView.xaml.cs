@@ -28,9 +28,10 @@ public sealed class RoundFlyoutRoutedEventArgs(
 }
 
 public sealed class BackgroundTaskRoutedEventArgs(
-    RoutedEvent routedEvent, BackgroundTaskItemViewModel task) : RoutedEventArgs(routedEvent)
+    RoutedEvent routedEvent, BackgroundTaskItemViewModel task, FrameworkElement? anchor = null) : RoutedEventArgs(routedEvent)
 {
     public BackgroundTaskItemViewModel Task { get; } = task;
+    public FrameworkElement? Anchor { get; } = anchor;
 }
 
 public partial class FriendActivityBubbleView : UserControl
@@ -101,7 +102,7 @@ public partial class FriendActivityBubbleView : UserControl
         if (Bubble is not { SubagentTasks: { Count: > 0 } tasks } || sender is not FrameworkElement anchor) return;
         if (tasks.Count == 1)
         {
-            RaiseEvent(new BackgroundTaskRoutedEventArgs(OpenSubagentRequestedEvent, tasks[0]));
+            RaiseEvent(new BackgroundTaskRoutedEventArgs(OpenSubagentRequestedEvent, tasks[0], anchor));
             return;
         }
         OpenTaskPickerMenu(anchor, tasks);
@@ -125,7 +126,12 @@ public partial class FriendActivityBubbleView : UserControl
             System.Windows.Automation.AutomationProperties.SetName(item, task.WindowTitle);
             item.Click += (_, _) =>
             {
-                RaiseEvent(new BackgroundTaskRoutedEventArgs(OpenSubagentRequestedEvent, task));
+                // Defer past ContextMenu teardown so exiting MenuMode does not steal focus from the opened in-place popup.
+                Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+                {
+                    if (IsLoaded && IsVisible)
+                        RaiseEvent(new BackgroundTaskRoutedEventArgs(OpenSubagentRequestedEvent, task, anchor));
+                });
             };
             menu.Items.Add(item);
         }
@@ -143,6 +149,7 @@ public partial class FriendActivityBubbleView : UserControl
     private Window? metricHost;
     private MouseButtonEventHandler? metricHostUp;
     private MouseButtonEventHandler? metricHostDown;
+    private KeyEventHandler? metricHostKeyDown;
 
     /// <summary>
     /// 状态栏徽标的点击浮窗（2026-12-13 Exia：“这些状态栏不要使用悬浮提示了……改为一种 popup 点击提示，增加对应的图标等富文本，排列整齐”）。
@@ -150,10 +157,10 @@ public partial class FriendActivityBubbleView : UserControl
     /// 浮窗等这次按下结束才打开：按下途中会话列表会先拿走、再释放鼠标捕获，浮窗此时打开就拿不到捕获，
     /// 点击外部收起会失效。StaysOpen=False 的浮窗被同一次按下收起后，这次点击仍会交给徽标，所以再点同一个徽标是收起而不是立刻重开。
     /// </summary>
-    private void OpenMetricPopup(object sender, MouseButtonEventArgs args, string icon, string title,
+    private void OpenMetricPopup(object sender, RoutedEventArgs args, string icon, string title,
         IReadOnlyList<(string Icon, string Label, string Value)> rows)
     {
-        if (args.ChangedButton != MouseButton.Left || sender is not FrameworkElement anchor) return;
+        if (sender is not FrameworkElement anchor) return;
         args.Handled = true;
 
         // 这次按下先把浮窗收起、又落到同一个徽标上：保持收起，不重开。
@@ -223,8 +230,11 @@ public partial class FriendActivityBubbleView : UserControl
         metricHost = host;
         metricHostUp = OnMetricHostMouseUp;
         metricHostDown = OnMetricHostMouseDown;
+        metricHostKeyDown = OnMetricHostPreviewKeyDown;
         host.AddHandler(UIElement.MouseLeftButtonUpEvent, metricHostUp, true);
         host.AddHandler(UIElement.MouseLeftButtonDownEvent, metricHostDown, true);
+        host.AddHandler(UIElement.PreviewKeyDownEvent, metricHostKeyDown, true);
+        host.Deactivated += OnMetricHostDeactivated;
     }
 
     private void DetachMetricHost()
@@ -232,9 +242,23 @@ public partial class FriendActivityBubbleView : UserControl
         if (metricHost is not { } host) return;
         if (metricHostUp is { } up) host.RemoveHandler(UIElement.MouseLeftButtonUpEvent, up);
         if (metricHostDown is { } down) host.RemoveHandler(UIElement.MouseLeftButtonDownEvent, down);
+        if (metricHostKeyDown is { } keyDown) host.RemoveHandler(UIElement.PreviewKeyDownEvent, keyDown);
+        host.Deactivated -= OnMetricHostDeactivated;
         metricHost = null;
         metricHostUp = null;
         metricHostDown = null;
+        metricHostKeyDown = null;
+    }
+
+    private void OnMetricHostDeactivated(object? sender, EventArgs args) => CloseMetricPopup();
+
+    private void OnMetricHostPreviewKeyDown(object sender, KeyEventArgs args)
+    {
+        if (args.Key != Key.Escape || metricPopup is not { IsOpen: true }) return;
+        var restore = metricAnchor;
+        CloseMetricPopup();
+        restore?.Focus();
+        args.Handled = true;
     }
 
     /// <summary>这次按下结束：之后落到徽标上的点击是新的一次按下。</summary>
@@ -323,22 +347,22 @@ public partial class FriendActivityBubbleView : UserControl
         return card;
     }
 
-    private void OnElapsedClick(object sender, MouseButtonEventArgs args) => OpenMetricPopup(sender, args, "Clock", Loc.T("Chat.Activity.Elapsed"),
+    private void OnElapsedClick(object sender, RoutedEventArgs args) => OpenMetricPopup(sender, args, "Clock", Loc.T("Chat.Activity.Elapsed"),
         [("Clock", Loc.T("Chat.Activity.Elapsed"), Bubble?.ElapsedText ?? string.Empty)]);
 
-    private void OnContextClick(object sender, MouseButtonEventArgs args) => OpenMetricPopup(sender, args, "Token", Loc.T("Chat.Activity.ContextLabel"),
+    private void OnContextClick(object sender, RoutedEventArgs args) => OpenMetricPopup(sender, args, "Token", Loc.T("Chat.Activity.ContextLabel"),
         [("Token", Loc.T("Chat.Activity.ContextLabel"), Bubble?.LiveContextText ?? string.Empty),
          ("Info", Loc.T("Chat.Activity.DetailLabel"), Bubble?.LiveContextDetail ?? string.Empty)]);
 
-    private void OnCacheHitClick(object sender, MouseButtonEventArgs args) => OpenMetricPopup(sender, args, "Cache", Loc.T("Chat.Activity.CacheHitLabel"),
+    private void OnCacheHitClick(object sender, RoutedEventArgs args) => OpenMetricPopup(sender, args, "Cache", Loc.T("Chat.Activity.CacheHitLabel"),
         [("Cache", Bubble?.LiveCacheHitLabel ?? Loc.T("Chat.Activity.CacheHitLabel"), Bubble?.LiveCacheHitText ?? string.Empty),
          ("Info", Loc.T("Chat.Activity.DetailLabel"), Bubble?.LiveCacheHitDetail ?? string.Empty)]);
 
-    private void OnThroughputClick(object sender, MouseButtonEventArgs args) => OpenMetricPopup(sender, args, Bubble?.ModelSpeedIcon ?? "Speedometer", Loc.T("Chat.Activity.SpeedLabel"),
+    private void OnThroughputClick(object sender, RoutedEventArgs args) => OpenMetricPopup(sender, args, Bubble?.ModelSpeedIcon ?? "Speedometer", Loc.T("Chat.Activity.SpeedLabel"),
         [("Speedometer", Loc.T("Chat.Activity.SpeedLabel"), Bubble?.LiveThroughputLine ?? string.Empty),
          ("Info", Loc.T("Chat.Activity.DetailLabel"), Bubble?.LiveThroughputDetail ?? string.Empty)]);
 
-    private void OnPendingModelSwitchClick(object sender, MouseButtonEventArgs args) => OpenMetricPopup(sender, args, "Warning", Loc.T("Chat.Activity.ModelSwitchLabel"),
+    private void OnPendingModelSwitchClick(object sender, RoutedEventArgs args) => OpenMetricPopup(sender, args, "Warning", Loc.T("Chat.Activity.ModelSwitchLabel"),
         [("Warning", Loc.T("Chat.Activity.ModelSwitchLabel"), Bubble?.PendingModelSwitchTip ?? string.Empty)]);
 
 }

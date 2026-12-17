@@ -3239,7 +3239,7 @@ internal static class ChatRedesignPhase1Checks
             "process controls must be inside the bubble footer");
         static void CheckSpeedIcon(FriendActivityBubbleView view, string expected)
         {
-            var speed = (Border)view.FindName("LiveThroughputMetric");
+            var speed = (FrameworkElement)view.FindName("LiveThroughputMetric");
             Assert(speed.IsVisible && Descendants<HubIcon>(speed).Single().Kind == expected
                 && Descendants<HubIcon>(view).Count(icon => icon.IsVisible && icon.Kind is "Speedometer" or "LightningFast" or "LightningUltrafast") == 1,
                 "throughput must have one icon matching the confirmed service tier");

@@ -89,7 +89,7 @@
                         Background="{DynamicResource Brush.Liquid.Row}" BorderBrush="{DynamicResource Brush.Liquid.RowRim}" BorderThickness="1">
                     <controls:HubIcon x:Name="NodeIcon" Kind="{Binding KindIcon}" Width="12" Height="12" Foreground="{DynamicResource Brush.TextMuted}" />
                 </Border>
-                <Border Grid.Column="1" Margin="5,2,0,2" Padding="8,4" CornerRadius="9"
+                <Border x:Name="ItemCard" Grid.Column="1" Margin="5,2,0,2" Padding="8,4" CornerRadius="9"
                         Background="{DynamicResource Brush.Liquid.Row}" BorderBrush="{DynamicResource Brush.Liquid.RowRim}" BorderThickness="1">
                     <StackPanel>
                         <ToggleButton x:Name="RowToggle" Style="{StaticResource CardButton}" Padding="4,3" Margin="-4,-1,-4,-1"
@@ -166,6 +166,11 @@
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsExpanded}" Value="True">
                     <Setter TargetName="Chevron" Property="Kind" Value="ChevronUp" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsHighlighted}" Value="True">
+                    <Setter TargetName="ItemCard" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                    <Setter TargetName="ItemCard" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
+                    <Setter TargetName="ItemCard" Property="BorderThickness" Value="1.5" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>

@@ -149,6 +149,7 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
     private readonly ReceiverWorkItem item;
     private readonly bool live;
     private bool isExpanded;
+    private bool isHighlighted;
     private string durationText;
 
     public WorkItemViewModel(ReceiverWorkItem item, DateTimeOffset stepStart, bool live, DateTimeOffset now)
@@ -297,6 +298,13 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
         }
     }
 
+    /// <summary>Highlights this item when located from the member panel's current-activity entry.</summary>
+    public bool IsHighlighted
+    {
+        get => isHighlighted;
+        set => SetProperty(ref isHighlighted, value);
+    }
+
     public string ToggleName => IsTextWithheld ? Loc.T("Work.0121")
         : IsThought ? (IsExpanded ? Loc.T("Work.0124") : Loc.T("Work.0125"))
         : IsExpanded ? Loc.F("Work.0126", KindLabel) : Loc.F("Work.0127", KindLabel);
@@ -308,6 +316,7 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
     {
         if (previous is not WorkItemViewModel before) return;
         if (before.IsExpanded && CanExpand) IsExpanded = true;
+        if (before.IsHighlighted) IsHighlighted = true;
         // Same files: keep the previous list instance so the file rows are not regenerated on every poll
         // (a fresh list re-created them and the timeline visibly jumped, 2026-11-08 user: “像是重新渲染了”).
         if (before.Paths.SequenceEqual(Paths, StringComparer.Ordinal)) Paths = before.Paths;

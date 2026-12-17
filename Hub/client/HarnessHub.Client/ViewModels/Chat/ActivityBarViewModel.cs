@@ -525,6 +525,9 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         // follows the activity instead of going blank (2026-11-08 user: “这个咋显示空的……没有和活动同步”).
         var timeline = step ?? plan?.LatestTimeline;
         var running = timeline?.Items.LastOrDefault(item => item.IsRunning) ?? timeline?.Items.LastOrDefault();
+        var target = timeline is not null && running is not null && !string.IsNullOrEmpty(running.Id)
+            ? new ActivityLocateTarget(timeline.SessionKey, timeline.Id, running.Id)
+            : null;
         string? stepBadge = step is null ? null : $"Step {step.Index} of {step.Total}";
         string? activity = running is null ? null
             : running.HasCommand ? FirstLine(running.Command!)
@@ -535,7 +538,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
             : Loc.T("Member.TurnProcessingUnconfirmed");
         row.Set(member, member.Name, state, entry.Retrying,
             stepBadge, step is null ? null : $"Step {step.Index}", step?.Text, running?.KindIcon, activity, running?.HasCommand == true ? running.Command : running?.Title, elapsed,
-            entry.ProgressConfirmed ? "thinking" : "processing");
+            entry.ProgressConfirmed ? "thinking" : "processing", target);
     }
 
     /// <summary>While some chat view shows the bar it reads the work snapshots: record pills need them even when nobody works now.</summary>
@@ -590,6 +593,9 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         || (member.MembershipId is { } mid && controls?.IsWaitingMember(mid) == true);
 }
 
+/// <summary>Exact work-item identity backing a member row's current-activity summary.</summary>
+public sealed record ActivityLocateTarget(string SessionKey, string StepId, string ItemId);
+
 /// <summary>One fixed-height line of the activity bar; kept per friend and updated in place.</summary>
 public sealed class ActivityRowViewModel(string key) : ObservableObject
 {
@@ -603,6 +609,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     private MemberTurnAction turn;
     private DateTimeOffset? stoppedAt;
     private string? stepBadge, stepShort, stepText, activityIcon, activityText, activityDetail;
+    private ActivityLocateTarget? activityTarget;
     private string activeStatus = "thinking";
     private bool recordIsLastKnown;
     private Guid? executionId;
@@ -757,6 +764,15 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
             : activityText is null && stepText is not null ? "Tasks" : "Activity");
     public string? ActivityText => activityText;
     public bool HasActivity => activityText is not null;
+    public ActivityLocateTarget? ActivityTarget => activityTarget;
+    /// <summary>True when the current-activity chip points to a concrete work item that can be opened and located by ID.</summary>
+    public bool CanLocateActivity => !HasWorkspaceWarning && activityTarget is not null;
+    public string? ActivityTip => HasWorkspaceWarning
+        ? workspaceFailure?.Detail
+        : CanLocateActivity ? (ActivityDetail ?? ActivityText) + Loc.T("Chat.0082") : null;
+    public string ActivityAccessibleName => CanLocateActivity && InlineText is not null
+        ? $"{Name}，{InlineText}"
+        : InlineText ?? string.Empty;
     /// <summary>The full command (or title) for the expanded details; may span lines.</summary>
     public string? ActivityDetail => activityDetail;
     public bool HasDetail => stepText is not null || activityDetail is not null;
@@ -810,6 +826,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
             || name != nextName || state != nextState
             || stepBadge is not null || stepShort is not null || stepText is not null
             || activityIcon is not null || activityText is not null || activityDetail is not null
+            || activityTarget is not null
             || elapsed.Length > 0;
         workspaceBlocked = true;
         idle = false;
@@ -823,6 +840,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         name = nextName;
         state = nextState;
         stepBadge = stepShort = stepText = activityIcon = activityText = activityDetail = null;
+        activityTarget = null;
         elapsed = string.Empty;
         if (changed) OnPropertyChanged(string.Empty);
         else
@@ -855,6 +873,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
             || name != nextName || state != nextState
             || stepBadge is not null || stepShort is not null || stepText is not null
             || activityIcon is not null || activityText is not null || activityDetail is not null
+            || activityTarget is not null
             || elapsed.Length > 0;
         if (!changed) return;
         workspaceBlocked = false;
@@ -867,6 +886,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         name = nextName;
         state = nextState;
         stepBadge = stepShort = stepText = activityIcon = activityText = activityDetail = null;
+        activityTarget = null;
         elapsed = string.Empty;
         OnPropertyChanged(string.Empty);
     }
@@ -883,7 +903,8 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         var changed = workspaceBlocked || !stopped || !record || idle || retrying || !ReferenceEquals(this.member, member)
             || name != nextName || state != nextState
             || stepBadge != nextBadge || stepShort != nextShort || stepText != nextStepText
-            || activityIcon is not null || activityText is not null || activityDetail is not null;
+            || activityIcon is not null || activityText is not null || activityDetail is not null
+            || activityTarget is not null;
         var ticked = elapsed != nextElapsed;
         workspaceBlocked = false;
         idle = false;
@@ -900,6 +921,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         stepText = nextStepText;
         activityIcon = null;
         activityText = activityDetail = null;
+        activityTarget = null;
         elapsed = nextElapsed;
         if (changed) OnPropertyChanged(string.Empty);
         else if (ticked)
@@ -975,6 +997,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         state = Loc.T("Chat.0083");
         retrying = false;
         stepBadge = stepShort = stepText = activityDetail = null;
+        activityTarget = null;
         activityIcon = "Check";
         activityText = Loc.T("Chat.0084") + at.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
         OnPropertyChanged(string.Empty);
@@ -1002,12 +1025,13 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     }
 
     internal void Set(MemberViewModel? member, string name, string state, bool retrying, string? stepBadge, string? stepShort, string? stepText,
-        string? activityIcon, string? activityText, string? activityDetail, string elapsed, string status = "thinking")
+        string? activityIcon, string? activityText, string? activityDetail, string elapsed, string status = "thinking",
+        ActivityLocateTarget? activityTarget = null)
     {
         var changed = workspaceBlocked || idle || stopped || record || !ReferenceEquals(this.member, member) || this.name != name || this.state != state || this.retrying != retrying
             || this.activeStatus != status
             || this.stepBadge != stepBadge || this.stepShort != stepShort || this.stepText != stepText || this.activityIcon != activityIcon
-            || this.activityText != activityText || this.activityDetail != activityDetail;
+            || this.activityText != activityText || this.activityDetail != activityDetail || this.activityTarget != activityTarget;
         workspaceBlocked = false;
         idle = false;
         stopped = false;
@@ -1025,6 +1049,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         this.activityIcon = activityIcon;
         this.activityText = activityText;
         this.activityDetail = activityDetail;
+        this.activityTarget = activityTarget;
         var ticked = this.elapsed != elapsed;
         this.elapsed = elapsed;
         if (changed) OnPropertyChanged(string.Empty);

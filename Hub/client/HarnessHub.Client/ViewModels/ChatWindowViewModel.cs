@@ -59,6 +59,12 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
             DetailMember = null;
             InMain(main.RemoveFromGroupCommand, member);
         }, value => CanRemove(value as Members.MemberViewModel));
+        OpenContextFriendEditorCommand = new RelayCommand(value =>
+        {
+            if (value is not Members.MemberViewModel member || !main.OpenContextFriendEditorCommand.CanExecute(member)) return;
+            DetailMember = null;
+            InMain(main.OpenContextFriendEditorCommand, member);
+        }, value => value is Members.MemberViewModel member && main.OpenContextFriendEditorCommand.CanExecute(member));
         OpenInviteCommand = new RelayCommand(() => _ = main.OpenInviteAsync(Listed, this),
             () => ShowsGroupTools && main.OpenInviteCommand.CanExecute(Listed));
         CloseOverviewCommand = new RelayCommand(HideMembersTile);
@@ -165,6 +171,8 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
     public ICommand CloseMemberCommand { get; }
 
     public ICommand RemoveFromGroupCommand { get; }
+
+    public ICommand OpenContextFriendEditorCommand { get; }
 
     public bool CanRemoveDetailMember => CanRemove(DetailMember);
 

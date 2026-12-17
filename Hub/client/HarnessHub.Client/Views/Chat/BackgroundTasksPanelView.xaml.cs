@@ -104,6 +104,8 @@ public partial class BackgroundTasksPanelView : UserControl
     public event Action? CloseRequested;
     public event Action<BackgroundTaskItemViewModel>? SubagentRequested;
     public event Action<BackgroundTaskItemViewModel>? CommandRequested;
+    internal event Action<BackgroundTaskItemViewModel, FrameworkElement>? SubagentAnchorRequested;
+    internal event Action<BackgroundTaskItemViewModel, FrameworkElement>? CommandAnchorRequested;
 
     public void FocusFirst()
     {
@@ -192,20 +194,32 @@ public partial class BackgroundTasksPanelView : UserControl
 
     private void OnCardHeaderClick(object sender, RoutedEventArgs args)
     {
-        if (sender is not Button { DataContext: BackgroundTaskItemViewModel item }) return;
+        if (sender is not Button { DataContext: BackgroundTaskItemViewModel item } header) return;
+        var anchor = FindCardAnchor(header) ?? header;
         if (item.IsSubagent)
         {
-            SubagentRequested?.Invoke(item);
+            if (SubagentAnchorRequested is { } anchored) anchored.Invoke(item, anchor);
+            else SubagentRequested?.Invoke(item);
             return;
         }
 
         if (item.IsCommand)
         {
-            CommandRequested?.Invoke(item);
+            if (CommandAnchorRequested is { } anchored) anchored.Invoke(item, anchor);
+            else CommandRequested?.Invoke(item);
             return;
         }
 
         item.ToggleCommand.Execute(null);
+    }
+
+    private static FrameworkElement? FindCardAnchor(DependencyObject start)
+    {
+        for (var current = VisualTreeHelper.GetParent(start); current is not null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (current is FrameworkElement { Name: "Card" } card) return card;
+        }
+        return null;
     }
 
     private void OnBackClick(object sender, RoutedEventArgs args) => BackRequested?.Invoke();

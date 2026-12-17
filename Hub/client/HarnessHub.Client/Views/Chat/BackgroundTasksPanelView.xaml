@@ -29,7 +29,46 @@
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
-        <Style x:Key="CopyButton" TargetType="Button" BasedOn="{StaticResource IconButton}">
+        <Style x:Key="PanelIconButton" TargetType="Button" BasedOn="{StaticResource IconButton}">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="Face" CornerRadius="6" Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <Border x:Name="FocusBorder" CornerRadius="6" Background="Transparent"
+                                    BorderBrush="Transparent" BorderThickness="1.5" IsHitTestVisible="False"
+                                    Visibility="{Binding IsKeyboardNavigation, Source={x:Static behaviors:FocusCue.Current}, Converter={StaticResource VisibleWhen}}" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
+                                <Setter TargetName="FocusBorder" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="CopyButton" TargetType="Button" BasedOn="{StaticResource PanelIconButton}">
             <Setter Property="Width" Value="26" />
             <Setter Property="Height" Value="26" />
             <Setter Property="DockPanel.Dock" Value="Right" />
@@ -51,11 +90,14 @@
                     <ControlTemplate TargetType="Button">
                         <Grid Background="Transparent">
                             <Border x:Name="Fill" CornerRadius="13" Background="Transparent" />
+                            <Border x:Name="FocusBorder" CornerRadius="13" Background="Transparent"
+                                    BorderThickness="2" BorderBrush="Transparent" IsHitTestVisible="False" />
                             <ContentPresenter Margin="{TemplateBinding Padding}" />
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                <Setter TargetName="FocusBorder" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Hover}" />
@@ -263,17 +305,17 @@
         <!-- 头部：沿用「全部成员」卡标题栏排版（返回按钮 + 标题/会话范围 + 可选关闭按钮） -->
         <DockPanel x:Name="PanelHeader" DockPanel.Dock="Top" Margin="10,12,10,10" Background="Transparent"
                    overview:FloatingTile.IsDragHandle="True">
-            <Button x:Name="BackButton" DockPanel.Dock="Left" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="0,0,6,0"
+            <Button x:Name="BackButton" DockPanel.Dock="Left" Style="{StaticResource PanelIconButton}" Margin="0,0,6,0"
                     VerticalAlignment="Center" Click="OnBackClick" ToolTip="{loc:T Background.0081}" AutomationProperties.Name="{loc:T Background.0082}"
                     Visibility="{Binding ShowsBack, ElementName=Root, Converter={StaticResource VisibleWhen}}">
                 <controls:HubIcon Kind="ArrowLeft" Width="14" Height="14" />
             </Button>
-            <Button x:Name="CloseButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28"
+            <Button x:Name="CloseButton" DockPanel.Dock="Right" Style="{StaticResource PanelIconButton}" Margin="4,0,0,0"
                     VerticalAlignment="Center" Click="OnCloseClick" ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Background.0083}"
                     Visibility="{Binding ShowsClose, ElementName=Root, Converter={StaticResource VisibleWhen}}">
                 <controls:HubIcon Kind="Close" Width="12" Height="12" />
             </Button>
-            <Button x:Name="MinimizeButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28"
+            <Button x:Name="MinimizeButton" DockPanel.Dock="Right" Style="{StaticResource PanelIconButton}"
                     VerticalAlignment="Center" Command="{x:Static SystemCommands.MinimizeWindowCommand}"
                     Content="&#xE921;" FontFamily="{DynamicResource Font.Icon}" FontSize="12"
                     ToolTip="{loc:T Ui.0123}" AutomationProperties.Name="{loc:T Ui.0123}"
@@ -289,7 +331,8 @@
 
         <!-- 筛选与摘要 -->
         <StackPanel DockPanel.Dock="Top" Margin="10,8,10,4">
-            <Border CornerRadius="9" Padding="3" Background="{DynamicResource Brush.Hover}">
+            <Border CornerRadius="9" Padding="3" Background="{DynamicResource Brush.Hover}"
+                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
                 <UniformGrid Rows="1" AutomationProperties.Name="{loc:T Background.0084}">
                     <RadioButton x:Name="FilterAll" Style="{StaticResource CompactSegment}" Content="{Binding AllSegmentText}"
                                  IsChecked="{Binding ShowsAll, Mode=TwoWay}" AutomationProperties.Name="{Binding AllSegmentText}" />
