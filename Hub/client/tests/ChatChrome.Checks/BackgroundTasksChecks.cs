@@ -44,7 +44,7 @@ internal static class BackgroundTasksChecks
         CheckOperationFilesAndMessageJump();
         CheckFriendsTileEntryAndSearchReveal();
         CheckLongListVirtualizationAndTimings();
-        Console.WriteLine("PASS: background tasks text, counts / filter / in-place refresh, branch-following poller, subagent operation history (5-tuple lazy load, optional Summary/Status/DurationMs/ExitCode + legacy category fallback, standalone multi-window SubagentActivityWindow, live watched updates, null/[]/404/failure+stale+retry, old Hub unsupported, branch-switch close, command standalone detail window), in-card 「全部成员 ↔ 后台任务」 slide-in/slide-back & reduced motion, member theme, filters, search reveal (MainWindow & pop-out ChatWindow, tiles visible/hidden), and long-list virtualization & timings");
+        Console.WriteLine("PASS: background tasks text, counts / filter / in-place refresh, branch-following poller, subagent operation history (5-tuple lazy load, optional Summary/Status/DurationMs/ExitCode + legacy category fallback, in-place detail Popup without close button & blur auto-close, live watched updates, null/[]/404/failure+stale+retry, old Hub unsupported, branch-switch close, command in-place detail Popup), in-card 「全部成员 ↔ 后台任务」 slide-in/slide-back & reduced motion, member theme, filters, search reveal (MainWindow & pop-out ChatWindow, tiles visible/hidden), and long-list virtualization & timings");
     }
 
     internal static void CheckFriendMenus(string? screenshots)
@@ -99,7 +99,19 @@ internal static class BackgroundTasksChecks
             }
             if (screenshots is not null) Pause(250);
             Phase1MainWindowFixture.SaveElement(menu, screenshots, buttonName + ".png");
+            // Picking a subagent from the member badge menu opens the in-place detail Popup anchored to SubagentsCountButton (no close button, auto-closes on blur).
+            var pickedTask = (BackgroundTaskItemViewModel)entries[0].Header;
+            entries[0].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             menu.IsOpen = false;
+            WaitFor(() => memberPanel.TaskDetailPopup.IsOpen && ReferenceEquals(memberPanel.TaskDetailPopup.Item, pickedTask));
+            Assert(SubagentActivityWindow.OpenCount == 0
+                && ReferenceEquals(memberPanel.TaskDetailPopup.AnchorElement, button)
+                && memberPanel.TaskDetailPopup.SubagentContent is { } pickedView
+                && pickedView.FindName("DetailClose") is null
+                && pickedView.FindName("DetailMinimize") is null,
+                "picking a subagent from the member badge menu did not open an in-place detail Popup without close chrome");
+            button.Focus();
+            WaitFor(() => !memberPanel.TaskDetailPopup.IsOpen);
             memberPanel.ShowBackgroundTasks(agentId: alice, animate: false);
             WaitFor(() => memberPanel.IsShowingBackgroundTasks && panel.IsVisible);
             Assert(list.Items.Count == 5 && list.Items.Cast<BackgroundTaskItemViewModel>().All(item => item.Owner.AgentId == alice)
@@ -445,30 +457,48 @@ internal static class BackgroundTasksChecks
                 "panel header, unconfirmed note, ownership or elapsed text missing");
             AssertInside(panel, list);
 
-            // Command: click opens the standalone detail window instead of expanding inline.
+            // Command: click opens the in-place detail Popup anchored to the list item (no close button, auto-closes on blur / Esc).
             var command = model.Items.Single(item => item.Key.TaskId == "c1");
-            Invoke(HeaderOf(list, command));
-            WaitFor(() => CommandActivityWindow.FindOpen(model, command.Key) is not null);
+            var commandHeader = HeaderOf(list, command);
+            Invoke(commandHeader);
+            WaitFor(() => BackgroundTaskDetailPopupHost.FindOpen(model, command.Key) is not null);
             Drain();
-            var commandWindow = CommandActivityWindow.FindOpen(model, command.Key)!;
-            Assert(!command.IsExpanded && !command.SupportsInlineDetails, "clicking a command expanded inline");
-            var commandBoxes = Descendants<TextBox>(commandWindow).Where(box => box.IsVisible).ToArray();
+            var commandPopup = BackgroundTaskDetailPopupHost.FindOpen(model, command.Key)!;
+            var commandView = commandPopup.CommandContent!;
+            Assert(!command.IsExpanded && !command.SupportsInlineDetails && CommandActivityWindow.OpenCount == 0
+                && ReferenceEquals(commandPopup.AnchorElement?.DataContext, command),
+                "clicking a command expanded inline, opened a standalone window, or missed list-item anchoring");
+            AssertNoCloseChrome(commandView, "command detail popup");
+            var commandBoxes = Descendants<TextBox>(commandView).Where(box => box.IsVisible).ToArray();
             Assert(commandBoxes.Length == 2 && commandBoxes.All(box => box.IsReadOnly)
                 && commandBoxes[0].Text.Contains("dotnet build", StringComparison.Ordinal)
-                && Descendants<TextBlock>(commandWindow).Any(text => text.IsVisible && text.Text == "较早的输出已省略")
-                && Descendants<TextBlock>(commandWindow).Any(text => text.IsVisible && text.Text == "退出码 1"),
-                "command window detail / result / truncation / exit code missing");
-            Assert(Descendants<Button>(commandWindow).Count(item => item.IsVisible && (AutomationProperties.GetName(item) ?? "").StartsWith("复制", StringComparison.Ordinal)) == 2,
-                "command window copy buttons missing");
-            Save(commandWindow.Content as FrameworkElement, screenshots, "background-command-window.png");
-            Escape((FrameworkElement)commandWindow.Content);
-            Drain();
-            Assert(CommandActivityWindow.FindOpen(model, command.Key) is null && CommandActivityWindow.OpenCount == 0,
-                "Esc did not close the command detail window");
+                && Descendants<TextBlock>(commandView).Any(text => text.IsVisible && text.Text == "较早的输出已省略")
+                && Descendants<TextBlock>(commandView).Any(text => text.IsVisible && text.Text == "退出码 1"),
+                "command popup detail / result / truncation / exit code missing");
+            Assert(Descendants<Button>(commandView).Count(item => item.IsVisible && (AutomationProperties.GetName(item) ?? "").StartsWith("复制", StringComparison.Ordinal)) == 2,
+                "command popup copy buttons missing");
+            Save(commandView, screenshots, "background-command-popup.png");
 
-            // Keyboard: Down moves to the next card header; Esc returns to 「全部成员」 and restores focus to the button.
+            // Focus loss (moving keyboard focus outside the popup) auto-closes the detail Popup.
+            var backButton = (Button)panel.FindName("BackButton");
+            backButton.Focus();
+            WaitFor(() => BackgroundTaskDetailPopupHost.FindOpen(model, command.Key) is null && BackgroundTaskDetailPopupHost.OpenCount == 0);
+
+            // Re-open, then Esc closes cleanly and restores focus to the list item header.
+            Invoke(commandHeader);
+            WaitFor(() => BackgroundTaskDetailPopupHost.FindOpen(model, command.Key) is not null);
+            Escape(commandPopup.CommandContent!);
+            Drain();
+            Assert(BackgroundTaskDetailPopupHost.FindOpen(model, command.Key) is null && BackgroundTaskDetailPopupHost.OpenCount == 0,
+                "Esc did not close the command detail popup");
+
+            // Keyboard: CardHeader shows visible focus border; Down moves to the next card header; Esc returns to 「全部成员」 and restores focus.
             var header = HeaderOf(list, model.Visible[0]);
             header.Focus();
+            Drain();
+            Assert(header.Template?.FindName("FocusBorder", header) is Border focusBorder
+                && focusBorder.BorderBrush is SolidColorBrush focusBrush && focusBrush.Color.A > 0,
+                "focused background task CardHeader lacks a visible focus border");
             header.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(header)!, 0, Key.Down) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
             Drain();
             Assert(Keyboard.FocusedElement is Button { DataContext: var next } && ReferenceEquals(next, model.Visible[1]), "Down did not move to the next card");
@@ -859,8 +889,6 @@ internal static class BackgroundTasksChecks
 
             HarnessHub.Client.Behaviors.Motion.SetUserReduced(true);
             var (window, card) = Show(group, 380, 660, "HarnessHub synthetic subagent history");
-            SubagentActivityWindow? subWindow1 = null;
-            SubagentActivityWindow? subWindow2 = null;
             try
             {
                 card.ShowBackgroundTasks(focusFirst: false, animate: false);
@@ -869,96 +897,28 @@ internal static class BackgroundTasksChecks
                 var list = (ListBox)panel.FindName("TaskList");
                 Drain();
 
-                // Clicking subagent opens standalone SubagentActivityWindow (never expands inline details).
-                Invoke(HeaderOf(list, run));
-                WaitFor(() => SubagentActivityWindow.FindOpen(group.Background, run.Key) is not null);
-                subWindow1 = SubagentActivityWindow.FindOpen(group.Background, run.Key)!;
+                // Clicking subagent opens in-place detail Popup anchored to the list item (no close button, never expands inline).
+                var runHeader = HeaderOf(list, run);
+                Invoke(runHeader);
+                WaitFor(() => BackgroundTaskDetailPopupHost.FindOpen(group.Background, run.Key) is not null);
+                var subPopup = BackgroundTaskDetailPopupHost.FindOpen(group.Background, run.Key)!;
+                var subView = subPopup.SubagentContent!;
                 WaitFor(() => run.Operations.Count == 5 && run.Operations[0].StatusKey == "running");
                 Drain();
-                Assert(!run.IsExpanded && SubagentActivityWindow.OpenCount == 1,
-                    "clicking a subagent expanded inline or failed to register its standalone window");
+                Assert(!run.IsExpanded && SubagentActivityWindow.OpenCount == 0 && BackgroundTaskDetailPopupHost.OpenCount == 1
+                    && ReferenceEquals(subPopup.AnchorElement?.DataContext, run),
+                    "clicking a subagent expanded inline, opened a standalone window, or missed list-item anchoring");
+                AssertNoCloseChrome(subView, "subagent detail popup");
 
-                // Clicking the same subagent again activates the existing window (no duplicate).
-                Invoke(HeaderOf(list, run));
-                Drain();
-                Assert(SubagentActivityWindow.OpenCount == 1 && ReferenceEquals(SubagentActivityWindow.FindOpen(group.Background, run.Key), subWindow1),
-                    "re-clicking the same subagent opened a duplicate window");
-
-                // Opening a second subagent opens a second standalone window side by side (with honest NotReported message).
-                Invoke(HeaderOf(list, nullItem));
-                WaitFor(() => SubagentActivityWindow.FindOpen(group.Background, nullItem.Key) is not null);
-                subWindow2 = SubagentActivityWindow.FindOpen(group.Background, nullItem.Key)!;
-                Drain();
-                Assert(SubagentActivityWindow.OpenCount == 2, "two different subagents could not stay open side by side");
-                var nullTexts = Descendants<TextBlock>(subWindow2).Where(t => t.IsVisible).Select(t => t.Text).ToArray();
-                Assert(nullTexts.Contains("接入端尚未上报操作历史"),
-                    "NotReported subagent window did not show honest message");
-
-                // Clicking a command card opens a standalone command detail window; it must not expand inline.
-                cmd.IsExpanded = false;
-                Drain();
-                Invoke(HeaderOf(list, cmd));
-                WaitFor(() => CommandActivityWindow.FindOpen(group.Background, cmd.Key) is not null);
-                var cmdWindow = CommandActivityWindow.FindOpen(group.Background, cmd.Key)!;
-                Drain();
-                Assert(!cmd.IsExpanded && !cmd.SupportsInlineDetails && CommandActivityWindow.OpenCount == 1,
-                    "command card expanded inline or failed to register its standalone window");
-                var readingSurface = Application.Current.FindResource("Brush.Surface.ReadingSolid");
-                Assert(Equals(cmdWindow.Background, readingSurface)
-                    && cmdWindow.FindName("DetailSurface") is HarnessHub.Client.Controls.LiquidBorder detailSurface
-                    && Equals(detailSurface.Background, readingSurface),
-                    "command window did not use the shared opaque reading surface");
-                var cmdTexts = Descendants<TextBlock>(cmdWindow).Where(t => t.IsVisible).Select(t => t.Text).ToArray();
-                var cmdBoxes = Descendants<TextBox>(cmdWindow).Where(t => t.IsVisible).Select(t => t.Text).ToArray();
-                Assert(cmdBoxes.Any(t => t.Contains("dotnet test", StringComparison.Ordinal))
-                    && cmdBoxes.Any(t => t.Contains("ok", StringComparison.Ordinal))
-                    && cmdTexts.Contains("退出码 0") && cmdTexts.Contains("完成"),
-                    "command window missed command, output, exit code or status: "
-                    + string.Join(" | ", cmdTexts.Concat(cmdBoxes)));
-
-                // Re-clicking the same command activates the existing window; a second command opens side by side.
-                Invoke(HeaderOf(list, cmd));
-                Drain();
-                Assert(CommandActivityWindow.OpenCount == 1
-                    && ReferenceEquals(CommandActivityWindow.FindOpen(group.Background, cmd.Key), cmdWindow),
-                    "re-clicking the same command opened a duplicate window");
-
-                // Command output/status update in place while the standalone window is open.
-                var liveCmd = cmdTask with
-                {
-                    Task = cmdTask.Task with
-                    {
-                        Status = "failed",
-                        ExitCode = 1,
-                        Result = "ok\n合成实时追加输出",
-                        EndedAt = Now.AddSeconds(11),
-                        UpdatedAt = Now.AddSeconds(12)
-                    }
-                };
-                currentItems = [reopenedRun, nullTask, emptyTask, failTask, notFoundTask, liveCmd];
-                group.Background.Apply(currentItems, Rows(currentItems, a));
-                WaitFor(() => cmd.Result?.Contains("合成实时追加输出", StringComparison.Ordinal) == true
-                    && cmd.StatusKey == "failed" && cmd.ExitCodeText == "退出码 1");
-                var cmdTextsAfter = Descendants<TextBlock>(cmdWindow).Where(t => t.IsVisible).Select(t => t.Text).ToArray();
-                Assert(ReferenceEquals(cmdWindow.Item, cmd)
-                    && cmdTextsAfter.Contains("失败") && cmdTextsAfter.Contains("退出码 1")
-                    && Descendants<TextBox>(cmdWindow).Where(t => t.IsVisible).Any(t => t.Text.Contains("合成实时追加输出", StringComparison.Ordinal)),
-                    "open command window did not refresh its output, status or exit code in place");
-                Assert(cmdWindow.FindName("ExitChip") is Border exitChip
-                    && Equals(exitChip.Background, Application.Current.FindResource("Brush.DangerSoft")),
-                    "failed exit code did not use the shared danger surface");
-                card.ShowMembers(restoreFocus: false, animate: false);
-                Drain();
-
-                // Even after the main flyout closed, open SubagentActivityWindow keeps IsOpen=true and live-updates same-ID completion in place!
-                Assert(group.Background.IsOpen, "open SubagentActivityWindow did not keep BackgroundTasksViewModel.IsOpen active");
+                // Live watched updates refresh same-ID completion in place while the in-place Popup is open.
+                Assert(group.Background.IsOpen, "open subagent popup did not keep BackgroundTasksViewModel.IsOpen active");
                 var legacyBefore = run.Operations[1];
                 runningOps = [enrichedDone, legacyOnly, legacyFileChange, legacyWebSearch, legacyImageView];
-                var updatedWhileWindowOpen = reopenedRun with
+                var updatedWhilePopupOpen = reopenedRun with
                 {
                     Task = reopenedRun.Task with { ActivityCount = 3, LatestActivity = "合成运行失败", UpdatedAt = Now.AddSeconds(8) }
                 };
-                currentItems = [updatedWhileWindowOpen, nullTask, emptyTask, failTask, notFoundTask, cmdTask];
+                currentItems = [updatedWhilePopupOpen, nullTask, emptyTask, failTask, notFoundTask, cmdTask];
                 group.Background.Apply(currentItems, Rows(currentItems, a));
                 WaitFor(() => run.Operations.Count == 5 && run.Operations[0].StatusKey == "failed" && run.Operations[0].ExitCode == 1,
                     message: () => $"watched={run.IsHistoryWatched} state={run.HistoryState} dirty={run.IsHistoryDirty} inFlight={run.IsHistoryInFlight} count={run.Operations.Count} op0={run.Operations.FirstOrDefault()?.StatusKey}/{run.Operations.FirstOrDefault()?.ExitCode} isOpen={group.Background.IsOpen} reads={poller.HistoryReads}");
@@ -966,17 +926,14 @@ internal static class BackgroundTasksChecks
                 Assert(run.Operations[0].At == enrichedRunning.At && ReferenceEquals(run.Operations[1], legacyBefore),
                     "same-ID update did not preserve first timestamp or rebuilt an unchanged sibling operation");
 
-                // Inspect rendered operation cards inside subWindow1:
-                // - op 0 (enriched): Summary, Status("失败"), ExitCode("退出码 1"), Duration("2.4s"), raw Tool("run_command")
-                // - op 1..4 (legacy Tool+At only): camelCase commandExecution / fileChange / webSearch / imageView
-                //   -> human-readable category + raw Tool kept on secondary chip + Status/Exit/Duration chips Collapsed!
-                var opsList = (ItemsControl)subWindow1.FindName("OperationsList");
+                // Inspect rendered operation cards inside the in-place subagent popup.
+                var opsList = (ItemsControl)subView.FindName("OperationsList");
                 opsList.UpdateLayout();
                 Drain();
                 var opContainers = Enumerable.Range(0, opsList.Items.Count)
                     .Select(i => (DependencyObject)opsList.ItemContainerGenerator.ContainerFromIndex(i))
                     .ToArray();
-                Assert(opContainers.Length == 5, "SubagentActivityWindow did not render 5 operations");
+                Assert(opContainers.Length == 5, "Subagent detail popup did not render 5 operations");
 
                 static string BlockText(TextBlock block) =>
                     !string.IsNullOrEmpty(block.Text)
@@ -1006,32 +963,132 @@ internal static class BackgroundTasksChecks
                     Assert(!Descendants<Border>(opContainers[index]).Any(b => b.Name is "StatusChip" or "ExitChip" or "DurationChip" && b.IsVisible),
                         $"legacy {rawTool} Tool+At operation fabricated Status, ExitCode or Duration chips");
                 }
+                Save(subView, screenshots, "background-subagent-popup.png");
+
+                // Re-clicking the same subagent toggles the in-place popup closed.
+                Invoke(runHeader);
+                Drain();
+                Assert(!card.TaskDetailPopup.IsOpen && BackgroundTaskDetailPopupHost.OpenCount == 0,
+                    "re-clicking the same subagent did not toggle the in-place popup closed");
+
+                // Opening a second subagent opens in-place anchored to nullItem with honest NotReported message.
+                Invoke(HeaderOf(list, nullItem));
+                WaitFor(() => BackgroundTaskDetailPopupHost.FindOpen(group.Background, nullItem.Key) is not null);
+                var nullPopup = BackgroundTaskDetailPopupHost.FindOpen(group.Background, nullItem.Key)!;
+                Drain();
+                Assert(BackgroundTaskDetailPopupHost.OpenCount == 1 && ReferenceEquals(nullPopup.AnchorElement?.DataContext, nullItem),
+                    "second subagent did not retarget the in-place popup cleanly");
+                var nullTexts = Descendants<TextBlock>(nullPopup.SubagentContent!).Where(t => t.IsVisible).Select(t => t.Text).ToArray();
+                Assert(nullTexts.Contains("接入端尚未上报操作历史"),
+                    "NotReported subagent popup did not show honest message");
+
+                // Blur (host window deactivation) auto-closes the subagent detail Popup cleanly.
+                var otherWindow = new Window { Width = 240, Height = 160, ShowActivated = true, ShowInTaskbar = false, Title = "Synthetic blur trigger" };
+                try
+                {
+                    otherWindow.Show();
+                    otherWindow.Activate();
+                    WaitFor(() => !card.TaskDetailPopup.IsOpen && BackgroundTaskDetailPopupHost.OpenCount == 0);
+                }
+                finally
+                {
+                    otherWindow.Close();
+                    window.Activate();
+                    Drain();
+                }
+
+                // Clicking a command card opens the in-place command detail Popup (no close button, opaque surface, live update).
+                cmd.IsExpanded = false;
+                Drain();
+                Invoke(HeaderOf(list, cmd));
+                WaitFor(() => BackgroundTaskDetailPopupHost.FindOpen(group.Background, cmd.Key) is not null);
+                var cmdPopup = BackgroundTaskDetailPopupHost.FindOpen(group.Background, cmd.Key)!;
+                var cmdView = cmdPopup.CommandContent!;
+                Drain();
+                Assert(!cmd.IsExpanded && !cmd.SupportsInlineDetails && CommandActivityWindow.OpenCount == 0
+                    && BackgroundTaskDetailPopupHost.OpenCount == 1
+                    && ReferenceEquals(cmdPopup.AnchorElement?.DataContext, cmd),
+                    "command card expanded inline or failed to open its in-place popup");
+                AssertNoCloseChrome(cmdView, "command detail popup");
+                var readingSurface = Application.Current.FindResource("Brush.Surface.ReadingSolid");
+                Assert(cmdView.FindName("DetailSurface") is HarnessHub.Client.Controls.LiquidBorder detailSurface
+                    && Equals(detailSurface.Background, readingSurface),
+                    "command popup did not use the shared opaque reading surface");
+                var cmdTexts = Descendants<TextBlock>(cmdView).Where(t => t.IsVisible).Select(t => t.Text).ToArray();
+                var cmdBoxes = Descendants<TextBox>(cmdView).Where(t => t.IsVisible).Select(t => t.Text).ToArray();
+                Assert(cmdBoxes.Any(t => t.Contains("dotnet test", StringComparison.Ordinal))
+                    && cmdBoxes.Any(t => t.Contains("ok", StringComparison.Ordinal))
+                    && cmdTexts.Contains("退出码 0") && cmdTexts.Contains("完成"),
+                    "command popup missed command, output, exit code or status: "
+                    + string.Join(" | ", cmdTexts.Concat(cmdBoxes)));
+
+                // Command output/status update in place while the detail Popup is open.
+                var liveCmd = cmdTask with
+                {
+                    Task = cmdTask.Task with
+                    {
+                        Status = "failed",
+                        ExitCode = 1,
+                        Result = "ok\n合成实时追加输出",
+                        EndedAt = Now.AddSeconds(11),
+                        UpdatedAt = Now.AddSeconds(12)
+                    }
+                };
+                currentItems = [updatedWhilePopupOpen, nullTask, emptyTask, failTask, notFoundTask, liveCmd];
+                group.Background.Apply(currentItems, Rows(currentItems, a));
+                WaitFor(() => cmd.Result?.Contains("合成实时追加输出", StringComparison.Ordinal) == true
+                    && cmd.StatusKey == "failed" && cmd.ExitCodeText == "退出码 1");
+                var cmdTextsAfter = Descendants<TextBlock>(cmdView).Where(t => t.IsVisible).Select(t => t.Text).ToArray();
+                Assert(ReferenceEquals(cmdView.Item, cmd)
+                    && cmdTextsAfter.Contains("失败") && cmdTextsAfter.Contains("退出码 1")
+                    && Descendants<TextBox>(cmdView).Where(t => t.IsVisible).Any(t => t.Text.Contains("合成实时追加输出", StringComparison.Ordinal)),
+                    "open command popup did not refresh its output, status or exit code in place");
+                Assert(cmdView.FindName("ExitChip") is Border exitChip
+                    && Equals(exitChip.Background, Application.Current.FindResource("Brush.DangerSoft")),
+                    "failed exit code did not use the shared danger surface");
+
+                // Esc closes the command popup cleanly.
+                Escape(cmdView);
+                Drain();
+                Assert(!card.TaskDetailPopup.IsOpen && BackgroundTaskDetailPopupHost.OpenCount == 0,
+                    "Esc did not close command detail popup");
 
                 foreach (var palette in new[] { "Dark", "HighContrast" })
                 {
-                    WithPalette(palette, () => Drain(), fluent: palette == "Dark");
+                    WithPalette(palette, () =>
+                    {
+                        card.ShowBackgroundTasks(focusFirst: false, animate: false);
+                        WaitFor(() => card.IsShowingBackgroundTasks);
+                        Invoke(HeaderOf(list, cmd));
+                        WaitFor(() => BackgroundTaskDetailPopupHost.FindOpen(group.Background, cmd.Key) is not null);
+                        var themedView = BackgroundTaskDetailPopupHost.FindOpen(group.Background, cmd.Key)!.CommandContent!;
+                        Drain();
+                        Save(themedView, screenshots, $"background-command-popup-{palette.ToLowerInvariant()}.png");
+                        Escape(themedView);
+                        Drain();
+                        Assert(!card.TaskDetailPopup.IsOpen, $"Esc did not close command popup under {palette}");
+                    }, fluent: palette == "Dark");
                 }
 
-                // Esc closes the subagent window cleanly and releases its watcher.
-                Escape((FrameworkElement)subWindow1.Content);
+                // Switching back to Members with NO popup open: task updates issue 0 extra history RPCs.
+                card.ShowMembers(restoreFocus: false, animate: false);
                 Drain();
-                Assert(SubagentActivityWindow.FindOpen(group.Background, run.Key) is null && SubagentActivityWindow.OpenCount == 1,
-                    "Esc did not close SubagentActivityWindow");
-                subWindow1 = null;
-
-                // With NO subagent window watching `run` and NO background page open, task updates issue 0 extra history RPCs.
                 var readsBeforeUnwatched = poller.HistoryReads;
-                var unwatchedUpdate = updatedWhileWindowOpen with
+                var unwatchedUpdate = updatedWhilePopupOpen with
                 {
-                    Task = updatedWhileWindowOpen.Task with { ActivityCount = 4, LatestActivity = "静默变更", UpdatedAt = Now.AddSeconds(9) }
+                    Task = updatedWhilePopupOpen.Task with { ActivityCount = 4, LatestActivity = "静默变更", UpdatedAt = Now.AddSeconds(9) }
                 };
                 currentItems = [unwatchedUpdate, nullTask, emptyTask, failTask, notFoundTask, cmdTask];
                 group.Background.Apply(currentItems, Rows(currentItems, a));
                 Pause(150);
                 Assert(poller.HistoryReads == readsBeforeUnwatched && run.IsHistoryDirty,
-                    $"unwatched subagent fired extra history RPCs after its window closed (before={readsBeforeUnwatched}, after={poller.HistoryReads})");
+                    $"unwatched subagent fired extra history RPCs after its popup closed (before={readsBeforeUnwatched}, after={poller.HistoryReads})");
 
-                // Branch switch (ScopeReset) automatically closes remaining open subagent windows AND drops stale in-flight history!
+                // Branch switch (ScopeReset) automatically closes open detail Popup AND drops stale in-flight history!
+                card.ShowBackgroundTasks(focusFirst: false, animate: false);
+                WaitFor(() => card.IsShowingBackgroundTasks);
+                Invoke(HeaderOf(list, nullItem));
+                WaitFor(() => BackgroundTaskDetailPopupHost.FindOpen(group.Background, nullItem.Key) is not null);
                 var pendingOld = new TaskCompletionSource<BackgroundTaskHistoryView>(TaskCreationOptions.RunContinuationsAsynchronously);
                 holdHistory = pendingOld;
                 run.MarkHistoryDirty();
@@ -1041,22 +1098,43 @@ internal static class BackgroundTasksChecks
                 WaitFor(() => holdHistory is null);
                 shown = b2;
                 poller.Restart();
-                WaitFor(() => SubagentActivityWindow.OpenCount == 0
+                WaitFor(() => BackgroundTaskDetailPopupHost.OpenCount == 0
+                    && SubagentActivityWindow.OpenCount == 0
                     && CommandActivityWindow.OpenCount == 0
                     && group.Background.HasData && group.Background.Items.Count == 1 && group.Background.Items[0].Key.BranchId == b2);
-                subWindow2 = null;
                 pendingOld.SetResult(new BackgroundTaskHistoryView { Operations = [op1, op2] });
                 Pause(100);
                 Assert(group.Background.Items.Single().Key.TaskId == "h-b2" && group.Background.Items.Single().Operations.Count == 0,
                     "stale history response from old branch leaked after branch switch");
 
-                // Command detail window lifecycle: a failed poll marks the old snapshot as last-known instead of live;
-                // a successful snapshot that no longer contains the task closes the window instead of keeping a detached VM.
+                // In-place command popup stale & TaskRemoved lifecycle:
                 var b2Cmd = Make(a, b2, "c-b2", "command", "running", true, detail: "echo b2", result: "b2 output");
                 b2Items = [b2Task, b2Cmd];
                 group.Background.Apply(b2Items, Rows(b2Items, a));
                 WaitFor(() => group.Background.Items.Count == 2);
                 var b2CmdItem = group.Background.Items.Single(item => item.Key.TaskId == "c-b2");
+                Invoke(HeaderOf(list, b2CmdItem));
+                WaitFor(() => BackgroundTaskDetailPopupHost.FindOpen(group.Background, b2CmdItem.Key) is not null);
+                var b2CmdView = BackgroundTaskDetailPopupHost.FindOpen(group.Background, b2CmdItem.Key)!.CommandContent!;
+                Drain();
+                var popupStaleBanner = (Border)b2CmdView.FindName("StaleBanner");
+                Assert(!b2CmdView.IsSnapshotStale && !popupStaleBanner.IsVisible, "fresh command popup incorrectly started stale");
+                group.Background.NoteFailure();
+                Drain();
+                Assert(b2CmdView.IsSnapshotStale && popupStaleBanner.IsVisible, "failed poll did not mark open command popup stale");
+                group.Background.NoteFresh();
+                Drain();
+                Assert(!b2CmdView.IsSnapshotStale && !popupStaleBanner.IsVisible, "recovered poll did not clear stale command popup state");
+                b2Items = [b2Task];
+                group.Background.Apply(b2Items, Rows(b2Items, a));
+                Assert(BackgroundTaskDetailPopupHost.FindOpen(group.Background, b2CmdItem.Key) is null && BackgroundTaskDetailPopupHost.OpenCount == 0,
+                    "removed task left its command detail popup open");
+
+                // Restore b2Cmd and keep standalone CommandActivityWindow lifecycle checks passing too.
+                b2Items = [b2Task, b2Cmd];
+                group.Background.Apply(b2Items, Rows(b2Items, a));
+                WaitFor(() => group.Background.Items.Count == 2);
+                b2CmdItem = group.Background.Items.Single(item => item.Key.TaskId == "c-b2");
                 var b2CmdWindow = CommandActivityWindow.Open(group.Background, b2CmdItem, null);
                 Drain();
                 var staleBanner = (Border)b2CmdWindow.FindName("StaleBanner");
@@ -1085,8 +1163,6 @@ internal static class BackgroundTasksChecks
                 Assert(CommandActivityWindow.FindOpen(group.Background, b2CmdItem.Key) is null && CommandActivityWindow.OpenCount == 0,
                     "a task removed from the snapshot left its command window bound to the old VM");
 
-                // Race: the same key reappears and opens a new window before the old window's delayed close runs.
-                // The old window's OnWindowClosed must not remove the new instance's mapping.
                 b2Items = [b2Task, b2Cmd];
                 group.Background.Apply(b2Items, Rows(b2Items, a));
                 var b2CmdItem2 = group.Background.Items.Single(item => item.Key.TaskId == "c-b2");
@@ -1101,8 +1177,7 @@ internal static class BackgroundTasksChecks
             }
             finally
             {
-                subWindow1?.Close();
-                subWindow2?.Close();
+                BackgroundTaskDetailPopupHost.CloseFor(group.Background);
                 CommandActivityWindow.CloseFor(group.Background);
                 window.Close();
             }
@@ -1237,7 +1312,6 @@ internal static class BackgroundTasksChecks
             return Task.CompletedTask;
         };
 
-        SubagentActivityWindow? subWindow = null;
         try
         {
             card.ShowBackgroundTasks();
@@ -1246,9 +1320,10 @@ internal static class BackgroundTasksChecks
             var taskList = (ListBox)panel.FindName("TaskList");
             var helper = model.Items.Single();
             Invoke(HeaderOf(taskList, helper));
-            WaitFor(() => SubagentActivityWindow.FindOpen(model, helper.Key) is not null && helper.Operations.Count == 4);
-            subWindow = SubagentActivityWindow.FindOpen(model, helper.Key)!;
+            WaitFor(() => BackgroundTaskDetailPopupHost.FindOpen(model, helper.Key) is not null && helper.Operations.Count == 4);
+            var subView = BackgroundTaskDetailPopupHost.FindOpen(model, helper.Key)!.SubagentContent!;
             Drain();
+            AssertNoCloseChrome(subView, "subagent files & jump popup");
 
             // Verify VM projections: unconfirmed/running use target labels (never "已修改"), completed capped to 8 files,
             // rename formats "PreviousPath → Path", unknown line stats stay null.
@@ -1272,7 +1347,7 @@ internal static class BackgroundTasksChecks
                 "completed operation files or MessageId did not project accurately");
 
             // Verify WPF rendering: only operations with MessageId show JumpMessageButton; clicking jumps in-scope, failure shows JumpNoticeText.
-            var opsList = (ListBox)subWindow.FindName("OperationsList");
+            var opsList = (ListBox)subView.FindName("OperationsList");
             opsList.ScrollIntoView(helper.Operations[0]);
             Drain();
             var c0 = (DependencyObject)opsList.ItemContainerGenerator.ContainerFromItem(helper.Operations[0]);
@@ -1291,12 +1366,12 @@ internal static class BackgroundTasksChecks
             Assert(ReferenceEquals(jumped[0].Group, group) && jumped[0].MessageId == confirmedMessageId,
                 "JumpMessageButton did not navigate to exact (group, messageId)");
 
-            // Failed jump displays inline notice cleanly without throwing.
+            // Failed jump displays inline notice cleanly inside the popup without throwing.
             opsList.ScrollIntoView(helper.Operations[3]);
             Drain();
             var c3 = (DependencyObject)opsList.ItemContainerGenerator.ContainerFromItem(helper.Operations[3]);
             var jumpBtn3 = Descendants<Button>(c3).Single(b => b.Name == "JumpMessageButton");
-            var jumpNotice = (TextBlock)subWindow.FindName("JumpNoticeText");
+            var jumpNotice = (TextBlock)subView.FindName("JumpNoticeText");
             Invoke(jumpBtn3);
             WaitFor(() => jumpNotice.IsVisible && jumpNotice.Text.Contains("未在当前会话找到原消息", StringComparison.Ordinal));
 
@@ -1340,7 +1415,7 @@ internal static class BackgroundTasksChecks
         }
         finally
         {
-            subWindow?.Close();
+            BackgroundTaskDetailPopupHost.CloseFor(model);
             SubagentActivityWindow.CloseFor(model);
             window.Close();
         }
@@ -1503,42 +1578,39 @@ internal static class BackgroundTasksChecks
             ((RadioButton)mainBgPanel.FindName("FilterAll")).IsChecked = true;
             Drain();
 
-            // Command card opens a standalone command detail window inside the member card; subagent opens its history window.
+            // Command card opens an in-place command detail Popup anchored to the list item; subagent opens its in-place history Popup.
             var mainBgList = (ListBox)mainBgPanel.FindName("TaskList");
             var cmdInCard = groupA.Background.Items.Single(item => item.Key.TaskId == "c1");
             cmdInCard.IsExpanded = false;
             Drain();
             Invoke(HeaderOf(mainBgList, cmdInCard));
-            WaitFor(() => CommandActivityWindow.FindOpen(groupA.Background, cmdInCard.Key) is not null);
-            var cmdWindowInCard = CommandActivityWindow.FindOpen(groupA.Background, cmdInCard.Key)!;
+            WaitFor(() => BackgroundTaskDetailPopupHost.FindOpen(groupA.Background, cmdInCard.Key) is not null);
+            var cmdPopupInCard = BackgroundTaskDetailPopupHost.FindOpen(groupA.Background, cmdInCard.Key)!;
             Drain();
             Assert(!cmdInCard.IsExpanded && !cmdInCard.SupportsInlineDetails
-                && SubagentActivityWindow.OpenCount == 0 && CommandActivityWindow.OpenCount == 1,
-                "command card expanded inline inside the member card or failed to open its detail window");
+                && SubagentActivityWindow.OpenCount == 0 && CommandActivityWindow.OpenCount == 0
+                && BackgroundTaskDetailPopupHost.OpenCount == 1
+                && ReferenceEquals(cmdPopupInCard.AnchorElement?.DataContext, cmdInCard),
+                "command card expanded inline inside the member card or failed to open its in-place popup");
+            AssertNoCloseChrome(cmdPopupInCard.CommandContent!, "tile command popup");
 
-            // A different command opens a second window side by side; re-clicking the first keeps both.
+            // Clicking a different command retargets the in-place Popup to the new list item.
             var runningCmd = groupA.Background.Items.Single(item => item.Key.TaskId == "j1");
             Invoke(HeaderOf(mainBgList, runningCmd));
-            WaitFor(() => CommandActivityWindow.FindOpen(groupA.Background, runningCmd.Key) is not null);
-            Assert(CommandActivityWindow.OpenCount == 2
-                && ReferenceEquals(CommandActivityWindow.FindOpen(groupA.Background, cmdInCard.Key), cmdWindowInCard),
-                "two different commands could not stay open side by side");
+            WaitFor(() => BackgroundTaskDetailPopupHost.FindOpen(groupA.Background, runningCmd.Key) is not null);
+            Assert(BackgroundTaskDetailPopupHost.OpenCount == 1
+                && ReferenceEquals(BackgroundTaskDetailPopupHost.FindOpen(groupA.Background, runningCmd.Key)!.AnchorElement?.DataContext, runningCmd),
+                "clicking a second command did not retarget the in-place popup to that list item");
 
             var helperInCard = groupA.Background.Items.Single(item => item.Key.TaskId == "h1");
             Invoke(HeaderOf(mainBgList, helperInCard));
-            WaitFor(() => SubagentActivityWindow.FindOpen(groupA.Background, helperInCard.Key) is not null
+            WaitFor(() => BackgroundTaskDetailPopupHost.FindOpen(groupA.Background, helperInCard.Key) is not null
                 && helperInCard.Operations.Count == 1 && helperInCard.Operations[0].StatusKey == "running");
-            Assert(!helperInCard.IsExpanded, "subagent card expanded inline instead of opening standalone window");
+            Assert(!helperInCard.IsExpanded && SubagentActivityWindow.OpenCount == 0,
+                "subagent card expanded inline or opened a standalone window instead of in-place popup");
+            AssertNoCloseChrome(BackgroundTaskDetailPopupHost.FindOpen(groupA.Background, helperInCard.Key)!.SubagentContent!, "tile subagent popup");
 
-            // Boundary 1: Switch member card back to 「全部成员」 via Esc while SubagentActivityWindow stays open ->
-            // same-ID completion update (status + duration + exit code, preserving first At) STILL refreshes the open window!
-            Escape(mainBgPanel);
-            Drain();
-            Assert(!mainFriends.IsShowingBackgroundTasks && !mainFriends.LastTransitionAnimated
-                && mainMembersHost.Visibility == Visibility.Visible && mainBgPanel.Visibility == Visibility.Collapsed
-                && groupA.Background.IsOpen && SubagentActivityWindow.OpenCount == 1,
-                "switching card back to 「全部成员」 closed the open subagent window or dropped IsOpen");
-
+            // Live same-ID completion update refreshes the open in-place subagent Popup in place (preserving first At).
             tileOps =
             [
                 new ReceiverBackgroundTaskOperation
@@ -1561,16 +1633,17 @@ internal static class BackgroundTasksChecks
                 && helperInCard.Operations[0].DurationText == "1.4s"
                 && helperInCard.Operations[0].ExitCode == 0);
             Assert(helperInCard.Operations[0].At == liveOpAt,
-                "same-ID completion update while on 「全部成员」 did not preserve first timestamp");
+                "same-ID completion update inside open popup did not preserve first timestamp");
 
-            // Boundary 2: Switching conversation closes open SubagentActivityWindow so it never leaks to the new conversation.
+            // Boundary 1: Switching conversation closes open detail Popup so it never leaks to the new conversation.
             model.SelectedGroup = groupB;
             Pause(80);
             Drain();
-            Assert(SubagentActivityWindow.OpenCount == 0 && CommandActivityWindow.OpenCount == 0 && !groupA.Background.IsOpen,
-                "switching conversation left the previous conversation's background detail windows open");
+            Assert(BackgroundTaskDetailPopupHost.OpenCount == 0 && SubagentActivityWindow.OpenCount == 0
+                && CommandActivityWindow.OpenCount == 0 && !groupA.Background.IsOpen,
+                "switching conversation left the previous conversation's background detail popups open");
 
-            // Boundary 3: Switch back to groupA (on 「全部成员」, 0 open windows, background page hidden) -> 0 extra history RPCs on update!
+            // Boundary 2: Switch back to groupA (on 「全部成员」, 0 open popups, background page hidden) -> 0 extra history RPCs on update!
             model.SelectedGroup = groupA;
             Pause(80);
             Drain();
@@ -1583,7 +1656,7 @@ internal static class BackgroundTasksChecks
             groupA.Background.Apply(itemsAUpdated2, Rows(itemsAUpdated2, friendA));
             Pause(100);
             Assert(tileHistoryCalls == callsBeforeQuiet && !groupA.Background.IsOpen && helperInCard.IsHistoryDirty,
-                $"history was fetched while no subagent window and no background page were visible (before={callsBeforeQuiet}, after={tileHistoryCalls})");
+                $"history was fetched while no subagent popup and no background page were visible (before={callsBeforeQuiet}, after={tileHistoryCalls})");
 
             // 3b. Animated slide (when OS animations are enabled): slide-in and slide-back settle cleanly.
             HarnessHub.Client.Behaviors.Motion.SetUserReduced(false);
@@ -1669,6 +1742,8 @@ internal static class BackgroundTasksChecks
         }
         finally
         {
+            BackgroundTaskDetailPopupHost.CloseFor(groupA.Background);
+            BackgroundTaskDetailPopupHost.CloseFor(groupB.Background);
             SubagentActivityWindow.CloseFor(groupA.Background);
             SubagentActivityWindow.CloseFor(groupB.Background);
             CommandActivityWindow.CloseFor(groupA.Background);
@@ -1838,24 +1913,27 @@ internal static class BackgroundTasksChecks
             Assert(realizedAfterReveal > 0 && realizedAfterReveal <= 40,
                 $"deep reveal broke TaskList virtualization ({realizedAfterReveal}/{taskCount})");
 
-            // 3. Measure opening SubagentActivityWindow with 400 operations + verify true virtualization.
+            // 3. Measure opening in-place SubagentActivityDetailView Popup with 400 operations + verify true virtualization.
             var longHelper = model.Items.Single(item => item.Key.TaskId == "long-000");
             var openHistorySw = Stopwatch.StartNew();
-            historyWindow = SubagentActivityWindow.Open(model, longHelper, window);
-            WaitFor(() => longHelper.Operations.Count == opCount && historyWindow.TimelineScrollViewer is { ScrollableHeight: > 0 });
+            Invoke(HeaderOf(taskList, longHelper));
+            WaitFor(() => BackgroundTaskDetailPopupHost.FindOpen(model, longHelper.Key) is { SubagentContent: { TimelineScrollViewer.ScrollableHeight: > 0 } }
+                && longHelper.Operations.Count == opCount);
             Drain();
             openHistorySw.Stop();
             var openHistoryMs = openHistorySw.Elapsed.TotalMilliseconds;
 
-            var opsList = (ListBox)historyWindow.FindName("OperationsList");
-            var opsScroll = historyWindow.TimelineScrollViewer!;
-            var newActivityBtn = (Button)historyWindow.FindName("NewActivityButton");
+            var historyView = BackgroundTaskDetailPopupHost.FindOpen(model, longHelper.Key)!.SubagentContent!;
+            AssertNoCloseChrome(historyView, "long subagent detail popup");
+            var opsList = (ListBox)historyView.FindName("OperationsList");
+            var opsScroll = historyView.TimelineScrollViewer!;
+            var newActivityBtn = (Button)historyView.FindName("NewActivityButton");
             Assert(VirtualizingPanel.GetIsVirtualizing(opsList)
                 && VirtualizingPanel.GetVirtualizationMode(opsList) == VirtualizationMode.Recycling,
-                "SubagentActivityWindow OperationsList is not using Recycling virtualization");
+                "Subagent detail popup OperationsList is not using Recycling virtualization");
             var realizedOnOpen = RealizedCount(opsList);
             Assert(realizedOnOpen > 0 && realizedOnOpen <= 45,
-                $"SubagentActivityWindow realized too many containers on open ({realizedOnOpen}/{opCount})");
+                $"Subagent detail popup realized too many containers on open ({realizedOnOpen}/{opCount})");
             WaitFor(() => opsScroll.VerticalOffset >= opsScroll.ScrollableHeight - 24);
 
             // 4. Measure scrolling across 12 offsets (bottom -> top -> mid -> bottom) and confirm virtualization holds.
@@ -1917,10 +1995,21 @@ internal static class BackgroundTasksChecks
         }
         finally
         {
+            BackgroundTaskDetailPopupHost.CloseFor(model);
             historyWindow?.Close();
             SubagentActivityWindow.CloseFor(model);
             window.Close();
         }
+    }
+
+    private static void AssertNoCloseChrome(FrameworkElement detailView, string label)
+    {
+        Assert(detailView.FindName("DetailClose") is null && detailView.FindName("DetailMinimize") is null,
+            $"{label} still exposed close or minimize chrome");
+        Assert(!Descendants<Button>(detailView).Any(button => button.IsVisible
+                && ((AutomationProperties.GetName(button) ?? string.Empty).Contains("关闭", StringComparison.Ordinal)
+                    || (AutomationProperties.GetName(button) ?? string.Empty).Contains("Close", StringComparison.OrdinalIgnoreCase))),
+            $"{label} rendered a close button");
     }
 
     private sealed class AppInfo : IApplicationInfoQuery
@@ -1980,9 +2069,21 @@ internal static class BackgroundTasksChecks
 
     private static Button HeaderOf(ListBox list, BackgroundTaskItemViewModel item)
     {
+        list.UpdateLayout();
         list.ScrollIntoView(item);
         Drain();
-        var container = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(item);
+        list.UpdateLayout();
+        var container = list.ItemContainerGenerator.ContainerFromItem(item) as ListBoxItem;
+        if (container is null)
+        {
+            WaitFor(() =>
+            {
+                list.ScrollIntoView(item);
+                list.UpdateLayout();
+                return list.ItemContainerGenerator.ContainerFromItem(item) is ListBoxItem;
+            }, 2000, () => $"container missing for {item.Key.TaskId} (visible={list.IsVisible}, count={list.Items.Count}, contains={list.Items.Contains(item)}, status={list.ItemContainerGenerator.Status})");
+            container = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(item);
+        }
         return Descendants<Button>(container).First(button => button.Name == "Header");
     }
 

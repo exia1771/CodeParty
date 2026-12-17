@@ -230,7 +230,7 @@ internal static class ActivityFlyoutBadgeChecks
         var chat = fixture.ChatView;
         var live = fixture.Group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(bubble => bubble.Member == fixture.Alice && !bubble.IsHistoricalSnapshot);
         var view = Descendants<FriendActivityBubbleView>(chat).Single(candidate => ReferenceEquals(candidate.DataContext, live));
-        var speed = (Border)view.FindName("LiveThroughputMetric");
+        var speed = (Control)view.FindName("LiveThroughputMetric");
         var icon = Descendants<HubIcon>(speed).Single();
         var value = Descendants<TextBlock>(speed).Single();
 
@@ -345,8 +345,8 @@ internal static class ActivityFlyoutBadgeChecks
         var chat = fixture.ChatView;
         var live = fixture.Group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(bubble => bubble.Member == fixture.Alice && !bubble.IsHistoricalSnapshot);
         var view = Descendants<FriendActivityBubbleView>(chat).Single(candidate => ReferenceEquals(candidate.DataContext, live));
-        var context = (Border)view.FindName("LiveContextMetric");
-        var cache = (Border)view.FindName("LiveCacheHitMetric");
+        var context = (Control)view.FindName("LiveContextMetric");
+        var cache = (Control)view.FindName("LiveCacheHitMetric");
 
         Assert(context.IsVisible && !cache.IsVisible, "the cache-hit badge showed without any cache data");
         Assert(context.ToolTip is string tip && tip.Length <= 12,
@@ -392,8 +392,8 @@ internal static class ActivityFlyoutBadgeChecks
 
         var after = Descendants<FriendActivityBubbleView>(chat).Single(candidate => candidate.DataContext is FriendActivityBubbleViewModel vm
             && ReferenceEquals(vm.Member, fixture.Alice) && !vm.IsHistoricalSnapshot);
-        var contextAfter = (Border)after.FindName("LiveContextMetric");
-        var cacheAfter = (Border)after.FindName("LiveCacheHitMetric");
+        var contextAfter = (Control)after.FindName("LiveContextMetric");
+        var cacheAfter = (Control)after.FindName("LiveCacheHitMetric");
         Assert(cacheAfter.IsVisible, "the cache-hit badge did not appear with cache data");
         Assert(cacheAfter.TranslatePoint(default, after).X >= contextAfter.TranslatePoint(default, after).X,
             "the cache-hit badge is not to the right of the context badge");
@@ -471,8 +471,8 @@ internal static class ActivityFlyoutBadgeChecks
         var chat = fixture.ChatView;
         var live = fixture.Group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(bubble => bubble.Member == fixture.Alice && !bubble.IsHistoricalSnapshot);
         var view = Descendants<FriendActivityBubbleView>(chat).Single(candidate => ReferenceEquals(candidate.DataContext, live));
-        var context = (Border)view.FindName("LiveContextMetric");
-        var speed = (Border)view.FindName("LiveThroughputMetric");
+        var context = (Control)view.FindName("LiveContextMetric");
+        var speed = (Control)view.FindName("LiveThroughputMetric");
 
         // 展示 + 点击打开：浮窗是点击外部即收起的那一种。
         Click(context);
@@ -517,15 +517,15 @@ internal static class ActivityFlyoutBadgeChecks
         fixture.Group.RefreshChatStream();
         Drain();
         var unreported = LiveBubbleView(chat, fixture);
-        Assert(!((Border)unreported.FindName("LiveCacheHitMetric")).IsVisible,
+        Assert(!((FrameworkElement)unreported.FindName("LiveCacheHitMetric")).IsVisible,
             "an unreported cache sample still drew the cache-hit badge");
 
         fixture.Alice.UpdateReceiver(ReceiverStatusViewModel.From(CacheStatus(reported: true), true, DateTimeOffset.UtcNow));
         fixture.Group.RefreshChatStream();
         Drain();
         var reported = LiveBubbleView(chat, fixture);
-        var cache = (Border)reported.FindName("LiveCacheHitMetric");
-        var contextAfter = (Border)reported.FindName("LiveContextMetric");
+        var cache = (Control)reported.FindName("LiveCacheHitMetric");
+        var contextAfter = (Control)reported.FindName("LiveContextMetric");
         Assert(cache.IsVisible && cache.TranslatePoint(default, reported).X >= contextAfter.TranslatePoint(default, reported).X,
             "a reported cache sample did not put the cache-hit badge right of the context badge");
         Click(cache);
@@ -611,7 +611,7 @@ internal static class ActivityFlyoutBadgeChecks
                 "the snapshot bubble borrowed live runtime metrics");
             Assert(context.IsVisible && cache.IsVisible && speed.IsVisible,
                 $"a snapshot with data did not show its context / cache-hit / speed badges (context={context.IsVisible}, cache={cache.IsVisible}, speed={speed.IsVisible})");
-            Assert(!((Border)view.FindName("LiveContextMetric")).IsVisible && !((Border)view.FindName("LiveCacheHitMetric")).IsVisible,
+            Assert(!((FrameworkElement)view.FindName("LiveContextMetric")).IsVisible && !((FrameworkElement)view.FindName("LiveCacheHitMetric")).IsVisible,
                 "the snapshot bubble showed the live badges");
             Assert(Descendants<TextBlock>(context).Single().Text == "64k / 100k",
                 $"the snapshot context badge read '{Descendants<TextBlock>(context).Single().Text}'");

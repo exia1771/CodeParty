@@ -2564,6 +2564,7 @@ internal static partial class ConversationBranchChecks
     internal sealed partial class BranchHub : IDisposable
     {
         public readonly Guid ProjectId = Guid.NewGuid();
+        public readonly List<ReceiverWorkView> WorkItems = [];
         public readonly Guid B1 = Guid.NewGuid(), B2 = Guid.NewGuid(), B3 = Guid.NewGuid(), B4 = Guid.NewGuid(), B5 = Guid.NewGuid();
         public Guid Created;
         private int nextBranchOrdinal = 6;
@@ -2656,7 +2657,7 @@ internal static partial class ConversationBranchChecks
                 nameof(IAdminService.UpdateConversationBranchSettingsAsync) => SettingsAsync((Guid)args![1]!, (UpdateConversationBranchSettingsCommand)args[2]!),
                 nameof(IAdminService.RequestReceiverSessionAsync) => Run(() => Session((RequestReceiverSessionCommand)args![1]!)),
                 nameof(IAdminService.RequestReceiverPermissionModeAsync) => WriteNativePermission((RequestReceiverPermissionModeCommand)args![1]!, (CommandOptions)args[2]!),
-                nameof(IAdminService.GetReceiverWorkAsync) => Task.FromResult(new ReceiverWorkListView { ProjectId = ProjectId, Items = [] }),
+                nameof(IAdminService.GetReceiverWorkAsync) => Task.FromResult(new ReceiverWorkListView { ProjectId = ProjectId, Items = WorkItems.ToArray() }),
                 nameof(IAdminService.GetBranchSessionsAsync) => ReadSessions(),
                 nameof(IAdminService.RequestReceiverTurnStopAsync) => Task.FromResult(Stop((RequestReceiverTurnStopCommand)args![1]!)),
                 nameof(IAdminService.SetForegroundBranchesAsync) => RecordForeground((IReadOnlyList<Guid>)args![1]!),
@@ -3473,6 +3474,24 @@ internal static partial class ConversationBranchChecks
                     Queue = new ReceiverQueueCounts { Queued = 1, InFlight = activity == ReceiverActivities.Responding ? 1 : 0,
                         WaitingUser = activity == ReceiverActivities.WaitingUser ? 1 : 0, Failed = 0, Unknown = 0 },
                     WaitingInteractionIds = activity == ReceiverActivities.WaitingUser ? [Guid.NewGuid()] : []
+                };
+            }
+        }
+
+        /// <summary>The current receiver reports an active responding turn on this branch session.</summary>
+        public void SetRowActiveTurn(string name, Guid branch, DateTimeOffset startedAt, string actionId)
+        {
+            lock (members)
+            {
+                var key = (Membership(name), branch);
+                var member = members.Single(item => item.Name == name);
+                rows[key] = rows[key] with
+                {
+                    ConnectorId = member.ParticipationConnectorId, ReceiverInstanceId = member.Receiver!.ReceiverInstanceId,
+                    Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding, ReportedAt = DateTimeOffset.UtcNow,
+                    Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 1, WaitingUser = 0, Failed = 0, Unknown = 0 },
+                    ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = actionId, StartedAt = startedAt },
+                    WaitingInteractionIds = []
                 };
             }
         }

@@ -346,6 +346,9 @@ public partial class ChatView : UserControl
     private void OnViewedBranchResetAttachmentsScroll()
     {
         ClearLocateFeedback();
+        CloseActivityFlyout(restoreFocus: false);
+        MemberPanel?.CloseTaskDetailPopup(restoreFocus: false);
+        MemberPanel?.CloseMemberDetailPopup(restoreFocus: false);
         RefreshWebDraftScope();
         CancelComposerPosition();
         if (FindAttachmentScroller() is { } scroller) scroller.ScrollToHorizontalOffset(0);
@@ -539,6 +542,8 @@ public partial class ChatView : UserControl
             ActivityDetailWindow.CloseFor(previous);
             SubagentActivityWindow.CloseFor(previous.Background);
             CommandActivityWindow.CloseFor(previous.Background);
+            BackgroundTaskDetailPopupHost.CloseFor(previous.Background);
+            MemberDetailPopupHost.CloseFor(previous);
         }
         CloseModelPickerPopup(restoreFocus: false);
         if (next is not null) Dispatcher.BeginInvoke(UpdateActivityShown);
@@ -1695,6 +1700,37 @@ public partial class ChatView : UserControl
             return;
         }
         OpenBubbleActivityFlyout(group, bubble, mode, anchor);
+    }
+
+    internal void OpenMemberActivityFlyout(ActivityRowViewModel row, ActivityLocateTarget target, FrameworkElement anchor)
+    {
+        if (ObservedGroup is not { } group || row.Member is not { } member) return;
+        var key = ($"activity:{row.Key}:{target.SessionKey}:{target.StepId}:{target.ItemId}", ActivityFlyoutMode.Activity);
+        if (ActivityFlyout.IsOpen && flyoutKey == key || closedFlyoutKey == key && (DateTime.UtcNow - flyoutClosedAt).TotalMilliseconds < 300)
+        {
+            CloseActivityFlyout(restoreFocus: true);
+            closedFlyoutKey = null;
+            return;
+        }
+
+        ListFilterPopup.IsOpen = false;
+        if (ActivityFlyout.IsOpen) ActivityFlyout.IsOpen = false;
+        flyoutModel?.Dispose();
+        flyoutModel = new ActivityFlyoutViewModel(group, member, ActivityFlyoutMode.Activity, row.LiveActivity);
+        flyoutModel.ShowActivityItem(target);
+        ActivityFlyoutContent.DataContext = flyoutModel;
+        flyoutAnchor = anchor;
+        anchor.IsVisibleChanged += OnActivityAnchorVisibilityChanged;
+        flyoutKey = key;
+        ActivityFlyout.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        ActivityFlyout.CustomPopupPlacementCallback = null;
+        ActivityFlyout.PlacementRectangle = Rect.Empty;
+        ActivityFlyout.PlacementTarget = anchor;
+        ActivityFlyout.HorizontalOffset = -14;
+        ActivityFlyout.VerticalOffset = 2;
+        ActivityFlyout.IsOpen = true;
+        Motion.Pop(ActivityFlyoutContent.FlyoutRoot);
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, ActivityFlyoutContent.FocusFirst);
     }
 
     private void OpenBubbleActivityFlyout(GroupViewModel group, FriendActivityBubbleViewModel bubble, ActivityFlyoutMode mode, FrameworkElement anchor)

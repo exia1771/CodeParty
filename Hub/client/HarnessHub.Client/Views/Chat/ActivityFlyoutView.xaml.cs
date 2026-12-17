@@ -31,6 +31,7 @@ public partial class ActivityFlyoutView : UserControl
     private bool keepAnchorOnce;
     private bool programmaticScroll;
     private int newCount;
+    private int handledLocateVersion;
     private bool dragging;
     private Point dragOrigin;
     private ResizeDrag? resizeDrag;
@@ -83,8 +84,13 @@ public partial class ActivityFlyoutView : UserControl
         menu.IsOpen = false;
     }
 
-    /// <summary>Focus the first useful control (keyboard users land inside the flyout).</summary>
-    public void FocusFirst() => (FlyoutBack.IsVisible ? FlyoutBack : FlyoutPopOut.IsVisible ? FlyoutPopOut : FlyoutClose).Focus();
+    /// <summary>Focus the first useful control (or the located item when opened from current activity).</summary>
+    public void FocusFirst()
+    {
+        if (Model is { IsActivityMode: true, LocatedItem: { } located } && TryFocusLocatedItem(located))
+            return;
+        (FlyoutBack.IsVisible ? FlyoutBack : FlyoutPopOut.IsVisible ? FlyoutPopOut : FlyoutClose).Focus();
+    }
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs args)
     {
@@ -93,6 +99,7 @@ public partial class ActivityFlyoutView : UserControl
         if (subscribed is not null) subscribed.PropertyChanged += OnModelPropertyChanged;
         seenIds = null;
         seenScope = null;
+        handledLocateVersion = 0;
         EnsureBaseline();
         anchorId = null;
         followBottom = true;
@@ -101,7 +108,15 @@ public partial class ActivityFlyoutView : UserControl
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
             BringCurrentIntoView();
-            if (Model is { IsActivityMode: true }) ScrollActivityToEnd();
+            if (Model is { IsActivityMode: true, LocatedItem: { } located })
+            {
+                handledLocateVersion = Model.LocateVersion;
+                LocateItemInView(located);
+            }
+            else if (Model is { IsActivityMode: true })
+            {
+                ScrollActivityToEnd();
+            }
         });
     }
 
@@ -117,6 +132,15 @@ public partial class ActivityFlyoutView : UserControl
         if (args.PropertyName is not ("" or nameof(ActivityFlyoutViewModel.Entry))) return;
         if (Model is not { IsActivityMode: true, Entry: { } entry }) return;
         var scope = ScopeOf(Model, entry);
+        if (Model.LocatedItem is { } locate && Model.LocateVersion != handledLocateVersion)
+        {
+            handledLocateVersion = Model.LocateVersion;
+            seenScope = scope;
+            seenIds = entry.Items.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+            anchorId = null;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => LocateItemInView(locate));
+            return;
+        }
         if (seenIds is null || seenScope != scope)
         {
             // Establish the baseline as soon as the scope is known. A later ordinary status refresh
@@ -124,7 +148,7 @@ public partial class ActivityFlyoutView : UserControl
             seenScope = scope;
             seenIds = entry.Items.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
             anchorId = null;
-            if (followBottom) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, ScrollActivityToEnd);
+            if (followBottom && Model.LocateTarget is null) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, ScrollActivityToEnd);
             return;
         }
 
@@ -251,6 +275,52 @@ public partial class ActivityFlyoutView : UserControl
         var slot = ActivityItems.Items.OfType<StableSlot>()
             .FirstOrDefault(candidate => candidate.Item is WorkItemViewModel work && work.Id == item.Id);
         return slot is null ? null : ActivityItems.ItemContainerGenerator.ContainerFromItem(slot) as FrameworkElement;
+    }
+
+    private void LocateItemInView(WorkItemViewModel target)
+    {
+        if (Model is not { IsActivityMode: true } model) return;
+        var index = -1;
+        for (var i = 0; i < ActivityItems.Items.Count; i++)
+        {
+            if (ActivityItems.Items[i] is StableSlot { Item: WorkItemViewModel work } && work.Id == target.Id)
+            {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0) return;
+
+        ActivityItems.UpdateLayout();
+        if (ContainerFor(target) is null && FindDescendant<VirtualizingStackPanel>(ActivityItems) is { } panel)
+        {
+            panel.BringIndexIntoViewPublic(index);
+            ActivityItems.UpdateLayout();
+        }
+
+        if (ContainerFor(target) is not { } container) return;
+        programmaticScroll = true;
+        container.BringIntoView();
+        ActivityItems.UpdateLayout();
+        programmaticScroll = false;
+
+        if (ActivityScroll is { } scroll)
+        {
+            var atBottom = scroll.ScrollableHeight <= 0
+                || scroll.VerticalOffset + scroll.ViewportHeight >= scroll.ExtentHeight - 2;
+            followBottom = atBottom;
+            if (!atBottom) CaptureAnchor();
+        }
+
+        TryFocusLocatedItem(target);
+    }
+
+    private bool TryFocusLocatedItem(WorkItemViewModel target)
+    {
+        if (ContainerFor(target) is not { } container) return false;
+        if (FindDescendant<ToggleButton>(container) is { IsVisible: true, IsEnabled: true } toggle)
+            return toggle.Focus();
+        return false;
     }
 
     /// <summary>Remember the first visible stable activity and its viewport offset before a refresh.</summary>

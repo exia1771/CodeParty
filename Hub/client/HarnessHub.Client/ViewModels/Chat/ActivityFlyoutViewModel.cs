@@ -28,6 +28,10 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
     private string? historicalStepBadge;
     private IReadOnlyList<PlanSegmentItem> historicalPlanSegments = [];
     private (string SessionKey, string Id)? pinned;
+    private ActivityLocateTarget? locateTarget;
+    private WorkItemViewModel? highlightedItem;
+    private int locateVersion;
+    private int expandedLocateVersion;
     private bool disposed;
     private bool showsAllItems;
     private (string SessionKey, string Id)? displayScope;
@@ -77,6 +81,10 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
 
     /// <summary>The activity shown in <see cref="ActivityFlyoutMode.Activity"/>.</summary>
     public WorkPlanEntryViewModel? Entry { get; private set; }
+    public ActivityLocateTarget? LocateTarget => locateTarget;
+    /// <summary>The exact work item located by <see cref="ShowActivityItem"/>, matched by ID (never by text).</summary>
+    public WorkItemViewModel? LocatedItem { get; private set; }
+    public int LocateVersion => locateVersion;
     public bool HasEntry => Entry is not null;
     public bool HasItems => Entry?.HasActivity == true;
     /// <summary>The activities actually listed: the newest <see cref="InitialItemLimit"/> until the reader expands the rest.</summary>
@@ -102,6 +110,7 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
 
     public void ShowPlan()
     {
+        ClearLocateTarget();
         pinned = null;
         Mode = ActivityFlyoutMode.Plan;
         Refresh();
@@ -110,6 +119,7 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
     /// <summary>One step's activity, kept across refreshes while the step exists.</summary>
     public void ShowStep(WorkPlanEntryViewModel entry)
     {
+        ClearLocateTarget();
         pinned = (entry.SessionKey, entry.Id);
         Mode = ActivityFlyoutMode.Activity;
         Refresh();
@@ -117,8 +127,24 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
 
     public void ShowActivity()
     {
+        ClearLocateTarget();
         pinned = null;
         Entry = null; // an explicit request picks afresh instead of staying on what was shown
+        Mode = ActivityFlyoutMode.Activity;
+        Refresh();
+    }
+
+    /// <summary>
+    /// Opens the timeline containing <paramref name="target"/> and locates that exact work item by ID
+    /// (unfolding hidden older rows if needed and expanding/highlighting only the matched item).
+    /// </summary>
+    public void ShowActivityItem(ActivityLocateTarget target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ClearHighlight();
+        locateTarget = target;
+        pinned = (target.SessionKey, target.StepId);
+        locateVersion++;
         Mode = ActivityFlyoutMode.Activity;
         Refresh();
     }
@@ -142,10 +168,69 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
         }
 
         var items = Entry?.Items ?? [];
+        if (locateTarget is { ItemId: { Length: > 0 } targetId } && items.Count > InitialItemLimit)
+        {
+            var matchIndex = -1;
+            for (var index = 0; index < items.Count; index++)
+            {
+                if (items[index].Id == targetId) { matchIndex = index; break; }
+            }
+            if (matchIndex >= 0 && matchIndex < items.Count - InitialItemLimit)
+                showsAllItems = true;
+        }
+
         DisplayItems = showsAllItems || items.Count <= InitialItemLimit
             ? items
             : items.Skip(items.Count - InitialItemLimit).ToArray();
+
+        UpdateLocatedItem(items);
         OnPropertyChanged(string.Empty);
+    }
+
+    private void UpdateLocatedItem(IReadOnlyList<WorkItemViewModel> items)
+    {
+        if (locateTarget is not { ItemId: { Length: > 0 } targetId })
+        {
+            ClearHighlight();
+            LocatedItem = null;
+            return;
+        }
+
+        var found = DisplayItems.FirstOrDefault(item => item.Id == targetId);
+        if (!ReferenceEquals(highlightedItem, found))
+        {
+            ClearHighlight();
+        }
+        foreach (var item in items)
+        {
+            if (!ReferenceEquals(item, found) && item.IsHighlighted)
+                item.IsHighlighted = false;
+        }
+        LocatedItem = found;
+        if (found is not null)
+        {
+            highlightedItem = found;
+            found.IsHighlighted = true;
+            if (expandedLocateVersion != locateVersion)
+            {
+                expandedLocateVersion = locateVersion;
+                if (found.CanExpand) found.IsExpanded = true;
+            }
+        }
+    }
+
+    private void ClearLocateTarget()
+    {
+        locateTarget = null;
+        ClearHighlight();
+        LocatedItem = null;
+    }
+
+    private void ClearHighlight()
+    {
+        if (highlightedItem is null) return;
+        highlightedItem.IsHighlighted = false;
+        highlightedItem = null;
     }
 
     private void Refresh()
@@ -173,10 +258,13 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
             return;
         }
 
-        Plan = sourceBubble is not null ? sourceBubble.Plan : AgentId != Guid.Empty ? group.Work.FindPlan(AgentId) : null;
+        Plan = sourceBubble is not null && (locateTarget is null || sourceBubble.Plan?.SessionKey == locateTarget.SessionKey)
+            ? sourceBubble.Plan
+            : AgentId != Guid.Empty ? group.Work.FindPlan(AgentId) : null;
         if (pinned is { } key)
         {
-            Entry = WithStepActivity(Plan?.Entries.FirstOrDefault(step => step.SessionKey == key.SessionKey && step.Id == key.Id), now);
+            var matched = ResolvePinnedEntry(Plan, key, locateTarget?.ItemId);
+            Entry = WithStepActivity(matched, now);
             foreach (var item in Entry?.Items ?? []) item.Tick(now);
             Publish();
             return;
@@ -351,10 +439,37 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
         return best;
     }
 
+    private static WorkPlanEntryViewModel? ResolvePinnedEntry(WorkPlanViewModel? plan, (string SessionKey, string Id) key, string? targetItemId)
+    {
+        if (plan is null) return null;
+        var direct = string.IsNullOrEmpty(key.Id)
+            ? (plan.UnplannedActivity is { } unplanned && unplanned.SessionKey == key.SessionKey ? unplanned : null)
+            : plan.Entries.FirstOrDefault(step => step.SessionKey == key.SessionKey && step.Id == key.Id);
+        if (string.IsNullOrEmpty(targetItemId)) return direct;
+        if (direct is not null && direct.Items.Any(item => item.Id == targetItemId)) return direct;
+
+        // If the target item moved to another timeline in the same current-branch plan, locate strictly by ID.
+        if (plan.UnplannedActivity is { } fallbackUnplanned
+            && fallbackUnplanned.SessionKey == key.SessionKey
+            && fallbackUnplanned.Items.Any(item => item.Id == targetItemId))
+        {
+            return fallbackUnplanned;
+        }
+
+        foreach (var step in plan.Entries)
+        {
+            if (step.SessionKey == key.SessionKey && step.Items.Any(item => item.Id == targetItemId))
+                return step;
+        }
+
+        return direct;
+    }
+
     public void Dispose()
     {
         if (disposed) return;
         disposed = true;
+        ClearLocateTarget();
         StopWatching();
     }
 
