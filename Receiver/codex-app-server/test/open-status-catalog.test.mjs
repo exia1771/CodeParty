@@ -179,6 +179,68 @@ test('a status response that arrives after an invalidation notification cannot r
   }
 });
 
+test('a late response from a closed thread cannot seed an object reopened with the same thread id', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'hh-codex-open-reopen-race-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let statusCalls = 0;
+  let resumes = 0;
+  let threadId = null;
+  const oldEntered = Promise.withResolvers();
+  const oldGate = Promise.withResolvers();
+  const staleStatus = [
+    { name: 'harnesshub', runtimeStatus: 'connected', tools: MODEL_TOOLS },
+    { name: 'harnesshub_local', runtimeStatus: 'connected', tools: { attachments_send: {}, attachments_cache: {} } },
+  ];
+  const freshStatus = [
+    { name: 'harnesshub', runtimeStatus: 'connected', tools: MODEL_TOOLS },
+    { name: 'harnesshub_local', runtimeStatus: 'connected', tools: { attachments_send: {}, attachments_cache: {}, fresh_only: {} } },
+  ];
+  const runtime = createStubRuntime(dir, async (method, params) => {
+    if (method === 'thread/start') {
+      threadId = 'reopened-thread';
+      return { thread: { id: threadId, turns: [] } };
+    }
+    if (method === 'thread/resume') {
+      resumes++;
+      return { thread: { id: params.threadId, turns: [] } };
+    }
+    if (method === 'thread/unsubscribe') return { status: 'unsubscribed' };
+    if (method === 'mcpServerStatus/list') {
+      statusCalls++;
+      if (statusCalls === 1) {
+        oldEntered.resolve();
+        await oldGate.promise;
+        return { data: structuredClone(staleStatus), nextCursor: null };
+      }
+      return { data: structuredClone(freshStatus), nextCursor: null };
+    }
+    return extensionRpc(method);
+  });
+  runtime.setEntries({});
+  const intent = { catalog_version: runtime.extensions.catalog.version, extension_ids: [] };
+  const firstOpen = runtime.open({ cwd: dir, extensions: intent });
+  await oldEntered.promise;
+  const oldThread = runtime.threads.get(threadId);
+  assert.ok(oldThread);
+  await runtime.close(threadId);
+  assert.equal(runtime.threads.has(threadId), false);
+
+  const reopened = await runtime.open({ savedThreadId: threadId, cwd: dir, extensions: intent });
+  assert.equal(reopened, threadId);
+  assert.equal(resumes, 1);
+  assert.equal(statusCalls, 2);
+  const freshThread = runtime.threads.get(threadId);
+  assert.notEqual(freshThread, oldThread);
+  const localTools = snapshot => snapshot?.pages?.[0]?.data?.find(item => item.name === 'harnesshub_local')?.tools;
+  assert.equal(Boolean(localTools(freshThread.openStatusSnapshot)?.fresh_only), true, 'the reopened thread cached its fresh catalog');
+
+  oldGate.resolve();
+  await firstOpen.catch(() => {});
+  assert.equal(runtime.threads.get(threadId), freshThread, 'the reopened thread object stays current');
+  assert.equal(Boolean(localTools(freshThread.openStatusSnapshot)?.fresh_only), true,
+    'the late response from the closed thread object must not overwrite the reopened thread snapshot');
+});
+
 test('model and legacy extension opens reuse the open catalog for verifyExtensions and hasTool', async t => {
   for (const modelSurface of [true, false]) {
     const dir = await mkdtemp(path.join(tmpdir(), 'hh-codex-open-ext-'));

@@ -1185,7 +1185,8 @@ export class NativeRuntime extends EventEmitter {
   async _verifyModelMcpSurface(threadId) {
     const settled = new Set(['connected', 'failed', 'disabled', 'disconnected', 'error']);
     for (let attempt = 0; attempt < 5; attempt++) {
-      const epoch = this._statusEpoch(threadId);
+      const thread = this.threads.get(threadId);
+      const epoch = thread?.statusCatalogEpoch ?? 0;
       let read;
       try {
         read = await this._readMcpServerStatus(threadId, 'harnesshub', { pages: true });
@@ -1195,7 +1196,7 @@ export class NativeRuntime extends EventEmitter {
       }
       const server = read.server;
       if (codexServerMatchesModelSurface(server, 'harnesshub')) {
-        if (read.pages) this._rememberOpenStatus(threadId, read.pages, { epoch });
+        if (read.pages) this._rememberOpenStatus(threadId, read.pages, { epoch, expected: thread });
         return true;
       }
       const lifecycle = server ? (server.runtimeStatus ?? server.status) : undefined;
@@ -1233,9 +1234,10 @@ export class NativeRuntime extends EventEmitter {
     return snap;
   }
 
-  _rememberOpenStatus(threadId, pages, { epoch = null } = {}) {
+  _rememberOpenStatus(threadId, pages, { epoch = null, expected = null } = {}) {
     const thread = this.threads?.get?.(threadId);
     if (!thread || thread.closing || !Array.isArray(pages) || !pages.length) return;
+    if (expected && expected !== thread) return;
     if (epoch !== null && epoch !== (thread.statusCatalogEpoch ?? 0)) return;
     let copy;
     try { copy = structuredClone(pages); }
@@ -1323,7 +1325,7 @@ export class NativeRuntime extends EventEmitter {
   async verifyExtensions(threadId, { remember = false } = {}) {
     const thread = this.threads.get(threadId);
     if (!thread?.extensionState) return null;
-    const epoch = this._statusEpoch(threadId);
+    const epoch = thread.statusCatalogEpoch ?? 0;
     const open = this._usableOpenStatus(thread);
     const snap = thread.lastStatusSnapshot;
     thread.lastStatusSnapshot = null;
@@ -1338,7 +1340,7 @@ export class NativeRuntime extends EventEmitter {
       prefetchedStatusPages || remember && !open
         ? {
             ...(prefetchedStatusPages ? { prefetchedStatusPages } : {}),
-            ...(remember && !open ? { onStatusPages: pages => this._rememberOpenStatus(threadId, pages, { epoch }) } : {}),
+            ...(remember && !open ? { onStatusPages: pages => this._rememberOpenStatus(threadId, pages, { epoch, expected: thread }) } : {}),
           }
         : undefined);
   }
