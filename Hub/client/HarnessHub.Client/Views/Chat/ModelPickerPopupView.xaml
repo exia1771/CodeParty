@@ -26,6 +26,9 @@
                             <ContentPresenter VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsCompactLeftRail, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
+                                <Setter TargetName="RowSurface" Property="Padding" Value="6,11" />
+                            </DataTrigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="RowSurface" Property="Background" Value="{DynamicResource Brush.Hover}" />
                             </Trigger>
@@ -97,22 +100,34 @@
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                             <Ellipse x:Name="Dot" Width="7" Height="7" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                     Fill="{DynamicResource Brush.BorderStrong}" />
+                                     Fill="{DynamicResource Brush.AccentStrong}" Opacity="{Binding TierDotOpacity}" />
                             <TextBlock x:Name="StepLabel" Grid.Row="1" Text="{Binding DisplayName}" FontSize="11"
                                        HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="72"
-                                       Foreground="{DynamicResource Brush.TextMuted}" Margin="2,2,2,0" />
+                                       Foreground="{DynamicResource Brush.AccentStrong}" Opacity="{Binding TierLabelOpacity}"
+                                       Margin="2,2,2,0" />
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Dot" Property="Width" Value="9" />
                                 <Setter TargetName="Dot" Property="Height" Value="9" />
-                                <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource Brush.TextMuted}" />
+                                <Setter TargetName="Dot" Property="Opacity" Value="1" />
                                 <Setter TargetName="StepLabel" Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                                <Setter TargetName="StepLabel" Property="Opacity" Value="1" />
                             </Trigger>
                             <DataTrigger Binding="{Binding IsCurrent}" Value="True">
                                 <Setter TargetName="Dot" Property="Opacity" Value="0" />
                                 <Setter TargetName="StepLabel" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
                                 <Setter TargetName="StepLabel" Property="FontWeight" Value="SemiBold" />
+                                <Setter TargetName="StepLabel" Property="Opacity" Value="1" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding TierKind}" Value="neutral">
+                                <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource Brush.TextMuted}" />
+                                <Setter TargetName="StepLabel" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding TierKind}" Value="none">
+                                <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource Brush.AccentStrong}" />
+                                <Setter TargetName="StepLabel" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                <Setter TargetName="StepLabel" Property="Opacity" Value="0.52" />
                             </DataTrigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Cursor" Value="Arrow" />
@@ -219,15 +234,25 @@
             <!-- 双栏主体：左选好友 + 可拖动分隔线 + 右侧滚动目录与思考级别 -->
             <Grid x:Name="SplitBody" Grid.Row="1" SizeChanged="OnSplitBodySizeChanged">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="LeftColumn" Width="240" MinWidth="176" MaxWidth="480" />
+                    <ColumnDefinition x:Name="LeftColumn" Width="240" MinWidth="64" MaxWidth="480" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition x:Name="RightColumn" Width="*" MinWidth="260" />
                 </Grid.ColumnDefinitions>
 
                 <!-- 左栏：当前会话的好友与各自动态状态 -->
                 <Border x:Name="LeftPaneBorder" Grid.Column="0" CornerRadius="0,0,0,15"
-                        Background="{DynamicResource Brush.Surface.Sunken}" Padding="10,12"
+                        Background="{DynamicResource Brush.Surface.Sunken}"
                         SizeChanged="OnLeftPaneSizeChanged">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Padding" Value="10,12" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsCompactLeftRail, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
+                                    <Setter Property="Padding" Value="4,12" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
                     <ListBox x:Name="MemberList" Background="Transparent" BorderThickness="0" Padding="0"
                              ItemsSource="{Binding Members}"
                              SelectedItem="{Binding SelectedMember, Mode=TwoWay}"
@@ -397,7 +422,6 @@
                 <Grid Grid.Column="2">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
@@ -420,6 +444,7 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <controls:HubIcon Grid.Column="0" Kind="Search" Width="13" Height="13" Margin="0,0,7,0" VerticalAlignment="Center"
                                               Foreground="{DynamicResource Brush.TextSubtle}" />
@@ -433,85 +458,24 @@
                                     Visibility="{Binding HasSearchQuery, Converter={StaticResource VisibleWhen}}">
                                 <controls:HubIcon Kind="Close" Width="11" Height="11" />
                             </Button>
-                        </Grid>
-                    </Border>
-
-                    <!-- 状态 / 来源 / 回执与阻塞说明 -->
-                    <StackPanel Grid.Row="1" Margin="14,0,14,6">
-                        <DockPanel>
-                            <Button x:Name="RefreshCatalogButton" DockPanel.Dock="Right" Margin="6,0,0,0" Width="28" Height="28"
-                                    Style="{StaticResource IconButton}" VerticalAlignment="Center"
-                                    Command="{Binding RefreshCatalogCommand}" AutomationProperties.Name="{loc:T Chat.0727}"
-                                    ToolTip="{Binding RefreshCatalogToolTip}" ToolTipService.ShowOnDisabled="True">
+                            <Button x:Name="RefreshCatalogButton" Grid.Column="3" Style="{StaticResource IconButton}" Width="22" Height="22"
+                                    Margin="2,0,0,0" VerticalAlignment="Center"
+                                    Command="{Binding RefreshCatalogCommand}" ToolTip="{Binding RefreshCatalogToolTip}"
+                                    ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="{loc:T Chat.0727}">
                                 <controls:HubIcon x:Name="RefreshCatalogIcon" Kind="Refresh" Width="14" Height="14"
                                                   behaviors:WorkMotion.Spin="{Binding IsRefreshingCatalog}" />
                             </Button>
-                            <DockPanel x:Name="StateStatusPanel" VerticalAlignment="Center">
-                                <DockPanel.Style>
-                                    <Style TargetType="DockPanel">
-                                        <Setter Property="Visibility" Value="Visible" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding ActiveTone}" Value="ok">
-                                                <Setter Property="Visibility" Value="Collapsed" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </DockPanel.Style>
-                                <Ellipse DockPanel.Dock="Left" Width="7" Height="7" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False">
-                                    <Ellipse.Style>
-                                        <Style TargetType="Ellipse">
-                                            <Setter Property="Fill" Value="{DynamicResource Brush.TextSubtle}" />
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding ActiveTone}" Value="ok">
-                                                    <Setter Property="Fill" Value="{DynamicResource Brush.Connection.Ready}" />
-                                                </DataTrigger>
-                                                <DataTrigger Binding="{Binding ActiveTone}" Value="pending">
-                                                    <Setter Property="Fill" Value="{DynamicResource Brush.Warning}" />
-                                                </DataTrigger>
-                                                <DataTrigger Binding="{Binding ActiveTone}" Value="fail">
-                                                    <Setter Property="Fill" Value="{DynamicResource Brush.Danger}" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Ellipse.Style>
-                                </Ellipse>
-                                <ScrollViewer x:Name="StateStatusViewport" Style="{x:Null}" Focusable="False"
-                                              HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
-                                              ScrollChanged="OnStateStatusScrollChanged" ToolTip="{Binding ActiveStateText}">
-                                    <TextBlock x:Name="StateStatusText" Text="{Binding ActiveStateText}" FontSize="13"
-                                               behaviors:LiveRegion.IsLive="True">
-                                        <TextBlock.RenderTransform>
-                                            <TranslateTransform x:Name="StateStatusTranslate" />
-                                        </TextBlock.RenderTransform>
-                                        <TextBlock.Style>
-                                            <Style TargetType="TextBlock">
-                                                <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding ActiveTone}" Value="ok">
-                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Connection.Ready}" />
-                                                    </DataTrigger>
-                                                    <DataTrigger Binding="{Binding ActiveTone}" Value="pending">
-                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                                                    </DataTrigger>
-                                                    <DataTrigger Binding="{Binding ActiveTone}" Value="fail">
-                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </TextBlock.Style>
-                                    </TextBlock>
-                                </ScrollViewer>
-                            </DockPanel>
-                        </DockPanel>
-                        <TextBlock x:Name="DisabledReasonText" Text="{Binding ActiveDisabledReason}" FontSize="11.5" Margin="0,3,0,0"
-                                   TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}" behaviors:LiveRegion.IsLive="True"
-                                   Visibility="{Binding HasDisabledReason, Converter={StaticResource VisibleWhen}}" />
-                    </StackPanel>
+                        </Grid>
+                    </Border>
 
                     <!-- 可滚动目录（固定右栏内滚动，不撑开窗口高度） -->
-                    <ScrollViewer x:Name="CatalogScroll" Grid.Row="2" Style="{StaticResource DialogScrollViewer}"
+                    <ScrollViewer x:Name="CatalogScroll" Grid.Row="1" Style="{StaticResource DialogScrollViewer}"
                                   Padding="10,0,4,8" Margin="0,0,6,0">
                         <StackPanel>
+                            <TextBlock x:Name="CatalogRefreshErrorText" Text="{Binding CatalogRefreshError}" FontSize="11.5"
+                                       Margin="6,0,6,6" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}"
+                                       behaviors:LiveRegion.IsLive="True"
+                                       Visibility="{Binding HasCatalogRefreshError, Converter={StaticResource VisibleWhen}}" />
                             <ItemsControl x:Name="ProviderGroupsList" ItemsSource="{Binding ProviderGroups}" Focusable="False">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
@@ -588,13 +552,33 @@
                     </ScrollViewer>
 
                     <!-- 底部：单选高亮平滑滑轨 + 草稿摘要与应用按钮 -->
-                    <Border Grid.Row="3" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,0" Padding="14,10,14,12">
+                    <Border Grid.Row="2" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,0" Padding="14,10,14,12">
                         <StackPanel>
-                            <StackPanel x:Name="EffortHeaderRow" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,6">
-                                <TextBlock Text="{loc:T Chat.0728}" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
-                                           VerticalAlignment="Center" />
-                                <Button x:Name="ModelSpeedButton" Width="24" Height="24" Margin="4,-3,0,-3"
-                                        VerticalAlignment="Center" Command="{Binding CycleSpeedCommand}"
+                            <StackPanel x:Name="EffortHeaderRow" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,2">
+                                <TextBlock x:Name="EffortHeaderTitleText" Text="{Binding EffortTitle}" Opacity="{Binding EffortTitleOpacity}"
+                                           VerticalAlignment="Center">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="FontSize" Value="16" />
+                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding EffortTitleKind}" Value="neutral">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
+
+                            <Grid x:Name="EffortRailRow" Margin="0,2,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="ModelSpeedButton" Grid.Column="0" Width="24" Height="24" Margin="0,0,6,0"
+                                        VerticalAlignment="Top" Command="{Binding CycleSpeedCommand}"
                                         Visibility="{Binding HasServiceTiers, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                         Style="{StaticResource IconButton}"
                                         AutomationProperties.Name="{Binding SpeedButtonName}" AutomationProperties.HelpText="{Binding SpeedToolTip}"
@@ -624,46 +608,92 @@
                                         </controls:HubIcon.Style>
                                     </controls:HubIcon>
                                 </Button>
-                            </StackPanel>
 
-                            <Grid x:Name="EffortBarHost" Margin="0,2,0,4"
-                                  Visibility="{Binding HasEfforts, Converter={StaticResource VisibleWhen}}"
-                                  SizeChanged="OnEffortBarSizeChanged"
-                                  PreviewKeyDown="OnEffortBarKeyDown">
-                                <Border x:Name="EffortTrackLine" Height="3" CornerRadius="1.5" Background="{DynamicResource Brush.Ring.Track}"
-                                        VerticalAlignment="Top" Margin="16,9.5,16,0" IsHitTestVisible="False" />
-                                <ItemsControl x:Name="EffortStepsList" ItemsSource="{Binding EffortSteps}" Focusable="False"
-                                              AutomationProperties.Name="{loc:T Chat.0729}">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <UniformGrid Rows="1" />
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Button Style="{StaticResource EffortStepButton}"
-                                                    Command="{Binding SelectCommand}"
-                                                    IsEnabled="{Binding IsEnabled}"
-                                                    AutomationProperties.Name="{Binding AccessibleName}"
-                                                    ToolTip="{Binding DisplayName}" />
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                                <Canvas x:Name="EffortThumbLayer" Height="22" VerticalAlignment="Top" IsHitTestVisible="False" ClipToBounds="False">
-                                    <Grid x:Name="EffortActiveThumb" Width="18" Height="18" Canvas.Top="2" Visibility="Collapsed">
-                                        <Grid.RenderTransform>
-                                            <TranslateTransform x:Name="EffortThumbTranslate" />
-                                        </Grid.RenderTransform>
-                                        <Ellipse Width="18" Height="18" Fill="{DynamicResource Brush.AccentSoft}" Opacity="0.95" />
-                                        <Ellipse Width="13" Height="13" Fill="{DynamicResource Brush.AccentStrong}"
-                                                 Stroke="{DynamicResource Brush.Surface.Card}" StrokeThickness="2" />
-                                    </Grid>
-                                </Canvas>
+                                <Grid x:Name="EffortBarHost" Grid.Column="1"
+                                      Visibility="{Binding HasEfforts, Converter={StaticResource VisibleWhen}}"
+                                      SizeChanged="OnEffortBarSizeChanged"
+                                      PreviewKeyDown="OnEffortBarKeyDown">
+                                    <Border x:Name="EffortTrackLine" Height="3" CornerRadius="1.5" Background="{DynamicResource Brush.Ring.Track}"
+                                            VerticalAlignment="Top" Margin="16,9.5,16,0" IsHitTestVisible="False" />
+                                    <Border x:Name="EffortStrengthTrackLine" Height="3" CornerRadius="1.5" Background="{DynamicResource Brush.AccentStrong}"
+                                            VerticalAlignment="Top" Margin="16,9.5,16,0" IsHitTestVisible="False" Visibility="Collapsed">
+                                        <Border.OpacityMask>
+                                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                                <GradientStop Color="#40FFFFFF" Offset="0" />
+                                                <GradientStop Color="#FFFFFFFF" Offset="1" />
+                                            </LinearGradientBrush>
+                                        </Border.OpacityMask>
+                                    </Border>
+                                    <Canvas x:Name="SpeedFlowLayer" Height="14" VerticalAlignment="Top"
+                                            IsHitTestVisible="False" ClipToBounds="True" Visibility="Collapsed">
+                                        <Canvas x:Name="SpeedFlowNodes">
+                                            <Canvas.RenderTransform>
+                                                <TranslateTransform x:Name="SpeedFlowTranslate" />
+                                            </Canvas.RenderTransform>
+                                        </Canvas>
+                                    </Canvas>
+                                    <ItemsControl x:Name="EffortStepsList" ItemsSource="{Binding EffortSteps}" Focusable="False"
+                                                  AutomationProperties.Name="{loc:T Chat.0729}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <UniformGrid Rows="1" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Button Style="{StaticResource EffortStepButton}"
+                                                        Command="{Binding SelectCommand}"
+                                                        IsEnabled="{Binding IsEnabled}"
+                                                        AutomationProperties.Name="{Binding AccessibleName}"
+                                                        ToolTip="{Binding DisplayName}" />
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <Canvas x:Name="EffortThumbLayer" Height="22" VerticalAlignment="Top" IsHitTestVisible="False" ClipToBounds="False">
+                                        <Grid x:Name="EffortActiveThumb" Width="18" Height="18" Canvas.Top="2" Visibility="Collapsed">
+                                            <Grid.RenderTransform>
+                                                <TranslateTransform x:Name="EffortThumbTranslate" />
+                                            </Grid.RenderTransform>
+                                            <Ellipse x:Name="EffortThumbHalo" Width="18" Height="18" Opacity="0.95">
+                                                <Ellipse.Style>
+                                                    <Style TargetType="Ellipse">
+                                                        <Setter Property="Fill" Value="{DynamicResource Brush.AccentSoft}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding EffortTitleKind}" Value="neutral">
+                                                                <Setter Property="Fill" Value="{DynamicResource Brush.Border}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Ellipse.Style>
+                                            </Ellipse>
+                                            <Ellipse x:Name="EffortThumbCore" Width="13" Height="13"
+                                                     Stroke="{DynamicResource Brush.Surface.Card}" StrokeThickness="2">
+                                                <Ellipse.Style>
+                                                    <Style TargetType="Ellipse">
+                                                        <Setter Property="Fill" Value="{DynamicResource Brush.AccentStrong}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding EffortTitleKind}" Value="neutral">
+                                                                <Setter Property="Fill" Value="{DynamicResource Brush.TextMuted}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding EffortTitleKind}" Value="none">
+                                                                <Setter Property="Opacity" Value="0.55" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Ellipse.Style>
+                                            </Ellipse>
+                                        </Grid>
+                                    </Canvas>
+                                </Grid>
                             </Grid>
 
                             <TextBlock x:Name="EffortHintText" Text="{Binding EffortSummaryHint}" Style="{StaticResource Text.Caption}"
                                        TextWrapping="Wrap" Margin="0,0,0,4"
                                        Visibility="{Binding EffortSummaryHint, Converter={StaticResource VisibleWhen}}" />
+                            <TextBlock x:Name="OperationErrorText" Text="{Binding OperationErrorText}" FontSize="12"
+                                       Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" Margin="0,0,0,6"
+                                       behaviors:LiveRegion.IsLive="True"
+                                       Visibility="{Binding HasOperationError, Converter={StaticResource VisibleWhen}}" />
 
                             <DockPanel Margin="0,6,0,0" LastChildFill="False">
                                 <Button x:Name="ApplyButton" DockPanel.Dock="Right" Style="{StaticResource CardPrimaryButton}"

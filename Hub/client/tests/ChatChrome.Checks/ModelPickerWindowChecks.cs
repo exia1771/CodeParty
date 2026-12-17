@@ -44,7 +44,8 @@ internal static class ModelPickerWindowChecks
         CheckActualModelsNoDuplicateFailureAndUnstartedMismatch();
         CheckViewLayoutScrollingSplitterAndEffortRail(screenshots);
         CheckLongModelNamesAndMarquee(screenshots);
-        CheckCompactLeftRailSelection();
+        CheckCompactLeftRailSelection(screenshots);
+        CheckEffortTierSemantics(screenshots);
         Console.WriteLine("PASS: session list active green fill, model picker unified green highlight, multi-friend draft batching and per-route receipts, close/Esc draft discard, actual receiver models, no duplicate left failure detail, unstarted/mismatch states, window host, size/splitter persistence, effort rail, scrolling, and C04 long model wrapping/marquee");
     }
 
@@ -256,8 +257,14 @@ internal static class ModelPickerWindowChecks
             states[membership1] = saved with { Catalog = null };
             PumpTask(directPicker.RefreshAsync());
             Assert(!popup.HasCatalogModels, "Expected an empty model catalog before manual refresh");
+            Assert(view.FindName("StateStatusText") is null && view.FindName("StateStatusViewport") is null
+                && view.FindName("DisabledReasonText") is null,
+                "Search-adjacent status bar was not removed from the model popup");
             var refreshButton = (Button)view.FindName("RefreshCatalogButton");
-            var refreshIcon = (HubIcon)refreshButton.Content;
+            Assert(refreshButton is not null
+                && ModelPickerPopupHost.IsWithin((DependencyObject)view.FindName("SearchBoxFrame"), refreshButton),
+                "Catalog refresh was not folded into the search box");
+            var refreshIcon = (HubIcon)refreshButton!.Content;
             finishRefresh = new TaskCompletionSource<RouteModelSettingsView>(TaskCreationOptions.RunContinuationsAsynchronously);
             Assert(refreshButton.Command.CanExecute(null) && refreshIcon.Kind == "Refresh", "Refresh must be an icon and work with an empty catalog");
             refreshButton.Command.Execute(null);
@@ -273,10 +280,21 @@ internal static class ModelPickerWindowChecks
                 new Dictionary<string, object?> { ["catalog_refresh"] = "offline" }));
             WaitForCondition(() => !WorkMotion.GetSpin(refreshIcon) && popup.ActiveDisabledReason?.Contains("离线") == true,
                 "offline refresh feedback");
+            Drain();
+            var refreshErrorText = (TextBlock)view.FindName("CatalogRefreshErrorText");
+            Assert(refreshErrorText is not null && refreshErrorText.IsVisible
+                && popup.CatalogRefreshError?.Contains("离线") == true
+                && refreshErrorText.Text == popup.CatalogRefreshError
+                && refreshButton!.ToolTip as string == popup.RefreshCatalogToolTip,
+                "Catalog refresh failure was not reported beside the refresh/search operation");
             Assert(popup.HasCatalogModels, "refresh failure discarded the last reported catalog");
             states[membership1] = saved with { Catalog = catalog with { Version = "cat-auto-reported" } };
             PumpTask(directPicker.RefreshAsync());
-            Assert(popup.HasCatalogModels && popup.ActiveDisabledReason is null,
+            Drain();
+            Assert(popup.HasCatalogModels && popup.ActiveDisabledReason is null
+                && popup.CatalogRefreshError is null && !refreshErrorText!.IsVisible
+                && refreshButton!.ToolTip as string == popup.RefreshCatalogToolTip
+                && !popup.RefreshCatalogToolTip.Contains("离线", StringComparison.Ordinal),
                 "an automatically reported catalog did not clear the old refresh error");
             Assert(popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == astra) is { IsHighlighted: true, IsApplied: true, IsSelected: false },
                 "Opening picker did not highlight current applied model");
@@ -390,19 +408,12 @@ internal static class ModelPickerWindowChecks
             Drain();
             Assert(popup.ActiveStateText == "已安排切换，好友完全空闲后生效"
                 && !notice.IsVisible && directPicker.IsPending,
-                "busy switch did not remain visible in the picker status");
+                "busy switch state wrong after Apply");
             var pendingView = directChat.ModelPickerView!;
-            var statusViewport = (ScrollViewer)pendingView.FindName("StateStatusViewport");
-            var statusText = (TextBlock)pendingView.FindName("StateStatusText");
-            var statusOffset = (TranslateTransform)statusText.RenderTransform;
-            statusViewport.Width = 100;
-            statusViewport.UpdateLayout();
-            Drain();
-            Assert(statusViewport.ScrollableWidth > 0 &&
-                (string)statusViewport.ToolTip == popup.ActiveStateText && statusOffset.HasAnimatedProperties == !Motion.IsReduced,
-                $"overflowing switch status had no readable marquee (text={statusText.ActualWidth}, viewport={statusViewport.ViewportWidth}, " +
-                $"tooltip={statusViewport.ToolTip}, animated={statusOffset.HasAnimatedProperties}, reduced={Motion.IsReduced})");
-            statusViewport.Width = double.NaN;
+            var pendingError = (TextBlock)pendingView.FindName("OperationErrorText");
+            Assert(pendingView.FindName("StateStatusText") is null && pendingView.FindName("StateStatusViewport") is null
+                && pendingError is not null && !pendingError.IsVisible && !popup.HasOperationError,
+                "pending busy switch should not show the removed status row or a failure prompt");
 
             // Switching to another model while busy supersedes the previous pending switch (latest wins).
             directPicker.SetDraftModel("openai", astra, "high");
@@ -882,15 +893,18 @@ internal static class ModelPickerWindowChecks
             Drain();
             Assert(chat.ModelPickerView!.FindName("SourceLabelText") is null && chat.ModelPickerView.FindName("BranchScopeText") is null,
                 "Model picker must not render the removed current-session/current-branch scope badges");
-            var topStateStatus = (TextBlock)chat.ModelPickerView.FindName("StateStatusText");
+            Assert(chat.ModelPickerView.FindName("StateStatusText") is null
+                && chat.ModelPickerView.FindName("StateStatusViewport") is null
+                && chat.ModelPickerView.FindName("DisabledReasonText") is null,
+                "Model picker still renders the removed search-adjacent status row");
             var row1 = popup.Members[0];
             var row2 = popup.Members[1];
             var row3 = popup.Members[2];
             Assert(row1.Subtitle == sol && !row1.Subtitle.Contains("接收端默认", StringComparison.Ordinal)
-                && popup.ActiveStateText == "已生效" && popup.ActiveTone == "ok" && !topStateStatus.IsVisible
+                && popup.ActiveStateText == "已生效" && popup.ActiveTone == "ok"
                 && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol) is { IsHighlighted: true, IsApplied: true, IsSelected: false }
                 && popup.ProviderGroups.SelectMany(g => g.Models).Where(m => m.ModelId != sol).All(m => !m.IsHighlighted && !m.IsApplied),
-                $"Effective native model wrong: subtitle='{row1.Subtitle}', tone='{popup.ActiveTone}', state='{popup.ActiveStateText}', topStatusVisible={topStateStatus.IsVisible}");
+                $"Effective native model wrong: subtitle='{row1.Subtitle}', tone='{popup.ActiveTone}', state='{popup.ActiveStateText}'");
 
             // Staging a draft over a known default model moves highlight to the draft and restores it on ResetDraft.
             picker1.SetDraftModel("openai", astra, "high");
@@ -916,12 +930,30 @@ internal static class ModelPickerWindowChecks
                 && popup.CanPickEffort && popup.EffortSteps.Single(step => step.IsCurrent).Value == "high"
                 && !popup.CanApply && !picker1.HasDraft && writes.IsEmpty,
                 "providerless Codex catalog did not resolve reported native model and effort without creating a draft");
+            Assert(popup.ProviderGroups.Count == 1 && popup.ProviderGroups[0] is { HasHeader: false, Header: "" }
+                && popup.ProviderGroups[0].Models.Select(m => m.ModelId).SequenceEqual([astra, sol, mini]),
+                "Provider-less models should be listed directly without an 'Available models' placeholder heading");
             popup.EffortSteps.Single(step => step.Value == "medium").SelectCommand.Execute(null);
             Drain();
             Assert(picker1.HasDraft && picker1.DraftModelId == sol && picker1.DraftProvider is null
                 && picker1.DraftEffort == "medium" && popup.CanApply && writes.IsEmpty,
                 "changing inherited effort did not stage the matching providerless model");
             picker1.ResetDraft();
+            states[(membership1, branch1)] = states[(membership1, branch1)] with
+            {
+                Catalog = catalog with
+                {
+                    Version = "mixed-provider",
+                    Models = [catalog.Models[0], catalog.Models[1] with { Provider = null }, catalog.Models[2]]
+                }
+            };
+            PumpTask(picker1.RefreshAsync());
+            Drain();
+            Assert(popup.ProviderGroups.Count == 2
+                && popup.ProviderGroups[0] is { Header: "openai", HasHeader: true }
+                && popup.ProviderGroups[1] is { Header: "", HasHeader: false }
+                && popup.ProviderGroups[1].Models.Single().ModelId == sol,
+                "Mixed catalogs must label actual providers and list unnamed models without a placeholder heading");
             states[(membership1, branch1)] = states[(membership1, branch1)] with { Catalog = catalog };
             PumpTask(picker1.RefreshAsync());
             ApplyRuntimeModel(member1, sol, ModelBasis.Effective);
@@ -987,6 +1019,9 @@ internal static class ModelPickerWindowChecks
             Drain();
             Assert(popup.EffortSteps.Single(step => step.IsCurrent).Value == ""
                 && popup.EffortSteps.Single(step => step.IsCurrent).DisplayName == "Default"
+                && popup.EffortSteps.Select(step => step.TierKind).SequenceEqual(["strength", "strength", "neutral"])
+                && popup.EffortSteps[2].TierStrength == 0
+                && popup.EffortTitle == "默认" && popup.EffortTitleKind == "neutral"
                 && !picker3.HasDraft && !popup.CanApply,
                 "ACP provider-default effort did not resolve to the catalog's default stop");
             states[(membership3, branch1)] = states[(membership3, branch1)] with { Catalog = catalog };
@@ -994,7 +1029,8 @@ internal static class ModelPickerWindowChecks
 
             ApplyRuntimeModel(member3, sol, ModelBasis.Effective);
             Drain();
-            Assert(popup.ActiveStateText == "已生效" && popup.ActiveTone == "ok" && !topStateStatus.IsVisible
+            Assert(popup.ActiveStateText == "已生效" && popup.ActiveTone == "ok"
+                && chat.ModelPickerView.FindName("StateStatusText") is null
                 && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol) is { IsHighlighted: true, IsApplied: true },
                 $"NativeDefault with null-model applied receipt failed to mark reported Effective model: state='{popup.ActiveStateText}', tone='{popup.ActiveTone}'");
             ApplyRuntimeModel(member3, null, ModelBasis.Unknown);
@@ -1027,13 +1063,15 @@ internal static class ModelPickerWindowChecks
             WaitForCondition(() => writes.Count == applyCountBefore + 1 && !popup.IsApplyingAll && row2.HasSavedResult, "apply member2 override");
             Drain();
             var deferredLeftTexts = Descendants<TextBlock>(memberList).Where(tb => tb.IsVisible).Select(tb => tb.Text).ToArray();
-            var rightStatus = (TextBlock)chat.ModelPickerView.FindName("StateStatusText");
+            var operationErrorText = (TextBlock)chat.ModelPickerView.FindName("OperationErrorText");
             Assert(row2.EditBadgeText == "待空闲" && string.IsNullOrEmpty(row2.EditDetail)
                 && deferredLeftTexts.Contains("待空闲")
                 && deferredLeftTexts.All(text => !text.Contains("已安排切换", StringComparison.Ordinal) && !text.Contains("空闲后生效", StringComparison.Ordinal)),
                 "Item 7: left rail still rendered redundant deferred detail text after 待空闲: " + string.Join(" | ", deferredLeftTexts));
-            Assert(rightStatus.IsVisible && rightStatus.Text == "已安排切换，好友完全空闲后生效",
-                $"Item 7: right pane lost deferred status prompt: '{rightStatus.Text}'");
+            Assert(chat.ModelPickerView.FindName("StateStatusText") is null
+                && operationErrorText is not null && !operationErrorText.IsVisible && !popup.HasOperationError
+                && popup.ActiveStateText == "已安排切换，好友完全空闲后生效",
+                "Deferred non-failure state should not restore the removed status row or show an operation error");
 
             states[(membership2, branch1)] = states[(membership2, branch1)] with
             {
@@ -1052,8 +1090,11 @@ internal static class ModelPickerWindowChecks
                 && leftTexts.Contains("应用失败")
                 && leftTexts.All(text => !text.Contains("原生会话拒绝了选择", StringComparison.Ordinal) && !text.Contains("应用失败：", StringComparison.Ordinal)),
                 "left rail still rendered duplicate failure detail or lost badge: " + string.Join(" | ", leftTexts));
-            Assert(rightStatus.IsVisible && rightStatus.Text == "应用失败：原生会话拒绝了选择",
-                $"right pane lost single failure error prompt: '{rightStatus.Text}'");
+            Drain();
+            Assert(operationErrorText is not null && operationErrorText.IsVisible
+                && popup.OperationErrorText == "应用失败：原生会话拒绝了选择"
+                && operationErrorText.Text == popup.OperationErrorText,
+                $"Apply operation failure was not reported beside the Apply action: '{operationErrorText?.Text}'");
 
             // Item 6: Unstarted session saves per-friend & per-branch choices without prematurely showing "已生效";
             // after startup, actual running mismatch is clearly distinguishable and only confirmed match marks "已生效".
@@ -1077,14 +1118,16 @@ internal static class ModelPickerWindowChecks
             WaitForCondition(() => branchEvidence.HasSessionSnapshot, "branch session evidence");
             picker1.SetBranchSessionStatus(branchEvidence.ModelSessionStatus(branch1, membership1));
             Drain();
-            Assert(rightStatus.IsVisible && rightStatus.Text == Loc.T("Chat.0353")
-                && row1.AccessibleName.Contains(Loc.T("Chat.0353"), StringComparison.Ordinal)
+            Assert(row1.AccessibleName.Contains(Loc.T("Chat.0353"), StringComparison.Ordinal)
+                && popup.ActiveStateText == Loc.T("Chat.0353")
                 && picker1.SessionInactive && popup.ActiveTone == "idle"
                 && popup.ProviderGroups.SelectMany(g => g.Models).All(m => !m.IsApplied) && writes.IsEmpty,
                 "an open session with missing runtime status appeared unstarted or changed model operation state");
             picker1.SetBranchSessionStatus(branchEvidence.ModelSessionStatus(branch2, membership1));
             Drain();
-            Assert(rightStatus.Text == Loc.T("Chat.0452"), "the previous session's evidence leaked into an empty route");
+            Assert(popup.ActiveStateText == Loc.T("Chat.0452")
+                && chat.ModelPickerView.FindName("StateStatusText") is null,
+                "the previous session's evidence leaked into an empty route or restored the removed status row");
 
             // A receiver-default cache is separate from this branch's runtime report.
             // It previews the default even before the session exists, but never claims applied.
@@ -1884,14 +1927,32 @@ internal static class ModelPickerWindowChecks
                 "Model picker scope badges (仅当前分支 / 仅此会话) must be removed");
             Assert(!Descendants<TextBlock>(header).Any(tb => tb.IsVisible && tb.Text is "仅当前分支" or "仅此会话"),
                 "Model picker header still shows a branch/session scope label");
-            var stateStatusText = (TextBlock)view.FindName("StateStatusText");
-            Assert(stateStatusText is not null && !stateStatusText.IsVisible,
-                "Top duplicate applied status must be hidden while the model row keeps its applied marker");
-            var effortHeaderTexts = Descendants<TextBlock>((DependencyObject)view.FindName("EffortHeaderRow"))
+            Assert(view.FindName("StateStatusText") is null && view.FindName("StateStatusViewport") is null
+                && view.FindName("DisabledReasonText") is null,
+                "Status row under search must be removed");
+            var searchFrame = (FrameworkElement)view.FindName("SearchBoxFrame");
+            var refreshButton = (Button)view.FindName("RefreshCatalogButton");
+            Assert(refreshButton is not null && ModelPickerPopupHost.IsWithin(searchFrame, refreshButton),
+                "Catalog refresh button must be integrated into the search box");
+            var effortHeaderRow = (FrameworkElement)view.FindName("EffortHeaderRow");
+            var effortHeaderTexts = Descendants<TextBlock>(effortHeaderRow)
                 .Select(tb => tb.Text)
                 .ToArray();
-            Assert(effortHeaderTexts.SequenceEqual(["思考级别"]),
-                "EffortHeaderRow should only retain the left '思考级别' title: " + string.Join(", ", effortHeaderTexts));
+            Assert(effortHeaderTexts.SequenceEqual(["中"]),
+                "Effort header should show the current effort title (中) instead of generic 思考级别: " + string.Join(", ", effortHeaderTexts));
+            var effortTitleText = (TextBlock)view.FindName("EffortHeaderTitleText");
+            Assert(effortTitleText is not null
+                && Equals(effortTitleText.Foreground, Application.Current.FindResource("Brush.AccentStrong"))
+                && Math.Abs(effortTitleText.Opacity - fixture.EffortTitleOpacity) < 0.01,
+                "Current effort title did not use the light-to-dark accent cue");
+            var speedButton = (Button)view.FindName("ModelSpeedButton");
+            Assert(speedButton is not null && ModelPickerPopupHost.IsWithin((DependencyObject)view.FindName("EffortRailRow"), speedButton)
+                && !ModelPickerPopupHost.IsWithin(effortHeaderRow, speedButton),
+                "Lightning/speed control must sit beside the effort track, not in the title row");
+            Assert(new[] { "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "none", "", null }
+                    .Select(ModelPickerPopupViewModel.EffortTitleName)
+                    .SequenceEqual(["极低", "低", "中", "高", "超高", "最高", "极限", "无", "默认", "无思考级别"]),
+                "Current effort title did not map each supported tier to its concise localized name");
             var applyButton = (Button)view.FindName("ApplyButton");
             Assert(Equals(applyButton.Content, "应用全部") && !applyButton.IsEnabled, "Apply All should start disabled when draft matches applied");
 
@@ -1977,7 +2038,7 @@ internal static class ModelPickerWindowChecks
             Assert(!applyButton.IsEnabled, "ApplyButton must remain disabled before any draft change");
             Save(window, screenshots, "model-picker-open-current-light.png");
 
-            // Select "max" (index 3) and assert ONLY index 3 is highlighted; indices 0..2 dots remain neutral Brush.BorderStrong.
+            // Select "max" (index 3) and assert ONLY index 3 is highlighted; tier dots/labels deepen toward the right and the title follows.
             fixture.SelectDraftEffort("max");
             Drain();
             var effortHost = (FrameworkElement)view.FindName("EffortBarHost");
@@ -1985,23 +2046,43 @@ internal static class ModelPickerWindowChecks
             var expectedMaxX = (3 + 0.5) * (effortHost.ActualWidth / 5.0) - thumbElement.Width / 2.0;
             WaitForCondition(() => view.IsEffortThumbVisible && Math.Abs(view.EffortThumbX - expectedMaxX) < 1.5,
                 "effort thumb to align to index 3");
-            var neutralDotBrush = Application.Current.FindResource("Brush.BorderStrong");
-            var activeLabelBrush = Application.Current.FindResource("Brush.AccentStrong");
+            var accentBrush = (Brush)Application.Current.FindResource("Brush.AccentStrong");
+            var trackLine = (Border)view.FindName("EffortTrackLine");
+            var strengthTrackLine = (Border)view.FindName("EffortStrengthTrackLine");
+            Assert(Equals(trackLine.Background, Application.Current.FindResource("Brush.Ring.Track"))
+                && strengthTrackLine.IsVisible
+                && Equals(strengthTrackLine.Background, accentBrush)
+                && strengthTrackLine.OpacityMask is LinearGradientBrush { GradientStops.Count: >= 2 } trackMask
+                && trackMask.GradientStops[0].Color.A < trackMask.GradientStops[^1].Color.A,
+                "Effort track did not keep a neutral base with the light-to-dark accent gradient for actual effort tiers");
+            Assert(effortTitleText!.Text == "最高"
+                && Math.Abs(effortTitleText.Opacity - fixture.EffortTitleOpacity) < 0.01
+                && fixture.EffortTitleOpacity > 0.85,
+                $"Effort title did not follow the selected max tier (text='{effortTitleText.Text}', opacity={effortTitleText.Opacity:0.###})");
+            var priorLabelOpacity = 0.0;
+            var priorDotOpacity = 0.0;
             for (var i = 0; i < stepButtons.Length; i++)
             {
                 var dot = Descendants<Ellipse>(stepButtons[i]).Single();
                 var label = Descendants<TextBlock>(stepButtons[i]).Single();
+                Assert(Equals(dot.Fill, accentBrush) && Equals(label.Foreground, accentBrush),
+                    $"Effort tier {i} did not use the accent color ramp (dot={dot.Fill}, label={label.Foreground})");
                 if (i == 3)
                 {
-                    Assert(label.FontWeight == FontWeights.SemiBold && Equals(label.Foreground, activeLabelBrush) && dot.Opacity == 0,
+                    Assert(label.FontWeight == FontWeights.SemiBold && Math.Abs(label.Opacity - 1) < 0.01 && dot.Opacity == 0,
                         "Active effort step did not receive single-selection highlight");
                 }
                 else
                 {
-                    Assert(Equals(dot.Fill, neutralDotBrush) && label.FontWeight != FontWeights.SemiBold,
-                        $"Non-active effort step {i} ({stepLabels[i]}) was erroneously highlighted");
+                    Assert(label.FontWeight != FontWeights.SemiBold
+                        && label.Opacity > priorLabelOpacity && dot.Opacity > priorDotOpacity,
+                        $"Effort tier {i} ({stepLabels[i]}) did not deepen from light to dark (dot={dot.Opacity:0.###}, label={label.Opacity:0.###})");
+                    priorLabelOpacity = label.Opacity;
+                    priorDotOpacity = dot.Opacity;
                 }
             }
+            Assert(priorDotOpacity <= 1.0 && priorLabelOpacity <= 1.0,
+                "Effort tier opacity ramp exceeded full color depth");
 
             // Draft model change: pale green highlight moves cleanly to pre-selected draft (gpt-6.2-astra) with Check;
             // previously applied model (gpt-6.2-sol) returns to plain transparent background while keeping its "已生效" badge.
@@ -2034,6 +2115,8 @@ internal static class ModelPickerWindowChecks
             WaitForCondition(() => view.IsEffortThumbVisible && Math.Abs(view.EffortThumbX - expectedUltraX) < 1.5,
                 "effort thumb to align to index 4");
             Assert(fixture.SelectedEffortIndex == 4 && fixture.EffortText == "ultra", "Keyboard Right did not step to ultra");
+            Assert(effortTitleText.Text == "极限" && Math.Abs(effortTitleText.Opacity - 1) < 0.01,
+                $"Keyboard effort step did not update the current effort title ({effortTitleText.Text}, {effortTitleText.Opacity:0.###})");
             Assert(ReferenceEquals(Descendants<Button>(effortStepsList).First(), firstButtonBefore),
                 "Effort buttons were destroyed/recreated during step switch (would cause stutter)");
 
@@ -2150,7 +2233,7 @@ internal static class ModelPickerWindowChecks
         }
     }
 
-    private static void CheckCompactLeftRailSelection()
+    private static void CheckCompactLeftRailSelection(string? screenshots)
     {
         var fixture = new SyntheticPickerViewModel();
         fixture.Members.Insert(1, new SyntheticMember(
@@ -2208,6 +2291,26 @@ internal static class ModelPickerWindowChecks
             Assert(ReferenceEquals(fixture.SelectedMember, fixture.Members[1]),
                 "Compact left rail could not select another friend from the avatar row");
 
+            var leftColumn = (ColumnDefinition)view.FindName("LeftColumn");
+            Assert(Math.Abs(leftColumn.MinWidth - 64) < 0.5,
+                $"Narrow left rail minimum should fit the 42 DIP avatar with minimal padding, got {leftColumn.MinWidth:0.#}");
+            var minDragWidths = new List<double>();
+            DragSplitter(view, -10, 20, minDragWidths.Add);
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            Assert(Math.Abs(view.LeftPaneWidth - 64) < 1.5
+                && !minDragWidths.Zip(minDragWidths.Skip(1)).Any(pair => pair.Second > pair.First + 0.5),
+                $"Dragging the left rail to its minimum did not settle at 64 DIP ({string.Join(", ", minDragWidths.Select(w => w.ToString("0.#")))})");
+            var minRow = (ListBoxItem)memberList.ItemContainerGenerator.ContainerFromIndex(1);
+            var minAvatar = Descendants<Avatar>(minRow).Single();
+            var avatarLeft = minAvatar.TranslatePoint(new Point(0, 0), minRow).X;
+            var avatarRight = minRow.ActualWidth - avatarLeft - minAvatar.ActualWidth;
+            Assert(view.IsCompactLeftRail && minAvatar.IsVisible
+                && avatarLeft >= 0 && avatarLeft <= 12 && avatarRight >= 0 && avatarRight <= 12,
+                $"Minimum avatar rail left excessive side whitespace (row={minRow.ActualWidth:0.#}, avatar={minAvatar.ActualWidth:0.#}, left={avatarLeft:0.#}, right={avatarRight:0.#})");
+            Save(window, screenshots, "model-picker-compact-min.png");
+
             view.CommitLeftColumnWidth(240);
             Drain();
             window.UpdateLayout();
@@ -2219,6 +2322,130 @@ internal static class ModelPickerWindowChecks
                 && expandedRow.ToolTip is null
                 && ToolTipService.GetShowsToolTipOnKeyboardFocus(expandedRow) is not true,
                 "Widening the left rail did not restore friend names and chevrons");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static void CheckEffortTierSemantics(string? screenshots)
+    {
+        var fixture = new SyntheticPickerViewModel();
+        var member = fixture.AddEffortTierFriend();
+        fixture.SelectedMember = member;
+        var view = new ModelPickerPopupView { FillsHost = true, DataContext = fixture };
+        var window = new Window
+        {
+            Content = view,
+            Title = "思考档位颜色语义",
+            Width = 640,
+            Height = 500,
+            MinWidth = 460,
+            MinHeight = 360,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = 120,
+            Top = 100,
+            ShowInTaskbar = false,
+            ShowActivated = false,
+            Style = (Style)Application.Current.FindResource("MemberPanelWindow")
+        };
+        window.Show();
+        try
+        {
+            Drain();
+            window.UpdateLayout();
+            Drain();
+
+            var steps = fixture.EffortSteps.ToArray();
+            Assert(steps.Select(step => step.Value).SequenceEqual(["low", "medium", "high", "none", ""])
+                && steps.Select(step => step.TierKind).SequenceEqual(["strength", "strength", "strength", "none", "neutral"])
+                && Math.Abs(steps[0].TierStrength) < 0.001
+                && Math.Abs(steps[1].TierStrength - 0.5) < 0.001
+                && Math.Abs(steps[2].TierStrength - 1) < 0.001
+                && steps[3].TierStrength == 0 && steps[4].TierStrength == 0,
+                "Effort tiers must keep reported values/order while only actual strength levels use the gradient");
+
+            fixture.SelectDraftEffort("high");
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            var accent = (Brush)Application.Current.FindResource("Brush.AccentStrong");
+            var muted = (Brush)Application.Current.FindResource("Brush.TextMuted");
+            var title = (TextBlock)view.FindName("EffortHeaderTitleText");
+            var stepsList = (ItemsControl)view.FindName("EffortStepsList");
+            var buttons = Descendants<Button>(stepsList)
+                .Where(button => button.DataContext is SyntheticEffortStep)
+                .ToDictionary(button => ((SyntheticEffortStep)button.DataContext).Value);
+            var lowDot = Descendants<Ellipse>(buttons["low"]).Single();
+            var lowLabel = Descendants<TextBlock>(buttons["low"]).Single();
+            var mediumDot = Descendants<Ellipse>(buttons["medium"]).Single();
+            var mediumLabel = Descendants<TextBlock>(buttons["medium"]).Single();
+            var highDot = Descendants<Ellipse>(buttons["high"]).Single();
+            var highLabel = Descendants<TextBlock>(buttons["high"]).Single();
+            var noneDot = Descendants<Ellipse>(buttons["none"]).Single();
+            var noneLabel = Descendants<TextBlock>(buttons["none"]).Single();
+            var defaultDot = Descendants<Ellipse>(buttons[""]).Single();
+            var defaultLabel = Descendants<TextBlock>(buttons[""]).Single();
+            Assert(title.Text == "高" && Equals(title.Foreground, accent) && Math.Abs(title.Opacity - 1) < 0.01,
+                $"Current high tier title wrong (text='{title.Text}', opacity={title.Opacity:0.###})");
+            Assert(Equals(lowDot.Fill, accent) && Equals(mediumDot.Fill, accent)
+                && lowDot.Opacity < mediumDot.Opacity && mediumDot.Opacity < 1
+                && lowLabel.Opacity < mediumLabel.Opacity && mediumLabel.Opacity < 1
+                && highLabel.FontWeight == FontWeights.SemiBold && Math.Abs(highLabel.Opacity - 1) < 0.01
+                && highDot.Opacity == 0,
+                "Actual strength tiers did not keep the light-to-dark gradient and active highlight");
+            Assert(Equals(defaultDot.Fill, muted) && Equals(defaultLabel.Foreground, muted)
+                && Math.Abs(defaultDot.Opacity - 0.55) < 0.01 && Math.Abs(defaultLabel.Opacity - 1) < 0.01
+                && defaultLabel.FontWeight != FontWeights.SemiBold,
+                "Default tier should use neutral color instead of the strength gradient");
+            Assert(Equals(noneDot.Fill, accent) && Equals(noneLabel.Foreground, accent)
+                && Math.Abs(noneDot.Opacity - 0.16) < 0.01 && Math.Abs(noneLabel.Opacity - 0.52) < 0.01,
+                "none tier should use the light accent color");
+            var baseTrack = (Border)view.FindName("EffortTrackLine");
+            var strengthTrack = (Border)view.FindName("EffortStrengthTrackLine");
+            Assert(strengthTrack.IsVisible && strengthTrack.Margin.Right > baseTrack.Margin.Right + 1,
+                "Strength gradient should stop at the last actual tier before none/default");
+
+            fixture.SelectDraftEffort("");
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            var thumbCore = (Ellipse)view.FindName("EffortThumbCore");
+            Assert(title.Text == "默认" && fixture.EffortTitleKind == "neutral"
+                && Equals(title.Foreground, muted) && Math.Abs(title.Opacity - 1) < 0.01
+                && Equals(defaultLabel.Foreground, muted) && defaultLabel.FontWeight == FontWeights.SemiBold
+                && Math.Abs(defaultLabel.Opacity - 1) < 0.01
+                && Equals(thumbCore.Fill, muted),
+                "Selected default tier should stay neutral in title, step, and thumb");
+            Thread.Sleep(200);
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            Save(window, screenshots, "model-picker-tier-default.png");
+
+            fixture.SelectDraftEffort("none");
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            Assert(title.Text == "无" && !title.Text.Contains("none", StringComparison.OrdinalIgnoreCase)
+                && fixture.EffortTitleKind == "none" && Equals(title.Foreground, accent)
+                && Math.Abs(title.Opacity - 0.52) < 0.01
+                && Math.Abs(noneLabel.Opacity - 0.52) < 0.01 && Math.Abs(thumbCore.Opacity - 0.55) < 0.01,
+                $"Selected none tier should be localized and light (title='{title.Text}', opacity={title.Opacity:0.###})");
+            Thread.Sleep(200);
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            Save(window, screenshots, "model-picker-tier-none.png");
+
+            fixture.SelectDraftEffort("low");
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            Assert(title.Text == "低" && fixture.EffortTitleKind == "strength"
+                && Math.Abs(title.Opacity - 0.66) < 0.01 && Math.Abs(thumbCore.Opacity - 1) < 0.01,
+                $"Low tier did not return to the strength ramp (text='{title.Text}', opacity={title.Opacity:0.###})");
         }
         finally
         {
@@ -2591,9 +2818,27 @@ internal static class ModelPickerWindowChecks
         public string ActiveTone => "ok";
         public string? ActiveDisabledReason => null;
         public bool HasDisabledReason => false;
+        public string? CatalogRefreshError => null;
+        public bool HasCatalogRefreshError => false;
+        public string? OperationErrorText => null;
+        public bool HasOperationError => false;
         public bool HasVisibleGroups => ProviderGroups.Count > 0;
         public string EmptyCatalogText => "没有匹配的模型";
         public string EffortText => draftEffort;
+        public string EffortTitle => ModelPickerPopupViewModel.EffortTitleName(draftEffort);
+        public string EffortTitleKind =>
+            EffortSteps.FirstOrDefault(step => step.IsCurrent)?.TierKind
+            ?? ModelPickerPopupViewModel.EffortTierKind(draftEffort);
+        public double EffortTitleOpacity
+        {
+            get
+            {
+                var step = EffortSteps.FirstOrDefault(item => item.IsCurrent);
+                return step is not null
+                    ? ModelPickerPopupViewModel.EffortTitleOpacityFor(step.TierKind, step.TierStrength)
+                    : ModelPickerPopupViewModel.EffortTitleOpacityFor(EffortTitleKind, 0);
+            }
+        }
         public bool HasEfforts => EffortSteps.Count > 0;
         public bool CanPickEffort => EffortSteps.Count > 0;
         public bool HasServiceTiers => false;
@@ -2651,6 +2896,17 @@ internal static class ModelPickerWindowChecks
             return member;
         }
 
+        public SyntheticMember AddEffortTierFriend()
+        {
+            var member = new SyntheticMember(
+                new MemberViewModel("档位测试", "developer", Colors.Teal, Colors.DarkSlateGray, Presence.Idle, "", []),
+                "gpt-6.2-sol",
+                [("openai", ["gpt-6.2-sol"])],
+                ["low", "medium", "high", "none", ""]);
+            Members.Add(member);
+            return member;
+        }
+
         public void AddExtraFriends(int count)
         {
             for (var i = 1; i <= count; i++)
@@ -2697,6 +2953,9 @@ internal static class ModelPickerWindowChecks
             selectedEffortIndex = nextIndex;
             OnPropertyChanged(nameof(SelectedEffortIndex));
             OnPropertyChanged(nameof(EffortText));
+            OnPropertyChanged(nameof(EffortTitle));
+            OnPropertyChanged(nameof(EffortTitleKind));
+            OnPropertyChanged(nameof(EffortTitleOpacity));
             RaiseDraftState();
         }
 
@@ -2738,15 +2997,26 @@ internal static class ModelPickerWindowChecks
 
             EffortSteps.Clear();
             selectedEffortIndex = -1;
+            var reportedEfforts = selectedMember.Efforts.Select(value => (string?)value).ToArray();
             for (var i = 0; i < selectedMember.Efforts.Length; i++)
             {
                 var value = selectedMember.Efforts[i];
                 var current = string.Equals(value, draftEffort, StringComparison.Ordinal);
                 if (current) selectedEffortIndex = i;
-                EffortSteps.Add(new SyntheticEffortStep(i, selectedMember.Efforts.Length, value, current, new RelayCommand(() => SelectDraftEffort(value))));
+                EffortSteps.Add(new SyntheticEffortStep(
+                    i,
+                    selectedMember.Efforts.Length,
+                    value,
+                    current,
+                    new RelayCommand(() => SelectDraftEffort(value)),
+                    ModelPickerPopupViewModel.EffortTierKind(value),
+                    ModelPickerPopupViewModel.EffortTierStrength(value, reportedEfforts)));
             }
             OnPropertyChanged(nameof(SelectedEffortIndex));
             OnPropertyChanged(nameof(EffortText));
+            OnPropertyChanged(nameof(EffortTitle));
+            OnPropertyChanged(nameof(EffortTitleKind));
+            OnPropertyChanged(nameof(EffortTitleOpacity));
             OnPropertyChanged(nameof(HasEfforts));
             OnPropertyChanged(nameof(CanPickEffort));
             RaiseDraftState();
@@ -2875,13 +3145,18 @@ internal static class ModelPickerWindowChecks
         public string AccessibleName => Title;
     }
 
-    private sealed class SyntheticEffortStep(int index, int count, string value, bool isCurrent, ICommand selectCommand) : ObservableObject
+    private sealed class SyntheticEffortStep(int index, int count, string value, bool isCurrent, ICommand selectCommand,
+        string tierKind, double tierStrength) : ObservableObject
     {
         private bool current = isCurrent;
         public int Index { get; } = index;
         public int Count { get; } = count;
         public string Value { get; } = value;
-        public string DisplayName { get; } = value;
+        public string DisplayName { get; } = RouteModelPickerViewModel.EffortName(value);
+        public string TierKind { get; } = tierKind;
+        public double TierStrength { get; } = tierStrength;
+        public double TierDotOpacity => ModelPickerPopupViewModel.TierDotOpacityFor(TierKind, TierStrength);
+        public double TierLabelOpacity => ModelPickerPopupViewModel.TierLabelOpacityFor(TierKind, TierStrength);
         public bool IsEnabled => true;
         public ICommand SelectCommand { get; } = selectCommand;
         public string AccessibleName => $"思考级别：{DisplayName}";

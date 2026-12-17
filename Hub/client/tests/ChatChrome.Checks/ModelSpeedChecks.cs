@@ -127,13 +127,21 @@ internal static class ModelSpeedChecks
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             var row = (StackPanel)view.FindName("EffortHeaderRow");
             var button = (Button)view.FindName("ModelSpeedButton");
+            var titleText = (TextBlock)view.FindName("EffortHeaderTitleText");
+            var effortHost = (FrameworkElement)view.FindName("EffortBarHost");
+            var speedFlowLayer = (Canvas)view.FindName("SpeedFlowLayer");
             var buttonIcon = (HubIcon)button.Content;
             var badge = FindSpeedIcon(view, "FriendSpeedIcon") ?? throw new InvalidOperationException("Friend speed icon missing");
             ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
             var overflowBadge = FindSpeedIcon(overflow, "OverflowModelSpeed") ?? throw new InvalidOperationException("Overflow speed icon missing");
-            Assert(row.Children[0] is TextBlock { Text: "思考级别" } && ReferenceEquals(row.Children[1], button)
-                && button.IsVisible && button.Focusable && AutomationProperties.GetName(button).Contains("Standard"),
-                "speed must be keyboard reachable immediately after the left effort heading");
+            var speedPoint = button.TranslatePoint(new Point(0, 0), view);
+            var trackPoint = effortHost.TranslatePoint(new Point(0, 0), view);
+            Assert(row.Children.Count == 1 && row.Children[0] is TextBlock { Text: "中" }
+                && titleText.Text == "中"
+                && button.IsVisible && button.Focusable && AutomationProperties.GetName(button).Contains("Standard")
+                && speedPoint.X + button.ActualWidth <= trackPoint.X + 0.5
+                && !view.IsSpeedFlowActive && speedFlowLayer.Visibility != Visibility.Visible,
+                "current effort title and left-of-track speed control were not laid out correctly");
             var tooltip = (ToolTip)button.ToolTip;
             tooltip.PlacementTarget = button;
             var tooltipContent = (StackPanel)tooltip.Content;
@@ -151,12 +159,47 @@ internal static class ModelSpeedChecks
                 && picker.ConfirmedServiceTier == ModelServiceTiers.Standard && !badge.IsVisible
                 && !overflowBadge.IsVisible && buttonIcon.Kind == "LightningFast"
                 && title.Text == "Fast" && description.Text.Contains("1.5x speed, 2x usage"), "Fast cycle should update only preview and its tooltip");
+            var fastStart = view.SpeedFlowOffset;
+            var thumbBeforeFlow = view.EffortThumbX;
+            await Task.Delay(180);
+            await Dispatcher.Yield(DispatcherPriority.Render);
+            var fastMoved = view.SpeedFlowOffset;
+            Assert(view.IsSpeedFlowActive && view.SpeedFlowPeriod == TimeSpan.FromMilliseconds(1800)
+                && speedFlowLayer.Visibility == Visibility.Visible && view.SpeedFlowNodeCount > 2
+                && fastMoved < fastStart - 0.05
+                && Math.Abs(view.EffortThumbX - thumbBeforeFlow) < 0.01,
+                $"Fast acceleration did not move background nodes left while keeping the selected thumb fixed (start={fastStart:0.##}, moved={fastMoved:0.##}, active={view.IsSpeedFlowActive})");
             await InvokeSpeedAsync();
             Assert(title.Text == "Ultrafast" && description.Text.Contains("4.5x speed, 6x usage") && description.Text.Contains("2027-02-28")
                 && buttonIcon.Kind == "LightningUltrafast" && !badge.IsVisible && writes == 0, "Ultrafast needs its own icon and usage tooltip");
+            var ultraStart = view.SpeedFlowOffset;
+            await Task.Delay(180);
+            await Dispatcher.Yield(DispatcherPriority.Render);
+            var ultraMoved = view.SpeedFlowOffset;
+            Assert(view.IsSpeedFlowActive && view.SpeedFlowPeriod == TimeSpan.FromMilliseconds(720)
+                && view.SpeedFlowPeriod < TimeSpan.FromMilliseconds(1800)
+                && Math.Abs(ultraMoved - ultraStart) > 0.05,
+                $"Ultrafast acceleration did not run faster than Fast (active={view.IsSpeedFlowActive}, period={view.SpeedFlowPeriod.TotalMilliseconds:0}ms)");
+            var closeWindow = new Window { Width = 640, Height = 520, ShowActivated = false, ShowInTaskbar = false };
+            var closeView = new ModelPickerPopupView { FillsHost = true, DataContext = model };
+            closeWindow.Content = closeView;
+            closeWindow.Show();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert(closeView.IsSpeedFlowActive && closeView.SpeedFlowPeriod == TimeSpan.FromMilliseconds(720),
+                "A reopened picker did not resume the accelerated node flow");
+            closeView.DataContext = null;
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert(!closeView.IsSpeedFlowActive && closeView.SpeedFlowPeriod == TimeSpan.Zero
+                && closeView.SpeedFlowNodeCount == 0 && Math.Abs(closeView.SpeedFlowOffset) < 0.01,
+                "Closing the picker popup did not stop and clear the accelerated node flow");
+            closeWindow.Close();
             await InvokeSpeedAsync();
             Assert(title.Text == "Standard" && !model.HasDraft && !model.CanApply && writes == 0,
                 "a full cycle back to inherited Standard should leave nothing to apply");
+            Assert(!view.IsSpeedFlowActive && view.SpeedFlowPeriod == TimeSpan.Zero
+                && speedFlowLayer.Visibility != Visibility.Visible && view.SpeedFlowNodeCount == 0
+                && Math.Abs(view.SpeedFlowOffset) < 0.01,
+                "Returning to Standard did not stop and clear the accelerated node flow");
             await InvokeSpeedAsync();
 
             picker.SetDraftModel("openai", astra, "medium");
@@ -179,7 +222,7 @@ internal static class ModelSpeedChecks
             await picker.RefreshAsync();
             Assert(picker.ConfirmedServiceTier == ModelServiceTiers.Fast && badge is { IsVisible: true, Kind: "LightningFast" }
                 && model.SelectedMember!.AccessibleName.Contains("Fast"),
-                "matching applied receipt must confirm Fast");
+                $"matching applied receipt must confirm Fast (confirmed={picker.ConfirmedServiceTier ?? "null"}, badge={badge?.Kind}/{badge?.IsVisible}, state='{picker.StateText}', accessible='{model.SelectedMember?.AccessibleName}')");
             Assert(overflowBadge is { IsVisible: true, Kind: "LightningFast" } &&
                 AutomationProperties.GetName(overflowBadge) == "Fast",
                 "confirmed Fast should appear in the message metrics and activity overflow");
@@ -274,17 +317,17 @@ internal static class ModelSpeedChecks
             await picker.RefreshAsync();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Assert(button is { IsVisible: true, IsEnabled: true, Focusable: true }
-                && buttonIcon.Kind == "Lightning" && title.Text == "Standard"
+                && buttonIcon.Kind == "Lightning" && title.Text == "Standard" && titleText.Text == "高"
                 && model.ActiveStateText == "会话尚未启动" && model.EffortSteps.Single(step => step.IsCurrent).Value == "high"
                 && !model.HasDraft && !model.CanApply && picker.ConfirmedServiceTier is null
-                && !badge.IsVisible && !overflowBadge.IsVisible,
+                && !badge!.IsVisible && !overflowBadge.IsVisible,
                 "the first-session preview must expose speed without creating or confirming an override");
             ModelPickerWindowChecks.Save(window, screenshots, "model-speed-first-session.png");
 
             await InvokeSpeedAsync();
             Assert(buttonIcon.Kind == "LightningFast" && title.Text == "Fast" && model.CanApply
                 && picker.DraftModelId == sol && picker.DraftProvider is null && picker.DraftEffort == "high"
-                && picker.DraftServiceTier == ModelServiceTiers.Fast && writes == 1 && !badge.IsVisible,
+                && picker.DraftServiceTier == ModelServiceTiers.Fast && writes == 1 && !badge!.IsVisible,
                 "cycling the first-session speed must stage the same model and effort without submitting");
             await InvokeSpeedAsync();
             Assert(buttonIcon.Kind == "Lightning" && !model.HasDraft && !model.CanApply && writes == 1,
@@ -300,7 +343,7 @@ internal static class ModelSpeedChecks
             };
             await picker.RefreshAsync();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            Assert(buttonIcon.Kind == "LightningFast" && title.Text == "Fast" && !model.HasDraft && !badge.IsVisible,
+            Assert(buttonIcon.Kind == "LightningFast" && title.Text == "Fast" && !model.HasDraft && !badge!.IsVisible,
                 "the native default speed must be previewed, not mistaken for confirmed acceleration");
             await InvokeSpeedAsync();
             Assert(buttonIcon.Kind == "Lightning" && picker.DraftServiceTier == ModelServiceTiers.Standard && model.CanApply,
@@ -323,7 +366,7 @@ internal static class ModelSpeedChecks
             await UntilAsync(() => writes == 2 && !model.IsApplyingAll && !picker.IsSubmitting);
             Assert(submitted is { Provider: null, ModelId: sol, ReasoningEffort: "high", ServiceTier: ModelServiceTiers.Fast }
                 && submitted.BranchId == branch && !model.HasDraft && picker.ConfirmedServiceTier is null
-                && !badge.IsVisible && !overflowBadge.IsVisible
+                && !badge!.IsVisible && !overflowBadge.IsVisible
                 && model.ActiveStateText.Contains("会话启动时使用"),
                 "Apply before the first input must save the branch speed intent without claiming it is applied");
 

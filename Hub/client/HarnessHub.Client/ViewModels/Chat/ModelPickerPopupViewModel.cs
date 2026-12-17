@@ -59,6 +59,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     public ICommand RefreshCatalogCommand { get; }
     public bool IsRefreshingCatalog => refreshing;
     public string RefreshCatalogToolTip => refreshing ? Loc.T("Chat.0342")
+        : catalogRefreshError is { } error ? error
         : catalogRefreshed ? Loc.F("Chat.0343", ActivePicker?.Choices.Count ?? 0)
         : Loc.T("Chat.0344");
 
@@ -92,6 +93,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     {
         OnPropertyChanged(nameof(IsRefreshingCatalog));
         OnPropertyChanged(nameof(RefreshCatalogToolTip));
+        OnPropertyChanged(nameof(CatalogRefreshError));
+        OnPropertyChanged(nameof(HasCatalogRefreshError));
         OnPropertyChanged(nameof(ActiveDisabledReason));
         OnPropertyChanged(nameof(HasDisabledReason));
         OnPropertyChanged(nameof(EmptyCatalogText));
@@ -151,6 +154,9 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     }
 
     public bool HasSearchQuery => !string.IsNullOrWhiteSpace(SearchQuery);
+
+    public string? CatalogRefreshError => catalogRefreshError;
+    public bool HasCatalogRefreshError => !string.IsNullOrEmpty(catalogRefreshError);
 
     public RouteModelPickerViewModel? ActivePicker => selectedMember?.Picker;
 
@@ -244,6 +250,17 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     public bool IsSubmitting => ActivePicker?.IsSubmitting == true;
     public string? ActiveError => SelectedMember?.SaveFailure ?? ActivePicker?.Error;
     public bool HasError => !string.IsNullOrEmpty(ActiveError);
+    public string? OperationErrorText
+    {
+        get
+        {
+            if (SelectedMember?.SaveFailure is { } failure) return Loc.F("Chat.0348", failure);
+            if (ActivePicker is not { } picker) return null;
+            if (!string.IsNullOrEmpty(picker.Error)) return picker.Error;
+            return picker.Settings?.Receipt?.State == "failed" ? picker.StateText : null;
+        }
+    }
+    public bool HasOperationError => !string.IsNullOrEmpty(OperationErrorText);
     public bool HasCatalogModels => ActivePicker is { Choices.Count: > 0 };
     public bool HasVisibleGroups => ProviderGroups.Count > 0;
     private static RuntimeModel? PreviewModel(RouteModelPickerViewModel picker, RuntimeModel? actual) =>
@@ -299,6 +316,90 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         }
     }
     public string EffortText => RouteModelPickerViewModel.EffortName(ActivePicker?.DraftEffort ?? NativeEffort);
+    public string EffortTitle => EffortTitleName(ActivePicker?.DraftEffort ?? NativeEffort);
+    internal static string EffortTitleName(string? value)
+    {
+        if (value is null) return Loc.T("Chat.0823");
+        if (IsNoneEffort(value)) return Loc.T("Chat.0824");
+        if (IsDefaultEffort(value)) return Loc.T("Chat.0822");
+        return TryEffortStrengthRank(value, out var rank)
+            ? rank switch
+            {
+                0 => Loc.T("Chat.0815"),
+                1 => Loc.T("Chat.0816"),
+                2 => Loc.T("Chat.0817"),
+                3 => Loc.T("Chat.0818"),
+                4 => Loc.T("Chat.0819"),
+                5 => Loc.T("Chat.0820"),
+                _ => Loc.T("Chat.0821")
+            }
+            : value;
+    }
+
+    internal static bool IsNoneEffort(string? value) =>
+        string.Equals(value?.Trim(), "none", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsDefaultEffort(string? value)
+    {
+        var normalized = value?.Trim();
+        return string.IsNullOrEmpty(normalized)
+            || normalized.Equals("default", StringComparison.OrdinalIgnoreCase)
+            || normalized.Equals("provider default", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool TryEffortStrengthRank(string? value, out int rank)
+    {
+        rank = value?.Trim().ToLowerInvariant() switch
+        {
+            "minimal" => 0,
+            "low" => 1,
+            "medium" => 2,
+            "high" => 3,
+            "xhigh" => 4,
+            "max" => 5,
+            "ultra" => 6,
+            _ => -1
+        };
+        return rank >= 0;
+    }
+
+    internal static string EffortTierKind(string? value) =>
+        IsNoneEffort(value) ? "none" : TryEffortStrengthRank(value, out _) ? "strength" : "neutral";
+
+    internal static double EffortTierStrength(string? value, IEnumerable<string?> reportedValues)
+    {
+        if (!TryEffortStrengthRank(value, out var rank)) return 0;
+        var ranks = reportedValues
+            .Select(item => TryEffortStrengthRank(item, out var itemRank) ? (int?)itemRank : null)
+            .Where(item => item.HasValue)
+            .Select(item => item!.Value)
+            .ToArray();
+        if (ranks.Length <= 1) return 1;
+        var min = ranks.Min();
+        var max = ranks.Max();
+        return max <= min ? 1 : (rank - min) / (double)(max - min);
+    }
+
+    internal static double TierDotOpacityFor(string tierKind, double strength) => tierKind switch
+    {
+        "none" => 0.16,
+        "neutral" => 0.55,
+        _ => 0.25 + 0.75 * strength
+    };
+
+    internal static double TierLabelOpacityFor(string tierKind, double strength) => tierKind switch
+    {
+        "none" => 0.52,
+        "neutral" => 1.0,
+        _ => 0.62 + 0.38 * strength
+    };
+
+    internal static double EffortTitleOpacityFor(string tierKind, double strength) => tierKind switch
+    {
+        "none" => 0.52,
+        "neutral" => 1.0,
+        _ => 0.66 + 0.34 * strength
+    };
     public bool HasEfforts => EffortSteps.Count > 0;
     public bool CanPickEffort => !applying && ActivePicker?.CanPick == true && ActiveEffortChoices.Count > 0;
     private IReadOnlyList<RouteServiceTierChoice> ActiveServiceTierChoices =>
@@ -344,6 +445,19 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         : Loc.F("Chat.0370", ReadyDraftCount)
           + (ReadyDraftCount < DraftCount ? Loc.F("Chat.0371", DraftCount - ReadyDraftCount) : string.Empty);
     public int SelectedEffortIndex => EffortSteps.ToList().FindIndex(step => step.IsCurrent);
+    private ModelEffortStepItem? CurrentEffortStep => EffortSteps.FirstOrDefault(step => step.IsCurrent);
+    public string EffortTitleKind =>
+        CurrentEffortStep?.TierKind ?? EffortTierKind(ActivePicker?.DraftEffort ?? NativeEffort);
+    public double EffortTitleOpacity
+    {
+        get
+        {
+            var step = CurrentEffortStep;
+            return step is not null
+                ? EffortTitleOpacityFor(step.TierKind, step.TierStrength)
+                : EffortTitleOpacityFor(EffortTitleKind, 0);
+        }
+    }
 
     public string EmptyCatalogText
     {
@@ -456,6 +570,12 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     private void OnActivePickerChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (disposed || !ReferenceEquals(sender, ActivePicker)) return;
+        if (args.PropertyName is nameof(RouteModelPickerViewModel.Error) or nameof(RouteModelPickerViewModel.StateText))
+        {
+            OnPropertyChanged(nameof(OperationErrorText));
+            OnPropertyChanged(nameof(HasOperationError));
+            return;
+        }
         if (args.PropertyName is null or "" or nameof(RouteModelPickerViewModel.Settings) or nameof(RouteModelPickerViewModel.DraftEffortChoices))
         {
             if (catalogRefreshError is not null && ActivePicker?.Settings?.Catalog is { Models.Count: > 0 } catalog
@@ -474,6 +594,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ActiveTone));
         OnPropertyChanged(nameof(ActiveError));
         OnPropertyChanged(nameof(HasError));
+        OnPropertyChanged(nameof(OperationErrorText));
+        OnPropertyChanged(nameof(HasOperationError));
     }
 
     private void OnMemberRuntimeChanged(ModelPickerMemberItem item)
@@ -566,10 +688,13 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         {
             nameof(ActivePicker), nameof(ActiveStateText), nameof(ActiveTone),
             nameof(ActiveDisabledReason), nameof(HasDisabledReason),
+            nameof(CatalogRefreshError), nameof(HasCatalogRefreshError),
+            nameof(RefreshCatalogToolTip),
+            nameof(OperationErrorText), nameof(HasOperationError),
             nameof(IsActiveLoading), nameof(IsSubmitting), nameof(ActiveError), nameof(HasError),
             nameof(HasCatalogModels), nameof(HasVisibleGroups), nameof(EmptyCatalogText),
-            nameof(EffortText), nameof(HasEfforts), nameof(CanPickEffort), nameof(EffortSummaryHint),
-            nameof(SelectedEffortIndex),
+            nameof(EffortText), nameof(EffortTitle), nameof(HasEfforts), nameof(CanPickEffort), nameof(EffortSummaryHint),
+            nameof(SelectedEffortIndex), nameof(EffortTitleKind), nameof(EffortTitleOpacity),
             nameof(HasServiceTiers), nameof(SpeedTitle), nameof(SpeedIcon), nameof(SpeedToolTip), nameof(SpeedButtonName)
         })
         {
@@ -607,12 +732,9 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             : picker.Choices.Where(choice => MatchesQuery(choice, query)).ToArray();
 
         ProviderGroups.Clear();
-        var hasNamedProvider = filtered.Any(choice => !string.IsNullOrWhiteSpace(choice.Provider));
         foreach (var grouping in filtered.GroupBy(choice => choice.Provider?.Trim() ?? string.Empty))
         {
-            var header = string.IsNullOrEmpty(grouping.Key)
-                ? (hasNamedProvider ? Loc.T("Chat.0379") : Loc.T("Chat.0380"))
-                : grouping.Key;
+            var header = grouping.Key;
             var options = grouping.Select(choice => new ModelOptionItem(
                 choice,
                 !applying && picker.CanPick,
@@ -620,7 +742,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
                 IsAppliedModel(picker, choice, runtimeModel),
                 IsHighlightedModel(picker, choice, preview),
                 new RelayCommand(() => SelectModel(choice), () => !applying && ActivePicker is { CanPick: true }))).ToArray();
-            ProviderGroups.Add(new ModelProviderGroup(header, hasHeader: true, options));
+            ProviderGroups.Add(new ModelProviderGroup(header, hasHeader: !string.IsNullOrEmpty(header), options));
         }
     }
 
@@ -750,6 +872,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         }
 
         EffortSteps.Clear();
+        var reportedValues = steps.Select(step => (string?)step.Value).ToArray();
         for (var i = 0; i < steps.Count; i++)
         {
             var step = steps[i];
@@ -760,7 +883,9 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
                 step.DisplayName,
                 step.IsCurrent,
                 enabled,
-                new RelayCommand(() => SelectEffort(step.Value), () => CanPickEffort)));
+                new RelayCommand(() => SelectEffort(step.Value), () => CanPickEffort),
+                EffortTierKind(step.Value),
+                EffortTierStrength(step.Value, reportedValues)));
         }
     }
 
@@ -1219,7 +1344,8 @@ public sealed class ModelOptionItem(RouteModelChoice choice, bool isEnabled, boo
 }
 
 /// <summary>One discrete stop along the catalog-driven reasoning effort bar (ordered low → ultra).</summary>
-public sealed class ModelEffortStepItem(int index, int count, string value, string displayName, bool isCurrent, bool isEnabled, ICommand selectCommand)
+public sealed class ModelEffortStepItem(int index, int count, string value, string displayName, bool isCurrent, bool isEnabled,
+    ICommand selectCommand, string tierKind = "neutral", double tierStrength = 0)
     : ObservableObject
 {
     private bool current = isCurrent;
@@ -1229,6 +1355,10 @@ public sealed class ModelEffortStepItem(int index, int count, string value, stri
     public int Count { get; } = count;
     public string Value { get; } = value;
     public string DisplayName { get; } = displayName;
+    public string TierKind { get; } = tierKind;
+    public double TierStrength { get; } = tierStrength;
+    public double TierDotOpacity => ModelPickerPopupViewModel.TierDotOpacityFor(TierKind, TierStrength);
+    public double TierLabelOpacity => ModelPickerPopupViewModel.TierLabelOpacityFor(TierKind, TierStrength);
     public bool IsCurrent => current;
     public bool IsEnabled => enabled;
     public ICommand SelectCommand { get; } = selectCommand;

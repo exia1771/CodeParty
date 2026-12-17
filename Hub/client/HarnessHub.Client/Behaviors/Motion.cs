@@ -100,6 +100,25 @@ public static class Motion
         target.BeginAnimation(TranslateTransform.XProperty, animation, HandoffBehavior.SnapshotAndReplace);
     }
 
+    /// <summary>Loops a short leftward travel for ambient flow indicators such as accelerated effort nodes.</summary>
+    internal static void FlowLeft(TranslateTransform target, double distance, TimeSpan period)
+    {
+        target.BeginAnimation(TranslateTransform.XProperty, null);
+        if (distance <= 0 || period <= TimeSpan.Zero || IsReduced)
+        {
+            target.X = 0;
+            return;
+        }
+
+        var animation = new DoubleAnimation(0, -distance, period)
+        {
+            RepeatBehavior = RepeatBehavior.Forever
+        };
+        Timeline.SetDesiredFrameRate(animation, 36);
+        animation.Freeze();
+        target.BeginAnimation(TranslateTransform.XProperty, animation, HandoffBehavior.SnapshotAndReplace);
+    }
+
     public static void ColorTo(GradientStop stop, Color to, TimeSpan duration)
     {
         if (IsReduced)
