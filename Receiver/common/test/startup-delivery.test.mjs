@@ -122,6 +122,9 @@ async function createHarness(t, {
   discoveryMs = 60000,
   runtime = new FakeRuntime(),
   visible = true,
+  beforeStart = null,
+  branchSessions = false,
+  openBranches = 0,
 } = {}) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'hh-startup-delivery-')));
   const workDir = path.join(root, 'work');
@@ -136,7 +139,14 @@ async function createHarness(t, {
     permission_revision: 1,
     history_after_event_seq: 0,
     state: 'pending',
+    ...(branchSessions ? { branch_id: '11111111-2222-4333-8444-555555555555' } : {}),
   };
+  const branchWorkspaces = Array.from({ length: branchSessions ? openBranches : 0 }, (_, index) => ({
+    ...structuredClone(workspace),
+    branch_id: uuidOf('bbbbbbbb', index + 1),
+    request_id: uuidOf('cccccccc', index + 1),
+  }));
+  const allWorkspaces = [workspace, ...branchWorkspaces];
   let instanceId = null;
   let sequence = 0;
   let connectionCount = 0;
@@ -165,8 +175,10 @@ async function createHarness(t, {
     posts,
     modelSyncs,
     sequenceLog,
+    allWorkspaces,
     readMessageGate: null,
     onCommand: null,
+    stopRequest: null,
     get connectionCount() { return connectionCount; },
     meta() {
       this.metaCalls++;
@@ -184,6 +196,7 @@ async function createHarness(t, {
           tool_help: true,
           inbox_wake: true,
           delegation_retired: true,
+          ...(branchSessions ? { conversation_branches: true, branch_sessions: true, receiver_workspace_intents: true } : {}),
           ...entries,
         },
       });
@@ -210,7 +223,7 @@ async function createHarness(t, {
           connector_id: ID.connector,
           receiver_instance_id: instanceId,
           ...(this.modelVersion ? { model_settings_version: this.modelVersion } : {}),
-          workspaces: this.visible ? [{ project_id: ID.project, membership_id: ID.membership, workspace: structuredClone(workspace) }] : [],
+          workspaces: this.visible ? allWorkspaces.map(item => ({ project_id: ID.project, membership_id: ID.membership, workspace: structuredClone(item) })) : [],
         }),
       };
       while (!signal.aborted) {
@@ -234,7 +247,12 @@ async function createHarness(t, {
       if (url.endsWith('/members')) {
         return { members: [{ membership_id: ID.membership, workspace: structuredClone(workspace) }] };
       }
+      if (url === '/api/v1/receiver-workspaces') {
+        return { connector_id: ID.connector, receiver_instance_id: query.receiver_instance_id,
+          workspaces: allWorkspaces.map(item => ({ project_id: ID.project, membership_id: ID.membership, workspace: structuredClone(item) })) };
+      }
       if (url.endsWith('/participation/context')) {
+        const selected = allWorkspaces.find(item => item.branch_id === query.branch_id) ?? allWorkspaces[0];
         return {
           project: { project_id: ID.project, name: 'Probe', conversation_kind: 'direct' },
           membership_id: ID.membership,
@@ -242,7 +260,7 @@ async function createHarness(t, {
           connector_id: ID.connector,
           context_version: '1',
           permissions: ['messages.send', 'runs.execute'],
-          workspace: structuredClone(workspace),
+          workspace: structuredClone(selected),
           persona: null,
         };
       }
@@ -293,7 +311,7 @@ async function createHarness(t, {
       if (url === '/api/v1/receiver-usage/sync') {
         return { connector_id: ID.connector, accepted: [] };
       }
-      if (url.endsWith('/receiver-turn-controls/sync')) return { stop_request: null };
+      if (url.endsWith('/receiver-turn-controls/sync')) return { stop_request: this.stopRequest ?? null };
       if (url.endsWith('/receiver-event-failures')) return { recorded: 0 };
       throw new Error(`Unexpected synthetic POST ${url}`);
     },
@@ -332,6 +350,7 @@ async function createHarness(t, {
       if (waitFrame) { const wake = waitFrame; waitFrame = null; wake(); }
     },
   };
+  if (beforeStart) await beforeStart(hub, { runtime, root, workDir, stateDir, workspace });
   const connector = await createConnector({
     config: {
       hub: { baseUrl: 'http://synthetic.invalid', token: 'SYNTHETIC_TOKEN' },
@@ -346,7 +365,7 @@ async function createHarness(t, {
     log: { info() {}, warn() {}, error() {}, debug() {} },
   });
   t.after(async () => { await connector.stop(); await rm(root, { recursive: true, force: true }); });
-  return { hub, connector, runtime, root, workDir, stateDir, workspace };
+  return { hub, connector, runtime, root, workDir, stateDir, workspace, branchWorkspaces };
 }
 
 test('first-frame model change is confirmed before the first native submit and delivers once', async t => {
@@ -540,4 +559,286 @@ test('startup merges meta, reuses the valid lease, and defers account refreshes 
   assert.ok(hub.posts.some(post => post.url === '/api/v1/receiver-quotas/sync'));
   assert.ok(hub.posts.some(post => post.url === '/api/v1/receiver-usage/sync'));
   assert.equal(hub.eventQueries.length, 0, 'legacy workspace stream stays disabled');
+});
+
+class RecordingRuntime extends FakeRuntime {
+  async prompt(threadId, text, options = {}) {
+    this.onPromptBeforeSubmit?.();
+    return super.prompt(threadId, text, options);
+  }
+}
+
+test('a pending first input shares the same-generation ready receipt in one pre-submit report', async t => {
+  let hubRef = null;
+  let preload = null;
+  let beforePromptReports = null;
+  const runtime = new RecordingRuntime();
+  const f = await createHarness(t, {
+    runtime,
+    desired: MODEL_A,
+    modelVersion: null,
+    entries: { receiver_model_settings: false, receiver_turn_controls: true },
+    beforeStart: hub => {
+      hubRef = hub;
+      preload = hub.commitMessage('Queued before workspace opens');
+      runtime.onPromptBeforeSubmit = () => {
+        beforePromptReports = hub.commands.filter(command => command.operation === 'receivers.report')
+          .map(command => structuredClone(command.payload));
+      };
+    },
+  });
+  const route = f.connector.routes.get(ID.project);
+  await until(() => runtime.prompts.length === 1
+    && f.connector.store.event(preload.eventId)?.state === 'completed'
+    && !route.executing, 4000);
+  await delay(40);
+  assert.equal(runtime.prompts.length, 1, 'the queued input is submitted once');
+  assert.ok(beforePromptReports, 'captured the report state before native submit');
+  assert.equal(beforePromptReports.length, 1, 'ready receipt and first pre-submit confirmation share one report');
+  const combined = beforePromptReports[0];
+  assert.equal(combined.workspace?.state, 'ready');
+  assert.equal(combined.workspace?.generation, 1);
+  assert.equal(combined.activity, 'responding');
+  assert.equal(combined.queue?.in_flight, 1);
+  assert.ok(combined.active_turn?.execution_id, 'the combined report publishes the active turn before native submit');
+  assert.ok(hubRef.commands.some(command => command.operation === 'receivers.report'
+    && command.payload.workspace?.state === 'ready'), 'the Hub received the workspace receipt');
+});
+
+test('an idle route without pending input still reports its ready receipt immediately', async t => {
+  let hubRef = null;
+  let beforePromptReports = null;
+  const runtime = new RecordingRuntime();
+  const f = await createHarness(t, {
+    runtime,
+    desired: MODEL_A,
+    modelVersion: null,
+    entries: { receiver_model_settings: false, receiver_turn_controls: true },
+    beforeStart: hub => {
+      hubRef = hub;
+      runtime.onPromptBeforeSubmit = () => {
+        beforePromptReports = hub.commands.filter(command => command.operation === 'receivers.report')
+          .map(command => structuredClone(command.payload));
+      };
+    },
+  });
+  const route = f.connector.routes.get(ID.project);
+  await until(() => route.workspace?.receipt?.state === 'ready'
+    && hubRef.commands.some(command => command.operation === 'receivers.report'
+      && command.payload.workspace?.state === 'ready'), 4000);
+  const readyReports = hubRef.commands.filter(command => command.operation === 'receivers.report'
+    && command.payload.workspace?.state === 'ready');
+  assert.equal(readyReports.length, 1);
+  assert.equal(readyReports[0].payload.activity, 'idle');
+  assert.equal(runtime.prompts.length, 0, 'readiness does not wait for an input');
+
+  const message = hubRef.commitMessage('Arrives after the ready receipt');
+  hubRef.wake();
+  await until(() => runtime.prompts.length === 1
+    && f.connector.store.event(message.eventId)?.state === 'completed', 4000);
+  assert.equal(beforePromptReports.length, 2, 'the later first turn adds only its own pre-submit report');
+  assert.equal(beforePromptReports[1].activity, 'responding');
+  assert.equal(beforePromptReports[1].workspace?.state, 'ready');
+});
+
+test('a deferred ready report still refuses native input on a stale pre-submit confirmation and retries', async t => {
+  let hubRef = null;
+  let preload = null;
+  let refusedOnce = false;
+  let firstAttempt = null;
+  let promptsAtRefusal = null;
+  const runtime = new RecordingRuntime();
+  const f = await createHarness(t, {
+    runtime,
+    desired: MODEL_A,
+    modelVersion: null,
+    entries: { receiver_model_settings: false, receiver_turn_controls: true },
+    beforeStart: hub => {
+      hubRef = hub;
+      preload = hub.commitMessage('Queued stale check');
+      hub.onCommand = (operation, payload) => {
+        if (operation === 'receivers.report' && !refusedOnce && payload.activity === 'responding'
+          && payload.queue?.in_flight === 1) {
+          refusedOnce = true;
+          firstAttempt = structuredClone(payload);
+          promptsAtRefusal = runtime.prompts.length;
+          throw Object.assign(new Error('PARTICIPATION_STALE'), { code: 'PARTICIPATION_STALE', status: 409 });
+        }
+        return undefined;
+      };
+    },
+  });
+  const route = f.connector.routes.get(ID.project);
+  await until(() => runtime.prompts.length === 1 && !route.executing, 5000);
+  await delay(40);
+  assert.equal(refusedOnce, true);
+  assert.equal(promptsAtRefusal, 0, 'the rejected combined report prevented native submit');
+  assert.equal(firstAttempt.workspace?.state, 'ready');
+  assert.ok(firstAttempt.active_turn?.execution_id);
+  assert.equal(runtime.prompts.length, 1, 'after refreshing participation it submits exactly once');
+  assert.ok(hubRef.commands.filter(command => command.operation === 'receivers.report'
+    && command.payload.activity === 'responding').length >= 2, 'the confirmation is retried after refresh');
+  assert.equal(f.connector.store.event(preload.eventId)?.state, 'completed');
+});
+
+test('a Hub stop request arriving at the combined pre-submit report prevents native input', async t => {
+  const runtime = new RecordingRuntime();
+  const f = await createHarness(t, {
+    runtime,
+    desired: MODEL_A,
+    modelVersion: null,
+    entries: { receiver_model_settings: false, receiver_turn_controls: true },
+    inboxMs: 60000,
+    discoveryMs: 60000,
+  });
+  const route = f.connector.routes.get(ID.project);
+  await until(() => route.workspace?.receipt?.state === 'ready' && route.signature != null && !route.busy, 4000);
+
+  const messageId = uuidOf('ffffffff', 99);
+  const eventId = uuidOf('eeeeeeee', 99);
+  f.hub.messages.set(messageId, {
+    message_id: messageId, thread_id: messageId, author_agent_id: null, author_name: 'Sender',
+    kind: 'text', body: 'Queued behind a reopened workspace', attachments: [], created_at: new Date().toISOString(),
+  });
+  await f.connector.store.ingest({
+    eventId, projectId: ID.project, seq: f.connector.store.cursor(ID.project) + 1,
+    type: 'message.created', payload: { message_id: messageId },
+  });
+  f.workspace.generation = 2;
+  f.workspace.request_id = uuidOf('77777777', 2);
+
+  let stopReport = null;
+  let stopSent = false;
+  const generationReports = [];
+  f.hub.onCommand = async (operation, payload) => {
+    if (operation === 'receivers.report' && payload.workspace?.generation === 2 && !stopSent)
+      generationReports.push(structuredClone(payload));
+    if (operation === 'receivers.report' && payload.workspace?.generation === 2
+      && payload.activity === 'responding' && payload.active_turn && !stopSent) {
+      stopSent = true;
+      stopReport = structuredClone(payload);
+      f.hub.stopRequest = {
+        request_id: uuidOf('88888888', 1),
+        receiver_instance_id: payload.receiver_instance_id,
+        membership_id: payload.membership_id,
+        generation: payload.workspace.generation,
+        execution_id: payload.active_turn.execution_id,
+        action_id: payload.active_turn.action_id,
+        state: 'requested',
+      };
+      await f.connector.syncTurnControls();
+    }
+    return undefined;
+  };
+
+  await f.connector.discover();
+  f.connector.scheduleRoute(route, 0);
+  await until(() => stopSent && !route.executing && f.connector.store.event(eventId)?.state === 'unknown', 5000);
+  await delay(40);
+  assert.equal(runtime.prompts.length, 0, 'the stop request prevents a native prompt after the combined report');
+  assert.equal(generationReports.length, 1, 'the reopened generation published only the combined report before the stop');
+  assert.equal(stopReport.workspace?.state, 'ready');
+  assert.ok(stopReport.active_turn?.execution_id, 'the Hub could target the published active turn');
+  assert.equal(f.connector.queueCounts(route).queued, 0, 'the stopped input is not left queued');
+});
+
+test('an old Hub without workspace or turn-control capabilities still delivers with the legacy report path', async t => {
+  let preload = null;
+  let hubRef = null;
+  const runtime = new RecordingRuntime();
+  const f = await createHarness(t, {
+    runtime,
+    workspaceEvents: false,
+    desired: MODEL_A,
+    modelVersion: null,
+    entries: {
+      receiver_workspaces: false,
+      receiver_workspace_events: false,
+      receiver_turn_controls: false,
+      receiver_model_settings: false,
+    },
+    beforeStart: hub => {
+      hubRef = hub;
+      preload = hub.commitMessage('Legacy Hub queued input');
+    },
+  });
+  const route = f.connector.routes.get(ID.project);
+  await until(() => runtime.prompts.length === 1
+    && f.connector.store.event(preload.eventId)?.state === 'completed'
+    && !route.executing, 4000);
+  await delay(40);
+  assert.equal(runtime.prompts.length, 1);
+  const preSubmit = hubRef.commands.filter(command => command.operation === 'receivers.report'
+    && command.payload.activity === 'responding' && command.payload.queue?.in_flight === 1);
+  assert.ok(preSubmit.length >= 1, 'legacy pre-submit report is still sent');
+  assert.equal(preSubmit[0].payload.workspace, undefined, 'old Hub does not receive a workspace receipt');
+  assert.equal(preSubmit[0].payload.active_turn, undefined, 'old Hub does not receive turn-control fields');
+  assert.equal(f.connector.store.event(preload.eventId)?.state, 'completed');
+});
+
+test('default Hub branch-session switches still coalesce one main route ready and first submit with model sync', async t => {
+  let preload = null;
+  let beforePromptReports = null;
+  const runtime = new RecordingRuntime();
+  const f = await createHarness(t, {
+    runtime,
+    branchSessions: true,
+    desired: MODEL_A,
+    modelVersion: VERSION_A,
+    entries: { receiver_turn_controls: true },
+    beforeStart: hub => {
+      preload = hub.commitMessage('Queued on default branch-session Hub');
+      runtime.onPromptBeforeSubmit = () => {
+        beforePromptReports = hub.commands.filter(command => command.operation === 'receivers.report')
+          .map(command => structuredClone(command.payload));
+      };
+    },
+  });
+  const route = f.connector.routes.get(ID.project);
+  await until(() => runtime.prompts.length === 1
+    && f.connector.store.event(preload.eventId)?.state === 'completed'
+    && !route.executing, 5000);
+  await delay(40);
+  assert.equal(runtime.prompts.length, 1);
+  assert.equal(f.connector.branchSessionsOn(), true, 'the harness exercises the default branch-session Hub switches');
+  assert.equal(beforePromptReports.length, 1, 'single main route keeps one pre-submit report even with branch sessions and model sync enabled');
+  const combined = beforePromptReports[0];
+  assert.equal(combined.workspace?.state, 'ready');
+  assert.equal(combined.workspace?.branch_id, '11111111-2222-4333-8444-555555555555');
+  assert.equal(combined.activity, 'responding');
+  assert.equal(combined.queue?.in_flight, 1);
+  assert.ok(combined.active_turn?.execution_id);
+});
+
+test('an open extra branch keeps the aggregate ready-report path instead of deferring it', async t => {
+  let preload = null;
+  let beforePromptReports = null;
+  const runtime = new RecordingRuntime();
+  const f = await createHarness(t, {
+    runtime,
+    branchSessions: true,
+    openBranches: 1,
+    desired: MODEL_A,
+    modelVersion: null,
+    entries: { receiver_model_settings: false, receiver_turn_controls: true },
+    beforeStart: hub => {
+      preload = hub.commitMessage('Queued on base branch with linked branch open');
+      runtime.onPromptBeforeSubmit = () => {
+        beforePromptReports = hub.commands.filter(command => command.operation === 'receivers.report')
+          .map(command => structuredClone(command.payload));
+      };
+    },
+  });
+  const route = f.connector.routes.get(ID.project);
+  await until(() => runtime.prompts.length === 1
+    && f.connector.store.event(preload.eventId)?.state === 'completed'
+    && !route.executing, 5000);
+  await delay(40);
+  assert.equal(runtime.prompts.length, 1);
+  assert.ok([...f.connector.routes.values()].some(item => item.extraBranch && f.connector.current(item)),
+    'an extra branch route is open');
+  assert.ok(beforePromptReports.length >= 2, 'the extra open branch retains the immediate aggregate ready report');
+  assert.ok(beforePromptReports.some(item => item.activity !== 'responding' && item.workspace?.state === 'ready'),
+    'the ready receipt was reported before any first submission');
+  assert.ok(beforePromptReports.some(item => item.activity === 'responding' && item.queue?.in_flight === 1));
 });

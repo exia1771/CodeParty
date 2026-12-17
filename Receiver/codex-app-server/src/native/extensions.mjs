@@ -122,7 +122,7 @@ export class CodexExtensions {
     const byId = new Map(this.catalog.entries.map(entry => [entry.extension_id, entry.definition_version]));
     if (current.some(item => item.definition_version !== byId.get(item.extension_id))) throw extensionFault('EXTENSIONS_CATALOG_CHANGED');
   }
-  async verify(request, threadId, state, { checkInventory = true, prefetchedStatusPages = null } = {}) {
+  async verify(request, threadId, state, { checkInventory = true, prefetchedStatusPages = null, onStatusPages = null } = {}) {
     const selectedIds = state?.intent?.definition_versions != null || state?.dynamic === true
       ? new Set(state.intent?.extension_ids ?? []) : null;
     await this.checkDefinitions(selectedIds);
@@ -140,12 +140,14 @@ export class CodexExtensions {
     }
     let cursor = null;
     const seen = new Set();
+    const pages = [];
     let hubToolsConfirmed = false;
     for (let page = 0; page < 20; page++) {
-      const status = Array.isArray(prefetchedStatusPages) && page === 0 && !cursor
-        ? prefetchedStatusPages[0]
+      const status = Array.isArray(prefetchedStatusPages) && page < prefetchedStatusPages.length
+        ? prefetchedStatusPages[page]
         : await request('mcpServerStatus/list', { threadId, limit: 100, ...(cursor ? { cursor } : {}) });
       if (!Array.isArray(status?.data)) throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');
+      pages.push(status);
       for (const server of status.data) {
         if (typeof server.name !== 'string' || seen.has(server.name)) throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');
         seen.add(server.name);
@@ -155,6 +157,7 @@ export class CodexExtensions {
       }
       if (status.nextCursor == null) {
         if (!hubToolsConfirmed || state.names.some(name => !seen.has(name))) throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');
+        onStatusPages?.(pages);
         return { catalog_version: state.intent.catalog_version, extension_ids: [...state.intent.extension_ids], state: 'applied' };
       }
       if (typeof status.nextCursor !== 'string' || !status.nextCursor || status.nextCursor === cursor) throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');

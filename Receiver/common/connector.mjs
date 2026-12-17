@@ -1277,6 +1277,7 @@ export class Connector {
     let resolved;
     let receipt;
     let effectiveExtensions = intent.extensions ?? null;
+    let preparedWorkspace = null;
     let openingSession = false;
     let openedThreadId = null;
     let committedReceipt = false;
@@ -1291,7 +1292,9 @@ export class Connector {
       if (route.executing || this.queueCounts(route).in_flight || route.waiting.size) throw fault('WORKSPACE_BUSY');
       resolved = await resolveWorkspace(intent.requestedPath, { defaultPath: this.native.workspace,
         windowsNative: Boolean(this.native.windows) });
-      if (!route.extraBranch) await prepareWorkspaceSession(resolved.directory, this.workspaceIds(route));
+      if (!route.extraBranch) {
+        preparedWorkspace = await prepareWorkspaceSession(resolved.directory, this.workspaceIds(route), { returnPrepared: true });
+      }
       if (!currentIntent()) return;
       // Remembered native approvals are process-local. Never restore an approved
       // native context into another receiver instance and silently inherit grants.
@@ -1403,7 +1406,10 @@ export class Connector {
           || JSON.stringify([...applied.extension_ids].sort()) !== JSON.stringify([...effectiveExtensions.extension_ids].sort())) throw fault('EXTENSIONS_UNCONFIRMED');
         receipt.extensions = applied;
       }
-      if (!route.extraBranch) await writeWorkspaceSession(resolved.directory, { ...this.workspaceIds(route), generation: intent.generation, sessionId: threadId, allowGenerationReset: resetAllowed });
+      if (!route.extraBranch) await writeWorkspaceSession(resolved.directory, {
+        ...this.workspaceIds(route), generation: intent.generation, sessionId: threadId,
+        allowGenerationReset: resetAllowed, resumed, prepared: preparedWorkspace,
+      });
       if (!currentIntent() || route.threadId !== threadId) return;
       await this.store.setBinding(this.routeKey(route), { membershipId: route.binding.membershipId, agentId: route.binding.agentId,
         connectorId: route.binding.connectorId, contextVersion: route.binding.contextVersion, sessionId: threadId,
@@ -1460,6 +1466,7 @@ export class Connector {
         route.fileWorktreeRefresh = null;
         route.fileWorktreeNextProbe = 0;
         route.signature = null;
+        route.readyReportDeferred = false;
         installedReceipt = true;
       }
       route.workspaceApplying = false;
@@ -1467,8 +1474,17 @@ export class Connector {
     }
     if (installedReceipt && currentIntent()) {
       await this.retireWorkspaceCutoff(route);
-      await this.report(route);
+      route.readyReportDeferred = receipt.state === 'ready' && this.canDeferReadyReport(route) && Boolean(this.nextQueued(route));
+      if (!route.readyReportDeferred) await this.report(route);
     }
+  }
+
+  canDeferReadyReport(route) {
+    if (route.extraBranch) return false;
+    if (!this.branchSessionsOn()) return true;
+    const projectId = route.binding.project.project_id;
+    return ![...this.routes.values()].some(item => item !== route && this.current(item)
+      && item.binding.project.project_id === projectId);
   }
 
   async initializeRoute(route) {
@@ -1914,6 +1930,13 @@ export class Connector {
       instance_started_at: this.startedAt, ttl_seconds: TTL };
   }
 
+  clearReadyReportDeferral(route) {
+    const projectId = route.binding.project.project_id;
+    for (const item of this.routes.values()) {
+      if (item.binding.project.project_id === projectId) item.readyReportDeferred = false;
+    }
+  }
+
   async report(route, { force = false } = {}) {
     if (this.branchSessionsOn()) route = this.routes.get(route.binding.project.project_id) ?? route;
     await this.validateExtensionSelection(route);
@@ -2025,7 +2048,10 @@ export class Connector {
         payload.capabilities.memory_settings = { state: 'supported' };
       this.harness.reportPayload?.(payload, { connector: this, route });
       const signature = JSON.stringify(payload);
-      if (!force && route.signature === signature && this.leaseValid()) return true;
+      if (!force && route.signature === signature && this.leaseValid()) {
+        this.clearReadyReportDeferral(route);
+        return true;
+      }
       if (performance.now() < this.frozenUntil) return false;
       const reported = [route, ...branchRoutes].map((item, index) => ({ item, threadId: item.threadId,
         receipt: index === 0 ? payload.workspace : payload.branch_sessions[index - 1].workspace }));
@@ -2039,6 +2065,7 @@ export class Connector {
           if (threadId && this.current(item) && item.threadId === threadId) item.reportedWorkspaceReceipt = receipt;
         }
         route.signature = signature;
+        this.clearReadyReportDeferral(route);
         return true;
       } catch (error) {
         if (error.code === 'PARTICIPATION_STALE' && this.workspaceReports) {
@@ -2929,7 +2956,7 @@ export class Connector {
     const reportRoute = this.branchSessionsOn() ? this.routes?.get(id) : route;
     if (reportRoute) reportRoute.signature = null;
     try {
-      await this.report(route);
+      if (!(route.readyReportDeferred === true && this.nextQueued(route))) await this.report(route);
     } catch (error) {
       // Native settings are already applied; keep the applied thread and leave the
       // report signature cleared so the next tick or Hub recovery retries reporting.
@@ -3494,15 +3521,15 @@ export class Connector {
     if (!this.current(route)) return;
     if (this.workspaceReports) await this.applyWorkspace(route);
     const id = route.binding.project.project_id;
+    const pendingInput = Boolean(this.nextQueued(route));
     let deferredReport = Boolean(
       this.leaseValid()
       && this.workspaceReady(route)
       && !route.frozen
       && this.nativeReady
-      && route.signature != null
-      && this.modelSessionConfigured(route)
-      && !this.hasPendingModelNotice()
-      && this.nextQueued(route),
+      && pendingInput
+      && (route.readyReportDeferred === true
+        || (route.signature != null && this.modelSessionConfigured(route) && !this.hasPendingModelNotice())),
     );
     if (!deferredReport) {
       try {
@@ -3559,7 +3586,9 @@ export class Connector {
       && this.modelSettings.states.get(route)?.state !== 'failed') await this.syncModelSettings();
     if (!this.current(route)) return;
     if (!await this.ensureModelSettings(route)) {
-      if (deferredReport) await this.report(route);
+      const holdReadyReceipt = route.readyReportDeferred === true && pendingInput
+        && !(this.modelSettings.enabled && this.modelSettings.failed(route, this.modelIdentity(route)));
+      if (deferredReport && !holdReadyReceipt) await this.report(route);
       route.controlWakePending = true;
       return;
     }
@@ -5083,7 +5112,7 @@ export class Connector {
       }
       if (!(this.harness.activeTurnAfterNativeStart !== true
         && this.harness.inFlightBeforeNativeIsQueued !== true
-        && route.signature != null
+        && (route.signature != null || route.readyReportDeferred === true)
         && !route.sourceMessage?.extension_mentions?.length)
         && (!await this.report(route) || !this.current(route))) {
         // A branch route reports through its base route; the refusal flag lives there.

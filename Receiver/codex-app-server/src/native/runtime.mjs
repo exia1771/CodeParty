@@ -736,7 +736,8 @@ export class NativeRuntime extends EventEmitter {
       this.threads.set(id, { active: active ? this._turn(active.id, false) : null, closing: null,
         hasHistory: savedThreadId !== null || forkThreadId !== null || Boolean(response.thread.turns?.length),
         context, settings: { model: o.model, reasoningEffort: o.reasoningEffort, modelProvider: o.modelProvider }, extensionManager, extensionState, extensionReceipt: null,
-        permissionMode: null, cwd: effectiveCwd, attachment, attachmentPermissionState, mcpSurface: initialSurface });
+        permissionMode: null, cwd: effectiveCwd, attachment, attachmentPermissionState, mcpSurface: initialSurface,
+        openStatusSnapshot: null, lastStatusSnapshot: null, statusCatalogEpoch: 0 });
       if (!savedThreadId && (explicitTier !== null || resetTier && forkThreadId)) {
         try { await stage('service_tier', () => recordManagedServiceTier(this._managedTierMarker(id))); }
         catch (error) { await this.close(id).catch(() => {}); throw error; }
@@ -769,7 +770,7 @@ export class NativeRuntime extends EventEmitter {
       break;
     }
     if (extensionState) {
-      try { this.threads.get(id).extensionReceipt = await stage('extensions_verify', () => this.verifyExtensions(id)); }
+      try { this.threads.get(id).extensionReceipt = await stage('extensions_verify', () => this.verifyExtensions(id, { remember: true })); }
       catch (error) { await this.close(id).catch(() => {}); throw error; }
       extensionManager.noteMounted?.(id, extensionState.selectedSkillPaths ?? []);
     }
@@ -1014,6 +1015,7 @@ export class NativeRuntime extends EventEmitter {
     this._assertReady();
     const thread = this.threads.get(threadId);
     if (!thread || thread.closing || !Object.hasOwn(PERMISSION_MODES, mode)) throw this._permissionChangeError(threadId);
+    this._invalidateStatusSnapshot(threadId);
     const epoch = (thread.permissionEpoch ?? 0) + 1;
     thread.permissionEpoch = epoch;
     if (thread.deferredPermission || thread.permissionBoundary || thread.permissionChanging) thread.permissionConfirmed = false;
@@ -1142,24 +1144,38 @@ export class NativeRuntime extends EventEmitter {
 
   extensionsSupported() { return this.extensions.supported(this.version); }
 
-  async _readMcpServerStatus(threadId, serverName) {
+  async _readMcpServerStatus(threadId, serverName, { pages = false } = {}) {
     let cursor = null;
     const seen = new Set();
+    const collected = [];
+    let clean = true;
+    let found = null;
     for (let page = 0; page < 20; page++) {
-      const status = await this._request('mcpServerStatus/list', {
-        threadId, limit: 100, ...(cursor ? { cursor } : {}),
-      });
-      if (!Array.isArray(status?.data)) return null;
-      for (const server of status.data) {
-        if (typeof server?.name !== 'string' || seen.has(server.name)) continue;
-        seen.add(server.name);
-        if (server.name.toLowerCase() === serverName.toLowerCase()) return server;
+      let status;
+      try {
+        status = await this._request('mcpServerStatus/list', {
+          threadId, limit: 100, ...(cursor ? { cursor } : {}),
+        });
+      } catch (error) {
+        if (pages && found) return { server: found, pages: null };
+        throw error;
       }
-      if (status.nextCursor == null) return null;
-      if (typeof status.nextCursor !== 'string' || !status.nextCursor || status.nextCursor === cursor) return null;
+      if (!Array.isArray(status?.data)) return pages ? { server: found, pages: null } : null;
+      collected.push(status);
+      for (const server of status.data) {
+        if (typeof server?.name !== 'string' || seen.has(server.name)) { clean = false; continue; }
+        seen.add(server.name);
+        if (server.name.toLowerCase() === serverName.toLowerCase()) {
+          if (!pages) return server;
+          found ??= server;
+        }
+      }
+      if (status.nextCursor == null) return pages ? { server: found, pages: clean ? collected : null } : null;
+      if (typeof status.nextCursor !== 'string' || !status.nextCursor || status.nextCursor === cursor)
+        return pages ? { server: found, pages: null } : null;
       cursor = status.nextCursor;
     }
-    return null;
+    return pages ? { server: found, pages: null } : null;
   }
 
   /**
@@ -1169,17 +1185,79 @@ export class NativeRuntime extends EventEmitter {
   async _verifyModelMcpSurface(threadId) {
     const settled = new Set(['connected', 'failed', 'disabled', 'disconnected', 'error']);
     for (let attempt = 0; attempt < 5; attempt++) {
-      let server;
+      const epoch = this._statusEpoch(threadId);
+      let read;
       try {
-        server = await this._readMcpServerStatus(threadId, 'harnesshub');
+        read = await this._readMcpServerStatus(threadId, 'harnesshub', { pages: true });
       } catch (error) {
         if (error?.code === 'CODEX_UNSUPPORTED' || error?.code === 'CODEX_REQUEST_FAILED') return false;
         throw error;
       }
-      if (codexServerMatchesModelSurface(server, 'harnesshub')) return true;
+      const server = read.server;
+      if (codexServerMatchesModelSurface(server, 'harnesshub')) {
+        if (read.pages) this._rememberOpenStatus(threadId, read.pages, { epoch });
+        return true;
+      }
       const lifecycle = server ? (server.runtimeStatus ?? server.status) : undefined;
       if (!server || lifecycle === undefined || settled.has(lifecycle)) return false;
       await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    return false;
+  }
+
+  _invalidateStatusSnapshot(threadId = null) {
+    if (typeof threadId === 'string' && threadId) {
+      const thread = this.threads?.get(threadId);
+      if (thread) {
+        thread.statusCatalogEpoch = (thread.statusCatalogEpoch ?? 0) + 1;
+        thread.openStatusSnapshot = null;
+        thread.lastStatusSnapshot = null;
+      }
+      return;
+    }
+    for (const thread of this.threads?.values?.() ?? []) {
+      thread.statusCatalogEpoch = (thread.statusCatalogEpoch ?? 0) + 1;
+      thread.openStatusSnapshot = null;
+      thread.lastStatusSnapshot = null;
+    }
+  }
+
+  _statusEpoch(threadId) {
+    return this.threads?.get?.(threadId)?.statusCatalogEpoch ?? 0;
+  }
+
+  _usableOpenStatus(thread) {
+    const snap = thread?.openStatusSnapshot;
+    if (!snap || thread.closing || thread.active) return null;
+    if (snap.manager !== thread.extensionManager || snap.state !== thread.extensionState) return null;
+    return snap;
+  }
+
+  _rememberOpenStatus(threadId, pages, { epoch = null } = {}) {
+    const thread = this.threads?.get?.(threadId);
+    if (!thread || thread.closing || !Array.isArray(pages) || !pages.length) return;
+    if (epoch !== null && epoch !== (thread.statusCatalogEpoch ?? 0)) return;
+    let copy;
+    try { copy = structuredClone(pages); }
+    catch { return; }
+    thread.openStatusSnapshot = { pages: copy, manager: thread.extensionManager, state: thread.extensionState };
+  }
+
+  _hasToolInStatusPages(pages, serverName, toolName) {
+    const seen = new Set();
+    for (const status of pages) {
+      if (!Array.isArray(status?.data)) return false;
+      for (const server of status.data) {
+        if (typeof server?.name !== 'string' || seen.has(server.name)) continue;
+        seen.add(server.name);
+        if (server.name.toLowerCase() !== serverName.toLowerCase()) continue;
+        const lifecycle = server.runtimeStatus ?? server.status;
+        if (lifecycle !== undefined && lifecycle !== 'connected') return false;
+        const names = Array.isArray(server.tools)
+          ? server.tools.map(tool => typeof tool === 'string' ? tool : tool?.name).filter(Boolean)
+          : Object.keys(server.tools ?? {});
+        return names.some(name => ownsToolName(name, server.name, toolName, { allowBare: true }));
+      }
     }
     return false;
   }
@@ -1188,7 +1266,10 @@ export class NativeRuntime extends EventEmitter {
   async hasTool(threadId, serverName, toolName) {
     if (typeof threadId !== 'string' || typeof serverName !== 'string' || typeof toolName !== 'string') return false;
     const thread = this.threads?.get?.(threadId) ?? null;
+    const open = this._usableOpenStatus?.(thread);
+    if (open) return this._hasToolInStatusPages(open.pages, serverName, toolName);
     if (thread) thread.lastStatusSnapshot = null;
+    const epoch = this._statusEpoch?.(threadId) ?? 0;
     let cursor = null;
     const seen = new Set();
     for (let page = 0; page < 20; page++) {
@@ -1210,7 +1291,8 @@ export class NativeRuntime extends EventEmitter {
         break;
       }
       if (hasRequestedTool) {
-        if (thread && thread.extensionState && page === 0 && !cursor && status.nextCursor == null && !thread.active && !thread.closing) {
+        if (thread && thread.extensionState && page === 0 && !cursor && status.nextCursor == null
+          && !thread.active && !thread.closing && epoch === (this._statusEpoch?.(threadId) ?? 0)) {
           thread.lastStatusSnapshot = {
             pages: [status],
             manager: thread.extensionManager,
@@ -1232,32 +1314,39 @@ export class NativeRuntime extends EventEmitter {
 
   updateExtensions(definitions) {
     // CodexExtensions is rebuilt per turn; thread mounts must survive that rebuild.
-    for (const thread of this.threads.values()) thread.lastStatusSnapshot = null;
+    this._invalidateStatusSnapshot(null);
     this.extensions = new CodexExtensions(definitions, Boolean(this.options.windows), this.mountedSkills);
     this.options.extensionEnvNames = [...new Set(this.extensions.definitions.filter(item => item.kind === 'mcp')
       .flatMap(item => [item.mcp.bearer_token_env, ...Object.values(item.mcp.headers_env ?? {}), ...Object.values(item.mcp.env ?? {})]).filter(Boolean))];
   }
 
-  async verifyExtensions(threadId) {
+  async verifyExtensions(threadId, { remember = false } = {}) {
     const thread = this.threads.get(threadId);
     if (!thread?.extensionState) return null;
+    const epoch = this._statusEpoch(threadId);
+    const open = this._usableOpenStatus(thread);
     const snap = thread.lastStatusSnapshot;
     thread.lastStatusSnapshot = null;
-    const prefetchedStatusPages = snap
+    const prefetchedStatusPages = open?.pages ?? (snap
       && snap.manager === thread.extensionManager
       && snap.state === thread.extensionState
       && !thread.active && !thread.closing
       && performance.now() - snap.at <= 250
-      ? snap.pages : null;
+      ? snap.pages : null);
     selectExtensions(this.extensions.definitions, thread.extensionState.intent, this.extensions.catalog.version);
     return thread.extensionManager.verify(this._request.bind(this), threadId, thread.extensionState,
-      prefetchedStatusPages ? { prefetchedStatusPages } : undefined);
+      prefetchedStatusPages || remember && !open
+        ? {
+            ...(prefetchedStatusPages ? { prefetchedStatusPages } : {}),
+            ...(remember && !open ? { onStatusPages: pages => this._rememberOpenStatus(threadId, pages, { epoch }) } : {}),
+          }
+        : undefined);
   }
 
   async reconfigure(threadId, settings, cwd = null, permissionMode = null) {
     this._assertReady();
     const thread = this.threads.get(threadId);
-    if (thread) thread.lastStatusSnapshot = null;
+    this._invalidateStatusSnapshot(threadId);
     if (thread?.active || thread?.closing) throw nativeError('CODEX_UNSUPPORTED', 'Codex thread is busy');
     const options = { cwd: cwd ?? thread?.cwd ?? null, settings, extensions: thread?.extensionState?.intent ?? null,
       permissionMode: permissionMode ?? thread?.permissionMode ?? null, attachment: thread?.attachment ?? null,
@@ -1424,6 +1513,7 @@ export class NativeRuntime extends EventEmitter {
     turn.permissionMode = thread.permissionMode;
     turn.permissionConfirmed = thread.permissionConfirmed;
     thread.active = turn;
+    this._invalidateStatusSnapshot(threadId);
     const settings = thread.settings ?? this.options;
     const permission = thread.permissionMode ? PERMISSION_MODES[thread.permissionMode] : null;
     const input = promptInput(text, this.acceptsImages ? options.images : undefined);
@@ -1523,6 +1613,7 @@ export class NativeRuntime extends EventEmitter {
   async close(threadId) {
     const thread = this.threads.get(threadId);
     if (!thread) return;
+    this._invalidateStatusSnapshot(threadId);
     const wasActive = Boolean(thread.active && !thread.active.terminal);
     thread.permissionUpdate?.evidence.reject(this._permissionChangeError(threadId));
     if (this._normalExit()) {
@@ -2005,6 +2096,7 @@ export class NativeRuntime extends EventEmitter {
 
   _notification(method, params) {
     if (method === 'thread/settings/updated') {
+      this._invalidateStatusSnapshot(typeof params?.threadId === 'string' ? params.threadId : null);
       const thread = this.threads.get(params?.threadId);
       const permission = PERMISSION_MODES[thread?.permissionMode];
       if (thread && !thread.closing) {
@@ -2026,6 +2118,16 @@ export class NativeRuntime extends EventEmitter {
         thread.permissionConfirmed = confirmsPermission({ ...settings, sandbox: settings?.sandboxPolicy },
           permission, thread.cwd, process.platform === 'win32' || Boolean(this.options.windows));
       }
+      return;
+    }
+    if (method === 'mcpServer/startupStatus/updated'
+      || method === 'thread/status/changed'
+      || method === 'thread/closed') {
+      this._invalidateStatusSnapshot(typeof params?.threadId === 'string' ? params.threadId : null);
+      return;
+    }
+    if (method === 'mcpServer/event/stream/notification' || method === 'skills/changed') {
+      this._invalidateStatusSnapshot(null);
       return;
     }
     // These are account-level notifications; no route or thread is required.
