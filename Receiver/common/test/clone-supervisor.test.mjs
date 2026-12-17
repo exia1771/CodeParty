@@ -332,6 +332,242 @@ test('a started clone survives a failed Hub acknowledgement and retries the same
   }
 });
 
+test('a clone exit report retries transient network and 5xx failures and delivers the same failed state', { timeout: 5000 }, async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-exit-retry-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const template = await writeTemplate(dir);
+  const value = child();
+  const reports = [];
+  let failedAttempts = 0;
+  const hub = fakeHub({ agents: [], reports, calls: [] });
+  const supervisor = new CloneSupervisor({
+    hub: { base_url: 'http://hub' },
+    source_receiver_instance_id: sourceInstance,
+    state_dir: path.join(dir, 'state'),
+    launch: { command: 'node', args: ['{config}'], config_template: template, ready_timeout_ms: 5000 },
+  }, {
+    sourceToken: 'synthetic-source',
+    failedReportRetryMs: [10, 20, 40],
+    spawnImpl: () => value,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/state')) {
+        const body = JSON.parse(options.body);
+        if (body.state === 'failed') {
+          failedAttempts += 1;
+          reports.push(body);
+          if (failedAttempts === 1) throw Object.assign(new Error('socket reset'), { code: 'ECONNRESET' });
+          if (failedAttempts === 2) return { ok: false, status: 503, json: async () => ({ error: { code: 'STORAGE_BUSY' } }) };
+          return { ok: true, json: async () => ({ data: { ok: true } }) };
+        }
+      }
+      return hub(url, options);
+    },
+  });
+  await supervisor.launch({ agent_id: agentId });
+  await supervisor.markReady(supervisor.children.get(agentId));
+  value.emit('exit', 1, null);
+  await supervisor.stopChildren();
+  const failedReports = reports.filter(item => item.state === 'failed');
+  assert.equal(failedReports.length, 3);
+  assert.equal(new Set(failedReports.map(item => item.receiver_instance_id)).size, 1);
+  assert.deepEqual(failedReports.map(item => item.detail), ['exit:1', 'exit:1', 'exit:1']);
+  assert.equal(supervisor.pendingFailedReports.size, 0);
+});
+
+test('a clone exit report stops immediately on terminal 4xx responses and still retries prepare failures', { timeout: 5000 }, async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-exit-terminal-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const template = await writeTemplate(dir);
+  const value = child();
+  const terminalReports = [];
+  const hub = fakeHub({ agents: [], reports: [], calls: [] });
+  const supervisor = new CloneSupervisor({
+    hub: { base_url: 'http://hub' },
+    source_receiver_instance_id: sourceInstance,
+    state_dir: path.join(dir, 'state'),
+    launch: { command: 'node', args: ['{config}'], config_template: template, ready_timeout_ms: 5000 },
+  }, {
+    sourceToken: 'synthetic-source',
+    failedReportRetryMs: [10, 20, 40],
+    spawnImpl: () => value,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/state')) {
+        const body = JSON.parse(options.body);
+        if (body.state === 'failed') {
+          terminalReports.push(body);
+          return { ok: false, status: 401, json: async () => ({ error: { code: 'UNAUTHORIZED' } }) };
+        }
+      }
+      return hub(url, options);
+    },
+  });
+  await supervisor.launch({ agent_id: agentId });
+  value.emit('exit', 1, null);
+  await supervisor.stopChildren();
+  assert.equal(terminalReports.length, 1);
+
+  const prepareReports = [];
+  const prepareSupervisor = new CloneSupervisor({
+    hub: { base_url: 'http://hub' },
+    source_receiver_instance_id: sourceInstance,
+    state_dir: path.join(dir, 'state-prepare'),
+    launch: { command: 'node', args: ['{config}'], config_template: template, ready_timeout_ms: 5000 },
+  }, {
+    sourceToken: 'synthetic-source',
+    failedReportRetryMs: [10, 20],
+    spawnImpl: () => { throw Object.assign(new Error('missing executable'), { code: 'ENOENT' }); },
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/state')) {
+        const body = JSON.parse(options.body);
+        prepareReports.push(body);
+        if (prepareReports.length === 1) return { ok: false, status: 503, json: async () => ({}) };
+        return { ok: true, json: async () => ({ data: { ok: true } }) };
+      }
+      return hub(url, options);
+    },
+  });
+  await assert.rejects(prepareSupervisor.launch({ agent_id: agentId }), { code: 'ENOENT' });
+  assert.equal(prepareReports.length, 2);
+  assert.deepEqual(prepareReports.map(item => [item.state, item.detail]), [
+    ['failed', 'prepare:ENOENT'],
+    ['failed', 'prepare:ENOENT'],
+  ]);
+  assert.equal(prepareReports[0].receiver_instance_id, prepareReports[1].receiver_instance_id);
+});
+
+test('exhausted short retries on an exit report settle cleanly without blocking shutdown', { timeout: 5000 }, async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-exit-exhausted-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const template = await writeTemplate(dir);
+  const value = child();
+  let attempts = 0;
+  const hub = fakeHub({ agents: [], reports: [], calls: [] });
+  const supervisor = new CloneSupervisor({
+    hub: { base_url: 'http://hub' },
+    source_receiver_instance_id: sourceInstance,
+    state_dir: path.join(dir, 'state'),
+    launch: { command: 'node', args: ['{config}'], config_template: template, ready_timeout_ms: 5000 },
+  }, {
+    sourceToken: 'synthetic-source',
+    failedReportRetryMs: [5, 10],
+    spawnImpl: () => value,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/state')) {
+        const body = JSON.parse(options.body);
+        if (body.state === 'failed') {
+          attempts += 1;
+          return { ok: false, status: 503, json: async () => ({}) };
+        }
+      }
+      return hub(url, options);
+    },
+  });
+  await supervisor.launch({ agent_id: agentId });
+  value.emit('exit', 2, null);
+  await supervisor.stopChildren();
+  assert.equal(attempts, 3);
+  assert.equal(supervisor.pendingFailedReports.size, 0);
+});
+
+test('an unresponsive Hub on exit report settles stopChildren within the default 6s stop budget', { timeout: 8000 }, async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-exit-hang-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const template = await writeTemplate(dir);
+  const value = child();
+  let attempts = 0;
+  let aborted = 0;
+  const hub = fakeHub({ agents: [], reports: [], calls: [] });
+  const supervisor = new CloneSupervisor({
+    hub: { base_url: 'http://hub' },
+    source_receiver_instance_id: sourceInstance,
+    state_dir: path.join(dir, 'state'),
+    launch: { command: 'node', args: ['{config}'], config_template: template, ready_timeout_ms: 5000 },
+  }, {
+    sourceToken: 'synthetic-source',
+    spawnImpl: () => value,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/state')) {
+        const body = JSON.parse(options.body);
+        if (body.state === 'failed') {
+          attempts += 1;
+          await new Promise((_, reject) => {
+            if (options.signal.aborted) {
+              aborted += 1;
+              reject(options.signal.reason);
+              return;
+            }
+            options.signal.addEventListener('abort', () => {
+              aborted += 1;
+              reject(options.signal.reason);
+            }, { once: true });
+          });
+        }
+      }
+      return hub(url, options);
+    },
+  });
+  await supervisor.launch({ agent_id: agentId });
+  await supervisor.markReady(supervisor.children.get(agentId));
+  const started = Date.now();
+  await supervisor.stopChildren();
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 5500, `stopChildren took ${elapsed}ms, exceeding the 6s stop budget`);
+  assert.ok(attempts >= 2 && attempts <= 4, `expected bounded retries, got ${attempts}`);
+  assert.equal(aborted, attempts);
+  assert.equal(supervisor.pendingFailedReports.size, 0);
+});
+
+test('normal Hub requests and ready reports keep their existing timeout separate from the short exit-report budget', { timeout: 5000 }, async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-exit-budget-isolation-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const template = await writeTemplate(dir);
+  const value = child();
+  const hub = fakeHub({ agents: [agentId], reports: [], calls: [] });
+  let failedAttempts = 0;
+  const supervisor = new CloneSupervisor({
+    hub: { base_url: 'http://hub' },
+    source_receiver_instance_id: sourceInstance,
+    state_dir: path.join(dir, 'state'),
+    launch: { command: 'node', args: ['{config}'], config_template: template, ready_timeout_ms: 5000 },
+  }, {
+    sourceToken: 'synthetic-source',
+    failedReportBudgetMs: 60,
+    failedReportRetryMs: [10, 20],
+    spawnImpl: () => value,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/pending')) {
+        await new Promise(resolve => setTimeout(resolve, 120));
+        return hub(url, options);
+      }
+      if (url.endsWith('/state')) {
+        const body = JSON.parse(options.body);
+        if (body.state === 'ready') {
+          await new Promise(resolve => setTimeout(resolve, 120));
+          return hub(url, options);
+        }
+        if (body.state === 'failed') {
+          failedAttempts += 1;
+          await new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }));
+        }
+      }
+      return hub(url, options);
+    },
+  });
+  const pending = await supervisor.pending();
+  assert.equal(pending.length, 1);
+  await supervisor.launch(pending[0]);
+  await supervisor.markReady(supervisor.children.get(agentId));
+  assert.equal(supervisor.children.get(agentId).ready, true);
+
+  const started = Date.now();
+  value.emit('exit', 1, null);
+  await supervisor.stopChildren();
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 400, `exit report exceeded short budget: ${elapsed}ms`);
+  assert.ok(failedAttempts >= 1 && failedAttempts <= 3, `unexpected failedAttempts: ${failedAttempts}`);
+  assert.equal(supervisor.pendingFailedReports.size, 0);
+});
+
 test('a failing clone backs off independently and does not block a healthy clone', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-backoff-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

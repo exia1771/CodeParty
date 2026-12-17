@@ -181,9 +181,14 @@ public sealed partial class AdminService
                 var overrideWorkspace = command.ChangeWorkspace
                     ? path
                     : WorkspaceBindings.BranchOverridePath(context.Session, member, project, boundBranch);
+                // A branch clone resuming while its prior lease is still active must not advance
+                // its inbox cutoff past queued/offline messages before the clone recovers.
+                var preserveCloneCutoff = selected is ProjectMember && member.ScopeBranchId == boundBranch
+                    && mode == BranchSessionModes.Resume && !command.ChangeWorkspace && !checksReceiverIdentity;
                 if (selected is BranchSession row)
                     RequestExtraBranchSession(context, member, row, requestedBase, mode, command.PermissionMode, overrideWorkspace);
-                else WorkspaceBindings.Request(context, member, requestedBase, mode, command.PermissionMode, overrideWorkspace, explicitBranchWorkspace: true);
+                else WorkspaceBindings.Request(context, member, requestedBase, mode, command.PermissionMode, overrideWorkspace,
+                    explicitBranchWorkspace: true, preserveHistoryCutoff: preserveCloneCutoff);
                 if (!project.ReceiversLocked && !project.IsTaskConversation &&
                     (changesFolder || recoveringFailedWorkspace || updatedBranchWorkspace))
                 {
