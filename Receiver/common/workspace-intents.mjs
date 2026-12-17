@@ -5,6 +5,9 @@ import { confirmedWorkspaceReceipt, sameReceiptGeneration } from './branch-sessi
 import { applyBrowserSitesSnapshot } from './browser-preview.mjs';
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 const invalid = () => { throw Object.assign(new Error('Invalid workspace control response.'), { code: 'WORKSPACE_CONTROL_INVALID' }); };
+// A stream that stayed readable this long is healthy; only its first reconnect
+// attempt is immediate, so repeated failures still enter the backoff schedule.
+const STABLE_CONNECTION_MS = 1000;
 
 export const newerWorkspaceIntent = (left, right) => left.generation > (right?.generation ?? -1)
   || left.generation === right?.generation && (left.permission_revision ?? 0) > (right.permission_revision ?? 0);
@@ -57,10 +60,10 @@ export function workspaceIntentChanges(response, instanceId, bindings, { branchS
  * onSnapshot only validates/queues work; native application runs independently.
  */
 export class WorkspaceIntentSubscription {
-  constructor({ hub, instanceId, onSnapshot, onSnapshotQueued, onSnapshotSettled, onModelSettingsChange,
+  constructor({ hub, instanceId, onSnapshot, onSnapshotQueued, onSnapshotSettled, onSnapshotConnected, onModelSettingsChange,
     onInboxWake, onError, applyBrowserSites = applyBrowserSitesSnapshot,
     backoffMs = [1000, 2000, 5000, 10000, 30000] }) {
-    Object.assign(this, { hub, instanceId, onSnapshot, onSnapshotQueued, onSnapshotSettled,
+    Object.assign(this, { hub, instanceId, onSnapshot, onSnapshotQueued, onSnapshotSettled, onSnapshotConnected,
       onModelSettingsChange, onInboxWake, onError, applyBrowserSites, backoffMs });
     // Snapshot application is serialized independently from frame reads so a slow
     // native/browser apply cannot hold back a following inbox_wake frame.
@@ -85,6 +88,7 @@ export class WorkspaceIntentSubscription {
   }
   async run(signal) {
     let attempt = 0;
+    let immediateAttempt = false;
     while (!signal.aborted) {
       // Abort only this connection when background snapshot work fails; the outer
       // signal still decides whether the subscription as a whole should stop.
@@ -96,6 +100,13 @@ export class WorkspaceIntentSubscription {
       const token = { stale: false };
       const stopEpoch = this.stopEpoch;
       let snapshotError = null;
+      let announcedSnapshot = false;
+      let receivedFrame = false;
+      let firstFrameAt = null;
+      const noteFrame = () => {
+        receivedFrame = true;
+        if (firstFrameAt === null) firstFrameAt = performance.now();
+      };
       try {
         let previousWorkspace;
         let previousModelVersion;
@@ -107,7 +118,7 @@ export class WorkspaceIntentSubscription {
             let wake;
             try { wake = JSON.parse(frame.data); } catch { invalid(); }
             if (!wake || !uuid(wake.project_id)) invalid();
-            attempt = 0;
+            noteFrame();
             this.onInboxWake?.(wake.project_id);
             continue;
           }
@@ -115,6 +126,7 @@ export class WorkspaceIntentSubscription {
           let snapshot;
           try { snapshot = JSON.parse(frame.data); } catch { invalid(); }
           if (snapshot?.receiver_instance_id !== this.instanceId || !uuid(snapshot.connector_id) || !Array.isArray(snapshot.workspaces)) invalid();
+          noteFrame();
           const workspace = JSON.stringify([snapshot.connector_id, snapshot.workspaces]);
           const applySnapshot = workspace !== previousWorkspace;
           let sequence = null;
@@ -133,6 +145,14 @@ export class WorkspaceIntentSubscription {
           const modelChanged = Boolean(requested || (this.hasModelVersion && version !== previousModelVersion));
           previousModelVersion = version;
           previousCatalogRefresh = refresh;
+          // Every new connection (initial or reconnect) sends a fresh authoritative
+          // snapshot without replaying missed inbox_wake notifications. Let the owner
+          // trigger one durable Inbox catch-up per project as soon as validation passed.
+          // Delivery gates (workspace / model confirmation) remain authoritative.
+          if (!announcedSnapshot) {
+            announcedSnapshot = true;
+            this.onSnapshotConnected?.(snapshot);
+          }
           if (applySnapshot || modelChanged) {
             const modelToken = modelChanged ? ++this.modelNoticeSequence : null;
             if (modelToken !== null) this.pendingModelTokens.add(modelToken);
@@ -162,7 +182,6 @@ export class WorkspaceIntentSubscription {
               connection.abort();
             });
           }
-          attempt = 0;
         }
       } catch (error) {
         token.stale = true;
@@ -174,6 +193,16 @@ export class WorkspaceIntentSubscription {
         this.pendingModelTokens.clear();
       }
       if (signal.aborted) return;
+      const stable = receivedFrame && firstFrameAt !== null
+        && performance.now() - firstFrameAt >= STABLE_CONNECTION_MS;
+      // Try the first reconnect immediately after an established stream ends.
+      // Once that one-shot retry also fails, keep the configured backoff schedule.
+      if (stable || (attempt === 0 && receivedFrame && !immediateAttempt)) {
+        attempt = 0;
+        immediateAttempt = true;
+        continue;
+      }
+      immediateAttempt = false;
       try { await delay(this.backoffMs[Math.min(attempt++, this.backoffMs.length - 1)], undefined, { signal }); }
       catch { if (signal.aborted) return; }
     }

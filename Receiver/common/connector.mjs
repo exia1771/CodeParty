@@ -486,8 +486,8 @@ export class Connector {
   async start() {
     this.lockFile = await acquireStateLock(this.store.dir);
     await writeFile(this.pidFile, String(process.pid), { mode: 0o600 });
-    await this.hub.loadContractVersion();
     const meta = await this.hub.meta();
+    await this.hub.loadContractVersion({ meta });
     if (this.harness.requiredHubEntries?.some(entry => meta.entries?.[entry] !== true)) throw fault('HUB_INCOMPATIBLE');
     this.explicitWebCli = this.explicitWebCliRequested && builtinExtensionsEnabled(meta.entries);
     // A receiver may run against a Hub without optional report features; each
@@ -527,7 +527,7 @@ export class Connector {
     this.operationApprovals = this.approvalScopes && meta.entries?.interaction_operation_approvals === true;
     this.configureModelSettings(meta);
     await this.store.ensureInstallationId(() => randomUUID());
-    await this.discover();
+    await this.discover(meta);
     // A managed clone without its claimed membership cannot receive any input.
     // Let the supervisor report failure and retry instead of announcing readiness.
     if (this.cloneMembershipId && !this.routes.size) throw fault('PARTICIPATION_STALE');
@@ -550,6 +550,10 @@ export class Connector {
       throw error;
     } finally { this.programStarting = false; }
     this.nativeReady = true;
+    // Establish the workspace/inbox-wake stream before the first route and before
+    // account-level refreshes; the initial valid snapshot triggers one catch-up
+    // Inbox pull per project, while workspace/model gates still hold delivery.
+    this.configureWorkspaceSubscription();
     this.track(this.refreshNativeModelDefault());
     await this.observeProgramInstance();
     await this.syncExtensions();
@@ -569,9 +573,6 @@ export class Connector {
     if (this.cloneMembershipId) this.log.info('clone-receiver-ready', {});
     await this.reportSuspendedBases();
     await this.syncModelSettings();
-    await this.syncCosts();
-    await this.syncQuotas();
-    await this.syncUsage();
     this.repeat(() => this.discover(), this.config.poll.discoveryMs);
     if (this.config.poll.discoveryMs > LEGACY_MODEL_SYNC_MS)
       this.repeat(() => this.checkLegacyModelSettings(), LEGACY_MODEL_SYNC_MS);
@@ -582,7 +583,6 @@ export class Connector {
     this.repeat(() => this.syncMemorySettings(), 1500);
     this.repeat(async () => this.syncWork(), 1000);
     this.repeat(() => this.syncWorkspaceResources(), 1000);
-    this.configureWorkspaceSubscription();
     this.repeat(() => this.heartbeat(), 15000);
     if (this.maintenanceManager) this.repeat(() => this.observeProgramInstance(), 30000);
     if (this.interactionEntries.friend_clones === true && this.harness.createCloneSupervisor &&
@@ -590,6 +590,8 @@ export class Connector {
       this.cloneSupervisorTask = this.startCloneSupervisor().catch(error =>
         this.log.warn('clone-supervisor-failed', { code: safeCode(error) }));
     }
+    // Account display refreshes are independent of receiving or submitting input.
+    await Promise.all([this.syncCosts(), this.syncQuotas(), this.syncUsage()]);
     this.log.info('connector-started', { projects: this.routes.size });
     return this;
   }
@@ -663,15 +665,15 @@ export class Connector {
     }, 250);
   }
 
-  async discover() {
-    const next = this.discoveryChain.then(() => this.discoverNow());
+  async discover(meta) {
+    const next = this.discoveryChain.then(() => this.discoverNow(meta));
     this.discoveryChain = next.catch(() => {});
     return next;
   }
 
-  async discoverNow() {
+  async discoverNow(knownMeta) {
     if (this.stopped) return;
-    const meta = await this.hub.meta();
+    const meta = knownMeta ?? await this.hub.meta();
     this.runtimeReports = meta.entries?.receiver_runtime === true;
     this.sessionUsageReports = meta.entries?.receiver_session_usage === true;
     this.costEstimateReports = meta.entries?.receiver_cost_estimates === true;
@@ -738,8 +740,8 @@ export class Connector {
       await this.syncModelSettings();
       await this.syncCosts();
       await this.syncQuotas();
+      await this.syncUsage();
     }
-    await this.syncUsage();
     const seen = new Set();
     for (const project of projects) {
       if (!taskConversationAllowed(project, meta.entries)) continue;
@@ -2404,6 +2406,13 @@ export class Connector {
     this.scheduleRoute(route, 0, { skipInboxPull: true });
   }
 
+  wakeModelsAfterControl() {
+    if (!this.modelSettings.enabled || this.hasPendingModelNotice()) return;
+    for (const route of this.routes.values()) {
+      if (this.current(route) && route.controlWakePending) this.wakeAfterControl(route);
+    }
+  }
+
   syncModelNotice() {
     const seq = this.workspaceSubscription?.modelNoticeSequence ?? 0;
     if (seq > (this.noticedModelSequence ?? 0)) {
@@ -2424,7 +2433,8 @@ export class Connector {
     this.workspaceSubscription ??= new WorkspaceIntentSubscription({ hub: this.hub, instanceId: this.instanceId,
       onSnapshotQueued: (snapshot, sequence) => this.markWorkspaceControlPending(snapshot, sequence),
       onSnapshotSettled: (_snapshot, sequence) => this.settleWorkspaceControl(sequence),
-      onSnapshot: (snapshot, sequence) => this.receiveWorkspaceSnapshot(snapshot, sequence), onModelSettingsChange: refreshId => {
+      onSnapshot: (snapshot, sequence) => this.receiveWorkspaceSnapshot(snapshot, sequence),
+      onSnapshotConnected: snapshot => this.catchUpProjectInboxes(snapshot), onModelSettingsChange: refreshId => {
         this.syncModelNotice();
         if (refreshId) return this.track(this.syncSavedModelCatalog(refreshId)
           .catch(error => this.handleFailure(error)).finally(() => this.requestModelSettingsSync()));
@@ -2434,6 +2444,19 @@ export class Connector {
       onError: error => this.handleFailure(error) });
     if (enabled) this.workspaceSubscription.start();
     else this.workspaceSubscription.stop().catch(error => this.handleFailure(error));
+  }
+
+  catchUpProjectInboxes(snapshot) {
+    if (this.stopped || !this.nativeReady) return;
+    const seen = new Set();
+    for (const item of snapshot?.workspaces ?? []) {
+      const projectId = item?.project_id;
+      if (typeof projectId !== 'string' || !UUID.test(projectId)) continue;
+      const key = projectId.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      this.wakeProjectInbox(projectId);
+    }
   }
 
   projectRoutes(projectId) {
@@ -2633,7 +2656,7 @@ export class Connector {
   async syncWorkspaceResources() {
     let memoryRoot = null;
     try { memoryRoot = this.localMemoryRoot(); } catch { /* Invalid memory configuration is not an active root. */ }
-    await this.resources.sync({ hub: this.hub, instanceId: this.instanceId, renew: () => this.renew(),
+    await this.resources.sync({ hub: this.hub, instanceId: this.instanceId, renew: () => this.leaseValid() || this.renew(),
       excludedRoots: [this.store.dir ?? this.config?.stateDir, memoryRoot],
       routes: [...this.routes.values()].filter(route => !route.extraBranch && this.current(route) && route.workspace?.receipt?.state === 'ready')
         .map(route => ({ projectId: route.binding.project.project_id, membershipId: route.binding.membershipId,
@@ -2645,7 +2668,7 @@ export class Connector {
     this.extensions.configure(this.interactionEntries?.receiver_extensions === true, this.store.hubInstanceId,
       this.nativeReady && this.runtime.extensionsSupported?.() === true, this.interactionEntries?.receiver_shared_mcp === true,
       this.interactionEntries?.unified_extensions === true);
-    await this.extensions.sync({ hub: this.hub, instanceId: this.instanceId, renew: () => this.renew() });
+    await this.extensions.sync({ hub: this.hub, instanceId: this.instanceId, renew: () => this.leaseValid() || this.renew() });
     for (const route of this.routes.values()) await this.validateExtensionSelection(route);
   }
 
@@ -3281,11 +3304,12 @@ export class Connector {
       && !this.modelSettings.failed(route, this.modelIdentity(route)))) {
       this.requestModelSettingsSync();
     }
+    this.wakeModelsAfterControl();
   }
 
   async syncCosts() {
     if (this.stopped) return;
-    try { await this.costSync.sync({ hub: this.hub, renew: () => this.renew() }); }
+    try { await this.costSync.sync({ hub: this.hub, renew: () => this.leaseValid() || this.renew() }); }
     catch (error) {
       if (error?.status === 401) throw error;
       this.log.warn('cost-sync-failed', { code: safeCode(error) });
@@ -3368,7 +3392,7 @@ export class Connector {
 
   async syncUsage() {
     if (this.stopped) return;
-    try { await this.usageSync.sync({ hub: this.hub, renew: () => this.renew() }); }
+    try { await this.usageSync.sync({ hub: this.hub, renew: () => this.leaseValid() || this.renew() }); }
     catch (error) {
       if (error?.status === 401) throw error;
       const field = typeof error?.validationField === 'string'
@@ -3391,7 +3415,7 @@ export class Connector {
   async syncQuotas() {
     if (this.stopped || !this.nativeReady && !this.quotaLoggedOut) return;
     try {
-      await this.quotaSync.sync({ hub: this.hub, renew: () => this.renew(), refresh: async () => {
+      await this.quotaSync.sync({ hub: this.hub, renew: () => this.leaseValid() || this.renew(), refresh: async () => {
         if (this.quotaLoggedOut) return null;
         if (!this.runtime.readQuotaSnapshot) throw Object.assign(new Error('QUOTA_UNSUPPORTED'), { code: 'unsupported' });
         return this.runtime.readQuotaSnapshot();
@@ -4100,6 +4124,10 @@ export class Connector {
       staleAttempts, staleSince, staleGeneration });
     if (staleAttempts === 1 || staleAttempts % 10 === 0)
       this.log.warn('event-stale-retry', { eventId: item.eventId, attempts: staleAttempts, delayMs: waitMs, code: safeCode(error) });
+    // A zero-delay retry must not wait for the next inboxMs tick. The route is
+    // normally busy inside pollRoute; scheduleRoute() records a wakePending flag
+    // that re-arms the same route immediately once the current poll finishes.
+    if (waitMs === 0) this.scheduleRoute(route, 0, { skipInboxPull: true });
   }
 
   /** Give up once: persist a count-only failure receipt and let the cursor move past the event. */
@@ -5035,7 +5063,13 @@ export class Connector {
         await this.rememberBranchThread(route, threadId, threadId !== savedThreadId
           ? { noHistory: this.harness.newThreadsHaveHistory !== true } : {});
       }
-      if (!sameRunningModel()) return;
+      if (!sameRunningModel()) {
+        // The model target moved while this input was being read. Leave the event
+        // queued and retry immediately after the model gate / native apply settles.
+        route.controlWakePending = true;
+        this.scheduleRoute(route, 0, { skipInboxPull: true });
+        return;
+      }
       route.settingsThreadId = route.threadId;
       if (!this.leaseValid() && !await this.renew()) return;
       if (followup) route.followupActive = true;

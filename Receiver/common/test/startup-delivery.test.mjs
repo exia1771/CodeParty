@@ -1,0 +1,543 @@
+// Deterministic regressions for first-start and reconnect delivery:
+// early workspace stream, first-frame model confirmation before native submit,
+// initial/reconnect catch-up pulls, zero-delay STALE retry, and legacy per-turn model sync.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createConnector } from '../connector.mjs';
+import { CODEX_HARNESS } from '../../codex-app-server/src/connector.mjs';
+
+const ID = {
+  project: '11111111-1111-4111-8111-111111111111',
+  membership: '22222222-2222-4222-8222-222222222222',
+  agent: '33333333-3333-4333-8333-333333333333',
+  connector: '44444444-4444-4444-8444-444444444444',
+  hub: '55555555-5555-4555-8555-555555555555',
+  request: '66666666-6666-4666-8666-666666666666',
+};
+const MODELS = [
+  { model_id: 'gpt-5', reasoning_efforts: ['low', 'medium', 'high'] },
+  { model_id: 'gpt-5-mini', reasoning_efforts: ['low', 'medium', 'high'] },
+];
+const MODEL_A = { revision: 1, model_id: 'gpt-5', reasoning_effort: 'medium' };
+const MODEL_B = { revision: 2, model_id: 'gpt-5-mini', reasoning_effort: 'high' };
+const VERSION_A = 'a'.repeat(64);
+const VERSION_B = 'b'.repeat(64);
+const uuidOf = (prefix, n) => `${prefix}-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+async function until(check, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('Synthetic fixture timeout');
+    await delay(5);
+  }
+}
+
+class FakeRuntime extends EventEmitter {
+  constructor() {
+    super();
+    this.promptTiming = true;
+    this.inputSubmissionNotifications = true;
+    this.acceptsImages = false;
+    this.nextThread = 0;
+    this.threads = new Map();
+    this.opens = [];
+    this.reconfigures = [];
+    this.prompts = [];
+    this.hasToolCalls = 0;
+    this.attempts = 0;
+    this.firstPromptError = null;
+  }
+  setEntries() {}
+  updateExtensions() {}
+  async start() { return { name: 'codex-app-server', version: '0.172.0' }; }
+  async open(options) {
+    const id = options.savedThreadId ?? `thread-${++this.nextThread}`;
+    const prior = this.threads.get(id);
+    const thread = {
+      id,
+      cwd: options.cwd ?? prior?.cwd ?? null,
+      permissionMode: options.permissionMode ?? prior?.permissionMode ?? 'workspace_write',
+      model: options.settings?.model ?? prior?.model ?? 'gpt-5',
+      reasoningEffort: options.settings?.reasoningEffort ?? prior?.reasoningEffort ?? 'medium',
+    };
+    this.threads.set(id, thread);
+    this.opens.push({ id, settings: options.settings ?? null, model: thread.model, reasoningEffort: thread.reasoningEffort });
+    return id;
+  }
+  wasResumed(id) { return this.threads.has(id); }
+  getMetadata(id) {
+    const thread = this.threads.get(id);
+    return thread ? { model: thread.model, reasoningEffort: thread.reasoningEffort } : {};
+  }
+  getPermissionMode(id) { return this.threads.get(id)?.permissionMode ?? null; }
+  extensionsSupported() { return false; }
+  modelSettingsSupported() { return true; }
+  async setPermissionMode(id, mode) {
+    const thread = this.threads.get(id);
+    if (thread) thread.permissionMode = mode;
+    this.emit('permission-mode-applied', { threadId: id, permissionMode: mode });
+    return { state: 'applied', permissionMode: mode };
+  }
+  async reconfigure(id, settings, _cwd = null, permissionMode = null) {
+    const thread = this.threads.get(id);
+    if (!thread) throw new Error('missing thread');
+    if (settings?.model !== undefined && settings.model !== null) thread.model = settings.model;
+    if (settings?.reasoningEffort !== undefined && settings.reasoningEffort !== null) thread.reasoningEffort = settings.reasoningEffort;
+    if (permissionMode) thread.permissionMode = permissionMode;
+    this.reconfigures.push({ id, settings: settings ?? null, model: thread.model, reasoningEffort: thread.reasoningEffort });
+    return id;
+  }
+  async hasTool() { this.hasToolCalls++; return true; }
+  steerTarget() { return null; }
+  async steer() { return { accepted: true }; }
+  async prompt(threadId, text, { onInputSubmitted, beforeInput } = {}) {
+    this.attempts++;
+    await beforeInput?.();
+    if (this.firstPromptError) {
+      const error = this.firstPromptError;
+      this.firstPromptError = null;
+      throw error;
+    }
+    onInputSubmitted?.();
+    const metadata = this.getMetadata(threadId);
+    this.prompts.push({ threadId, text, model: metadata.model, reasoningEffort: metadata.reasoningEffort });
+    return { status: 'completed', finalAnswer: false };
+  }
+  async close(id) { this.threads.delete(id); }
+  async stop() {}
+}
+
+async function createHarness(t, {
+  entries = {},
+  desired = MODEL_A,
+  modelVersion = VERSION_A,
+  workspaceEvents = true,
+  streamGate = null,
+  inboxMs = 60000,
+  discoveryMs = 60000,
+  runtime = new FakeRuntime(),
+  visible = true,
+} = {}) {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'hh-startup-delivery-')));
+  const workDir = path.join(root, 'work');
+  const stateDir = path.join(root, 'state');
+  await mkdir(workDir, { recursive: true });
+  await mkdir(stateDir, { recursive: true });
+  const workspace = {
+    generation: 1,
+    request_id: ID.request,
+    requested_path: workDir,
+    permission_mode: 'workspace_write',
+    permission_revision: 1,
+    history_after_event_seq: 0,
+    state: 'pending',
+  };
+  let instanceId = null;
+  let sequence = 0;
+  let connectionCount = 0;
+  let waitFrame = null;
+  let disconnectRequested = false;
+  const frames = [];
+  const eventQueries = [];
+  const inbox = [];
+  const messages = new Map();
+  const inboxPulls = [];
+  const commands = [];
+  const posts = [];
+  const modelSyncs = [];
+  const sequenceLog = [];
+  const hub = {
+    metaCalls: 0,
+    desired: structuredClone(desired),
+    modelVersion,
+    visible,
+    frames,
+    eventQueries,
+    inbox,
+    messages,
+    inboxPulls,
+    commands,
+    posts,
+    modelSyncs,
+    sequenceLog,
+    readMessageGate: null,
+    onCommand: null,
+    get connectionCount() { return connectionCount; },
+    meta() {
+      this.metaCalls++;
+      return Promise.resolve({
+        contract_version: '1',
+        hub_instance_id: ID.hub,
+        entries: {
+          receiver_reports: true,
+          action_outputs: true,
+          message_lookup: true,
+          receiver_workspaces: true,
+          ...(workspaceEvents ? { receiver_workspace_events: true } : {}),
+          receiver_model_settings: true,
+          receiver_route_model_overrides: true,
+          tool_help: true,
+          inbox_wake: true,
+          delegation_retired: true,
+          ...entries,
+        },
+      });
+    },
+    async loadContractVersion(options) { this.contractMeta = options?.meta ?? null; },
+    async *events(url, query, { signal }) {
+      eventQueries.push({ url, query, connection: ++connectionCount });
+      if (streamGate) {
+        await new Promise(resolve => {
+          let settled = false;
+          const done = () => { if (!settled) { settled = true; resolve(); } };
+          signal.addEventListener('abort', done, { once: true });
+          streamGate.then(done, done);
+        });
+      }
+      if (signal.aborted) return;
+      const projectId = query.receiver_instance_id;
+      instanceId = projectId;
+      // Every connection carries one fresh authoritative snapshot. As in the real
+      // Hub, inbox_wake notifications are only delivered to live subscribers.
+      yield {
+        event: 'workspace_intents',
+        data: JSON.stringify({
+          connector_id: ID.connector,
+          receiver_instance_id: instanceId,
+          ...(this.modelVersion ? { model_settings_version: this.modelVersion } : {}),
+          workspaces: this.visible ? [{ project_id: ID.project, membership_id: ID.membership, workspace: structuredClone(workspace) }] : [],
+        }),
+      };
+      while (!signal.aborted) {
+        if (disconnectRequested) { disconnectRequested = false; return; }
+        while (frames.length) yield frames.shift();
+        if (disconnectRequested) { disconnectRequested = false; return; }
+        await new Promise(resolve => {
+          const wake = () => {
+            signal.removeEventListener('abort', wake);
+            resolve();
+          };
+          waitFrame = wake;
+          signal.addEventListener('abort', wake, { once: true });
+        });
+      }
+    },
+    async get(url, query = {}) {
+      if (url === '/api/v1/projects') {
+        return { projects: this.visible ? [{ project_id: ID.project, name: 'Probe', conversation_kind: 'direct', membership_id: ID.membership }] : [] };
+      }
+      if (url.endsWith('/members')) {
+        return { members: [{ membership_id: ID.membership, workspace: structuredClone(workspace) }] };
+      }
+      if (url.endsWith('/participation/context')) {
+        return {
+          project: { project_id: ID.project, name: 'Probe', conversation_kind: 'direct' },
+          membership_id: ID.membership,
+          agent_id: ID.agent,
+          connector_id: ID.connector,
+          context_version: '1',
+          permissions: ['messages.send', 'runs.execute'],
+          workspace: structuredClone(workspace),
+          persona: null,
+        };
+      }
+      if (url.endsWith('/snapshot')) return { event_cursor: sequence };
+      if (url.endsWith('/inbox')) {
+        const after = Number(query.after ?? 0);
+        const items = inbox.filter(item => item.event_seq > after);
+        inboxPulls.push({ after, items: items.length, connectionCount });
+        return { items };
+      }
+      if (url.includes('/messages/')) {
+        const messageId = url.split('/').at(-1);
+        const gate = this.readMessageGate;
+        if (gate && !gate.used && gate.messageId === messageId) {
+          gate.used = true;
+          gate.entered = true;
+          await gate.promise;
+        }
+        return messages.get(messageId);
+      }
+      if (url.includes('/actions/')) return { items: [] };
+      throw new Error(`Unexpected synthetic GET ${url}`);
+    },
+    async post(url, body) {
+      posts.push({ url, body: structuredClone(body) });
+      if (url === '/api/v1/receiver-model-settings/sync') {
+        modelSyncs.push({ desired: structuredClone(this.desired), body: structuredClone(body) });
+        sequenceLog.push(`model-sync:${this.desired.model_id}:${this.desired.reasoning_effort}`);
+        return {
+          connector_id: ID.connector,
+          receiver_instance_id: body.receiver_instance_id,
+          catalog: body.catalog,
+          revision: this.desired.revision,
+          desired: structuredClone(this.desired),
+          route_overrides: [],
+        };
+      }
+      if (url === '/api/v1/receiver-extensions/sync') {
+        return { connector_id: ID.connector, receiver_instance_id: body.receiver_instance_id,
+          catalog: body.catalog, shared_mcp: [], shared_skills: [], online: true };
+      }
+      if (url === '/api/v1/receiver-costs/sync') {
+        return { connector_id: ID.connector, accepted: (body.scopes ?? []).map(scope => ({ scope_id: scope.scope_id, revision: scope.revision })) };
+      }
+      if (url === '/api/v1/receiver-quotas/sync') {
+        return { connector_id: ID.connector, accepted_observed_at: body.snapshot?.observed_at ?? null };
+      }
+      if (url === '/api/v1/receiver-usage/sync') {
+        return { connector_id: ID.connector, accepted: [] };
+      }
+      if (url.endsWith('/receiver-turn-controls/sync')) return { stop_request: null };
+      if (url.endsWith('/receiver-event-failures')) return { recorded: 0 };
+      throw new Error(`Unexpected synthetic POST ${url}`);
+    },
+    async command(projectId, operation, payload, key) {
+      commands.push({ projectId, operation, payload: structuredClone(payload), key });
+      if (this.onCommand) {
+        const result = await this.onCommand(operation, payload);
+        if (result !== undefined) return result;
+      }
+      if (operation === 'receivers.report') return { data: { lease: 'ok', seq: payload.seq } };
+      if (operation === 'inbox.ack') return { data: { through_event_cursor: payload.through_event_cursor } };
+      if (operation === 'receivers.renew' || operation === 'receivers.release') return { data: {} };
+      throw new Error(`Unexpected synthetic command ${operation}`);
+    },
+    commitMessage(body) {
+      const seq = ++sequence;
+      const eventId = uuidOf('eeeeeeee', seq);
+      const messageId = uuidOf('ffffffff', seq);
+      messages.set(messageId, {
+        message_id: messageId, thread_id: messageId, author_agent_id: null, author_name: 'Sender',
+        kind: 'text', body, attachments: [], created_at: new Date().toISOString(),
+      });
+      inbox.push({ event_id: eventId, event_seq: seq, event_type: 'message.created', entity_id: messageId,
+        payload: JSON.stringify({ message_id: messageId }), acknowledged_at: null });
+      return { eventId, messageId, seq };
+    },
+    emitFrame(frame) {
+      frames.push(frame);
+      if (waitFrame) { const wake = waitFrame; waitFrame = null; wake(); }
+    },
+    wake(projectId = ID.project) {
+      this.emitFrame({ event: 'inbox_wake', data: JSON.stringify({ project_id: projectId }) });
+    },
+    disconnectStream() {
+      disconnectRequested = true;
+      if (waitFrame) { const wake = waitFrame; waitFrame = null; wake(); }
+    },
+  };
+  const connector = await createConnector({
+    config: {
+      hub: { baseUrl: 'http://synthetic.invalid', token: 'SYNTHETIC_TOKEN' },
+      models: MODELS,
+      harness: CODEX_HARNESS,
+      codex: { executable: process.execPath, home: path.join(root, 'home'), workspace: workDir },
+      stateDir,
+      poll: { inboxMs, discoveryMs, backoffMs: [1], promptTimeoutMs: 500, permissionTimeoutMs: 200, failureBackoffMs: 20 },
+    },
+    hub,
+    runtime,
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+  });
+  t.after(async () => { await connector.stop(); await rm(root, { recursive: true, force: true }); });
+  return { hub, connector, runtime, root, workDir, stateDir, workspace };
+}
+
+test('first-frame model change is confirmed before the first native submit and delivers once', async t => {
+  const streamGate = Promise.withResolvers();
+  const readGate = Promise.withResolvers();
+  const runtime = new FakeRuntime();
+  const f = await createHarness(t, {
+    runtime,
+    streamGate: streamGate.promise,
+    entries: { receiver_model_settings: true },
+    desired: MODEL_A,
+    modelVersion: VERSION_A,
+  });
+  const { hub, connector } = f;
+  const route = connector.routes.get(ID.project);
+  assert.ok(route);
+  await until(() => route.workspace?.receipt?.state === 'ready' && hub.inboxPulls.length >= 1 && !route.busy, 4000);
+  const message = hub.commitMessage('First-frame model change');
+  hub.readMessageGate = { messageId: message.messageId, entered: false, used: false, promise: readGate.promise };
+
+  // The stream is still gated; trigger one normal route poll so the item is
+  // admitted and blocks on message read before the first snapshot arrives.
+  connector.scheduleRoute(route, 0);
+  await until(() => hub.readMessageGate.entered, 4000);
+  assert.equal(runtime.prompts.length, 0, 'no native input before the first-frame model version is confirmed');
+
+  // The first authoritative snapshot now announces a newer model settings version.
+  hub.desired = structuredClone(MODEL_B);
+  hub.modelVersion = VERSION_B;
+  streamGate.resolve();
+  await until(() => hub.modelSyncs.some(item => item.desired.revision === MODEL_B.revision), 4000);
+  await until(() => !connector.hasPendingModelNotice(), 4000);
+
+  readGate.resolve();
+  await until(() => runtime.prompts.length === 1 && connector.store.event(message.eventId)?.state === 'completed', 5000);
+  await delay(50);
+  assert.equal(runtime.prompts.length, 1, 'the native input must be submitted exactly once');
+  assert.equal(runtime.prompts[0].model, 'gpt-5-mini');
+  assert.equal(runtime.prompts[0].reasoningEffort, 'high');
+  assert.ok(runtime.reconfigures.some(item => item.model === 'gpt-5-mini' && item.reasoningEffort === 'high'),
+    'the new model target must be applied natively before submission');
+  assert.ok(hub.sequenceLog.indexOf('model-sync:gpt-5-mini:high') >= 0);
+});
+
+test('message committed between the first empty inbox pull and stream establishment is pulled on connect', async t => {
+  const streamGate = Promise.withResolvers();
+  const runtime = new FakeRuntime();
+  const f = await createHarness(t, { runtime, streamGate: streamGate.promise, inboxMs: 60000 });
+  const { hub, connector } = f;
+  const route = connector.routes.get(ID.project);
+  await until(() => route.workspace?.receipt?.state === 'ready' && hub.inboxPulls.length >= 1, 4000);
+  assert.equal(hub.eventQueries.length, 1, 'the stream is opened but not yet yielding its snapshot');
+  assert.equal(hub.inboxPulls.every(pull => pull.items === 0), true, 'the first pull sees an empty Inbox');
+
+  const message = hub.commitMessage('Committed during stream establishment');
+  await delay(60);
+  assert.equal(runtime.prompts.length, 0, 'no wake arrived for the pre-connect message');
+  assert.equal(connector.store.event(message.eventId), null, 'the event is not pulled by the disconnected stream');
+
+  streamGate.resolve();
+  await until(() => runtime.prompts.length === 1
+    && connector.store.event(message.eventId)?.state === 'completed'
+    && connector.store.cursor(ID.project) === 1, 3000);
+  assert.equal(runtime.prompts.length, 1);
+  assert.equal(hub.inboxPulls.length >= 2, true, 'the connected snapshot triggers an immediate catch-up pull');
+  assert.equal(connector.store.cursor(ID.project), 1);
+});
+
+test('reconnect confirms a model changed while disconnected and delivers the backlog exactly once', async t => {
+  const runtime = new FakeRuntime();
+  const f = await createHarness(t, { runtime, inboxMs: 60000, discoveryMs: 60000 });
+  const { hub, connector } = f;
+  const route = connector.routes.get(ID.project);
+  await until(() => route.workspace?.receipt?.state === 'ready'
+    && hub.eventQueries.length === 1
+    && connector.modelSettings.synced
+    && connector.modelSettings.confirmed(route, route.threadId, connector.modelIdentity(route))
+    && hub.inboxPulls.length >= 1, 4000);
+  await until(() => !route.busy, 4000);
+  await delay(150);
+  assert.equal(hub.connectionCount, 1, 'an idle stream stays connected without reconnect churn');
+  assert.equal(hub.eventQueries.length, 1);
+  const connectionsBefore = hub.connectionCount;
+
+  const disconnectedAt = Date.now();
+  hub.disconnectStream();
+  hub.desired = structuredClone(MODEL_B);
+  hub.modelVersion = VERSION_B;
+  const first = hub.commitMessage('Backlog while disconnected 1');
+  const second = hub.commitMessage('Backlog while disconnected 2');
+  await until(() => hub.connectionCount > connectionsBefore, 500);
+  assert.ok(Date.now() - disconnectedAt < 500, 'the first reconnect attempt must be immediate');
+
+  await until(() => runtime.prompts.length === 2
+    && connector.store.event(first.eventId)?.state === 'completed'
+    && connector.store.event(second.eventId)?.state === 'completed'
+    && connector.store.cursor(ID.project) === 2, 4000);
+  await delay(60);
+  assert.ok(hub.connectionCount > connectionsBefore, 'the workspace stream reconnected');
+  assert.equal(runtime.prompts.length, 2, 'both backlogged inputs are submitted once');
+  assert.deepEqual(runtime.prompts.map(item => [item.model, item.reasoningEffort]),
+    [['gpt-5-mini', 'high'], ['gpt-5-mini', 'high']]);
+  assert.equal(runtime.prompts[0].text.includes('Backlog while disconnected 1'), true);
+  assert.equal(runtime.prompts[1].text.includes('Backlog while disconnected 2'), true);
+  assert.equal(connector.store.cursor(ID.project), 2);
+});
+
+test('legacy Hub without workspace events keeps per-turn model synchronization and delivers once per turn', async t => {
+  const runtime = new FakeRuntime();
+  const f = await createHarness(t, {
+    runtime,
+    workspaceEvents: false,
+    discoveryMs: 1000,
+    inboxMs: 30,
+    desired: MODEL_A,
+    modelVersion: null,
+  });
+  const { hub, connector } = f;
+  const route = connector.routes.get(ID.project);
+  await until(() => route.workspace?.receipt?.state === 'ready' && !route.busy && hub.eventQueries.length === 0, 4000);
+  await delay(60);
+  hub.modelSyncs.length = 0;
+
+  hub.desired = structuredClone(MODEL_B);
+  const first = hub.commitMessage('Legacy turn one');
+  await until(() => runtime.prompts.length === 1 && connector.store.event(first.eventId)?.state === 'completed', 4000);
+  assert.equal(runtime.prompts.at(-1).model, 'gpt-5-mini');
+  assert.equal(runtime.prompts.at(-1).reasoningEffort, 'high');
+  const syncsAfterFirst = hub.modelSyncs.length;
+  assert.ok(syncsAfterFirst >= 1, 'legacy delivery performs a per-turn model synchronization');
+
+  hub.desired = { revision: 3, model_id: 'gpt-5', reasoning_effort: 'low' };
+  const second = hub.commitMessage('Legacy turn two');
+  await until(() => runtime.prompts.length === 2
+    && connector.store.event(second.eventId)?.state === 'completed'
+    && connector.store.cursor(ID.project) === 2, 4000);
+  await delay(40);
+  assert.equal(runtime.prompts.length, 2);
+  assert.equal(runtime.prompts.at(-1).model, 'gpt-5');
+  assert.equal(runtime.prompts.at(-1).reasoningEffort, 'low');
+  assert.ok(hub.modelSyncs.length > syncsAfterFirst, 'each legacy turn re-checks model settings');
+  assert.equal(hub.eventQueries.length, 0, 'an old Hub does not receive workspace event stream connections');
+  assert.equal(connector.store.cursor(ID.project), 2);
+});
+
+test('zero-delay PARTICIPATION_STALE retry is scheduled immediately instead of waiting for inboxMs', async t => {
+  const runtime = new FakeRuntime();
+  const f = await createHarness(t, { runtime, inboxMs: 60000, discoveryMs: 60000 });
+  const { hub, connector } = f;
+  const route = connector.routes.get(ID.project);
+  await until(() => route.workspace?.receipt?.state === 'ready'
+    && !route.busy
+    && connector.modelSettings.confirmed(route, route.threadId, connector.modelIdentity(route)), 4000);
+
+  runtime.firstPromptError = Object.assign(new Error('Synthetic pre-submit participation race'), {
+    code: 'PARTICIPATION_STALE', nativeInputNotSubmitted: true, retryable: true,
+  });
+  const message = hub.commitMessage('Retry immediately after stale');
+  const started = Date.now();
+  hub.wake();
+  await until(() => runtime.prompts.length === 1 && connector.store.event(message.eventId)?.state === 'completed', 2000);
+  const elapsed = Date.now() - started;
+  await delay(60);
+  assert.equal(runtime.attempts, 2, 'the first pre-submit attempt fails stale, the retry submits once');
+  assert.equal(runtime.prompts.length, 1, 'the native input is submitted exactly once');
+  assert.ok(elapsed < 1500, `zero-delay stale retry must not wait inboxMs=60000 (took ${elapsed}ms)`);
+});
+
+test('startup merges meta, reuses the valid lease, and defers account refreshes until delivery is armed', async t => {
+  const runtime = new FakeRuntime();
+  runtime.readQuotaSnapshot = async () => null;
+  const f = await createHarness(t, {
+    runtime,
+    visible: false,
+    workspaceEvents: false,
+    entries: {
+      receiver_extensions: true,
+      receiver_lifetime_costs: true,
+      receiver_quotas: true,
+      receiver_usage_ledger: true,
+      receiver_request_usage: false,
+    },
+  });
+  const { hub } = f;
+  assert.equal(hub.metaCalls, 1, 'startup must read /meta once and reuse it for discovery');
+  assert.equal(hub.contractMeta?.entries?.receiver_workspaces, true, 'contract version must reuse that same meta response');
+  const renews = hub.commands.filter(command => command.operation === 'receivers.renew');
+  assert.equal(renews.length, 1, 'extension/cost/quota/usage sync must reuse the valid startup lease');
+  assert.ok(hub.posts.some(post => post.url === '/api/v1/receiver-extensions/sync'));
+  assert.ok(hub.posts.some(post => post.url === '/api/v1/receiver-costs/sync'));
+  assert.ok(hub.posts.some(post => post.url === '/api/v1/receiver-quotas/sync'));
+  assert.ok(hub.posts.some(post => post.url === '/api/v1/receiver-usage/sync'));
+  assert.equal(hub.eventQueries.length, 0, 'legacy workspace stream stays disabled');
+});

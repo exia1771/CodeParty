@@ -61,6 +61,28 @@ test('workspace subscription reconnects for a fresh snapshot, stays quiet while 
   assert.equal(subscription.running, null);
 });
 
+test('first reconnect after a stream ends is immediate while repeated failures keep the backoff schedule', async t => {
+  const instanceId = '11111111-1111-4111-8111-111111111111';
+  const snapshot = { connector_id: '22222222-2222-4222-8222-222222222222', receiver_instance_id: instanceId, workspaces: [] };
+  const times = [];
+  const hub = await server(t, (_, response) => {
+    times.push(performance.now());
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.write(`event: workspace_intents\ndata: ${JSON.stringify(snapshot)}\n\n`);
+    response.end();
+  });
+  const subscription = new WorkspaceIntentSubscription({ hub, instanceId,
+    onSnapshot: () => {}, onError: () => {}, backoffMs: [200, 400] });
+  t.after(() => subscription.stop());
+  subscription.start();
+  await until(() => times.length >= 4, 3000);
+  assert.ok(times[1] - times[0] < 150, 'first reconnect after stream end is immediate, not delayed by backoff');
+  assert.ok(times[2] - times[1] >= 150, 'the failed immediate attempt enters the first backoff step');
+  assert.ok(times[3] - times[2] >= 300, 'repeated failures keep escalating through the backoff schedule');
+  await subscription.stop();
+  assert.equal(times.length, 4, 'stopping prevents another reconnect');
+});
+
 test('changed model revisions and explicit refresh requests wake settings without reconciling unchanged workspaces', async t => {
   const instanceId = '11111111-1111-4111-8111-111111111111';
   const snapshot = { connector_id: '22222222-2222-4222-8222-222222222222', receiver_instance_id: instanceId, workspaces: [] };

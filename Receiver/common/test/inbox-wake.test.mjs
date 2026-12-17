@@ -325,7 +325,7 @@ test('slow branch snapshot application does not delay inbox_wake delivery', asyn
     payload: JSON.stringify({ message_id: MSG1 }),
   });
   f.emitFrame({ event: 'inbox_wake', data: JSON.stringify({ project_id: P1 }) });
-  await until(() => f.pullCounts.get(P1) === before + 1
+  await until(() => f.pullCounts.get(P1) >= before + 1
     && f.connector.store.event(EVT1)?.state === 'completed'
     && !routeA.busy, 2000);
   assert.equal(f.connector.store.cursor(P1), 1);
