@@ -185,6 +185,31 @@ test('same-directory resumed session with matching prepared metadata skips dupli
   assert.equal(JSON.parse(await readFile(prepared.file, 'utf8')).native_session_id, 'thread-1');
 });
 
+async function tryFileSymlink(target, linkPath) {
+  try {
+    await symlink(target, linkPath, 'file');
+    return true;
+  } catch (error) {
+    if (process.platform === 'win32' && error?.code === 'EPERM') return false;
+    throw error;
+  }
+}
+
+async function assertRewritten(file, action) {
+  if (process.platform === 'win32') {
+    await action();
+    return;
+  }
+  const beforeIno = (await stat(file)).ino;
+  const pin = await open(file, 'r');
+  try {
+    await action();
+    assert.notEqual((await stat(file)).ino, beforeIno);
+  } finally {
+    await pin.close();
+  }
+}
+
 test('fast path re-checks marker integrity and falls back to full validation and write if deleted, altered, or symlinked', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'hh-workspace-tamper-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -221,21 +246,22 @@ test('fast path re-checks marker integrity and falls back to full validation and
     code('WORKSPACE_STATE_CONFLICT'),
   );
 
-  // 4. Replaced with a symlink during runtime.open(): falls back and rejects with WORKSPACE_UNAVAILABLE.
+  // 4. Replaced with a file symlink during runtime.open(): skip only when Windows disallows file symlinks (EPERM).
   await writeWorkspaceSession(root, { ...ids, generation: 2, sessionId: 'thread-2' });
   prepared = await prepareWorkspaceSession(root, ids, { returnPrepared: true });
   const external = path.join(root, 'external-session.json');
   await writeFile(external, await readFile(file, 'utf8'));
   await unlink(file);
-  await symlink(external, file);
-  await assert.rejects(
-    writeWorkspaceSession(root, { ...ids, generation: 2, sessionId: 'thread-2', resumed: true, prepared }),
-    code('WORKSPACE_UNAVAILABLE'),
-  );
-  await unlink(file);
+  if (await tryFileSymlink(external, file)) {
+    await assert.rejects(
+      writeWorkspaceSession(root, { ...ids, generation: 2, sessionId: 'thread-2', resumed: true, prepared }),
+      code('WORKSPACE_UNAVAILABLE'),
+    );
+    await unlink(file);
+  }
   await writeWorkspaceSession(root, { ...ids, generation: 2, sessionId: 'thread-2' });
 
-  // 5. .harness replaced with a symlink during runtime.open(): falls back and rejects with WORKSPACE_UNAVAILABLE.
+  // 5. .harness replaced with a directory symlink / junction during runtime.open(): always falls back and rejects.
   const outside = await mkdtemp(path.join(os.tmpdir(), 'hh-workspace-outside-'));
   t.after(() => rm(outside, { recursive: true, force: true }));
   prepared = await prepareWorkspaceSession(root, ids, { returnPrepared: true });
@@ -246,19 +272,25 @@ test('fast path re-checks marker integrity and falls back to full validation and
     code('WORKSPACE_UNAVAILABLE'),
   );
 
-  // 6. .harness/.gitignore replaced with a symlink during runtime.open(): falls back and rejects.
-  await unlink(path.join(root, '.harness'));
+  // 6. .harness/.gitignore deleted (always covered) or replaced with a file symlink (guarded by EPERM on Windows).
+  await rm(path.join(root, '.harness'), { recursive: true, force: true });
   await writeWorkspaceSession(root, { ...ids, generation: 2, sessionId: 'thread-2' });
   prepared = await prepareWorkspaceSession(root, ids, { returnPrepared: true });
   const ignoreFile = path.join(root, '.harness', '.gitignore');
+  await unlink(ignoreFile);
+  await writeWorkspaceSession(root, { ...ids, generation: 2, sessionId: 'thread-2', resumed: true, prepared });
+  assert.equal(await readFile(ignoreFile, 'utf8'), '*\n');
+
+  prepared = await prepareWorkspaceSession(root, ids, { returnPrepared: true });
   const externalIgnore = path.join(root, 'external-ignore');
   await writeFile(externalIgnore, '*\n');
   await unlink(ignoreFile);
-  await symlink(externalIgnore, ignoreFile);
-  await assert.rejects(
-    writeWorkspaceSession(root, { ...ids, generation: 2, sessionId: 'thread-2', resumed: true, prepared }),
-    code('WORKSPACE_UNAVAILABLE'),
-  );
+  if (await tryFileSymlink(externalIgnore, ignoreFile)) {
+    await assert.rejects(
+      writeWorkspaceSession(root, { ...ids, generation: 2, sessionId: 'thread-2', resumed: true, prepared }),
+      code('WORKSPACE_UNAVAILABLE'),
+    );
+  }
 });
 
 test('fast path falls back to full write on fresh open, resume failure, generation/directory/owner change, reset, or forged handle', async t => {
@@ -276,13 +308,9 @@ test('fast path falls back to full write on fresh open, resume failure, generati
 
   // Fresh open (resumed: false) must rerun Git check and rewrite.
   let prepared = await prepareWorkspaceSession(repoA, ids, { returnPrepared: true });
-  let beforeIno = (await stat(prepared.file)).ino;
   let beforeGit = counter ? await counter.count() : 0;
-  let pin = await open(prepared.file, 'r');
-  try {
-    await writeWorkspaceSession(repoA, { ...ids, generation: 1, sessionId: 'thread-1', resumed: false, prepared });
-    if (process.platform !== 'win32') assert.notEqual((await stat(prepared.file)).ino, beforeIno);
-  } finally { await pin.close(); }
+  await assertRewritten(prepared.file, () =>
+    writeWorkspaceSession(repoA, { ...ids, generation: 1, sessionId: 'thread-1', resumed: false, prepared }));
   if (counter) assert.ok(await counter.count() > beforeGit);
 
   // Resume failure / new native thread (different sessionId) must rewrite.
@@ -301,25 +329,17 @@ test('fast path falls back to full write on fresh open, resume failure, generati
 
   // Explicit allowGenerationReset must bypass fast path and rewrite.
   prepared = await prepareWorkspaceSession(repoA, ids, { returnPrepared: true });
-  beforeIno = (await stat(prepared.file)).ino;
   beforeGit = counter ? await counter.count() : 0;
-  pin = await open(prepared.file, 'r');
-  try {
-    await writeWorkspaceSession(repoA, { ...ids, generation: 2, sessionId: 'thread-new', allowGenerationReset: true, resumed: true, prepared });
-    if (process.platform !== 'win32') assert.notEqual((await stat(prepared.file)).ino, beforeIno);
-  } finally { await pin.close(); }
+  await assertRewritten(prepared.file, () =>
+    writeWorkspaceSession(repoA, { ...ids, generation: 2, sessionId: 'thread-new', allowGenerationReset: true, resumed: true, prepared }));
   if (counter) assert.ok(await counter.count() > beforeGit);
 
   // Forged plain object or plain file string must bypass fast path and rewrite.
   prepared = await prepareWorkspaceSession(repoA, ids, { returnPrepared: true });
   for (const fake of [{ ...prepared }, prepared.file]) {
-    beforeIno = (await stat(prepared.file)).ino;
     beforeGit = counter ? await counter.count() : 0;
-    pin = await open(prepared.file, 'r');
-    try {
-      await writeWorkspaceSession(repoA, { ...ids, generation: 2, sessionId: 'thread-new', resumed: true, prepared: fake });
-      if (process.platform !== 'win32') assert.notEqual((await stat(prepared.file)).ino, beforeIno);
-    } finally { await pin.close(); }
+    await assertRewritten(prepared.file, () =>
+      writeWorkspaceSession(repoA, { ...ids, generation: 2, sessionId: 'thread-new', resumed: true, prepared: fake }));
     if (counter) assert.ok(await counter.count() > beforeGit);
   }
 
