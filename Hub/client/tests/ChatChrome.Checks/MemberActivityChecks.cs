@@ -232,19 +232,36 @@ internal static partial class ConversationBranchChecks
             tiles.CancelInteraction(OverviewTileRole.Friends);
             Phase1MainWindowFixture.Drain();
 
-            // Verify clear default border & keyboard focus on member area clickable controls.
-            AssertMemberButtonBorderAndFocus(who);
-            AssertMemberButtonBorderAndFocus(turn);
+            // Verify avatar, header icons (+/×) and row-end stop/resume button stay borderless at rest
+            // while keeping keyboard focus cues, and keep visible default borders on pill/chip controls.
+            AssertBorderlessMemberChromeAndFocus(who);
+            AssertBorderlessMemberChromeAndFocus(turn);
+            var turnDisc = Descendants<System.Windows.Shapes.Ellipse>(turn).Single(e => e.Name == "TurnDisc");
+            Assert(turnDisc.StrokeThickness > 0 && turnDisc.Stroke is SolidColorBrush discStroke && discStroke.Color.A > 0,
+                "row-end stop button lost its circular TurnDisc stroke");
+            row.SetTurn((MemberTurnAction.Resume, true));
+            Phase1MainWindowFixture.Drain();
+            Assert(row.TurnAction == "resume" && Descendants<HubIcon>(turn).Single(i => i.Name == "TurnIcon").Kind == "Play",
+                "row-end turn button did not switch to resume play glyph");
+            AssertBorderlessMemberChromeAndFocus(turn);
+            Assert(turnDisc.StrokeThickness > 0 && turnDisc.Stroke is SolidColorBrush resumeDiscStroke && resumeDiscStroke.Color.A > 0,
+                "row-end resume button lost its circular TurnDisc stroke");
+            Phase1MainWindowFixture.SaveElement(panel, output, "member-live-resume.png");
+            row.SetTurn((MemberTurnAction.Stop, true));
+            Phase1MainWindowFixture.Drain();
             AssertMemberButtonBorderAndFocus(step);
             AssertMemberButtonBorderAndFocus((Button)metric.FindName("ToolsCountButton"));
             AssertMemberButtonBorderAndFocus((Button)metric.FindName("SubagentsCountButton"));
-            AssertMemberButtonBorderAndFocus((Button)panel.FindName("OverflowClose"));
+            AssertBorderlessMemberChromeAndFocus((Button)panel.FindName("OverflowClose"));
             if (panel.FindName("InviteButton") is Button { IsVisible: true } inviteBtn)
             {
-                if (inviteBtn.IsEnabled) AssertMemberButtonBorderAndFocus(inviteBtn);
-                else Assert(inviteBtn.BorderThickness.Left > 0 && inviteBtn.BorderBrush is SolidColorBrush b && b.Color.A > 0 && inviteBtn.FocusVisualStyle is not null,
-                    "disabled InviteButton lost its visible border or FocusVisualStyle");
+                AssertBorderlessMemberChromeAndFocus(inviteBtn);
             }
+            var recoverBtn = Descendants<Button>(panel).Single(b => b.Name == "RecoverWorkspace" && b.DataContext == row);
+            Assert(recoverBtn.BorderThickness.Left > 0
+                && Equals(recoverBtn.BorderBrush, recoverBtn.FindResource("Brush.Warning"))
+                && Equals(recoverBtn.Background, recoverBtn.FindResource("Brush.Surface.Sunken")),
+                "RecoverWorkspace lost its warning border or sunken background");
 
             // Verify member area subagent badge opens in-place detail Popup without a close button and closes on blur.
             var subagentsBtn = (Button)metric.FindName("SubagentsCountButton");
@@ -431,6 +448,26 @@ internal static partial class ConversationBranchChecks
         (Popup?)typeof(FriendActivityBubbleView)
             .GetField("metricPopup", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(view);
+
+    private static void AssertBorderlessMemberChromeAndFocus(Button button)
+    {
+        Assert(button.IsVisible, $"chrome control {button.Name} is not visible");
+        var hasOuterBorder = button.BorderThickness.Left > 0
+            && button.BorderBrush is SolidColorBrush borderBrush && borderBrush.Color.A > 0;
+        var hasRestingFill = button.Background is SolidColorBrush fillBrush && fillBrush.Color.A > 0;
+        Assert(!hasOuterBorder && !hasRestingFill,
+            $"chrome control {button.Name} must stay borderless/transparent at rest (thickness={button.BorderThickness}, border={button.BorderBrush}, bg={button.Background})");
+        Assert(button.FocusVisualStyle is not null, $"chrome control {button.Name} has no FocusVisualStyle");
+        var focusBorder = Descendants<Border>(button).FirstOrDefault(b => b.Name == "FocusBorder");
+        Assert(focusBorder is not null, $"chrome control {button.Name} lost its template FocusBorder");
+        if (!button.IsEnabled) return;
+        Assert(button.Focusable && button.IsTabStop, $"chrome control {button.Name} is not keyboard focusable");
+        button.Focus();
+        Phase1MainWindowFixture.Drain();
+        Assert(ReferenceEquals(Keyboard.FocusedElement, button)
+            && focusBorder!.BorderBrush is SolidColorBrush focusBrush && focusBrush.Color.A > 0,
+            $"chrome control {button.Name} failed to take keyboard focus or show FocusBorder");
+    }
 
     private static void AssertMemberButtonBorderAndFocus(Button button)
     {
