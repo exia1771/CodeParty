@@ -8,6 +8,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.ViewModels.Chat;
@@ -23,8 +24,12 @@ namespace HarnessHub.Client.Views.Chat;
 public partial class ModelPickerPopupView : UserControl
 {
     private static readonly TimeSpan EffortSlideDuration = TimeSpan.FromMilliseconds(160);
+    private static readonly TimeSpan FastSpeedFlowPeriod = TimeSpan.FromMilliseconds(1800);
+    private static readonly TimeSpan UltrafastSpeedFlowPeriod = TimeSpan.FromMilliseconds(720);
     private const double DefaultLeftColumnWidth = 240;
     private const double MinRightColumnWidth = 260;
+    private const double SpeedFlowSpacing = 18;
+    private const double SpeedFlowDotSize = 3.5;
     public const double CompactLeftRailThreshold = 224;
 
     private static readonly DependencyPropertyKey IsCompactLeftRailPropertyKey = DependencyProperty.RegisterReadOnly(
@@ -51,7 +56,8 @@ public partial class ModelPickerPopupView : UserControl
     private int lastActiveEffortIndex = -1;
     private object? lastEffortMember;
     private string lastEffortStepSignature = string.Empty;
-    private double stateStatusOverflow = double.NaN;
+    private bool speedFlowUpdateScheduled;
+    private string speedFlowKey = string.Empty;
 
     public ModelPickerPopupView()
     {
@@ -66,33 +72,20 @@ public partial class ModelPickerPopupView : UserControl
             ApplyHostMode();
             ApplyPreferredLeftColumnWidth(AvailableSplitWidth(ActualWidth));
             UpdateEffortThumbPosition(animate: false);
-            Motion.ReducedMotionChanged += OnStateStatusMotionChanged;
-            UpdateStateStatusScroll();
+            Motion.ReducedMotionChanged += OnMotionChanged;
+            ScheduleSpeedFlowUpdate();
         };
         Unloaded += (_, _) =>
         {
             DetachObservers();
-            Motion.ReducedMotionChanged -= OnStateStatusMotionChanged;
-            Motion.PanOverflow(StateStatusTranslate, 0);
-            stateStatusOverflow = double.NaN;
+            Motion.ReducedMotionChanged -= OnMotionChanged;
+            StopSpeedFlow();
         };
-    }
-
-    private void OnStateStatusScrollChanged(object sender, ScrollChangedEventArgs e) => UpdateStateStatusScroll();
-
-    private void OnStateStatusMotionChanged()
-    {
-        stateStatusOverflow = double.NaN;
-        UpdateStateStatusScroll();
-    }
-
-    private void UpdateStateStatusScroll()
-    {
-        if (!IsLoaded || StateStatusViewport.ViewportWidth <= 0) return;
-        var overflow = StateStatusViewport.ScrollableWidth;
-        if (Math.Abs(overflow - stateStatusOverflow) < 0.5) return;
-        stateStatusOverflow = overflow;
-        Motion.PanOverflow(StateStatusTranslate, overflow);
+        IsVisibleChanged += (_, e) =>
+        {
+            if (e.NewValue is false) StopSpeedFlow();
+            else ScheduleSpeedFlowUpdate();
+        };
     }
 
     public bool FillsHost
@@ -118,6 +111,14 @@ public partial class ModelPickerPopupView : UserControl
     public double EffortThumbX => EffortThumbTranslate.X;
 
     public bool IsEffortThumbVisible => EffortActiveThumb.Visibility == Visibility.Visible;
+
+    public bool IsSpeedFlowActive { get; private set; }
+
+    public TimeSpan SpeedFlowPeriod { get; private set; }
+
+    public double SpeedFlowOffset => SpeedFlowTranslate.X;
+
+    public int SpeedFlowNodeCount => SpeedFlowNodes.Children.Count;
 
     public void FocusDefault()
     {
@@ -198,6 +199,7 @@ public partial class ModelPickerPopupView : UserControl
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs args)
     {
         DetachObservers();
+        StopSpeedFlow();
         hasThumbPosition = false;
         lastActiveEffortIndex = -1;
         lastEffortMember = null;
@@ -212,6 +214,7 @@ public partial class ModelPickerPopupView : UserControl
         ObserveEffortSteps(GetEffortStepsCollection(args.NewValue));
         CatalogScroll.ScrollToTop();
         ScheduleEffortThumbSync(animate: false);
+        ScheduleSpeedFlowUpdate();
     }
 
     private void DetachObservers()
@@ -270,11 +273,18 @@ public partial class ModelPickerPopupView : UserControl
                 break;
             case "SelectedEffortIndex":
             case "EffortText":
-            case "HasEfforts":
             case "CanPickEffort":
             case null:
             case "":
                 ScheduleEffortThumbSync(animate: true);
+                break;
+            case "HasEfforts":
+                ScheduleEffortThumbSync(animate: true);
+                ScheduleSpeedFlowUpdate();
+                break;
+            case "SpeedIcon":
+            case "HasServiceTiers":
+                ScheduleSpeedFlowUpdate();
                 break;
         }
     }
@@ -304,7 +314,87 @@ public partial class ModelPickerPopupView : UserControl
             thumbSyncScheduled = false;
             thumbSyncAnimate = false;
             UpdateEffortThumbPosition(shouldAnimate);
+            ScheduleSpeedFlowUpdate();
         });
+    }
+
+    private void OnMotionChanged()
+    {
+        if (Motion.IsReduced) StopSpeedFlow();
+        else ScheduleSpeedFlowUpdate();
+    }
+
+    private void ScheduleSpeedFlowUpdate()
+    {
+        if (speedFlowUpdateScheduled) return;
+        speedFlowUpdateScheduled = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
+        {
+            speedFlowUpdateScheduled = false;
+            UpdateSpeedFlow();
+        });
+    }
+
+    private void UpdateSpeedFlow()
+    {
+        var icon = GetPropertyValue(DataContext, "SpeedIcon") as string;
+        var period = icon switch
+        {
+            "LightningFast" => FastSpeedFlowPeriod,
+            "LightningUltrafast" => UltrafastSpeedFlowPeriod,
+            _ => TimeSpan.Zero
+        };
+        var hasTiers = GetPropertyValue(DataContext, "HasServiceTiers") is true;
+        var hasEfforts = GetPropertyValue(DataContext, "HasEfforts") is true;
+        var active = IsLoaded && IsVisible && !Motion.IsReduced && hasTiers && hasEfforts
+            && period > TimeSpan.Zero && CollectEffortStepSnapshots(DataContext).Count >= 2
+            && EffortBarHost.IsVisible && EffortBarHost.ActualWidth > 0;
+        if (!active)
+        {
+            StopSpeedFlow();
+            return;
+        }
+
+        var leftInset = double.IsFinite(EffortTrackLine.Margin.Left) ? EffortTrackLine.Margin.Left : 0;
+        var rightInset = double.IsFinite(EffortTrackLine.Margin.Right) ? EffortTrackLine.Margin.Right : 0;
+        var layerWidth = Math.Max(0, EffortBarHost.ActualWidth - leftInset - rightInset);
+        var key = $"{layerWidth:0.##}|{period.TotalMilliseconds:0}|{leftInset:0.##}|{rightInset:0.##}";
+        if (IsSpeedFlowActive && string.Equals(key, speedFlowKey, StringComparison.Ordinal)) return;
+        if (layerWidth <= 0) { StopSpeedFlow(); return; }
+
+        SpeedFlowLayer.Margin = new Thickness(leftInset, 0, rightInset, 0);
+        SpeedFlowNodes.Children.Clear();
+        var dotBrush = TryFindResource("Brush.AccentStrong") as Brush ?? Brushes.SeaGreen;
+        for (var x = 0.0; x <= layerWidth + SpeedFlowSpacing; x += SpeedFlowSpacing)
+        {
+            var dot = new Ellipse
+            {
+                Width = SpeedFlowDotSize,
+                Height = SpeedFlowDotSize,
+                Fill = dotBrush,
+                Opacity = 0.55,
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(dot, x - SpeedFlowDotSize / 2);
+            Canvas.SetTop(dot, 11.0 - SpeedFlowDotSize / 2);
+            SpeedFlowNodes.Children.Add(dot);
+        }
+        SpeedFlowLayer.Visibility = Visibility.Visible;
+        speedFlowKey = key;
+        SpeedFlowPeriod = period;
+        IsSpeedFlowActive = true;
+        Motion.FlowLeft(SpeedFlowTranslate, SpeedFlowSpacing, period);
+    }
+
+    private void StopSpeedFlow()
+    {
+        SpeedFlowTranslate.BeginAnimation(TranslateTransform.XProperty, null);
+        SpeedFlowTranslate.X = 0;
+        SpeedFlowNodes.Children.Clear();
+        SpeedFlowLayer.Visibility = Visibility.Collapsed;
+        speedFlowKey = string.Empty;
+        SpeedFlowPeriod = TimeSpan.Zero;
+        IsSpeedFlowActive = false;
     }
 
     private void UpdateEffortThumbPosition(bool animate)
@@ -316,6 +406,7 @@ public partial class ModelPickerPopupView : UserControl
         {
             EffortActiveThumb.Visibility = Visibility.Collapsed;
             EffortTrackLine.Visibility = Visibility.Collapsed;
+            EffortStrengthTrackLine.Visibility = Visibility.Collapsed;
             hasThumbPosition = false;
             lastActiveEffortIndex = -1;
             lastEffortStepSignature = string.Empty;
@@ -328,10 +419,26 @@ public partial class ModelPickerPopupView : UserControl
             var inset = stepWidth / 2.0;
             EffortTrackLine.Margin = new Thickness(inset, 9.5, inset, 0);
             EffortTrackLine.Visibility = Visibility.Visible;
+            var strengthIndices = steps
+                .Select((step, index) => ModelPickerPopupViewModel.TryEffortStrengthRank(step.Value, out _) ? index : -1)
+                .Where(index => index >= 0)
+                .ToArray();
+            if (strengthIndices.Length >= 2)
+            {
+                var startX = (strengthIndices.Min() + 0.5) * stepWidth;
+                var endX = (strengthIndices.Max() + 0.5) * stepWidth;
+                EffortStrengthTrackLine.Margin = new Thickness(startX, 9.5, Math.Max(0, trackWidth - endX), 0);
+                EffortStrengthTrackLine.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                EffortStrengthTrackLine.Visibility = Visibility.Collapsed;
+            }
         }
         else
         {
             EffortTrackLine.Visibility = Visibility.Collapsed;
+            EffortStrengthTrackLine.Visibility = Visibility.Collapsed;
         }
 
         var activeIndex = ResolveActiveEffortIndex(DataContext, steps);
@@ -378,6 +485,7 @@ public partial class ModelPickerPopupView : UserControl
     private void OnEffortBarSizeChanged(object sender, SizeChangedEventArgs e)
     {
         UpdateEffortThumbPosition(animate: false);
+        ScheduleSpeedFlowUpdate();
     }
 
     private void OnSplitBodySizeChanged(object sender, SizeChangedEventArgs e)
