@@ -43,16 +43,21 @@ export async function availableCloneFiles(home, names) {
  * clone token, and reports starting/ready/failed back with the clone token. It never reads
  * or forwards the source membership, conversation, prompt, or native ids.
  */
+const defaultFailedReportRetryMs = [200, 500, 1000];
+const defaultFailedReportBudgetMs = 4000;
+const defaultFailedReportAttemptTimeoutMs = 1500;
+
 export class CloneSupervisor {
   #sourceToken;
   #abort = new AbortController();
 
-  constructor(config, { sourceToken, fetchImpl = fetch, spawnImpl = spawn, retryBaseMs = 2000, retryMaxMs = 60000, pollMs = null } = {}) {
+  constructor(config, { sourceToken, fetchImpl = fetch, spawnImpl = spawn, retryBaseMs = 2000, retryMaxMs = 60000, pollMs = null, failedReportRetryMs = defaultFailedReportRetryMs, failedReportBudgetMs = defaultFailedReportBudgetMs } = {}) {
     this.config = config;
     this.fetch = fetchImpl;
     this.spawn = spawnImpl;
     this.#sourceToken = text(sourceToken);
     this.children = new Map();
+    this.pendingFailedReports = new Set();
     this.stopping = false;
     this.failures = new Map();
     this.retryAt = new Map();
@@ -60,6 +65,12 @@ export class CloneSupervisor {
     this.retryBaseMs = retryBaseMs;
     this.retryMaxMs = retryMaxMs;
     this.pollMsOverride = Number.isSafeInteger(pollMs) && pollMs > 0 ? pollMs : null;
+    this.failedReportRetryMs = Array.isArray(failedReportRetryMs)
+      ? failedReportRetryMs.filter(ms => Number.isSafeInteger(ms) && ms >= 0)
+      : defaultFailedReportRetryMs;
+    this.failedReportBudgetMs = Number.isSafeInteger(failedReportBudgetMs) && failedReportBudgetMs > 0
+      ? failedReportBudgetMs
+      : defaultFailedReportBudgetMs;
   }
 
   static async fromFile(file) {
@@ -170,7 +181,7 @@ export class CloneSupervisor {
     try {
       state.child = await this.#spawn(state, claim);
     } catch (error) {
-      await this.report(state, 'failed', `prepare:${error?.code ?? 'UNKNOWN'}`).catch(() => {});
+      await this.#reportFailed(state, `prepare:${error?.code ?? 'UNKNOWN'}`);
       throw error;
     }
     const child = state.child;
@@ -182,7 +193,7 @@ export class CloneSupervisor {
       clearTimeout(state.readyRetry);
       this.children.delete(intent.agent_id);
       if (!this.stopping) this.#scheduleRetry(intent.agent_id);
-      state.finished = this.report(state, 'failed', detail).catch(() => {});
+      state.finished = this.#reportFailed(state, detail);
       return state.finished;
     };
     state.finish = finish;
@@ -359,11 +370,12 @@ export class CloneSupervisor {
     }
   }
 
-  report(state, value, detail) {
+  report(state, value, detail, { timeoutMs, signal } = {}) {
     return this.hub('/api/v1/receiver-launches/state', {
       method: 'POST',
       token: state.token,
-      timeoutMs: this.stopping ? 5000 : 30_000,
+      signal,
+      timeoutMs: timeoutMs ?? (this.stopping ? 5000 : 30_000),
       body: {
         agent_id: state.intent.agent_id,
         receiver_instance_id: state.cloneInstanceId,
@@ -371,6 +383,66 @@ export class CloneSupervisor {
         ...(detail ? { detail: String(detail).slice(0, 1000) } : {}),
       },
     });
+  }
+
+  #canRetryFailedReport(error) {
+    if (error?.code === 'TOKEN_MISSING') return false;
+    const status = error?.status;
+    if (status === undefined) return true;
+    return status === 408 || status === 429 || status >= 500;
+  }
+
+  #reportFailed(state, detail) {
+    const run = (async () => {
+      const budgetMs = this.failedReportBudgetMs;
+      const deadline = Date.now() + budgetMs;
+      const budget = new AbortController();
+      const budgetTimer = setTimeout(() => {
+        budget.abort(fail('EXIT_REPORT_TIMEOUT', 'clone exit report budget exceeded'));
+      }, budgetMs);
+      budgetTimer.unref?.();
+      const maxAttemptMs = this.failedReportRetryMs.length === 0
+        ? budgetMs
+        : Math.max(1, Math.min(defaultFailedReportAttemptTimeoutMs, Math.ceil(budgetMs / 2)));
+      const maxAttempts = this.failedReportRetryMs.length + 1;
+      let lastError = null;
+      try {
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0 || budget.signal.aborted) break;
+          const timeoutMs = Math.max(1, Math.min(remaining, maxAttemptMs));
+          try {
+            await this.report(state, 'failed', detail, { timeoutMs, signal: budget.signal });
+            return;
+          } catch (error) {
+            lastError = error;
+            if (!this.#canRetryFailedReport(error) || attempt >= this.failedReportRetryMs.length) break;
+            const remainingAfter = deadline - Date.now();
+            const waitMs = this.failedReportRetryMs[attempt];
+            if (remainingAfter <= waitMs || budget.signal.aborted) break;
+            try {
+              await delay(waitMs, undefined, { signal: budget.signal });
+            } catch {
+              break;
+            }
+          }
+        }
+      } finally {
+        clearTimeout(budgetTimer);
+      }
+      if (lastError && ![401, 403, 404, 409].includes(lastError?.status)) {
+        log('warn', 'clone-exit-report-failed', {
+          agentId: state.intent.agent_id,
+          receiverInstanceId: state.cloneInstanceId,
+          detail: detail ? String(detail).slice(0, 120) : null,
+          code: lastError?.code ?? 'UNKNOWN',
+          status: lastError?.status ?? null,
+        });
+      }
+    })();
+    this.pendingFailedReports.add(run);
+    run.finally(() => { this.pendingFailedReports.delete(run); });
+    return run;
   }
 
   #scheduleRetry(agentId) {
@@ -425,10 +497,11 @@ export class CloneSupervisor {
 
   async stopChildren() {
     const children = [...this.children.values()];
-    await Promise.allSettled(children.map(state => {
+    const reports = children.map(state => {
       const report = state.finish('source_receiver_stopped');
       state.child.kill('SIGTERM');
       return report;
-    }));
+    });
+    await Promise.allSettled(new Set([...reports, ...this.pendingFailedReports]));
   }
 }

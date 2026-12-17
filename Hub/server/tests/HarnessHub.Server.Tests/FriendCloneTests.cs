@@ -734,6 +734,263 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
         finally { fixture.Clock.Offset = originalOffset; }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Manual_retry_with_unreleased_lease_preserves_clone_cutoff_and_allows_reconnect_after_exit_report(bool workspaceFailed)
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var projectId = world.Project.ProjectId;
+        var branchId = world.Project.ActiveBranchId!.Value;
+        var source = world.Developer.Client;
+        var sourceInstallation = Guid.NewGuid();
+        var sourceInstance = Guid.NewGuid();
+        var cloneInstallation = Guid.NewGuid();
+        var previousInstance = Guid.NewGuid();
+        var startedAt = fixture.Clock.UtcNow;
+        await RenewReceiverAsync(source, sourceInstance, sourceInstallation, startedAt);
+        var sourceMember = (await Queries.GetMembersAsync(projectId)).Members
+            .Single(member => member.AgentId == world.Developer.Agent.AgentId);
+        var clone = (await Admin.CreateFriendCloneAsync(projectId, new CreateFriendCloneCommand
+        {
+            SourceMembershipId = sourceMember.MembershipId, BranchId = branchId, ExpectedBranchRevision = world.Project.BranchRevision
+        }, fixture.Options())).Data;
+
+        Task<HttpResponseMessage> Claim(Guid instance) => source.PostAsJsonAsync("/api/v1/receiver-launches/claim",
+            new ReceiverLaunchClaim { AgentId = clone.AgentId, SourceReceiverInstanceId = sourceInstance, CloneReceiverInstanceId = instance }, HarnessJson.Options);
+        async Task<ReceiverLaunchClaimResult> ReadClaim(HttpResponseMessage response)
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var envelope = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            return envelope.RootElement.GetProperty("data").Deserialize<ReceiverLaunchClaimResult>(HarnessJson.Options)!;
+        }
+        async Task<ReceiverLaunchIntent?> Pending()
+        {
+            using var response = await fixture.GetJsonAsync(source, "/api/v1/receiver-launches/pending");
+            return response.RootElement.GetProperty("data").Deserialize<ReceiverLaunchIntent[]>(HarnessJson.Options)!
+                .SingleOrDefault(intent => intent.AgentId == clone.AgentId);
+        }
+        Task<HttpResponseMessage> ReportLaunch(HttpClient client, Guid instance, string state, string? detail = null) =>
+            client.PostAsJsonAsync("/api/v1/receiver-launches/state", new ReceiverLaunchStateReport
+            {
+                AgentId = clone.AgentId, ReceiverInstanceId = instance, State = state, Detail = detail
+            }, HarnessJson.Options);
+        async Task<(long Generation, Guid? RequestId, long Cutoff)> Binding()
+        {
+            await using var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
+            var member = read.QueryNoTracking<ProjectMember>().Single(item => item.MembershipId == clone.MembershipId);
+            return (member.SessionGeneration, member.SessionRequestId, member.HistoryAfterEventSeq);
+        }
+        async Task ReportRouteAsync(HttpClient client, Guid instance, long seq, ReceiverWorkspaceReport workspace, string sessionState)
+        {
+            var report = new ReceiverReportCommand
+            {
+                MembershipId = clone.MembershipId, InstallationId = cloneInstallation, ReceiverInstanceId = instance,
+                InstanceStartedAt = startedAt, Seq = seq, TtlSeconds = 120,
+                Receiver = new ReceiverIdentity { Implementation = "clone-test", ImplementationVersion = "1", ProfileVersion = "1", Transport = "stdio" },
+                Session = sessionState, Activity = ReceiverActivities.Idle, ActivitySince = startedAt,
+                Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 0, WaitingUser = 0, Failed = 0, Unknown = 0 },
+                Capabilities = new Dictionary<string, ReceiverCapability>
+                {
+                    [ReceiverCapabilityKeys.WorkspaceSessions] = new() { State = ReceiverCapabilityStates.Supported }
+                },
+                Workspace = workspace
+            };
+            using var response = await fixture.PostCommandRawAsync(client, projectId, CommandOperations.ReceiversReport,
+                JsonSerializer.SerializeToElement(report, HarnessJson.Options), ReceiverKeys.Report(instance, seq));
+            Assert.True(response.StatusCode == HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        }
+
+        using var initial = await Claim(previousInstance);
+        var firstClaim = await ReadClaim(initial);
+        using var previous = fixture.CreateClient(firstClaim.AccessToken);
+        await RenewReceiverAsync(previous, previousInstance, cloneInstallation, startedAt);
+        using (var ready = await ReportLaunch(previous, previousInstance, ReceiverLaunchStates.Ready))
+            Assert.Equal(HttpStatusCode.OK, ready.StatusCode);
+
+        if (workspaceFailed)
+        {
+            await using var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None);
+            var member = write.Query<ProjectMember>().Single(item => item.MembershipId == clone.MembershipId);
+            member.RequestSession(Guid.NewGuid(), null, member.HistoryAfterEventSeq, branchId, BranchSessionModes.Resume);
+            await write.SaveChangesAsync(CancellationToken.None);
+            await write.CommitAsync(CancellationToken.None);
+        }
+        var initialBinding = await Binding();
+        await ReportRouteAsync(previous, previousInstance, seq: 2,
+            workspaceFailed
+                ? new ReceiverWorkspaceReport
+                {
+                    BranchId = branchId, Generation = initialBinding.Generation, RequestId = initialBinding.RequestId,
+                    State = "failed", ErrorCode = "native_start_failed"
+                }
+                : new ReceiverWorkspaceReport
+                {
+                    BranchId = branchId, Generation = initialBinding.Generation, RequestId = initialBinding.RequestId,
+                    State = "ready", ActualPath = "D:\\fixed-clone-workspace", PathKind = "windows",
+                    HostName = "fixed-clone-host", NativeHistory = BranchNativeHistories.New
+                },
+            workspaceFailed ? ReceiverSessionStates.None : ReceiverSessionStates.Ready);
+
+        var offlineMessage = (await fixture.GetService<ICommandService>().SendMessageAsync(projectId, new SendMessageCommand
+        {
+            BranchId = branchId, Body = "Synthetic offline message while old lease is still valid",
+            ClientMessageId = Guid.NewGuid().ToString("N"), Mentions = [clone.AgentId]
+        }, fixture.Options())).Data;
+
+        // While the prior lease is still live, retry-resume keeps the live lease check intact
+        // and preserves the clone's inbox cutoff instead of advancing past queued messages.
+        var retryWhileLeased = (await Admin.RequestReceiverSessionAsync(projectId, new RequestReceiverSessionCommand
+        {
+            MembershipId = clone.MembershipId, BranchId = branchId, ResumeBranchSession = true,
+            ExpectedGeneration = initialBinding.Generation, ExpectedRequestId = initialBinding.RequestId
+        }, fixture.Options())).Data;
+        Assert.Equal(BranchSessionModes.Resume, retryWhileLeased.SessionMode);
+        Assert.Equal(initialBinding.Cutoff, retryWhileLeased.HistoryAfterEventSeq);
+        Assert.Null(await Pending());
+        using (var leasedClaim = await Claim(Guid.NewGuid()))
+            Assert.Equal(HttpStatusCode.Conflict, leasedClaim.StatusCode);
+        using (var oldInbox = await fixture.GetJsonAsync(previous, $"/api/v1/projects/{projectId:D}/inbox"))
+        {
+            var delivered = Assert.Single(oldInbox.RootElement.GetProperty("data").Deserialize<PageResult<InboxItemView>>(HarnessJson.Options)!.Items,
+                item => item.EntityId == offlineMessage.MessageId);
+            Assert.True(delivered.EventSeq > retryWhileLeased.HistoryAfterEventSeq);
+        }
+
+        // Once the exited process's failed report arrives (still before lease expiry), the lease and
+        // token are revoked and the route becomes stopped while staying manual-only (no auto-pending).
+        using (var failed = await ReportLaunch(previous, previousInstance, ReceiverLaunchStates.Failed, "exit:1"))
+            Assert.Equal(HttpStatusCode.OK, failed.StatusCode);
+        using (var revoked = await previous.GetAsync("/api/v1/receiver-launches/pending"))
+            Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
+        Assert.Null(await Pending());
+        using (var automaticClaim = await Claim(Guid.NewGuid()))
+            Assert.Equal(HttpStatusCode.Conflict, automaticClaim.StatusCode);
+        var stoppedMember = (await Queries.GetBranchMembersAsync(projectId, branchId)).Members
+            .Single(member => member.AgentId == clone.AgentId);
+        Assert.Equal(ReceiverLaunchStates.Failed, stoppedMember.CloneStartState);
+        Assert.Equal(ReceiverStatuses.Stopped, stoppedMember.Receiver?.Status);
+
+        // Manual reopen now queues the launch while preserving clone identity, resume generation, and cutoff.
+        var reconnect = (await Admin.RequestReceiverSessionAsync(projectId, new RequestReceiverSessionCommand
+        {
+            MembershipId = clone.MembershipId, BranchId = branchId, ResumeBranchSession = true,
+            ExpectedGeneration = retryWhileLeased.Generation, ExpectedRequestId = retryWhileLeased.RequestId
+        }, fixture.Options())).Data;
+        Assert.Equal(retryWhileLeased.Generation, reconnect.Generation);
+        Assert.Equal(retryWhileLeased.RequestId, reconnect.RequestId);
+        Assert.Equal(initialBinding.Cutoff, reconnect.HistoryAfterEventSeq);
+        var queuedLaunch = await Pending();
+        Assert.NotNull(queuedLaunch);
+        Assert.True(queuedLaunch.UserRequested);
+
+        var newInstance = Guid.NewGuid();
+        using var reclaimed = await Claim(newInstance);
+        var nextClaim = await ReadClaim(reclaimed);
+        Assert.Equal((firstClaim.AgentId, firstClaim.MembershipId, firstClaim.ConnectorId, firstClaim.BranchId),
+            (nextClaim.AgentId, nextClaim.MembershipId, nextClaim.ConnectorId, nextClaim.BranchId));
+        using var next = fixture.CreateClient(nextClaim.AccessToken);
+        await RenewReceiverAsync(next, newInstance, cloneInstallation, startedAt);
+        await ReportRouteAsync(next, newInstance, seq: 2, new ReceiverWorkspaceReport
+        {
+            BranchId = branchId, Generation = reconnect.Generation, RequestId = reconnect.RequestId,
+            State = "ready", ActualPath = "D:\\fixed-clone-workspace", PathKind = "windows",
+            HostName = "fixed-clone-host", NativeHistory = BranchNativeHistories.Resumed
+        }, ReceiverSessionStates.Ready);
+        using (var ready = await ReportLaunch(next, newInstance, ReceiverLaunchStates.Ready))
+            Assert.Equal(HttpStatusCode.OK, ready.StatusCode);
+
+        using var inbox = await fixture.GetJsonAsync(next, $"/api/v1/projects/{projectId:D}/inbox");
+        var queuedItem = Assert.Single(inbox.RootElement.GetProperty("data").Deserialize<PageResult<InboxItemView>>(HarnessJson.Options)!.Items,
+            item => item.EntityId == offlineMessage.MessageId);
+        Assert.Equal(branchId, queuedItem.BranchId);
+        Assert.True(queuedItem.EventSeq > (await Binding()).Cutoff);
+        using var reply = await fixture.PostCommandRawAsync(next, projectId, CommandOperations.MessagesSend,
+            JsonSerializer.SerializeToElement(new SendMessageCommand
+            {
+                MembershipId = clone.MembershipId, Body = "Synthetic reply to offline message after reopen",
+                ClientMessageId = $"act:e{queuedItem.EventId:N}:1"
+            }, HarnessJson.Options), $"act:e{queuedItem.EventId:N}:1");
+        Assert.True(reply.StatusCode == HttpStatusCode.OK, await reply.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Online_clone_fresh_restart_still_advances_cutoff_and_keeps_live_lease()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var projectId = world.Project.ProjectId;
+        var branchId = world.Project.ActiveBranchId!.Value;
+        var source = world.Developer.Client;
+        var sourceInstance = Guid.NewGuid();
+        var cloneInstance = Guid.NewGuid();
+        var cloneInstallation = Guid.NewGuid();
+        var startedAt = fixture.Clock.UtcNow;
+        await RenewReceiverAsync(source, sourceInstance, Guid.NewGuid(), startedAt);
+        var sourceMember = (await Queries.GetMembersAsync(projectId)).Members
+            .Single(member => member.AgentId == world.Developer.Agent.AgentId);
+        var clone = (await Admin.CreateFriendCloneAsync(projectId, new CreateFriendCloneCommand
+        {
+            SourceMembershipId = sourceMember.MembershipId, BranchId = branchId, ExpectedBranchRevision = world.Project.BranchRevision
+        }, fixture.Options())).Data;
+
+        using var claimed = await source.PostAsJsonAsync("/api/v1/receiver-launches/claim", new ReceiverLaunchClaim
+        {
+            AgentId = clone.AgentId, SourceReceiverInstanceId = sourceInstance, CloneReceiverInstanceId = cloneInstance
+        }, HarnessJson.Options);
+        Assert.Equal(HttpStatusCode.OK, claimed.StatusCode);
+        using var claimDoc = JsonDocument.Parse(await claimed.Content.ReadAsStringAsync());
+        var claim = claimDoc.RootElement.GetProperty("data").Deserialize<ReceiverLaunchClaimResult>(HarnessJson.Options)!;
+        using var cloneClient = fixture.CreateClient(claim.AccessToken);
+        await RenewReceiverAsync(cloneClient, cloneInstance, cloneInstallation, startedAt);
+        using (var ready = await cloneClient.PostAsJsonAsync("/api/v1/receiver-launches/state", new ReceiverLaunchStateReport
+        {
+            AgentId = clone.AgentId, ReceiverInstanceId = cloneInstance, State = ReceiverLaunchStates.Ready
+        }, HarnessJson.Options))
+            Assert.Equal(HttpStatusCode.OK, ready.StatusCode);
+        var report = new ReceiverReportCommand
+        {
+            MembershipId = clone.MembershipId, InstallationId = cloneInstallation, ReceiverInstanceId = cloneInstance,
+            InstanceStartedAt = startedAt, Seq = 2, TtlSeconds = 120,
+            Receiver = new ReceiverIdentity { Implementation = "clone-test", ImplementationVersion = "1", ProfileVersion = "1", Transport = "stdio" },
+            Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Idle, ActivitySince = startedAt,
+            Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 0, WaitingUser = 0, Failed = 0, Unknown = 0 },
+            Capabilities = new Dictionary<string, ReceiverCapability>
+            {
+                [ReceiverCapabilityKeys.WorkspaceSessions] = new() { State = ReceiverCapabilityStates.Supported }
+            },
+            Workspace = new ReceiverWorkspaceReport
+            {
+                BranchId = branchId, Generation = 0, RequestId = null, State = "ready",
+                ActualPath = "D:\\fixed-clone-workspace", PathKind = "windows",
+                HostName = "fixed-clone-host", NativeHistory = BranchNativeHistories.New
+            }
+        };
+        using (var reported = await fixture.PostCommandRawAsync(cloneClient, projectId, CommandOperations.ReceiversReport,
+            JsonSerializer.SerializeToElement(report, HarnessJson.Options), ReceiverKeys.Report(cloneInstance, report.Seq)))
+            Assert.True(reported.StatusCode == HttpStatusCode.OK, await reported.Content.ReadAsStringAsync());
+
+        var priorMessage = (await fixture.GetService<ICommandService>().SendMessageAsync(projectId, new SendMessageCommand
+        {
+            BranchId = branchId, Body = "Synthetic message before online fresh restart",
+            ClientMessageId = Guid.NewGuid().ToString("N"), Mentions = [clone.AgentId]
+        }, fixture.Options())).Data;
+        using var inbox = await fixture.GetJsonAsync(cloneClient, $"/api/v1/projects/{projectId:D}/inbox");
+        var priorEvent = Assert.Single(inbox.RootElement.GetProperty("data").Deserialize<PageResult<InboxItemView>>(HarnessJson.Options)!.Items,
+            item => item.EntityId == priorMessage.MessageId);
+
+        var fresh = (await Admin.RequestReceiverSessionAsync(projectId, new RequestReceiverSessionCommand
+        {
+            MembershipId = clone.MembershipId, BranchId = branchId, ExpectedGeneration = 0
+        }, fixture.Options())).Data;
+        Assert.Equal(BranchSessionModes.Fresh, fresh.SessionMode);
+        Assert.True(fresh.HistoryAfterEventSeq >= priorEvent.EventSeq);
+        using var stillValid = await fixture.GetJsonAsync(cloneClient, $"/api/v1/projects/{projectId:D}/inbox");
+        Assert.NotNull(stillValid);
+        using var pending = await fixture.GetJsonAsync(source, "/api/v1/receiver-launches/pending");
+        Assert.DoesNotContain(pending.RootElement.GetProperty("data").Deserialize<ReceiverLaunchIntent[]>(HarnessJson.Options)!,
+            item => item.AgentId == clone.AgentId);
+    }
+
     private async Task RenewReceiverAsync(HttpClient client, Guid instanceId, Guid? installationId = null, DateTimeOffset? startedAt = null)
     {
         using var response = await fixture.PostCommandRawAsync(client, Guid.Empty, CommandOperations.ReceiversRenew,

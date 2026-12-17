@@ -134,7 +134,14 @@ public sealed class ReceiverLaunchService(
         var now = clock.UtcNow;
         clone.SetStartState(report.State, report.Detail);
         if (report.State == ReceiverLaunchStates.Failed)
+        {
             RevokePreviousAttempt(session, connectorId, now);
+            foreach (var existingReport in session.Query<ReceiverReport>()
+                         .Where(item => item.ConnectorId == connectorId
+                             && item.ReceiverInstanceId == report.ReceiverInstanceId
+                             && item.StoppedAt == null).ToList())
+                existingReport.Stop(now);
+        }
         var emitted = Emit(session, clone, report.State, report.Detail, report.AgentId, now, "receiver launch state");
         await session.SaveChangesAsync(cancellationToken);
         await session.CommitAsync(cancellationToken);
