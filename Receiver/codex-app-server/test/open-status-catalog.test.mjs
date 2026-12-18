@@ -266,3 +266,67 @@ test('model and legacy extension opens reuse the open catalog for verifyExtensio
     assert.equal(statusCalls, 1, `modelSurface=${modelSurface}: verifyExtensions reuses the open catalog`);
   }
 });
+
+test('tool help read-ahead joins only an unfinished read of the same event and generation', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'hh-codex-read-ahead-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let calls = 0;
+  const gate = Promise.withResolvers();
+  const runtime = createStubRuntime(dir, async method => {
+    if (method === 'thread/start') return { thread: { id: 'online', turns: [] } };
+    if (method === 'mcpServerStatus/list') {
+      calls++;
+      await gate.promise;
+      return { data: structuredClone(EXTENSION_STATUS), nextCursor: null };
+    }
+    throw new Error(`unexpected method ${method}`);
+  });
+  const id = await runtime.open({ cwd: dir });
+  const first = runtime.prepareToolHelp(id, 'event', 1);
+  const retry = runtime.prepareToolHelp(id, 'event', 1);
+  assert.equal(calls, 1);
+  const next = runtime.prepareToolHelp(id, 'other', 1);
+  const changed = runtime.prepareToolHelp(id, 'other', 2);
+  assert.equal(calls, 3);
+  gate.resolve();
+  for (const resolve of [first, retry, next, changed]) assert.equal((await resolve())(), true);
+  const fresh = runtime.prepareToolHelp(id, 'other', 2);
+  assert.equal((await fresh())(), true);
+  assert.equal(calls, 4, 'a completed read must not seed the next delivery');
+  assert.equal(runtime.threads.get(id).openStatusSnapshot, null);
+  assert.equal(runtime.threads.get(id).lastStatusSnapshot, null);
+});
+
+test('tool help read-ahead falls back after native invalidation, paging failure or same-id reopen', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'hh-codex-read-invalidate-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let gate;
+  let partial = false;
+  const runtime = createStubRuntime(dir, async (method, params) => {
+    if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: 'same', turns: [] } };
+    if (method === 'thread/unsubscribe') return { status: 'unsubscribed' };
+    if (method === 'mcpServerStatus/list') {
+      if (params.cursor) throw new Error('second page failed');
+      await gate?.promise;
+      return { data: structuredClone(EXTENSION_STATUS), nextCursor: partial ? 'next' : null };
+    }
+    throw new Error(`unexpected method ${method}`);
+  });
+  const id = await runtime.open({ cwd: dir });
+  for (const notice of ['thread/status/changed', 'mcpServer/startupStatus/updated', 'thread/settings/updated',
+    'mcpServer/event/stream/notification', 'skills/changed']) {
+    gate = Promise.withResolvers();
+    const waiting = runtime.prepareToolHelp(id, 'event', 1)();
+    runtime._notification(notice, { threadId: id, status: { type: 'idle' } });
+    gate.resolve();
+    assert.equal(await waiting, null, notice);
+  }
+  partial = true;
+  assert.equal(await runtime.prepareToolHelp(id, 'paged', 1)(), null);
+  partial = false;
+  const current = await runtime.prepareToolHelp(id, 'before-close', 1)();
+  assert.equal(current(), true);
+  await runtime.close(id);
+  await runtime.open({ cwd: dir, savedThreadId: id });
+  assert.equal(current(), false);
+});

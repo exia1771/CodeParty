@@ -73,6 +73,14 @@ export class WorkspaceIntentSubscription {
     this.modelNoticeSequence = 0;
     this.pendingModelTokens = new Set();
   }
+  // Only explicit inbox wakes after the initial snapshot can admit a read-ahead.
+  // The token is local to this stream and is never serialized.
+  get stableInboxStream() {
+    return this.liveInboxStream && this.hasModelVersion && this.wanted
+      && performance.now() - this.liveInboxStream.since >= STABLE_CONNECTION_MS
+      ? this.liveInboxStream : null;
+  }
+
   get hasPendingModelVersion() { return this.pendingModelTokens.size > 0; }
   start() {
     this.wanted = true;
@@ -151,6 +159,7 @@ export class WorkspaceIntentSubscription {
           // Delivery gates (workspace / model confirmation) remain authoritative.
           if (!announcedSnapshot) {
             announcedSnapshot = true;
+            this.liveInboxStream = { since: performance.now() };
             this.onSnapshotConnected?.(snapshot);
           }
           if (applySnapshot || modelChanged) {
@@ -185,9 +194,11 @@ export class WorkspaceIntentSubscription {
         }
       } catch (error) {
         token.stale = true;
+        this.liveInboxStream = null;
         if (signal.aborted) return;
         if (!snapshotError) await this.onError?.(error);
       } finally {
+        this.liveInboxStream = null;
         signal.removeEventListener('abort', abortConnection);
         this.hasModelVersion = false;
         this.pendingModelTokens.clear();
