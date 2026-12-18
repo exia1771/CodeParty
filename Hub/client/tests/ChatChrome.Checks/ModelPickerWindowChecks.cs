@@ -1491,10 +1491,11 @@ internal static class ModelPickerWindowChecks
                 "popup host still exposed the old minimize window button");
             Assert(view.FindName("ApplyButton") is Button { Content: "应用" }, "ApplyButton missing");
             Assert(view.FindName("PaneSplitter") is GridSplitter, "PaneSplitter missing");
-            var headerTexts = Descendants<TextBlock>((DependencyObject)view.FindName("PickerHeader"))
-                .Select(tb => tb.Text).ToArray();
-            Assert(headerTexts.Contains("模型与思考级别") && headerTexts.All(t => !t.Contains(group.Name, StringComparison.Ordinal)),
-                "session/branch title still appeared in picker header: " + string.Join(", ", headerTexts));
+            // 弹窗模式不再有顶部标题行：整行收起，双栏主体从卡片顶部直接开始。
+            var popupHeader = (FrameworkElement)view.FindName("PickerHeader");
+            var bodyTop = ((FrameworkElement)view.FindName("SplitBody")).TranslatePoint(new Point(0, 0), view.PopupCard).Y;
+            Assert(!popupHeader.IsVisible && view.FindName("HeaderTitleText") is null && bodyTop <= 1.5,
+                $"popup still shows the removed top title row (header visible={popupHeader.IsVisible}, body top={bodyTop:0.##})");
 
             view.UpdateLayout();
             Drain();
@@ -1921,6 +1922,9 @@ internal static class ModelPickerWindowChecks
             // 1. Header has no session title, footer has ApplyButton and no FollowFriendButton, and no duplicate right effort text.
             var header = (FrameworkElement)view.FindName("PickerHeader");
             Assert(header is Border { Background: not null }, "PickerHeader must have a hit-testable background for DragMove");
+            Assert(view.FindName("HeaderTitleText") is null
+                && !Descendants<TextBlock>(header).Any(tb => tb.IsVisible && tb.Text.Contains("模型与思考级别", StringComparison.Ordinal)),
+                "the picker title row must be removed; the window drag strip keeps no title text");
             Assert(view.FindName("FollowFriendButton") is null, "FollowFriendButton must be removed");
             Assert(view.FindName("EffortValueText") is null, "Duplicate right-side EffortValueText must be removed");
             Assert(view.FindName("BranchScopeText") is null && view.FindName("SourceLabelText") is null,
@@ -1942,9 +1946,9 @@ internal static class ModelPickerWindowChecks
                 "Effort header should show the current effort title (中) instead of generic 思考级别: " + string.Join(", ", effortHeaderTexts));
             var effortTitleText = (TextBlock)view.FindName("EffortHeaderTitleText");
             Assert(effortTitleText is not null
-                && Equals(effortTitleText.Foreground, Application.Current.FindResource("Brush.AccentStrong"))
+                && Equals(effortTitleText.Foreground, Application.Current.FindResource("Brush.Tier.2"))
                 && Math.Abs(effortTitleText.Opacity - fixture.EffortTitleOpacity) < 0.01,
-                "Current effort title did not use the light-to-dark accent cue");
+                "Current effort title did not use the medium tier colour");
             var speedButton = (Button)view.FindName("ModelSpeedButton");
             Assert(speedButton is not null && ModelPickerPopupHost.IsWithin((DependencyObject)view.FindName("EffortRailRow"), speedButton)
                 && !ModelPickerPopupHost.IsWithin(effortHeaderRow, speedButton),
@@ -2047,26 +2051,35 @@ internal static class ModelPickerWindowChecks
             WaitForCondition(() => view.IsEffortThumbVisible && Math.Abs(view.EffortThumbX - expectedMaxX) < 1.5,
                 "effort thumb to align to index 3");
             var accentBrush = (Brush)Application.Current.FindResource("Brush.AccentStrong");
-            var trackLine = (Border)view.FindName("EffortTrackLine");
-            var strengthTrackLine = (Border)view.FindName("EffortStrengthTrackLine");
-            Assert(Equals(trackLine.Background, Application.Current.FindResource("Brush.Ring.Track"))
-                && strengthTrackLine.IsVisible
-                && Equals(strengthTrackLine.Background, accentBrush)
-                && strengthTrackLine.OpacityMask is LinearGradientBrush { GradientStops.Count: >= 2 } trackMask
-                && trackMask.GradientStops[0].Color.A < trackMask.GradientStops[^1].Color.A,
-                "Effort track did not keep a neutral base with the light-to-dark accent gradient for actual effort tiers");
+            var trackLayer = (Canvas)view.FindName("EffortTrackLayer");
+            var trackSegments = trackLayer.Children.OfType<Border>().ToArray();
+            var stepCenters = Enumerable.Range(0, stepButtons.Length)
+                .Select(index => (index + 0.5) * (effortHost.ActualWidth / stepButtons.Length))
+                .ToArray();
+            Assert(trackSegments.Length == stepButtons.Length - 1,
+                $"Effort track must be drawn as one segment per node pair (found {trackSegments.Length})");
+            Assert(trackSegments.All(segment =>
+                {
+                    var left = Canvas.GetLeft(segment);
+                    var right = left + segment.Width;
+                    return stepCenters.All(center => right <= center - 3 || left >= center + 3);
+                }),
+                "A connecting segment still runs under a node; the line must never cover a node");
+            Assert(trackSegments.Any(segment => Equals(segment.Background, accentBrush)),
+                "Segments between two strength tiers should use the accent colour");
             Assert(effortTitleText!.Text == "最高"
                 && Math.Abs(effortTitleText.Opacity - fixture.EffortTitleOpacity) < 0.01
                 && fixture.EffortTitleOpacity > 0.85,
                 $"Effort title did not follow the selected max tier (text='{effortTitleText.Text}', opacity={effortTitleText.Opacity:0.###})");
-            var priorLabelOpacity = 0.0;
-            var priorDotOpacity = 0.0;
             for (var i = 0; i < stepButtons.Length; i++)
             {
                 var dot = Descendants<Ellipse>(stepButtons[i]).Single();
                 var label = Descendants<TextBlock>(stepButtons[i]).Single();
-                Assert(Equals(dot.Fill, accentBrush) && Equals(label.Foreground, accentBrush),
-                    $"Effort tier {i} did not use the accent color ramp (dot={dot.Fill}, label={label.Foreground})");
+                Assert(ModelPickerPopupViewModel.TryEffortStrengthRank(stepLabels[i], out var rank),
+                    $"Effort tier {stepLabels[i]} is not a known strength level");
+                var tierBrush = (Brush)Application.Current.FindResource($"Brush.Tier.{rank}");
+                Assert(Equals(dot.Fill, tierBrush) && Equals(label.Foreground, tierBrush),
+                    $"Effort tier {i} did not use its progressive tier colour (dot={dot.Fill}, label={label.Foreground})");
                 if (i == 3)
                 {
                     Assert(label.FontWeight == FontWeights.SemiBold && Math.Abs(label.Opacity - 1) < 0.01 && dot.Opacity == 0,
@@ -2075,14 +2088,15 @@ internal static class ModelPickerWindowChecks
                 else
                 {
                     Assert(label.FontWeight != FontWeights.SemiBold
-                        && label.Opacity > priorLabelOpacity && dot.Opacity > priorDotOpacity,
-                        $"Effort tier {i} ({stepLabels[i]}) did not deepen from light to dark (dot={dot.Opacity:0.###}, label={label.Opacity:0.###})");
-                    priorLabelOpacity = label.Opacity;
-                    priorDotOpacity = dot.Opacity;
+                        && Math.Abs(dot.Opacity - 1) < 0.01 && Math.Abs(label.Opacity - 1) < 0.01,
+                        $"Unselected tier {i} ({stepLabels[i]}) must stay opaque so the line behind it never reads as covering it");
                 }
             }
-            Assert(priorDotOpacity <= 1.0 && priorLabelOpacity <= 1.0,
-                "Effort tier opacity ramp exceeded full color depth");
+            var tierColours = stepButtons
+                .Select(button => ((SolidColorBrush)Descendants<Ellipse>(button).Single().Fill).Color)
+                .Distinct()
+                .Count();
+            Assert(tierColours == stepButtons.Length, "Every effort level needs its own distinguishable colour");
 
             // Draft model change: pale green highlight moves cleanly to pre-selected draft (gpt-6.2-astra) with Check;
             // previously applied model (gpt-6.2-sol) returns to plain transparent background while keeping its "已生效" badge.
@@ -2387,14 +2401,18 @@ internal static class ModelPickerWindowChecks
             var noneLabel = Descendants<TextBlock>(buttons["none"]).Single();
             var defaultDot = Descendants<Ellipse>(buttons[""]).Single();
             var defaultLabel = Descendants<TextBlock>(buttons[""]).Single();
-            Assert(title.Text == "高" && Equals(title.Foreground, accent) && Math.Abs(title.Opacity - 1) < 0.01,
+            var lowBrush = (Brush)Application.Current.FindResource("Brush.Tier.1");
+            var mediumBrush = (Brush)Application.Current.FindResource("Brush.Tier.2");
+            var highBrush = (Brush)Application.Current.FindResource("Brush.Tier.3");
+            Assert(title.Text == "高" && Equals(title.Foreground, highBrush) && Math.Abs(title.Opacity - 1) < 0.01,
                 $"Current high tier title wrong (text='{title.Text}', opacity={title.Opacity:0.###})");
-            Assert(Equals(lowDot.Fill, accent) && Equals(mediumDot.Fill, accent)
-                && lowDot.Opacity < mediumDot.Opacity && mediumDot.Opacity < 1
-                && lowLabel.Opacity < mediumLabel.Opacity && mediumLabel.Opacity < 1
+            Assert(Equals(lowDot.Fill, lowBrush) && Equals(lowLabel.Foreground, lowBrush)
+                && Equals(mediumDot.Fill, mediumBrush) && Equals(mediumLabel.Foreground, mediumBrush)
+                && Equals(highLabel.Foreground, highBrush)
+                && Math.Abs(lowDot.Opacity - 1) < 0.01 && Math.Abs(mediumDot.Opacity - 1) < 0.01
                 && highLabel.FontWeight == FontWeights.SemiBold && Math.Abs(highLabel.Opacity - 1) < 0.01
                 && highDot.Opacity == 0,
-                "Actual strength tiers did not keep the light-to-dark gradient and active highlight");
+                "Strength tiers must use their own progressive colours, stay opaque, and keep the active highlight");
             Assert(Equals(defaultDot.Fill, muted) && Equals(defaultLabel.Foreground, muted)
                 && Math.Abs(defaultDot.Opacity - 0.55) < 0.01 && Math.Abs(defaultLabel.Opacity - 1) < 0.01
                 && defaultLabel.FontWeight != FontWeights.SemiBold,
@@ -2402,10 +2420,19 @@ internal static class ModelPickerWindowChecks
             Assert(Equals(noneDot.Fill, accent) && Equals(noneLabel.Foreground, accent)
                 && Math.Abs(noneDot.Opacity - 0.16) < 0.01 && Math.Abs(noneLabel.Opacity - 0.52) < 0.01,
                 "none tier should use the light accent color");
-            var baseTrack = (Border)view.FindName("EffortTrackLine");
-            var strengthTrack = (Border)view.FindName("EffortStrengthTrackLine");
-            Assert(strengthTrack.IsVisible && strengthTrack.Margin.Right > baseTrack.Margin.Right + 1,
-                "Strength gradient should stop at the last actual tier before none/default");
+            var tierHost = (FrameworkElement)view.FindName("EffortBarHost");
+            var tierTrackLayer = (Canvas)view.FindName("EffortTrackLayer");
+            var tierSegments = tierTrackLayer.Children.OfType<Border>().ToArray();
+            var tierCenters = Enumerable.Range(0, buttons.Count)
+                .Select(index => (index + 0.5) * (tierHost.ActualWidth / buttons.Count))
+                .ToArray();
+            Assert(tierSegments.Length >= 1 && tierSegments.All(segment =>
+                {
+                    var left = Canvas.GetLeft(segment);
+                    var right = left + segment.Width;
+                    return tierCenters.All(center => right <= center - 3 || left >= center + 3);
+                }),
+                "Connecting segments must stop short of every node, including none/default");
 
             fixture.SelectDraftEffort("");
             Drain();
@@ -2444,13 +2471,216 @@ internal static class ModelPickerWindowChecks
             window.UpdateLayout();
             Drain();
             Assert(title.Text == "低" && fixture.EffortTitleKind == "strength"
-                && Math.Abs(title.Opacity - 0.66) < 0.01 && Math.Abs(thumbCore.Opacity - 1) < 0.01,
+                && Math.Abs(title.Opacity - 1) < 0.01 && Math.Abs(thumbCore.Opacity - 1) < 0.01
+                && Equals(thumbCore.Fill, lowBrush),
                 $"Low tier did not return to the strength ramp (text='{title.Text}', opacity={title.Opacity:0.###})");
         }
         finally
         {
             window.Close();
         }
+    }
+
+    /// <summary>
+    /// Acceptance for the reworked acceleration track (2026-12-18): the background really moves, the selected node
+    /// stays stable in the foreground, every level keeps its own colour, and the connecting line never covers a node.
+    /// Renders light / dark / narrow so the selected state and the high tiers stay readable.
+    /// </summary>
+    internal static void RunTrackVisualAcceptance(string? screenshots)
+    {
+        var fixture = new SyntheticPickerViewModel();
+        var values = fixture.EffortSteps.Select(step => step.Value).ToArray();
+        var startValue = values.Contains("high") ? "high" : values[Math.Min(1, values.Length - 1)];
+        var topValue = values.Contains("ultra") ? "ultra" : values[^1];
+        fixture.SelectDraftEffort(startValue);
+
+        var view = new ModelPickerPopupView { FillsHost = true, DataContext = fixture };
+        var window = new Window
+        {
+            Content = view,
+            Title = "加速轨道验收",
+            Width = 640,
+            Height = 500,
+            MinWidth = 460,
+            MinHeight = 360,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = 120,
+            Top = 100,
+            ShowInTaskbar = false,
+            ShowActivated = false
+        };
+        window.Style = (Style)Application.Current.FindResource("MemberPanelWindow");
+        window.Show();
+        try
+        {
+            Drain();
+            window.UpdateLayout();
+            Drain();
+
+            var host = (FrameworkElement)view.FindName("EffortBarHost");
+            var trackLayer = (Canvas)view.FindName("EffortTrackLayer");
+            var stepsList = (ItemsControl)view.FindName("EffortStepsList");
+            var stepButtons = Descendants<Button>(stepsList)
+                .Where(button => button.DataContext is SyntheticEffortStep)
+                .ToArray();
+            var thumb = (FrameworkElement)view.FindName("EffortActiveThumb");
+            Assert(stepButtons.Length >= 2 && view.IsEffortThumbVisible, "effort track did not render its nodes and thumb");
+
+            // 1) 静态：档位色互不相同、节点不透明、连线不覆盖节点。
+            AssertTrack(stepButtons, trackLayer, host);
+            var staticOpacity = stepButtons
+                .Select(button => Descendants<Ellipse>(button).Single().Opacity)
+                .Where(opacity => opacity > 0)
+                .ToArray();
+            Assert(staticOpacity.Length > 0 && staticOpacity.All(opacity => Math.Abs(opacity - 1) < 0.01),
+                "unselected nodes must stay opaque so the line behind them never reads as covering them");
+            Save(window, screenshots, "picker-track-static-light.png");
+
+            // 2) 加速：背景真的在动，选中节点不动，未选中节点和连线退到背景。
+            //    稳定性在加速态内部采样：开启加速会让速度按钮出现、轨道变窄，那次位移属于布局变化而不是抖动。
+            fixture.HasServiceTiers = true;
+            fixture.SpeedIcon = "LightningFast";
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            WaitForCondition(() => view.IsSpeedFlowActive, "accelerated background flow to start");
+            var thumbWhileAccelerated = view.EffortThumbX;
+            var flowStart = view.SpeedFlowOffset;
+            Thread.Sleep(180);
+            Drain();
+            var flowMoved = view.SpeedFlowOffset;
+            Assert(flowMoved < flowStart - 0.05,
+                $"accelerated background did not actually move (start={flowStart:0.##}, moved={flowMoved:0.##})");
+            Assert(Math.Abs(view.EffortThumbX - thumbWhileAccelerated) < 0.01,
+                $"selected node must stay stable in the foreground while the background moves (before={thumbWhileAccelerated:0.##}, after={view.EffortThumbX:0.##})");
+            Assert(Math.Abs(trackLayer.Opacity - 0.45) < 0.01,
+                $"connecting line must recede while accelerated (opacity={trackLayer.Opacity:0.##})");
+            var unselected = stepButtons
+                .Where(button => button.DataContext is SyntheticEffortStep { IsCurrent: false })
+                .ToArray();
+            var dimmed = unselected
+                .Select(button => Descendants<Ellipse>(button).Single().Opacity)
+                .ToArray();
+            Assert(dimmed.Length > 0 && dimmed.All(opacity => Math.Abs(opacity - 0.45) < 0.01),
+                "unselected nodes must recede into the background while accelerated");
+            var labelOpacity = unselected
+                .Select(button => Descendants<TextBlock>(button).Single().Opacity)
+                .ToArray();
+            Assert(labelOpacity.All(opacity => opacity >= 0.9),
+                $"tier labels must stay readable while accelerated (min opacity={labelOpacity.Min():0.##})");
+            var currentLabel = stepButtons
+                .Where(button => button.DataContext is SyntheticEffortStep { IsCurrent: true })
+                .Select(button => Descendants<TextBlock>(button).Single())
+                .Single();
+            Assert(Math.Abs(currentLabel.Opacity - 1) < 0.01 && currentLabel.FontWeight == FontWeights.SemiBold,
+                "the selected node must stay in the foreground while accelerated");
+            Console.WriteLine($"PASS: accelerated background moved {flowStart:0.##} -> {flowMoved:0.##} while the selected node stayed at {view.EffortThumbX:0.##}");
+            Save(window, screenshots, "picker-track-fast-light.png");
+
+            // 3) 切档可用：选中节点移动到最高档位，档位色跟随。
+            fixture.SelectDraftEffort(topValue);
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            var topIndex = Array.FindIndex(stepButtons, button => ((SyntheticEffortStep)button.DataContext).Value == topValue);
+            var expectedTopX = (topIndex + 0.5) * (host.ActualWidth / stepButtons.Length) - thumb.Width / 2.0;
+            WaitForCondition(() => view.IsEffortThumbVisible && Math.Abs(view.EffortThumbX - expectedTopX) < 1.5,
+                $"effort thumb to align to {topValue}");
+            AssertTrack(stepButtons, trackLayer, host);
+            Save(window, screenshots, "picker-track-fast-top-light.png");
+
+            // 4) 深色与窄宽度：选中态与高档位仍然清楚。
+            var dark = new ResourceDictionary { Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Palette.Dark.xaml") };
+            Application.Current.Resources.MergedDictionaries.Add(dark);
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            AssertTrack(stepButtons, trackLayer, host);
+            Save(window, screenshots, "picker-track-fast-top-dark.png");
+
+            window.Width = 460;
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            AssertTrack(stepButtons, trackLayer, host);
+            Save(window, screenshots, "picker-track-fast-top-narrow-dark.png");
+
+            Application.Current.Resources.MergedDictionaries.Remove(dark);
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            AssertTrack(stepButtons, trackLayer, host);
+            Save(window, screenshots, "picker-track-fast-top-narrow-light.png");
+
+            // 5) 弹窗模式：没有顶部标题行，搜索和选项从卡片顶部直接开始。
+            var popupView = new ModelPickerPopupView { FillsHost = false, DataContext = fixture };
+            var popupWindow = new Window
+            {
+                Content = popupView,
+                Width = 700,
+                Height = 560,
+                WindowStyle = WindowStyle.None,
+                AllowsTransparency = true,
+                Background = Brushes.Transparent,
+                ShowInTaskbar = false,
+                ShowActivated = false
+            };
+            popupWindow.Show();
+            try
+            {
+                Drain();
+                popupWindow.UpdateLayout();
+                Drain();
+                var popupHeader = (FrameworkElement)popupView.FindName("PickerHeader");
+                var popupBodyTop = ((FrameworkElement)popupView.FindName("SplitBody"))
+                    .TranslatePoint(new Point(0, 0), popupView.PopupCard).Y;
+                Assert(!popupHeader.IsVisible && popupView.FindName("HeaderTitleText") is null && popupBodyTop <= 1.5,
+                    $"popup still shows the removed top title row (visible={popupHeader.IsVisible}, body top={popupBodyTop:0.##})");
+                Save(popupWindow, screenshots, "picker-popup-light.png");
+            }
+            finally
+            {
+                popupWindow.Close();
+            }
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static void AssertTrack(Button[] stepButtons, Canvas trackLayer, FrameworkElement host)
+    {
+        var strength = stepButtons
+            .Select(button => (Step: (SyntheticEffortStep)button.DataContext, Button: button))
+            .Where(pair => pair.Step.TierRank >= 0)
+            .ToArray();
+        var colours = strength
+            .Select(pair => ((SolidColorBrush)Descendants<Ellipse>(pair.Button).Single().Fill).Color)
+            .ToArray();
+        Assert(colours.Distinct().Count() == colours.Length,
+            "every strength level needs its own distinguishable colour: " + string.Join(", ", colours));
+        foreach (var pair in strength)
+        {
+            var expected = (Brush)Application.Current.FindResource($"Brush.Tier.{pair.Step.TierRank}");
+            var dot = Descendants<Ellipse>(pair.Button).Single();
+            var label = Descendants<TextBlock>(pair.Button).Single();
+            Assert(Equals(dot.Fill, expected) && Equals(label.Foreground, expected),
+                $"tier {pair.Step.Value} did not use its own colour (dot={dot.Fill}, label={label.Foreground})");
+        }
+
+        var segments = trackLayer.Children.OfType<Border>().ToArray();
+        var centers = Enumerable.Range(0, stepButtons.Length)
+            .Select(index => (index + 0.5) * (host.ActualWidth / stepButtons.Length))
+            .ToArray();
+        Assert(segments.Length >= 1, "connecting line did not render");
+        Assert(segments.All(segment =>
+            {
+                var left = Canvas.GetLeft(segment);
+                var right = left + segment.Width;
+                return centers.All(center => right <= center - 3 || left >= center + 3);
+            }),
+            "a connecting segment still runs under a node; the line must never cover a node");
     }
 
     private static void CheckLongModelNamesAndMarquee(string? screenshots)
@@ -2841,9 +3071,33 @@ internal static class ModelPickerWindowChecks
         }
         public bool HasEfforts => EffortSteps.Count > 0;
         public bool CanPickEffort => EffortSteps.Count > 0;
-        public bool HasServiceTiers => false;
+        private bool hasServiceTiers;
+        public bool HasServiceTiers
+        {
+            get => hasServiceTiers;
+            set
+            {
+                if (hasServiceTiers == value) return;
+                hasServiceTiers = value;
+                OnPropertyChanged();
+            }
+        }
+
+        private string speedIcon = "Lightning";
         public string SpeedTitle => string.Empty;
-        public string SpeedIcon => "Lightning";
+        public string SpeedIcon
+        {
+            get => speedIcon;
+            set
+            {
+                if (speedIcon == value) return;
+                speedIcon = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsAccelerated));
+            }
+        }
+
+        public bool IsAccelerated => SpeedIcon is "LightningFast" or "LightningUltrafast";
         public string SpeedToolTip => string.Empty;
         public string SpeedButtonName => "切换模型速度";
         public string EffortSummaryHint => string.Empty;
@@ -3155,6 +3409,7 @@ internal static class ModelPickerWindowChecks
         public string DisplayName { get; } = RouteModelPickerViewModel.EffortName(value);
         public string TierKind { get; } = tierKind;
         public double TierStrength { get; } = tierStrength;
+        public int TierRank { get; } = ModelPickerPopupViewModel.TryEffortStrengthRank(value, out var rank) ? rank : -1;
         public double TierDotOpacity => ModelPickerPopupViewModel.TierDotOpacityFor(TierKind, TierStrength);
         public double TierLabelOpacity => ModelPickerPopupViewModel.TierLabelOpacityFor(TierKind, TierStrength);
         public bool IsEnabled => true;

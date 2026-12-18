@@ -211,4 +211,12 @@
     <x:Static x:Key="Brush.PendingCard.ButtonBorder" Member="SystemColors.WindowTextBrush" />
     <x:Static x:Key="Brush.TextFaint" Member="SystemColors.GrayTextBrush" />
     <x:Static x:Key="Brush.Bubble.MineMentionBg" Member="SystemColors.WindowBrush" />
+    <!-- 高对比度下档位不靠色相区分（另有文字标签与选中形状），统一用可读的链接色 -->
+    <x:Static x:Key="Brush.Tier.0" Member="SystemColors.HotTrackBrush" />
+    <x:Static x:Key="Brush.Tier.1" Member="SystemColors.HotTrackBrush" />
+    <x:Static x:Key="Brush.Tier.2" Member="SystemColors.HotTrackBrush" />
+    <x:Static x:Key="Brush.Tier.3" Member="SystemColors.HotTrackBrush" />
+    <x:Static x:Key="Brush.Tier.4" Member="SystemColors.HotTrackBrush" />
+    <x:Static x:Key="Brush.Tier.5" Member="SystemColors.HotTrackBrush" />
+    <x:Static x:Key="Brush.Tier.6" Member="SystemColors.HotTrackBrush" />
 </ResourceDictionary>

@@ -351,4 +351,13 @@
     <SolidColorBrush x:Key="Brush.PendingCard.ButtonBorder" Color="#E6D6B8" />
     <SolidColorBrush x:Key="Brush.TextFaint" Color="#8C968F" />
     <SolidColorBrush x:Key="Brush.Bubble.MineMentionBg" Color="#CFE5DA" />
+    <!-- 思考级别档位渐进配色（low → ultra，2026-12-18）：模型选择器加速轨道上的档位由冷到暖逐级加深，
+         各档位靠色相一眼可辨，不再统一用强调色；节点本身不透明，连线从节点背后穿过而不压在节点上。 -->
+    <SolidColorBrush x:Key="Brush.Tier.0" Color="#5A6880" />
+    <SolidColorBrush x:Key="Brush.Tier.1" Color="#2F5FC0" />
+    <SolidColorBrush x:Key="Brush.Tier.2" Color="#0B7C87" />
+    <SolidColorBrush x:Key="Brush.Tier.3" Color="#237F45" />
+    <SolidColorBrush x:Key="Brush.Tier.4" Color="#8F6C00" />
+    <SolidColorBrush x:Key="Brush.Tier.5" Color="#B04E15" />
+    <SolidColorBrush x:Key="Brush.Tier.6" Color="#B02A36" />
 </ResourceDictionary>
