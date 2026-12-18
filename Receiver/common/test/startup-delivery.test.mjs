@@ -4,11 +4,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, realpath, rm, rmdir, symlink, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createConnector } from '../connector.mjs';
+import { Connector, createConnector } from '../connector.mjs';
 import { CODEX_HARNESS } from '../../codex-app-server/src/connector.mjs';
 
 const ID = {
@@ -1005,4 +1005,98 @@ test('workspace preflight validation overlaps the initial model settings sync', 
   assert.equal(observedDuringModelSync, true, 'workspace validation starts before the first model settings response');
   assert.equal(route.workspace.receipt.state, 'ready');
   assert.equal(connector.workspacePreflights.get(route), undefined, 'the preflight result is consumed by workspace application');
+});
+
+test('workspace selector retargeted during preflight opens the new directory instead of stale preflight', async t => {
+  const runtime = new FakeRuntime();
+  let openedCwd = null;
+  const originalOpen = runtime.open.bind(runtime);
+  runtime.open = async options => {
+    openedCwd ??= options.cwd;
+    return originalOpen(options);
+  };
+  let connectorRef = null;
+  const originalStart = Connector.prototype.start;
+  Connector.prototype.start = function (...args) {
+    connectorRef = this;
+    return originalStart.apply(this, args);
+  };
+  try {
+    const f = await createHarness(t, {
+      runtime,
+      async beforeStart(hub, { root, workDir, workspace }) {
+        const target = path.join(root, 'new');
+        const link = path.join(root, 'current');
+        const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+        await mkdir(target, { recursive: true });
+        await symlink(workDir, link, linkType);
+        workspace.requested_path = link;
+        const originalPost = hub.post.bind(hub);
+        let retargeted = false;
+        hub.post = async (url, body) => {
+          if (!retargeted && url === '/api/v1/receiver-model-settings/sync') {
+            retargeted = true;
+            const route = connectorRef?.routes.get(ID.project);
+            const deadline = Date.now() + 1000;
+            while (Date.now() < deadline) {
+              const entry = route && connectorRef.workspacePreflights?.get(route);
+              if (entry) { await entry.promise; break; }
+              await delay(5);
+            }
+            if (process.platform === 'win32') await rmdir(link); else await unlink(link);
+            await symlink(target, link, linkType);
+          }
+          return originalPost(url, body);
+        };
+      },
+    });
+    const route = f.connector.routes.get(ID.project);
+    await until(() => route.workspace?.receipt?.state === 'ready' && openedCwd != null, 4000);
+    assert.equal(path.basename(openedCwd), 'new', 'native open must follow the retargeted selector');
+    assert.equal(await realpath(f.workspace.requested_path), await realpath(path.join(f.root, 'new')));
+    assert.equal(await lstat(path.join(f.root, 'new', '.harness')).then(info => info.isDirectory(), () => false), true,
+      'the new directory must receive its own prepared metadata');
+  } finally {
+    Connector.prototype.start = originalStart;
+  }
+});
+
+test('workspace selector removed during preflight reports failure instead of reusing stale preflight', async t => {
+  let connectorRef = null;
+  const originalStart = Connector.prototype.start;
+  Connector.prototype.start = function (...args) {
+    connectorRef = this;
+    return originalStart.apply(this, args);
+  };
+  try {
+    const f = await createHarness(t, {
+      async beforeStart(hub, { root, workDir, workspace }) {
+        const link = path.join(root, 'current');
+        const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+        await symlink(workDir, link, linkType);
+        workspace.requested_path = link;
+        const originalPost = hub.post.bind(hub);
+        let retargeted = false;
+        hub.post = async (url, body) => {
+          if (!retargeted && url === '/api/v1/receiver-model-settings/sync') {
+            retargeted = true;
+            const route = connectorRef?.routes.get(ID.project);
+            const deadline = Date.now() + 1000;
+            while (Date.now() < deadline) {
+              const entry = route && connectorRef.workspacePreflights?.get(route);
+              if (entry) { await entry.promise; break; }
+              await delay(5);
+            }
+            if (process.platform === 'win32') await rmdir(link); else await unlink(link);
+          }
+          return originalPost(url, body);
+        };
+      },
+    });
+    const route = f.connector.routes.get(ID.project);
+    await until(() => route.workspace?.receipt?.state === 'failed', 4000);
+    assert.equal(f.runtime.opens.length, 0, 'a retargeted selector that no longer resolves must not open the old directory');
+  } finally {
+    Connector.prototype.start = originalStart;
+  }
 });

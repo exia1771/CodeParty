@@ -1381,8 +1381,13 @@ export class Connector {
         const prepared = await preflight.promise;
         if (this.workspacePreflights.get(route)?.promise === preflight.promise) this.workspacePreflights.delete(route);
         if (prepared && currentIntent() && this.workspacePreflightFence(route, intent, requested) === preflightFence) {
-          resolved = prepared.resolved;
-          preparedWorkspace = prepared.prepared;
+          // The requested path string can stay the same while a directory junction
+          // or symlink is retargeted during the preflight wait. Resolve again and
+          // only reuse the prepared metadata when the real directory identity matches.
+          resolved = await resolveWorkspace(intent.requestedPath, { defaultPath: this.native.workspace,
+            windowsNative: Boolean(this.native.windows) });
+          if (resolved.directory === prepared.resolved.directory
+            && resolved.nativePath === prepared.resolved.nativePath) preparedWorkspace = prepared.prepared;
         }
       } else if (preflight) {
         this.workspacePreflights.delete(route);
