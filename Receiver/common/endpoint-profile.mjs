@@ -2,23 +2,22 @@
 // the desktop may browse. This is separate from route/workspace receipts: the profile is stable
 // for one instance, while each route reports its own actual workspace after it is applied.
 import { createHash, randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, lstat, mkdir, opendir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { isWsl, windowsDrivePath, workspacePath } from './workspace.mjs';
 import { listWorkspaceDirectories, RESOURCE_MAX_ENTRIES, resolveResourceExclusions, validResourcePath } from './workspace-resources.mjs';
 import { resolveMemoryRoot } from './local-collaboration-tools.mjs';
 import { msg } from './locale.mjs';
+import { workspaceDeviceFingerprint } from './workspace-device-fingerprint.mjs';
 
-const execFileAsync = promisify(execFile);
+export { workspaceDeviceFingerprint };
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const PROFILE_ROOTS_MAX = 16;
 const PROFILE_PATH_MAX = 500;
 const PROFILE_NAME_MAX = 64;
-const DEVICE_FINGERPRINT_LABEL = 'harnesshub-workspace-device-v1';
 const ENDPOINT_WAIT_MS = 8000;
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/u;
 const WINDOWS_DEVICE_NAME = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])$/iu;
@@ -26,22 +25,6 @@ const INVALID_WINDOWS_NAME_CHARACTER = /[\\:*?"<>|]/u;
 
 export const ENDPOINT_SYNC_PATH = '/api/v1/receiver-endpoint/sync';
 export const ENDPOINT_PROFILE_SNAPSHOT_FILE = 'endpoint-profile.json';
-
-/** Windows MachineGuid fingerprint; WSL and every other namespace deliberately have none. */
-export async function workspaceDeviceFingerprint({ platform = process.platform, exec = execFileAsync } = {}) {
-  if (platform !== 'win32') return null;
-  try {
-    const result = await exec('reg.exe', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'],
-      { timeout: 5000, windowsHide: true });
-    const output = typeof result === 'string' ? result : result?.stdout ?? '';
-    const match = /^\s*MachineGuid\s+REG_SZ\s+(\S+)\s*$/im.exec(output);
-    const guid = match?.[1]?.trim().toLowerCase();
-    if (!guid) return null;
-    return createHash('sha256').update(`${DEVICE_FINGERPRINT_LABEL}\n${guid}`).digest('hex');
-  } catch {
-    return null;
-  }
-}
 
 function cleanName(value, fallback) {
   const text = typeof value === 'string' ? value.trim().replace(/[\u0000-\u001f\u007f]/g, '') : '';
@@ -291,10 +274,12 @@ export async function inspectBrowseRoots({ config = {}, native = {}, env = proce
  * with HARNESSHUB_BROWSE_ROOTS (JSON array or the platform path-list separator).
  */
 export async function buildEndpointProfile({ config = {}, native = {}, env = process.env,
-  platform = process.platform, wsl = isWsl(env, platform), exec = execFileAsync, installationId = null,
+  platform = process.platform, wsl = isWsl(env, platform), exec, signal, installationId = null,
   directoryVerify = false, stateDir = config.stateDir ?? null } = {}) {
   const inspected = await inspectBrowseRoots({ config, native, env, platform, wsl, stateDir });
-  const fingerprint = await workspaceDeviceFingerprint({ platform, exec });
+  signal?.throwIfAborted();
+  const fingerprint = await workspaceDeviceFingerprint({ platform, exec, signal });
+  signal?.throwIfAborted();
   const profile = {
     display_name: endpointName(config.hub?.suggestedName, installationId),
     default_workspace: inspected.defaultWorkspace,
@@ -498,7 +483,7 @@ export class ReceiverEndpointProfileSync {
   }
 
   async sync({ hub, store, instanceId, config = {}, native = {}, env = process.env,
-    platform = process.platform, wsl = isWsl(env, platform), exec = execFileAsync, profile = null, stateDir = null } = {}) {
+    platform = process.platform, wsl = isWsl(env, platform), exec, profile = null, stateDir = null } = {}) {
     if (!this.enabled || !store?.installationId || !instanceId) return;
     if (this.syncing) return this.syncing;
     const epoch = this.epoch;
@@ -570,12 +555,15 @@ export class ReceiverEndpointProfileSync {
 
   async profileFor({ config, native, env, platform, wsl, exec, installationId, stateDir }) {
     if (this.profile) return this.profile;
+    const { signal } = this.controller;
     if (!this.profilePromise) {
-      this.profilePromise = buildEndpointProfile({ config, native, env, platform, wsl, exec, installationId, stateDir });
+      this.profilePromise = buildEndpointProfile({ config, native, env, platform, wsl, exec, signal, installationId, stateDir });
     }
     try {
-      this.profile = await this.profilePromise;
-      return this.profile;
+      const profile = await this.profilePromise;
+      signal.throwIfAborted();
+      this.profile = profile;
+      return profile;
     } catch (error) {
       this.profilePromise = null;
       throw error;

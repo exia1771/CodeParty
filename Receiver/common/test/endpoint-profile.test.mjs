@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { HubClient } from '../hub/http.mjs';
 import {
   buildEndpointProfile,
@@ -125,6 +127,58 @@ test('Windows MachineGuid fingerprint is lower-case hexadecimal and other namesp
   assert.match(fingerprint, /^[a-f0-9]{64}$/);
   assert.equal(calls[0].file, 'reg.exe');
   assert.equal(await workspaceDeviceFingerprint({ platform: 'linux', exec: async () => { throw new Error('must not run'); } }), null);
+});
+
+test('native Windows returns the same fingerprint from the worker as from a direct lookup',
+  { skip: nativePlatform !== 'win32' }, async () => {
+    const direct = await workspaceDeviceFingerprint({ exec: promisify(execFile) });
+    const threaded = await workspaceDeviceFingerprint();
+    assert.ok(/^[a-f0-9]{64}$/.test(threaded ?? ''), 'the worker must return a fingerprint');
+    assert.ok(threaded === direct, 'moving the query into a worker must preserve the existing fingerprint');
+
+    const controller = new AbortController();
+    const lookup = workspaceDeviceFingerprint({ signal: controller.signal });
+    controller.abort();
+    assert.equal(await lookup, null);
+  });
+
+test('an interrupted fingerprint lookup does not publish or cache an incomplete profile', { timeout: 10000 }, async () => {
+  const sync = new ReceiverEndpointProfileSync();
+  const lookupStarted = Promise.withResolvers();
+  const posts = [];
+  let reads = 0;
+  const args = {
+    hub: {
+      async post(_resource, body) {
+        posts.push(body.profile);
+        return {};
+      },
+    },
+    store: { installationId: 'synthetic-installation' },
+    instanceId: 'synthetic-receiver',
+    platform: 'win32',
+    wsl: false,
+    env: {},
+    async exec(_file, _args, { signal }) {
+      if (++reads === 1) {
+        lookupStarted.resolve();
+        await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      }
+      return { stdout: 'MachineGuid    REG_SZ    12345678-1234-1234-1234-123456789ABC' };
+    },
+  };
+
+  sync.configure(true, 'first-hub');
+  const interrupted = sync.sync(args);
+  await lookupStarted.promise;
+  sync.configure(true, 'next-hub');
+  await interrupted;
+  assert.equal(posts.length, 0);
+
+  await sync.sync(args);
+  assert.equal(reads, 2);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].device_fingerprint, /^[a-f0-9]{64}$/);
 });
 
 test('directory listing returns directories only, excludes symlinks and stays inside the root', async t => {
