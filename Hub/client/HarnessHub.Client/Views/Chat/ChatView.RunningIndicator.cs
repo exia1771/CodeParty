@@ -275,11 +275,7 @@ public partial class ChatView
         if (observedRunningLayout is not { HasWorkingRows: true } || !WorkingIndicatorButton.IsVisible) return;
 
         AttachRunningPopupHost();
-        if (runningPopupHost is { } host)
-        {
-            var hostWidth = host.ActualWidth > 0 ? host.ActualWidth : host.Width;
-            WorkingPopupCard.MaxWidth = Math.Max(180, Math.Min(360, hostWidth - 28));
-        }
+        UpdateWorkingPopupWidth();
 
         WorkingMembersPopup.PlacementTarget = WorkingIndicatorButton;
         WorkingMembersPopup.HorizontalOffset = 0;
@@ -512,12 +508,17 @@ public partial class ChatView
     private void OnRunningPopupHostLayoutChanged(object? sender, EventArgs args)
     {
         if (!WorkingMembersPopup.IsOpen) return;
-        if (runningPopupHost is { } host)
-        {
-            var hostWidth = host.ActualWidth > 0 ? host.ActualWidth : host.Width;
-            WorkingPopupCard.MaxWidth = Math.Max(180, Math.Min(360, hostWidth - 28));
-        }
+        UpdateWorkingPopupWidth();
         NudgeWorkingMembersPopup();
+    }
+
+    private void UpdateWorkingPopupWidth()
+    {
+        if (runningPopupHost is not { } host) return;
+        var hostWidth = host.ActualWidth > 0 ? host.ActualWidth : host.Width;
+        var maxWidth = Math.Max(180, Math.Min(380, hostWidth - 28));
+        WorkingPopupCard.MaxWidth = maxWidth;
+        WorkingPopupCard.MinWidth = Math.Min(240, maxWidth);
     }
 
     private static bool IsDescendantOf(DependencyObject? node, DependencyObject ancestor)

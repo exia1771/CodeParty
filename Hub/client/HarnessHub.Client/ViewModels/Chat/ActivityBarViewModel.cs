@@ -254,7 +254,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         };
         var plan = member.AgentId is { } id ? group.Work.FindPlan(id) : null;
         var step = plan is { HasPlan: true, Current: { } current } ? current : null;
-        row.Set(member, member.Name, state, false, step is null ? null : $"Step {step.Index} of {step.Total}", step is null ? null : $"Step {step.Index}",
+        row.Set(member, member.Name, state, false, step?.StepText, step is null ? null : $"Step {step.Index}",
             plan?.CurrentTask?.Title ?? step?.Text, null, null, null, string.Empty, statusKind);
     }
 
@@ -528,7 +528,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         var target = timeline is not null && running is not null && !string.IsNullOrEmpty(running.Id)
             ? new ActivityLocateTarget(timeline.SessionKey, timeline.Id, running.Id)
             : null;
-        string? stepBadge = step is null ? null : $"Step {step.Index} of {step.Total}";
+        string? stepBadge = step?.StepText;
         string? activity = running is null ? null
             : running.HasCommand ? FirstLine(running.Command!)
             : running.ActivityTitle ?? running.Title;
@@ -785,7 +785,17 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         : activityText ?? stepText ?? (Status is "idle" ? null : state);
     public bool HasInline => InlineText is not null;
 
-    /// <summary>Compact Step summary for the composer running-members popup: “Step N …” when present, falling back to live status text.</summary>
+    /// <summary>Full step progress label fixed on the left of a running-members popup row (e.g. “Step 3 of 4”).</summary>
+    public string? RunningStepBadge => HasStep ? StepBadge : null;
+    public bool HasRunningStepBadge => !string.IsNullOrEmpty(RunningStepBadge);
+
+    /// <summary>Task body text beside <see cref="RunningStepBadge"/> (or live status fallback when no plan step is active).</summary>
+    public string? RunningStepText => HasStep
+        ? (!string.IsNullOrWhiteSpace(StepText) ? StepText : null)
+        : InlineText;
+    public bool HasRunningStepText => !string.IsNullOrEmpty(RunningStepText);
+
+    /// <summary>Full Step summary for the composer running-members popup: “Step N of M …” when present, falling back to live status text.</summary>
     public string? RunningStepSummary
     {
         get
@@ -793,8 +803,8 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
             if (HasStep)
             {
                 return string.IsNullOrWhiteSpace(StepText)
-                    ? StepShortBadge
-                    : $"{StepShortBadge} {StepText}";
+                    ? StepBadge
+                    : $"{StepBadge} {StepText}";
             }
 
             return InlineText;

@@ -34,15 +34,18 @@ internal static partial class ConversationBranchChecks
         var previousReduced = Motion.IsReduced;
         Motion.SetUserReduced(false);
 
-        // Verify RunningStepSummary fallback and paused exclusion on ActivityRowViewModel directly.
+        // Verify RunningStepBadge / RunningStepText / RunningStepSummary fallback and paused exclusion on ActivityRowViewModel directly.
         var fallbackRow = new ActivityRowViewModel("step-fallback");
         var synthMember = WorkPanelChecks.Friend("合成成员", Colors.Teal, Colors.CadetBlue);
         fallbackRow.Set(synthMember, synthMember.Name, "正在思考", true, null, null, null, null, null, null, "", "thinking");
-        Assert(fallbackRow.IsWorking && fallbackRow.RunningStepSummary == "正在思考",
-            $"RunningStepSummary did not fall back to live status text when no step is active ({fallbackRow.RunningStepSummary})");
-        fallbackRow.Set(synthMember, synthMember.Name, "正在执行", false, "Step 3/5", "Step 3", "步骤标题", null, null, null, "", "running");
-        Assert(fallbackRow.RunningStepSummary == "Step 3 步骤标题",
-            $"RunningStepSummary did not combine StepShortBadge + StepText ({fallbackRow.RunningStepSummary})");
+        Assert(fallbackRow.IsWorking && !fallbackRow.HasRunningStepBadge && fallbackRow.RunningStepBadge is null
+            && fallbackRow.RunningStepText == "正在思考" && fallbackRow.RunningStepSummary == "正在思考",
+            $"RunningStep fallback failed when no step is active (badge={fallbackRow.RunningStepBadge}, text={fallbackRow.RunningStepText}, summary={fallbackRow.RunningStepSummary})");
+        fallbackRow.Set(synthMember, synthMember.Name, "正在执行", false, "Step 3 of 4", "Step 3", "步骤标题", null, null, null, "", "running");
+        Assert(fallbackRow.HasRunningStepBadge && fallbackRow.RunningStepBadge == "Step 3 of 4"
+            && fallbackRow.HasRunningStepText && fallbackRow.RunningStepText == "步骤标题"
+            && fallbackRow.RunningStepSummary == "Step 3 of 4 步骤标题",
+            $"RunningStep properties did not expose full StepBadge + StepText ({fallbackRow.RunningStepBadge} | {fallbackRow.RunningStepText} | {fallbackRow.RunningStepSummary})");
         var pausedRow = new ActivityRowViewModel("paused-row");
         pausedRow.Set(synthMember, synthMember.Name, "已暂停", false, null, null, null, null, null, null, "", "paused");
         Assert(!pausedRow.IsWorking || pausedRow.Status == "paused", "paused row precondition mismatch");
@@ -115,7 +118,7 @@ internal static partial class ConversationBranchChecks
             idleComposerBounds = BoundsInChat(composerCard);
 
             // Helper to push ReceiverWorkView snapshot cleanly onto conversation.Work (real ProjectConnection path).
-            void PushWork(params (MemberViewModel Member, Guid BranchId, string SessionKey, int Rev, int StepIndex, string StepText)[] specs)
+            void PushWork(params (MemberViewModel Member, Guid BranchId, string SessionKey, int Rev, int StepIndex, int TotalSteps, string StepText)[] specs)
             {
                 var owners = new Dictionary<Guid, WorkOwner>();
                 var views = new List<ReceiverWorkView>(specs.Length);
@@ -124,12 +127,13 @@ internal static partial class ConversationBranchChecks
                     var agentId = spec.Member.AgentId!.Value;
                     owners[agentId] = new WorkOwner(agentId, spec.Member.Name, spec.Member.Initial,
                         spec.Member.StartColor, spec.Member.EndColor, spec.Member.AvatarImage, true);
-                    var plan = Enumerable.Range(1, spec.StepIndex).Select(index => new ReceiverWorkPlanEntry
+                    var total = Math.Max(spec.StepIndex, spec.TotalSteps);
+                    var plan = Enumerable.Range(1, total).Select(index => new ReceiverWorkPlanEntry
                     {
                         Id = index.ToString(),
-                        Text = index == spec.StepIndex ? spec.StepText : $"前置步骤 {index}",
-                        Status = index == spec.StepIndex ? "in_progress" : "completed",
-                        StartedAt = DateTimeOffset.UtcNow.AddSeconds(-6)
+                        Text = index == spec.StepIndex ? spec.StepText : index < spec.StepIndex ? $"前置步骤 {index}" : $"后续步骤 {index}",
+                        Status = index == spec.StepIndex ? "in_progress" : index < spec.StepIndex ? "completed" : "pending",
+                        StartedAt = index <= spec.StepIndex ? DateTimeOffset.UtcNow.AddSeconds(-6) : null
                     }).ToArray();
                     views.Add(new ReceiverWorkView
                     {
@@ -162,7 +166,7 @@ internal static partial class ConversationBranchChecks
                 name: "小岚");
             Pump(connection.RefreshAsync());
             Pump(branches.RefreshSessionsAsync());
-            PushWork((xiaolan, hub.B1, "sess-b1-a", 1, 1, "核对成员入口"));
+            PushWork((xiaolan, hub.B1, "sess-b1-a", 1, 1, 4, "核对成员入口"));
             WaitFor(() => trigger.IsVisible && view.ActivityLayout!.WorkingRows.Count == 1, "first working member visible");
 
             Assert(trigger.Focusable && trigger.IsTabStop && trigger.FocusVisualStyle is not null
@@ -225,28 +229,121 @@ internal static partial class ConversationBranchChecks
                 "popup pointer arrow is hidden or misaligned above 3-dot button");
 
             Assert(popupList.Items.Count == 1, $"expected 1 row in popup, got {popupList.Items.Count}");
-            AssertPopupRow(popupList, 0, "小岚", "Step 1 核对成员入口", expectTopDivider: false);
+            AssertPopupRow(popupList, 0, "小岚", "Step 1 of 4", "核对成员入口", expectTopDivider: false);
+            AssertRowThemeBrushes(popupCard, popupList, 0, "Light");
 
-            // 5. While popup is open: second member starts & first member updates Step -> popup updates live and stays above button!
+            // 5. While popup is open: second & third members start with long truncated & short tasks ->
+            //    verify fixed Step X of Y, attachment-2 progress text colors on original card surface, and single-row hover marquee switching!
+            const string longTask1 = "核对连接耗时口径和附件涉及的实现入口，确认浅色深色与窄宽度下的进度条滚动表现";
+            const string longTask2 = "检查多项之间切换悬停时只滚动当前项且移开后立刻回到开头并保留完整提示文本";
+            const string shortTask3 = "短步骤";
+
             hub.ReportBranch(hub.B1, ReceiverActivities.Responding, null,
                 new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "run-ind-2", StartedAt = DateTimeOffset.UtcNow.AddSeconds(-4) },
                 name: "阿澈");
+            hub.ReportBranch(hub.B1, ReceiverActivities.Responding, null,
+                new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "run-ind-3", StartedAt = DateTimeOffset.UtcNow.AddSeconds(-2) },
+                name: "老周");
             Pump(connection.RefreshAsync());
             Pump(branches.RefreshSessionsAsync());
             PushWork(
-                (xiaolan, hub.B1, "sess-b1-a", 2, 2, "调整按钮样式与字体"),
-                (ache, hub.B1, "sess-b1-b", 1, 1, "检查分支与键盘焦点"));
-            WaitFor(() => view.ActivityLayout!.WorkingRows.Count == 2 && popupList.Items.Count == 2,
-                "live second working friend & Step update inside open popup");
+                (xiaolan, hub.B1, "sess-b1-a", 2, 3, 4, longTask1),
+                (ache, hub.B1, "sess-b1-b", 1, 1, 3, longTask2),
+                (laozhou, hub.B1, "sess-b1-c", 1, 2, 2, shortTask3));
+            WaitFor(() => view.ActivityLayout!.WorkingRows.Count == 3 && popupList.Items.Count == 3,
+                "live multi-member Step update inside open popup");
             Drain();
 
-            AssertPopupRow(popupList, 0, "小岚", "Step 2 调整按钮样式与字体", expectTopDivider: false);
-            AssertPopupRow(popupList, 1, "阿澈", "Step 1 检查分支与键盘焦点", expectTopDivider: true);
+            var xiaolanIdx = RowIndexByName(popupList, "小岚");
+            var acheIdx = RowIndexByName(popupList, "阿澈");
+            var laozhouIdx = RowIndexByName(popupList, "老周");
+            AssertPopupRow(popupList, xiaolanIdx, "小岚", "Step 3 of 4", longTask1, expectTopDivider: xiaolanIdx > 0);
+            AssertPopupRow(popupList, acheIdx, "阿澈", "Step 1 of 3", longTask2, expectTopDivider: acheIdx > 0);
+            AssertPopupRow(popupList, laozhouIdx, "老周", "Step 2 of 2", shortTask3, expectTopDivider: laozhouIdx > 0);
             cardScreen = ScreenRect(popupCard);
             Assert(cardScreen.Bottom <= triggerScreen.Top + 2.0,
                 $"growing popup overlapped 3-dot button (cardBottom={cardScreen.Bottom:F1}, triggerTop={triggerScreen.Top:F1})");
 
-            // 6. Theme & Narrow Window verification while popup is open (Light -> Dark -> HighContrast -> Light + Narrow 480x480).
+            // Verify hover marquee wiring, single-row scrolling, fixed Step badge, hover switch reset, non-overflowing row & Reduced Motion.
+            var row0 = InspectRow(popupList, xiaolanIdx);
+            var row1 = InspectRow(popupList, acheIdx);
+            var row2 = InspectRow(popupList, laozhouIdx);
+            Assert(!row0.Marquee.IsAncestorOf(row0.Badge) && !row1.Marquee.IsAncestorOf(row1.Badge),
+                "Step badge must stay fixed outside MarqueeText");
+            Assert(row0.Marquee.IsOverflowing && !row0.Marquee.IsScrolling && row0.Marquee.OpacityMask is not null
+                && Equals(row0.Marquee.ToolTip, longTask1),
+                $"row 0 long task did not rest overflowing with fade + tooltip (overflow={row0.Marquee.IsOverflowing}, scrolling={row0.Marquee.IsScrolling})");
+            Assert(row1.Marquee.IsOverflowing && !row1.Marquee.IsScrolling && row1.Marquee.OpacityMask is not null
+                && Equals(row1.Marquee.ToolTip, longTask2),
+                $"row 1 long task did not rest overflowing with fade + tooltip (overflow={row1.Marquee.IsOverflowing}, scrolling={row1.Marquee.IsScrolling})");
+            Assert(!row2.Marquee.IsOverflowing && !row2.Marquee.IsScrolling && row2.Marquee.OpacityMask is null,
+                $"row 2 short task should not overflow or fade (overflow={row2.Marquee.IsOverflowing}, scrolling={row2.Marquee.IsScrolling})");
+
+            // Hovering a non-overflowing row must NOT scroll it.
+            row2.Marquee.SetCurrentValue(MarqueeText.IsActiveProperty, true);
+            Drain();
+            Assert(!row2.Marquee.IsScrolling && DetailShiftX(row2.Detail) == 0,
+                "short non-overflowing task started scrolling on hover");
+            row2.Marquee.ClearValue(MarqueeText.IsActiveProperty);
+            Drain();
+
+            if (!Motion.IsReduced && SystemParameters.ClientAreaAnimation)
+            {
+                var badge0XBefore = row0.Badge.TransformToAncestor(row0.Separator).Transform(new Point(0, 0)).X;
+                row0.Marquee.SetCurrentValue(MarqueeText.IsActiveProperty, true);
+                Drain();
+                Assert(row0.Marquee.IsScrolling && row0.Marquee.OpacityMask is null
+                    && !row1.Marquee.IsScrolling && DetailShiftX(row1.Detail) == 0,
+                    "activating row 0 marquee did not isolate scrolling to row 0");
+                WaitFor(() => DetailShiftX(row0.Detail) < -1.0,
+                    $"row 0 marquee did not glide horizontally (x={DetailShiftX(row0.Detail):F2})");
+                var badge0XDuring = row0.Badge.TransformToAncestor(row0.Separator).Transform(new Point(0, 0)).X;
+                Assert(Math.Abs(badge0XDuring - badge0XBefore) < 0.1,
+                    $"row 0 Step badge shifted during marquee ({badge0XBefore:F2} -> {badge0XDuring:F2})");
+                Assert(!row1.Marquee.IsScrolling && DetailShiftX(row1.Detail) == 0,
+                    "row 1 moved while only row 0 was hovered");
+
+                // Switch hover from row 0 to row 1: row 0 resets to start immediately, only row 1 scrolls.
+                var badge1XBefore = row1.Badge.TransformToAncestor(row1.Separator).Transform(new Point(0, 0)).X;
+                row0.Marquee.ClearValue(MarqueeText.IsActiveProperty);
+                row1.Marquee.SetCurrentValue(MarqueeText.IsActiveProperty, true);
+                Drain();
+                Assert(!row0.Marquee.IsScrolling && DetailShiftX(row0.Detail) == 0 && row0.Marquee.OpacityMask is not null,
+                    $"leaving row 0 did not reset marquee to start (scrolling={row0.Marquee.IsScrolling}, x={DetailShiftX(row0.Detail):F2})");
+                Assert(row1.Marquee.IsScrolling && row1.Marquee.OpacityMask is null,
+                    "switching hover to row 1 did not start row 1 marquee");
+                WaitFor(() => DetailShiftX(row1.Detail) < -1.0,
+                    $"row 1 marquee did not glide horizontally (x={DetailShiftX(row1.Detail):F2})");
+                var badge1XDuring = row1.Badge.TransformToAncestor(row1.Separator).Transform(new Point(0, 0)).X;
+                Assert(Math.Abs(badge1XDuring - badge1XBefore) < 0.1,
+                    $"row 1 Step badge shifted during marquee ({badge1XBefore:F2} -> {badge1XDuring:F2})");
+
+                // Reduced motion stops active marquee cleanly while preserving full tooltip.
+                Motion.SetUserReduced(true);
+                Drain();
+                Assert(!row1.Marquee.IsScrolling && DetailShiftX(row1.Detail) == 0 && row1.Marquee.OpacityMask is not null
+                    && Equals(row1.Marquee.ToolTip, longTask2),
+                    "Reduced Motion did not stop active popup marquee or lost tooltip");
+                Motion.SetUserReduced(false);
+                row1.Marquee.ClearValue(MarqueeText.IsActiveProperty);
+                Drain();
+                Assert(!row1.Marquee.IsScrolling && DetailShiftX(row1.Detail) == 0,
+                    "clearing hover on row 1 did not stay reset at start");
+            }
+
+            // Keep 2 working rows (小岚 + 阿澈) for clean multi-row screenshots and subsequent finish checks.
+            hub.IdleRow("老周", hub.B1);
+            Pump(connection.RefreshAsync());
+            Pump(branches.RefreshSessionsAsync());
+            PushWork(
+                (xiaolan, hub.B1, "sess-b1-a", 3, 3, 4, longTask1),
+                (ache, hub.B1, "sess-b1-b", 2, 1, 3, longTask2));
+            WaitFor(() => view.ActivityLayout!.WorkingRows.Count == 2 && popupList.Items.Count == 2,
+                "trim back to 2 working rows for theme and narrow checks");
+            Drain();
+
+            // 6. Theme & Narrow Window verification while popup is open (Light -> Dark -> HighContrast -> Light + Narrow 480 & 340).
+            AssertRowThemeBrushes(popupCard, popupList, 0, "Light");
             SaveComposite(window, popup, popupRoot, output, "running-indicator-light-open.png");
             foreach (var palette in new[] { "Dark", "HighContrast" })
             {
@@ -260,21 +357,29 @@ internal static partial class ConversationBranchChecks
                     && popupCard.BorderBrush is SolidColorBrush border && border.Color.A > 0
                     && trigger.BorderBrush is SolidColorBrush trigBorder && trigBorder.Color.A > 0,
                     $"invalid theme brush in {palette}");
+                AssertRowThemeBrushes(popupCard, popupList, 0, palette);
                 SaveComposite(window, popup, popupRoot, output, $"running-indicator-{palette.ToLowerInvariant()}-open.png");
                 Application.Current.Resources.MergedDictionaries.Remove(dict);
                 Drain();
             }
 
-            window.Width = 480;
-            window.Height = 460;
-            Drain();
-            var winScreen = ScreenRect(window);
-            var narrowCard = ScreenRect(popupCard);
-            var narrowTrigger = ScreenRect(trigger);
-            Assert(narrowCard.Left >= winScreen.Left - 2 && narrowCard.Right <= winScreen.Right + 2
-                && narrowCard.Bottom <= narrowTrigger.Top + 2,
-                $"narrow window popup clipped or overlapped trigger (win={winScreen}, card={narrowCard}, trigger={narrowTrigger})");
-            SaveComposite(window, popup, popupRoot, output, "running-indicator-narrow-open.png");
+            foreach (var narrowW in new[] { 480.0, 340.0 })
+            {
+                window.Width = narrowW;
+                window.Height = 460;
+                Drain();
+                var winScreen = ScreenRect(window);
+                var narrowCard = ScreenRect(popupCard);
+                var narrowTrigger = ScreenRect(trigger);
+                var narrowRow = InspectRow(popupList, 0);
+                Assert(narrowCard.Left >= winScreen.Left - 2 && narrowCard.Right <= winScreen.Right + 2
+                    && narrowCard.Bottom <= narrowTrigger.Top + 2
+                    && narrowRow.Badge.IsVisible && narrowRow.Badge.ActualWidth > 40
+                    && narrowRow.Marquee.IsOverflowing,
+                    $"narrow window ({narrowW}) popup clipped, hid Step badge, or overlapped trigger (win={winScreen}, card={narrowCard}, trigger={narrowTrigger}, badgeW={narrowRow.Badge.ActualWidth:F1})");
+                if (Math.Abs(narrowW - 480.0) < 1.0)
+                    SaveComposite(window, popup, popupRoot, output, "running-indicator-narrow-open.png");
+            }
 
             window.Width = winWidth;
             window.Height = winHeight;
@@ -286,11 +391,11 @@ internal static partial class ConversationBranchChecks
                 name: "小岚");
             Pump(connection.RefreshAsync());
             Pump(branches.RefreshSessionsAsync());
-            PushWork((ache, hub.B1, "sess-b1-b", 2, 2, "仅剩阿澈继续运行"));
+            PushWork((ache, hub.B1, "sess-b1-b", 3, 2, 3, "仅剩阿澈继续运行"));
             WaitFor(() => view.ActivityLayout!.WorkingRows.Count == 1 && popupList.Items.Count == 1,
                 "first member finishing leaves remaining running member");
             Drain();
-            AssertPopupRow(popupList, 0, "阿澈", "Step 2 仅剩阿澈继续运行", expectTopDivider: false);
+            AssertPopupRow(popupList, 0, "阿澈", "Step 2 of 3", "仅剩阿澈继续运行", expectTopDivider: false);
 
             // 8. Esc closes Popup and returns focus to 3-dot trigger button!
             SendEscape(window, view, popupRoot);
@@ -359,12 +464,12 @@ internal static partial class ConversationBranchChecks
             hub.SetRowActiveTurn("老周", hub.B2, b2Start, "run-ind-b2");
             Pump(connection.RefreshAsync());
             Pump(branches.RefreshSessionsAsync());
-            PushWork((laozhou, hub.B2, "sess-b2-c", 1, 1, "验证新分支活动"));
+            PushWork((laozhou, hub.B2, "sess-b2-c", 1, 1, 2, "验证新分支活动"));
             WaitFor(() => trigger.IsVisible && view.ActivityLayout!.WorkingRows.Count == 1, "branch 2 working member visible");
 
             Invoke(trigger);
             WaitFor(() => popup.IsOpen && popupList.Items.Count == 1, "open branch 2 running members popup");
-            AssertPopupRow(popupList, 0, "老周", "Step 1 验证新分支活动", expectTopDivider: false);
+            AssertPopupRow(popupList, 0, "老周", "Step 1 of 2", "验证新分支活动", expectTopDivider: false);
 
             // 12. All members become idle while 3-dot button is focused -> popup closes, indicator collapses, focus returns safely to Composer.
             trigger.Focus();
@@ -388,19 +493,61 @@ internal static partial class ConversationBranchChecks
             SynchronizationContext.SetSynchronizationContext(previousSyncContext);
         }
 
-        void AssertPopupRow(ItemsControl list, int index, string expectedName, string expectedStep, bool expectTopDivider)
+        int RowIndexByName(ItemsControl list, string name)
+        {
+            for (var i = 0; i < list.Items.Count; i++)
+            {
+                var container = (FrameworkElement)list.ItemContainerGenerator.ContainerFromIndex(i);
+                var nameText = Descendants<TextBlock>(container!).First(t => t.Name == "WorkingMemberName").Text;
+                if (nameText == name) return i;
+            }
+            throw new InvalidOperationException($"missing row for member {name}");
+        }
+
+        (Border Separator, TextBlock Badge, MarqueeText Marquee, TextBlock Detail) InspectRow(ItemsControl list, int index)
         {
             var container = (FrameworkElement)list.ItemContainerGenerator.ContainerFromIndex(index);
             Assert(container is not null, $"missing item container at row {index}");
             var separator = Descendants<Border>(container!).First(b => b.Name == "RowSeparator");
+            var badge = Descendants<TextBlock>(container!).First(t => t.Name == "RunningStepBadgeText");
+            var marquee = Descendants<MarqueeText>(container!).First(m => m.Name == "RunningStepMarquee");
+            var detail = Descendants<TextBlock>(container!).First(t => t.Name == "RunningStepDetailText");
+            return (separator, badge, marquee, detail);
+        }
+
+        static double DetailShiftX(FrameworkElement detail) =>
+            detail.RenderTransform is TranslateTransform t ? t.X : 0.0;
+
+        void AssertRowThemeBrushes(Border card, ItemsControl list, int index, string themeName)
+        {
+            var row = InspectRow(list, index);
+            var expectedCard = ((SolidColorBrush)Application.Current.FindResource("Brush.Surface.Card")).Color;
+            var expectedStrong = ((SolidColorBrush)Application.Current.FindResource("Brush.AccentStrong")).Color;
+            var expectedBorder = ((SolidColorBrush)Application.Current.FindResource("Brush.BorderStrong")).Color;
+            Assert(card.Background is SolidColorBrush cardBg && cardBg.Color == expectedCard,
+                $"popup card background mismatch in {themeName} (expected {expectedCard}, got {(card.Background as SolidColorBrush)?.Color})");
+            Assert(card.BorderBrush is SolidColorBrush cardBorder && cardBorder.Color == expectedBorder,
+                $"popup card border mismatch in {themeName} (expected {expectedBorder}, got {(card.BorderBrush as SolidColorBrush)?.Color})");
+            Assert(row.Separator.Background is null || (row.Separator.Background is SolidColorBrush rowBg && rowBg.Color.A == 0),
+                $"row {index} must keep transparent background on card surface in {themeName} (got {(row.Separator.Background as SolidColorBrush)?.Color})");
+            Assert(row.Badge.Foreground is SolidColorBrush badgeFg && badgeFg.Color == expectedStrong
+                && row.Detail.Foreground is SolidColorBrush detailFg && detailFg.Color == expectedStrong,
+                $"row {index} progress foreground mismatch in {themeName} (expected {expectedStrong})");
+        }
+
+        void AssertPopupRow(ItemsControl list, int index, string expectedName, string expectedStepBadge, string expectedStepText, bool expectTopDivider)
+        {
+            var container = (FrameworkElement)list.ItemContainerGenerator.ContainerFromIndex(index);
+            Assert(container is not null, $"missing item container at row {index}");
+            var row = InspectRow(list, index);
             var expectedBorder = expectTopDivider ? 1.0 : 0.0;
-            Assert(Math.Abs(separator.BorderThickness.Top - expectedBorder) < 0.05,
-                $"row {index} divider top thickness mismatch (expected {expectedBorder}, got {separator.BorderThickness.Top})");
+            Assert(Math.Abs(row.Separator.BorderThickness.Top - expectedBorder) < 0.05,
+                $"row {index} divider top thickness mismatch (expected {expectedBorder}, got {row.Separator.BorderThickness.Top})");
             var avatar = Descendants<Avatar>(container!).Single();
             Assert(avatar.IsVisible && avatar.ActualWidth >= 20, $"row {index} avatar not rendered");
-            var texts = Descendants<TextBlock>(container!).Where(t => !avatar.IsAncestorOf(t)).Select(t => t.Text).ToArray();
-            Assert(texts.Contains(expectedName) && texts.Contains(expectedStep),
-                $"row {index} mismatch: expected ({expectedName}, {expectedStep}), got [{string.Join(" | ", texts)}]");
+            var nameText = Descendants<TextBlock>(container!).First(t => t.Name == "WorkingMemberName").Text;
+            Assert(nameText == expectedName && row.Badge.Text == expectedStepBadge && row.Detail.Text == expectedStepText,
+                $"row {index} mismatch: expected ({expectedName}, {expectedStepBadge}, {expectedStepText}), got ({nameText}, {row.Badge.Text}, {row.Detail.Text})");
         }
 
         static void AssertRectClose(Rect expected, Rect actual, string what)

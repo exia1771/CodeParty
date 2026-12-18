@@ -2788,7 +2788,7 @@
                         <Border x:Name="WorkingPopupCard" Grid.Row="0" CornerRadius="12"
                                 Background="{DynamicResource Brush.Surface.Card}"
                                 BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1"
-                                MinWidth="240" MaxWidth="360" Padding="14,4">
+                                MinWidth="240" MaxWidth="380" Padding="14,4">
                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="260" Focusable="False">
                                 <ItemsControl x:Name="WorkingMembersList"
                                               ItemsSource="{Binding ActivityLayout.WorkingRows, RelativeSource={RelativeSource AncestorType=chatViews:ChatView}}"
@@ -2796,10 +2796,12 @@
                                               AutomationProperties.Name="{loc:T Chat.WorkingIndicator.PopupName}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate DataType="{x:Type chat:ActivityRowViewModel}">
-                                            <Border x:Name="RowSeparator" BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0" Padding="0,9"
+                                            <Border x:Name="RowSeparator" Background="Transparent"
+                                                    BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0" Padding="0,9"
                                                     Loaded="OnWorkingRowLoaded">
                                                 <Grid>
                                                     <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
                                                         <ColumnDefinition Width="Auto" />
                                                         <ColumnDefinition Width="Auto" />
                                                         <ColumnDefinition Width="*" />
@@ -2809,17 +2811,38 @@
                                                                      StartColor="{Binding Member.StartColor}"
                                                                      EndColor="{Binding Member.EndColor}"
                                                                      ImageSource="{Binding Member.AvatarImage}" />
-                                                    <TextBlock Grid.Column="1" Text="{Binding Name}" MaxWidth="112"
+                                                    <TextBlock x:Name="WorkingMemberName" Grid.Column="1" Text="{Binding Name}" MaxWidth="84"
                                                                FontSize="13" FontWeight="SemiBold"
                                                                Foreground="{DynamicResource Brush.Text}"
                                                                TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                                               VerticalAlignment="Center" Margin="0,0,10,0" />
-                                                    <TextBlock Grid.Column="2" Text="{Binding RunningStepSummary}"
-                                                               FontSize="13" Foreground="{DynamicResource Brush.TextMuted}"
-                                                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                                               VerticalAlignment="Center" />
+                                                               VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                    <TextBlock x:Name="RunningStepBadgeText" Grid.Column="2" Text="{Binding RunningStepBadge}"
+                                                               FontSize="13" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource Brush.AccentStrong}"
+                                                               TextWrapping="NoWrap" VerticalAlignment="Center"
+                                                               Visibility="{Binding HasRunningStepBadge, Converter={StaticResource VisibleWhen}}" />
+                                                    <controls:MarqueeText x:Name="RunningStepMarquee" Grid.Column="3" VerticalAlignment="Center"
+                                                                          Speed="42" FadeWidth="18"
+                                                                          ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                                          Visibility="{Binding HasRunningStepText, Converter={StaticResource VisibleWhen}}">
+                                                        <TextBlock x:Name="RunningStepDetailText" Text="{Binding RunningStepText}"
+                                                                   FontSize="13" FontWeight="Normal"
+                                                                   Foreground="{DynamicResource Brush.AccentStrong}"
+                                                                   TextWrapping="NoWrap" VerticalAlignment="Center" />
+                                                    </controls:MarqueeText>
                                                 </Grid>
                                             </Border>
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding HasRunningStepText}" Value="True">
+                                                    <Setter TargetName="RunningStepBadgeText" Property="Margin" Value="0,0,7,0" />
+                                                </DataTrigger>
+                                                <Trigger SourceName="RowSeparator" Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="RunningStepMarquee" Property="IsActive" Value="True" />
+                                                </Trigger>
+                                                <Trigger SourceName="RunningStepMarquee" Property="IsOverflowing" Value="True">
+                                                    <Setter TargetName="RunningStepMarquee" Property="ToolTip" Value="{Binding RunningStepText}" />
+                                                </Trigger>
+                                            </DataTemplate.Triggers>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
