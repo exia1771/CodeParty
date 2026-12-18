@@ -1,6 +1,7 @@
 using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels.Overview;
 using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Contracts.Receivers;
 using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
@@ -15,6 +16,7 @@ namespace HarnessHub.Client.ViewModels.Members;
 public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.ObservableObject
 {
     private readonly string? modelName;
+    private readonly (string? Provider, string? ModelId, string? ReasoningEffort)? configured;
 
     public MemberRuntimeCardViewModel(
         MemberViewModel member,
@@ -30,14 +32,20 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
         Plan = plan;
         Context = new SessionContextViewModel(member, Runtime);
 
+        // No receiver report at all (a new session before its first message): show what this conversation's route
+        // is configured to use, marked as not confirmed by the receiver. A reported runtime always wins, and a
+        // historical snapshot keeps its own values.
+        configured = Runtime is null ? ResolveConfigured(member.RouteModelSettings) : null;
+
         // Keep the chat-model spelling directly from the runtime model without parsing localized strings.
         var modelBasis = Runtime?.Runtime.Model?.Basis;
-        modelName = Runtime?.RawModelName;
+        modelName = Runtime?.RawModelName ?? ConfiguredModelName;
 
         ModelSuffix = modelBasis switch
         {
             HarnessHub.Contracts.Telemetry.ModelBasis.Configured => Loc.T("Member.0280"),
             HarnessHub.Contracts.Telemetry.ModelBasis.Unknown when modelName is not null => Loc.T("Member.0279"),
+            _ when Runtime is null && modelName is not null => Loc.T("Member.0279"),
             _ => string.Empty
         };
 
@@ -117,8 +125,32 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
     public string FreshnessText => HistoricalRuntimeText
         ?? (ShowStaleNotice ? Loc.F("Member.0284", UpdatedText) : UpdatedText);
 
+    /// <summary>
+    /// What this route is configured to use, following the composer picker's own source rule: an explicit effective
+    /// selection first, then the receiver's cached native default when the route inherits it (so a friend that
+    /// inherits the native default does not show an empty card). Nothing is invented beyond those two sources.
+    /// </summary>
+    private static (string? Provider, string? ModelId, string? ReasoningEffort)? ResolveConfigured(RouteModelSettingsView? settings)
+    {
+        if (settings is null) return null;
+        if (settings.Effective is { ModelId.Length: > 0 } effective)
+            return (effective.Provider, effective.ModelId, effective.ReasoningEffort);
+        if (settings.Effective?.Source == RouteModelSources.NativeDefault && settings.Catalog?.NativeDefault is { } cached)
+            return (cached.Provider, cached.ModelId, cached.ReasoningEffort);
+        return null;
+    }
+
+    /// <summary>The configured model of this route; null when the configuration has none (never invented).</summary>
+    private string? ConfiguredModelName => configured is { ModelId.Length: > 0 } value
+        ? ModelLabel.Of(value.Provider, value.ModelId)
+        : null;
+
+    /// <summary>The configured reasoning effort of this route; null when the configuration has none (never invented).</summary>
+    private string? ConfiguredReasoningRaw => configured is { ReasoningEffort.Length: > 0 } value ? value.ReasoningEffort : null;
+
     /// <summary>Full model text in the receiver's wording ("配置为 X", "X（未确认）", "未提供").</summary>
-    public string ModelToolTip => Runtime?.ChatModelText ?? Loc.T("Usage.0051");
+    public string ModelToolTip => Runtime?.ChatModelText
+        ?? (modelName is null ? Loc.T("Usage.0051") : Loc.F("Member.0663", modelName));
 
     public bool HasModel => modelName is not null;
 
@@ -144,7 +176,7 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
     /// there is no runtime report at all. A requested-but-unconfirmed model setting is never used here.
     /// </summary>
     public string ReasoningValue => Runtime?.Runtime is not { } runtime
-        ? Loc.T("Usage.0051")
+        ? ConfiguredReasoningRaw is { } configuredEffort ? Loc.F("Usage.0029", configuredEffort) : Loc.T("Usage.0051")
         : runtime.Reasoning is not { } reasoning
         ? MissingReasoningValue
         : reasoning.Basis switch
@@ -163,12 +195,14 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
     public string ReasoningBadgeText => Loc.F("Member.0285", ReasoningValue);
 
     /// <summary>No real effort value (missing / unsupported / not applicable): the badge uses the subtle colour.</summary>
-    public bool ReasoningIsMissing => Runtime?.Runtime.Reasoning is not { } reasoning
+    public bool ReasoningIsMissing => Runtime is null
+        ? ConfiguredReasoningRaw is null
+        : Runtime.Runtime.Reasoning is not { } reasoning
         || reasoning.Basis is HarnessHub.Contracts.Telemetry.ReasoningBasis.Unsupported or HarnessHub.Contracts.Telemetry.ReasoningBasis.NotApplicable
         || string.IsNullOrWhiteSpace(reasoning.EffortRaw);
 
     public string ReasoningToolTip => Runtime?.Runtime is null
-        ? Loc.T("Member.0286")
+        ? ConfiguredReasoningRaw is { } configuredEffort ? Loc.F("Member.0662", configuredEffort) : Loc.T("Member.0286")
         : Runtime.Runtime.Reasoning is not { } reasoning || string.IsNullOrWhiteSpace(reasoning.EffortRaw)
               && reasoning.Basis is not (HarnessHub.Contracts.Telemetry.ReasoningBasis.Unsupported or HarnessHub.Contracts.Telemetry.ReasoningBasis.NotApplicable)
             ? IsHistorical ? Loc.T("Member.0287") : Loc.T("Member.0288")

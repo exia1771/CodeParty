@@ -43,6 +43,7 @@ public sealed class MemberViewModel : ObservableObject
     private ReceiverHistoricalRuntime? historicalRuntime;
     private ChatRuntimeViewModel? runtimeCardSource;
     private MemberRuntimeCardViewModel? runtimeCard;
+    private RouteModelSettingsView? routeModelSettings;
     private AgentLifetimeCostView? lifetimeCost;
     private AgentQuotaView? quotaSource;
     private string? quotaJson;
@@ -382,6 +383,22 @@ public sealed class MemberViewModel : ObservableObject
         if (Equals(historicalRuntime, value)) return;
         historicalRuntime = value;
         runtimeCard = null;
+        OnPropertyChanged(nameof(RuntimeCard));
+    }
+
+    /// <summary>
+    /// What this conversation's route is configured to use (receiver-route-model-settings.md §4), read-only.
+    /// The hover card falls back to it only while the receiver reported no runtime at all; null until read.
+    /// </summary>
+    public RouteModelSettingsView? RouteModelSettings => routeModelSettings;
+
+    /// <summary>Applies a fresh route configuration read; the cached hover card is rebuilt when it changed.</summary>
+    internal void UpdateRouteModelSettings(RouteModelSettingsView? value)
+    {
+        if (Equals(routeModelSettings, value)) return;
+        routeModelSettings = value;
+        runtimeCard = null;
+        OnPropertyChanged(nameof(RouteModelSettings));
         OnPropertyChanged(nameof(RuntimeCard));
     }
 

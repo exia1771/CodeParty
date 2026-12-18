@@ -1,5 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Events;
 using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
@@ -8,6 +11,7 @@ using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Queries;
+using HarnessHub.Client.Localization;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Telemetry;
 
@@ -25,6 +29,9 @@ internal static class MemberRuntimeCardChecks
         CheckModelAndStale();
         CheckThroughput();
         CheckHistoricalRuntime();
+        CheckConfiguredRouteBeforeFirstTurn();
+        CheckRouteReaderDropsSupersededRead();
+        CheckRouteReaderSkipsMembersWithRuntime();
         CheckCurrentStepBlock();
         CheckStatusLineDedupCapAndLeftAlignment();
         Console.WriteLine("PASS: shared member runtime card adapter keeps cache 0/100/99.9/unknown/zero-input distinct, shows empty members as dashes, keeps full model names, marks stale values, deduplicates/left-aligns hover status line and derives output throughput only from a complete sample");
@@ -195,6 +202,233 @@ internal static class MemberRuntimeCardChecks
             "the cached hover card kept a retired historical projection");
         Console.WriteLine("PASS: historical branch runtime is scoped, labeled and separate from current receiver availability");
     }
+
+    /// <summary>
+    /// A new session has no receiver report before its first message: the card falls back to what this
+    /// conversation's route is configured to use, marked as not confirmed, and a reported runtime still wins.
+    /// </summary>
+    private static void CheckConfiguredRouteBeforeFirstTurn()
+    {
+        Assert(AppLocalization.ZhCatalog.ContainsKey("Member.0662") && AppLocalization.EnCatalog.ContainsKey("Member.0662")
+            && AppLocalization.ZhCatalog.ContainsKey("Member.0663") && AppLocalization.EnCatalog.ContainsKey("Member.0663"),
+            "the configured-fallback tooltips are missing from a localization catalog");
+
+        var member = Member();
+        member.UpdateRouteModelSettings(RouteSettings("openai", "gpt-5-codex", "high", RouteModelSources.Override));
+
+        var card = member.RuntimeCard;
+        Assert(card.HasModel && !card.ModelIsMissing && card.ModelText == "openai · gpt-5-codex" + Loc.T("Member.0279"),
+            "a card without any receiver report did not show the configured model");
+        Assert(card.ReasoningBadgeText == Loc.F("Member.0285", Loc.F("Usage.0029", "high")) && !card.ReasoningIsMissing,
+            "a card without any receiver report did not show the configured reasoning effort");
+        Assert(card.ModelToolTip == Loc.F("Member.0663", "openai · gpt-5-codex")
+            && card.ReasoningToolTip == Loc.F("Member.0662", "high"),
+            "the configured fallback lost its not-confirmed tooltips");
+        Assert(card.AccessibleText.Contains(Loc.F("Chat.0409", "openai · gpt-5-codex"), StringComparison.Ordinal)
+            && card.AccessibleText.Contains(Loc.F("Member.0289", Loc.F("Usage.0029", "high")), StringComparison.Ordinal),
+            "the merged accessible sentence lost the configured model or effort");
+        Assert(card.FreshnessText == Loc.T("Member.0282") && !card.ShowStaleNotice,
+            "a configured-only card claimed a reported or stale runtime");
+
+        // The cached card follows a changed configuration instead of keeping the previous route.
+        member.UpdateRouteModelSettings(RouteSettings(null, "claude-opus-4", null, RouteModelSources.Override));
+        var updated = member.RuntimeCard;
+        Assert(!ReferenceEquals(updated, card) && updated.ModelText == "claude-opus-4" + Loc.T("Member.0279")
+            && updated.ReasoningBadgeText == Loc.F("Member.0285", Loc.T("Usage.0051")) && updated.ReasoningIsMissing,
+            "the cached hover card kept the previous route configuration");
+
+        // A route that inherits the receiver's native default shows that default (the picker's own source rule).
+        var inherited = Member();
+        inherited.UpdateRouteModelSettings(new RouteModelSettingsView
+        {
+            ProjectId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            AgentId = Guid.NewGuid(),
+            Supported = true,
+            Online = true,
+            RouteRevision = 0,
+            Effective = new RouteModelEffectiveSelection { Source = RouteModelSources.NativeDefault },
+            Catalog = new ReceiverModelCatalog
+            {
+                Version = "card-native-default",
+                Models = [],
+                NativeDefault = new ReceiverNativeModelDefault { Provider = "openai", ModelId = "gpt-5-codex", ReasoningEffort = "high" }
+            }
+        });
+        var inheritedCard = inherited.RuntimeCard;
+        Assert(inheritedCard.ModelText == "openai · gpt-5-codex" + Loc.T("Member.0279")
+            && inheritedCard.ReasoningBadgeText == Loc.F("Member.0285", Loc.F("Usage.0029", "high"))
+            && !inheritedCard.ReasoningIsMissing,
+            "a route inheriting the native default did not show the cached default model and effort");
+
+        // Nothing configured: the empty state stays and nothing is invented.
+        var none = Member();
+        none.UpdateRouteModelSettings(RouteSettings(null, null, null, RouteModelSources.NativeDefault));
+        var noneCard = none.RuntimeCard;
+        Assert(!noneCard.HasModel && noneCard.ModelIsMissing && noneCard.ModelText == "—"
+            && noneCard.ReasoningBadgeText == Loc.F("Member.0285", Loc.T("Usage.0051")) && noneCard.ReasoningIsMissing
+            && noneCard.ModelToolTip == Loc.T("Usage.0051") && noneCard.ReasoningToolTip == Loc.T("Member.0286"),
+            "a route without a configured model or effort invented one");
+
+        // A reported runtime always wins; the configuration never leaks into a confirmed or a stale card.
+        var confirmed = Member();
+        confirmed.UpdateRouteModelSettings(RouteSettings("openai", "gpt-5-codex", "high", RouteModelSources.Override));
+        var live = new MemberRuntimeCardViewModel(confirmed,
+            new ChatRuntimeViewModel(Runtime(model: new RuntimeModel { Id = "live-model", Basis = ModelBasis.Effective }), true));
+        Assert(live.ModelText == "live-model" && live.ModelToolTip == "live-model" && !live.ModelIsMissing
+            && live.ReasoningBadgeText == Loc.F("Member.0285", "high") && !live.ReasoningIsMissing,
+            "a reported runtime did not win over the route configuration");
+        var stale = new MemberRuntimeCardViewModel(confirmed,
+            new ChatRuntimeViewModel(Runtime(model: new RuntimeModel { Id = "stale-model", Basis = ModelBasis.Effective }), false));
+        Assert(stale.ModelText == "stale-model" && stale.ShowStaleNotice && stale.QualityText == Loc.T("Chat.0073"),
+            "a stale runtime was replaced by the route configuration or lost its stale notice");
+
+        Console.WriteLine("PASS: the hover card shows the route's configured model and reasoning effort before the first reported runtime, marks them unconfirmed, and keeps a reported runtime authoritative");
+    }
+
+    /// <summary>
+    /// A read that finishes after the shown branch moved must not overwrite the configuration of the session that is
+    /// shown now (2026-12-18 review): the reader re-checks branch, connector and request serial when it applies.
+    /// </summary>
+    private static void CheckRouteReaderDropsSupersededRead()
+    {
+        var projectId = Guid.NewGuid();
+        var membership = Guid.NewGuid();
+        var connector = Guid.NewGuid();
+        var branchA = Guid.NewGuid();
+        var branchB = Guid.NewGuid();
+        var pending = new TaskCompletionSource<RouteModelSettingsView>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var gateway = new ServiceGateway(
+            SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<IAdminService>((method, _) =>
+            {
+                if (method.Name != nameof(IAdminService.GetRouteModelSettingsAsync)) throw new NotSupportedException(method.Name);
+                calls++;
+                return calls == 1
+                    ? pending.Task
+                    : Task.FromResult(RouteSettings("openai", "branch-b-model", "high", RouteModelSources.Override));
+            }),
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)));
+
+        var member = new MemberViewModel("读取器好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = membership,
+            ParticipationConnectorId = connector
+        };
+        using var lifetime = new CancellationTokenSource();
+        var reader = new MemberRouteModelReader(gateway, projectId, Dispatcher.CurrentDispatcher, lifetime.Token);
+
+        reader.Refresh([member], branchA);
+        reader.Refresh([member], branchB);
+        PumpUntil(() => member.RouteModelSettings?.Effective.ModelId == "branch-b-model");
+
+        var settled = false;
+        _ = pending.Task.ContinueWith(_ => settled = true, TaskScheduler.Default);
+        pending.SetResult(RouteSettings("openai", "branch-a-model", "low", RouteModelSources.Override));
+        PumpUntil(() => settled);
+        PumpUntil(() => false, 150);
+
+        Assert(member.RouteModelSettings?.Effective.ModelId == "branch-b-model",
+            $"a superseded read overwrote the current branch configuration ({member.RouteModelSettings?.Effective.ModelId})");
+        Console.WriteLine("PASS: a route read that finishes after the branch moved is dropped instead of overwriting the current session");
+    }
+
+    /// <summary>
+    /// Only members that still need the configuration fallback are read: a card with a receiver runtime never causes
+    /// a model configuration request, so an ordinary runtime report cannot drag a group-wide read along.
+    /// </summary>
+    private static void CheckRouteReaderSkipsMembersWithRuntime()
+    {
+        var projectId = Guid.NewGuid();
+        var connector = Guid.NewGuid();
+        var branch = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var calls = 0;
+        var gateway = new ServiceGateway(
+            SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<IAdminService>((method, _) =>
+            {
+                if (method.Name != nameof(IAdminService.GetRouteModelSettingsAsync)) throw new NotSupportedException(method.Name);
+                calls++;
+                return Task.FromResult(RouteSettings("openai", "configured-model", "high", RouteModelSources.Override));
+            }),
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)));
+
+        var withRuntime = new MemberViewModel("已有运行时", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = connector
+        };
+        withRuntime.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Idle,
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5),
+            Runtime = Runtime()
+        }, true, now));
+        var withoutRuntime = new MemberViewModel("尚无运行时", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = connector
+        };
+
+        using var lifetime = new CancellationTokenSource();
+        var reader = new MemberRouteModelReader(gateway, projectId, Dispatcher.CurrentDispatcher, lifetime.Token);
+
+        // 首次一份快照仍可读：只有需要回退的成员发请求。
+        reader.Refresh([withRuntime, withoutRuntime], branch);
+        PumpUntil(() => withoutRuntime.RouteModelSettings is not null);
+        Assert(calls == 1 && withRuntime.RouteModelSettings is null,
+            $"the first snapshot read {calls} route configurations; only the member without a runtime may be read");
+
+        // 普通刷新不重复读；强制刷新也只为需要回退的成员读。
+        reader.Refresh([withRuntime, withoutRuntime], branch);
+        PumpUntil(() => false, 150);
+        Assert(calls == 1, $"an ordinary refresh re-read {calls - 1} route configurations");
+
+        reader.Refresh([withRuntime, withoutRuntime], branch, force: true);
+        PumpUntil(() => false, 200);
+        Assert(calls == 2 && withRuntime.RouteModelSettings is null,
+            $"a forced refresh read {calls} route configurations; a member with a runtime must never be read");
+        Console.WriteLine("PASS: route configuration reads only cover members that still need the fallback");
+    }
+
+    private static void PumpUntil(Func<bool> condition, int timeoutMs = 3000)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (!condition() && DateTime.UtcNow < deadline)
+        {
+            var frame = new DispatcherFrame();
+            Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false));
+            Dispatcher.PushFrame(frame);
+            Thread.Sleep(10);
+        }
+    }
+
+    private static RouteModelSettingsView RouteSettings(string? provider, string? modelId, string? effort, string source) => new()
+    {
+        ProjectId = Guid.NewGuid(),
+        MembershipId = Guid.NewGuid(),
+        AgentId = Guid.NewGuid(),
+        Supported = true,
+        Online = true,
+        RouteRevision = 1,
+        Effective = new RouteModelEffectiveSelection
+        {
+            Source = source,
+            Provider = provider,
+            ModelId = modelId,
+            ReasoningEffort = effort
+        }
+    };
 
     private static void CheckCurrentStepBlock()
     {
