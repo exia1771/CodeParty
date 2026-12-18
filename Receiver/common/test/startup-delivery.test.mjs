@@ -4,11 +4,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, realpath, rm, rmdir, symlink, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createConnector } from '../connector.mjs';
+import { Connector, createConnector } from '../connector.mjs';
 import { CODEX_HARNESS } from '../../codex-app-server/src/connector.mjs';
 
 const ID = {
@@ -918,4 +918,224 @@ test('a changed stream cannot reuse a prepared tool check', async t => {
   await until(() => connector.store.event(message.eventId)?.state === 'completed');
   assert.equal(runtime.hasToolCalls, 1);
   assert.equal(runtime.prompts.length, 1);
+});
+
+test('startup starts the native runtime while project discovery is still in flight, before lease/report', async t => {
+  const runtime = new FakeRuntime();
+  const projectsGate = Promise.withResolvers();
+  const order = [];
+  let discoveryPending = false;
+  let startedDuringDiscovery = false;
+  const originalStart = runtime.start.bind(runtime);
+  runtime.start = async () => {
+    startedDuringDiscovery = discoveryPending;
+    order.push('runtime.start');
+    projectsGate.resolve();
+    return originalStart();
+  };
+  const f = await createHarness(t, {
+    runtime,
+    beforeStart(hub) {
+      const originalGet = hub.get.bind(hub);
+      hub.get = async (url, query) => {
+        if (url === '/api/v1/projects') {
+          order.push('projects.start');
+          discoveryPending = true;
+          await Promise.race([projectsGate.promise, delay(500)]);
+          order.push('projects.end');
+          discoveryPending = false;
+        }
+        return originalGet(url, query);
+      };
+      const originalPost = hub.post.bind(hub);
+      hub.post = async (url, body) => {
+        order.push(`post:${url}`);
+        return originalPost(url, body);
+      };
+      const originalCommand = hub.command.bind(hub);
+      hub.command = async (projectId, operation, ...rest) => {
+        order.push(`command:${operation}`);
+        return originalCommand(projectId, operation, ...rest);
+      };
+    },
+  });
+  const { hub, connector } = f;
+  assert.equal(startedDuringDiscovery, true, 'native runtime start overlaps Hub project discovery');
+  assert.ok(order.indexOf('runtime.start') < order.indexOf('projects.end'),
+    'native runtime start begins before discovery returns its project list');
+  const route = connector.routes.get(ID.project);
+  await until(() => route.workspace?.receipt?.state === 'ready' && !route.busy, 4000);
+  const renew = order.indexOf('command:receivers.renew');
+  const firstReport = order.indexOf('command:receivers.report');
+  const firstModelSync = order.findIndex(item => item === 'post:/api/v1/receiver-model-settings/sync');
+  assert.ok(renew >= 0, 'lease renewal still happens at startup');
+  assert.ok(firstReport === -1 || renew < firstReport, 'lease renewal still precedes receiver reports');
+  assert.ok(firstModelSync >= 0, 'model settings are synced after native readiness');
+  assert.ok(renew < firstModelSync, 'lease renewal still precedes the startup model settings sync');
+});
+
+test('workspace preflight validation overlaps the initial model settings sync', async t => {
+  let harnessRoot = null;
+  let observedDuringModelSync = false;
+  const f = await createHarness(t, {
+    beforeStart(hub, { root, workDir }) {
+      harnessRoot = path.join(workDir, '.harness');
+      const originalPost = hub.post.bind(hub);
+      let checked = false;
+      hub.post = async (url, body) => {
+        if (url === '/api/v1/receiver-model-settings/sync' && !checked) {
+          checked = true;
+          const deadline = Date.now() + 500;
+          while (Date.now() < deadline) {
+            if (await lstat(harnessRoot).then(() => true, () => false)) {
+              observedDuringModelSync = true;
+              break;
+            }
+            await delay(5);
+          }
+        }
+        return originalPost(url, body);
+      };
+    },
+  });
+  const { connector } = f;
+  const route = connector.routes.get(ID.project);
+  await until(() => route.workspace?.receipt?.state === 'ready' && !route.busy, 4000);
+  assert.ok(harnessRoot);
+  assert.equal(observedDuringModelSync, true, 'workspace validation starts before the first model settings response');
+  assert.equal(route.workspace.receipt.state, 'ready');
+  assert.equal(connector.workspacePreflights.get(route), undefined, 'the preflight result is consumed by workspace application');
+});
+
+test('startup cleans up the overlapped runtime after a lease conflict, without opening a workspace', async t => {
+  const runtime = new FakeRuntime();
+  const resumeStart = Promise.withResolvers();
+  const starts = [];
+  const stop = runtime.stop.bind(runtime);
+  const start = runtime.start.bind(runtime);
+  runtime.start = async () => {
+    starts.push('spawn');
+    await resumeStart.promise;
+    starts.push('started');
+    return start();
+  };
+  runtime.stop = async () => {
+    starts.push('stopped');
+    await stop();
+  };
+  let stubHub;
+  let workDir;
+  await assert.rejects(createHarness(t, {
+    runtime,
+    beforeStart(hub, paths) {
+      stubHub = hub;
+      workDir = paths.workDir;
+      t.after(() => rm(paths.root, { recursive: true }));
+      hub.onCommand = operation => {
+        if (operation !== 'receivers.renew') return;
+        starts.push('conflict');
+        resumeStart.resolve();
+        throw Object.assign(new Error('Fixture lease conflict'), { code: 'RECEIVER_CONFLICT' });
+      };
+    },
+  }), { code: 'RECEIVER_CONFLICT' });
+  assert.deepEqual(starts, ['spawn', 'conflict', 'started', 'stopped']);
+  assert.deepEqual(runtime.opens, []);
+  assert.deepEqual(runtime.prompts, []);
+  assert.equal(stubHub.connectionCount, 0);
+  await assert.rejects(lstat(path.join(workDir, '.harness')), { code: 'ENOENT' });
+});
+
+test('workspace selector retargeted during preflight opens the new directory instead of stale preflight', async t => {
+  const runtime = new FakeRuntime();
+  let openedCwd = null;
+  const originalOpen = runtime.open.bind(runtime);
+  runtime.open = async options => {
+    openedCwd ??= options.cwd;
+    return originalOpen(options);
+  };
+  let connectorRef = null;
+  const originalStart = Connector.prototype.start;
+  Connector.prototype.start = function (...args) {
+    connectorRef = this;
+    return originalStart.apply(this, args);
+  };
+  try {
+    const f = await createHarness(t, {
+      runtime,
+      async beforeStart(hub, { root, workDir, workspace }) {
+        const target = path.join(root, 'new');
+        const link = path.join(root, 'current');
+        const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+        await mkdir(target, { recursive: true });
+        await symlink(workDir, link, linkType);
+        workspace.requested_path = link;
+        const originalPost = hub.post.bind(hub);
+        let retargeted = false;
+        hub.post = async (url, body) => {
+          if (!retargeted && url === '/api/v1/receiver-model-settings/sync') {
+            retargeted = true;
+            const route = connectorRef?.routes.get(ID.project);
+            const deadline = Date.now() + 1000;
+            while (Date.now() < deadline) {
+              const entry = route && connectorRef.workspacePreflights?.get(route);
+              if (entry) { await entry.promise; break; }
+              await delay(5);
+            }
+            if (process.platform === 'win32') await rmdir(link); else await unlink(link);
+            await symlink(target, link, linkType);
+          }
+          return originalPost(url, body);
+        };
+      },
+    });
+    const route = f.connector.routes.get(ID.project);
+    await until(() => route.workspace?.receipt?.state === 'ready' && openedCwd != null, 4000);
+    assert.equal(path.basename(openedCwd), 'new', 'native open must follow the retargeted selector');
+    assert.equal(await realpath(f.workspace.requested_path), await realpath(path.join(f.root, 'new')));
+    assert.equal(await lstat(path.join(f.root, 'new', '.harness')).then(info => info.isDirectory(), () => false), true,
+      'the new directory must receive its own prepared metadata');
+  } finally {
+    Connector.prototype.start = originalStart;
+  }
+});
+
+test('workspace selector removed during preflight reports failure instead of reusing stale preflight', async t => {
+  let connectorRef = null;
+  const originalStart = Connector.prototype.start;
+  Connector.prototype.start = function (...args) {
+    connectorRef = this;
+    return originalStart.apply(this, args);
+  };
+  try {
+    const f = await createHarness(t, {
+      async beforeStart(hub, { root, workDir, workspace }) {
+        const link = path.join(root, 'current');
+        const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+        await symlink(workDir, link, linkType);
+        workspace.requested_path = link;
+        const originalPost = hub.post.bind(hub);
+        let retargeted = false;
+        hub.post = async (url, body) => {
+          if (!retargeted && url === '/api/v1/receiver-model-settings/sync') {
+            retargeted = true;
+            const route = connectorRef?.routes.get(ID.project);
+            const deadline = Date.now() + 1000;
+            while (Date.now() < deadline) {
+              const entry = route && connectorRef.workspacePreflights?.get(route);
+              if (entry) { await entry.promise; break; }
+              await delay(5);
+            }
+            if (process.platform === 'win32') await rmdir(link); else await unlink(link);
+          }
+          return originalPost(url, body);
+        };
+      },
+    });
+    const route = f.connector.routes.get(ID.project);
+    await until(() => route.workspace?.receipt?.state === 'failed', 4000);
+    assert.equal(f.runtime.opens.length, 0, 'a retargeted selector that no longer resolves must not open the old directory');
+  } finally {
+    Connector.prototype.start = originalStart;
+  }
 });
