@@ -37,6 +37,9 @@ internal static class Program
             return LiveActivityCheck.Run(args.Contains("--with-members"), args.Contains("--compare-active"));
         if (args.Contains("--switch-benchmark")) return SwitchBenchmark.Run();
         if (args.Contains("--real-switch-benchmark")) return RealSwitchBenchmark.Run();
+        if (args.Contains("--new-session-latency-only")) return NewSessionLatencyChecks.Run(assertBudgets: true, includeBranch: true, includeRail: false);
+        if (args.Contains("--new-session-rail-only")) return NewSessionLatencyChecks.Run(assertBudgets: true, includeBranch: false, includeRail: true);
+        if (args.Contains("--new-session-latency-measure")) return NewSessionLatencyChecks.Run(assertBudgets: false, includeBranch: true, includeRail: true);
         if (args.Contains("--composer-perf")) return ComposerBenchmark.Run();
         if (args.Contains("--long-chat-perf")) return LongChatBenchmark.Run();
         if (args.Contains("--long-chat-profile")) return LongChatBenchmark.Run(profile: true);

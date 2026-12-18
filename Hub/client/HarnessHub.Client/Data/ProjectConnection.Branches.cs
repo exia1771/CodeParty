@@ -550,6 +550,7 @@ public sealed partial class ProjectConnection
     {
         if (Lifetime.IsCancellationRequested) return;
         activationVersion++;
+        ResetActivationToken();
         branchReloadAgain = true;
         ReleaseTimelineBuildSends();
         // Invalidate and mask synchronously, before waiting on a history read or the initial build.
@@ -575,7 +576,7 @@ public sealed partial class ProjectConnection
         _ = ReloadForBranchAsync();
     }
 
-    /// <summary>Serializes branch rebuilds with history and runtime reads; a failed read stays blank and retries.</summary>
+    /// <summary>Serializes branch timeline rebuilds with history reads; runtime snapshot and branch members hydrate asynchronously after history is shown.</summary>
     private async Task ReloadForBranchAsync()
     {
         if (branchReloadRunning) return;
@@ -587,97 +588,112 @@ public sealed partial class ProjectConnection
             {
                 branchReloadAgain = false;
                 if (suspended || Lifetime.IsCancellationRequested) { branchReloadAgain = true; return; }
-                await historyGate.WaitAsync(Lifetime);
+                var version = activationVersion;
+                var branchToken = ActivationToken;
+                var retryAfterError = false;
+                (int Version, Guid? TargetBranchId, long BranchReadOrder,
+                    Task<(ProjectSnapshotView Snapshot, long ReadOrder)> SnapshotTask,
+                    Task<IReadOnlyList<MemberView>?> BranchMembersTask,
+                    CancellationToken BranchToken)? runtimeHydration = null;
+
+                var historyAcquired = false;
                 try
                 {
-                    await refreshGate.WaitAsync(Lifetime);
+                    await historyGate.WaitAsync(branchToken);
+                    historyAcquired = true;
+                    if (suspended || Lifetime.IsCancellationRequested) { branchReloadAgain = true; return; }
+                    if (version != activationVersion || branchToken.IsCancellationRequested) { branchReloadAgain = true; continue; }
+
+                    var targetBranchId = ShownBranchId;
+                    var targetBranchKey = BranchBucketKey(targetBranchId);
+                    BeginTimelineRebuildStaging(targetBranchKey);
+                    var branchReadOrder = ++memberReadOrder;
+                    var branchMembersTask = gateway.SupportsFriendClones && targetBranchId is { } bid
+                        ? ReadBranchMembersOrNullAsync(bid, branchToken)
+                        : Task.FromResult<IReadOnlyList<MemberView>?>(null);
+                    var snapshotTask = ReadRuntimeSnapshotAsync(branchToken);
+                    var pageTask = ReadShownMessagesAsync(null, null, branchToken);
+                    PageResult<MessageView> page;
                     try
                     {
-                        var version = activationVersion;
-                        var targetBranchId = ShownBranchId;
-                        var targetBranchKey = BranchBucketKey(targetBranchId);
-                        BeginTimelineRebuildStaging(targetBranchKey);
-                        var branchReadOrder = ++memberReadOrder;
-                        var branchMembersTask = gateway.SupportsFriendClones && targetBranchId is { } bid
-                            ? ReadBranchMembersOrNullAsync(bid, Lifetime)
-                            : Task.FromResult<IReadOnlyList<MemberView>?>(null);
-                        var snapshotTask = ReadRuntimeSnapshotAsync();
-                        var pageTask = ReadShownMessagesAsync(null, null, Lifetime);
-                        PageResult<MessageView> page;
-                        try
-                        {
-                            // Await the timeline page before runtime snapshot so slow snapshot/runtime never blocks fast-path switch rendering.
-                            page = await pageTask;
-                        }
-                        catch
-                        {
-                            _ = snapshotTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                            _ = branchMembersTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                            throw;
-                        }
-                        if (suspended || Lifetime.IsCancellationRequested)
-                        {
-                            _ = snapshotTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                            _ = branchMembersTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                            branchReloadAgain = true;
-                            return;
-                        }
-                        replyTallies.Clear();
-                        if (!await BuildTimelineAsync(lastSnapshot?.Tasks ?? [], page, keepUnsent: false, expectedVersion: version))
-                        {
-                            _ = snapshotTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                            _ = branchMembersTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                            branchReloadAgain = true;
-                            continue;
-                        }
-                        var exactCursor = page.EventCursor;
-                        if (exactCursor is { } exact)
-                        {
-                            branchPageCursors[targetBranchKey] = Math.Max(branchPageCursors.GetValueOrDefault(targetBranchKey), exact);
-                            shownRootSeq = Math.Max(shownRootSeq, exact);
-                            if (unappliedByBranch.TryGetValue(targetBranchKey, out var targetBucket))
-                            {
-                                foreach (var seq in targetBucket.Keys.Where(seq => seq <= exact).ToList())
-                                    targetBucket.Remove(seq);
-                            }
-                        }
-                        var replayed = CompleteTimelineRebuildStaging(targetBranchKey, exactCursor);
-                        if (replayed.Count > 0) await ProcessEventsAsync(replayed);
-                        group.EndHistoryLoad(historyLoadOwner);
-
-                        IReadOnlyList<MemberView>? fetchedBranchMembers;
-                        (ProjectSnapshotView Snapshot, long ReadOrder) runtimeResult;
-                        try
-                        {
-                            runtimeResult = await snapshotTask;
-                            fetchedBranchMembers = await branchMembersTask;
-                        }
-                        catch
-                        {
-                            _ = branchMembersTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                            throw;
-                        }
-                        var (snapshot, snapshotReadOrder) = runtimeResult;
-                        if (suspended || Lifetime.IsCancellationRequested) { branchReloadAgain = true; return; }
-                        if (fetchedBranchMembers is not null && targetBranchId is { } resolvedBranch && resolvedBranch == ShownBranchId)
-                            CacheBranchMembers(resolvedBranch, fetchedBranchMembers, branchReadOrder);
-                        ApplyRuntime(snapshot, snapshotReadOrder);
-                        reportStatus(null);
+                        // Await the timeline page before runtime snapshot so slow snapshot/runtime never blocks fast-path switch rendering.
+                        page = await pageTask;
                     }
-                    catch (OperationCanceledException) when (!Lifetime.IsCancellationRequested)
+                    catch
                     {
-                        branchReloadAgain = true;
+                        ObserveFaulted(snapshotTask);
+                        ObserveFaulted(branchMembersTask);
+                        throw;
                     }
-                    catch (Exception exception) when (!Lifetime.IsCancellationRequested)
+                    if (suspended || Lifetime.IsCancellationRequested)
                     {
-                        // Never reveal the previous branch after a failed reload.
-                        reportStatus(UiError.From(exception));
+                        ObserveFaulted(snapshotTask);
+                        ObserveFaulted(branchMembersTask);
                         branchReloadAgain = true;
-                        await Task.Delay(RetryDelay, Lifetime);
+                        return;
                     }
-                    finally { refreshGate.Release(); }
+                    if (version != activationVersion || branchToken.IsCancellationRequested)
+                    {
+                        ObserveFaulted(snapshotTask);
+                        ObserveFaulted(branchMembersTask);
+                        branchReloadAgain = true;
+                        continue;
+                    }
+                    replyTallies.Clear();
+                    if (!await BuildTimelineAsync(lastSnapshot?.Tasks ?? [], page, keepUnsent: false, expectedVersion: version))
+                    {
+                        ObserveFaulted(snapshotTask);
+                        ObserveFaulted(branchMembersTask);
+                        branchReloadAgain = true;
+                        continue;
+                    }
+                    var exactCursor = page.EventCursor;
+                    if (exactCursor is { } exact)
+                    {
+                        branchPageCursors[targetBranchKey] = Math.Max(branchPageCursors.GetValueOrDefault(targetBranchKey), exact);
+                        shownRootSeq = Math.Max(shownRootSeq, exact);
+                        if (unappliedByBranch.TryGetValue(targetBranchKey, out var targetBucket))
+                        {
+                            foreach (var seq in targetBucket.Keys.Where(seq => seq <= exact).ToList())
+                                targetBucket.Remove(seq);
+                        }
+                    }
+                    var replayed = CompleteTimelineRebuildStaging(targetBranchKey, exactCursor);
+                    if (replayed.Count > 0) await ProcessEventsAsync(replayed);
+                    group.EndHistoryLoad(historyLoadOwner);
+                    runtimeHydration = (version, targetBranchId, branchReadOrder, snapshotTask, branchMembersTask, branchToken);
                 }
-                finally { historyGate.Release(); }
+                catch (OperationCanceledException) when (!Lifetime.IsCancellationRequested)
+                {
+                    branchReloadAgain = !suspended;
+                }
+                catch (Exception exception) when (!Lifetime.IsCancellationRequested)
+                {
+                    // Never reveal the previous branch after a failed reload.
+                    reportStatus(UiError.From(exception));
+                    branchReloadAgain = true;
+                    retryAfterError = true;
+                }
+                finally
+                {
+                    if (historyAcquired) historyGate.Release();
+                }
+
+                if (runtimeHydration is { } hydration)
+                {
+                    _ = ApplyBranchRuntimeAfterReloadAsync(
+                        hydration.Version,
+                        hydration.TargetBranchId,
+                        hydration.BranchReadOrder,
+                        hydration.SnapshotTask,
+                        hydration.BranchMembersTask,
+                        hydration.BranchToken);
+                }
+                else if (retryAfterError && !branchToken.IsCancellationRequested)
+                {
+                    try { await Task.Delay(RetryDelay, branchToken); }
+                    catch (OperationCanceledException) when (!Lifetime.IsCancellationRequested) { }
+                }
             }
             while (branchReloadAgain && !Lifetime.IsCancellationRequested);
         }
@@ -691,6 +707,62 @@ public sealed partial class ProjectConnection
                 group.EndHistoryLoad(historyLoadOwner);
             }
             branchReloadIdle.TrySetResult();
+        }
+    }
+
+    private async Task ApplyBranchRuntimeAfterReloadAsync(
+        int version,
+        Guid? targetBranchId,
+        long branchReadOrder,
+        Task<(ProjectSnapshotView Snapshot, long ReadOrder)> snapshotTask,
+        Task<IReadOnlyList<MemberView>?> branchMembersTask,
+        CancellationToken branchToken)
+    {
+        var acquired = false;
+        try
+        {
+            var (snapshot, snapshotReadOrder) = await snapshotTask;
+            var fetchedBranchMembers = await branchMembersTask;
+            if (suspended || Lifetime.IsCancellationRequested || branchToken.IsCancellationRequested || version != activationVersion)
+                return;
+            await refreshGate.WaitAsync(branchToken);
+            acquired = true;
+            if (suspended || Lifetime.IsCancellationRequested || branchToken.IsCancellationRequested || version != activationVersion)
+                return;
+            var branchMembersApplied = false;
+            if (fetchedBranchMembers is not null && targetBranchId is { } resolvedBranch && resolvedBranch == ShownBranchId)
+            {
+                CacheBranchMembers(resolvedBranch, fetchedBranchMembers, branchReadOrder);
+                branchMembersApplied = branchMembersCache is { } cached
+                    && cached.BranchId == resolvedBranch
+                    && cached.ReadOrder == branchReadOrder;
+            }
+            if (snapshotReadOrder >= lastSnapshotReadOrder)
+            {
+                ApplyRuntime(snapshot, snapshotReadOrder);
+                reportStatus(null);
+            }
+            else if (branchMembersApplied && lastSnapshot is { } newerSnapshot)
+            {
+                // Preserve the newer snapshot already applied on this branch while surfacing newly cached branch members.
+                ApplyRuntime(newerSnapshot, lastSnapshotReadOrder);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            ObserveFaulted(snapshotTask);
+            ObserveFaulted(branchMembersTask);
+        }
+        catch (Exception exception) when (!Lifetime.IsCancellationRequested)
+        {
+            ObserveFaulted(snapshotTask);
+            ObserveFaulted(branchMembersTask);
+            if (!branchToken.IsCancellationRequested && version == activationVersion && !suspended)
+                reportStatus(UiError.From(exception));
+        }
+        finally
+        {
+            if (acquired) refreshGate.Release();
         }
     }
 

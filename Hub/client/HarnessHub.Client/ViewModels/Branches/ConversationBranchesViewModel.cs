@@ -968,14 +968,19 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             group.MarkKnownBranchRead(branchId);
             Branches.FirstOrDefault(item => item.BranchId == branchId)?.ClearUnread();
         }
-        if (previous != id) NotifyError = null;
+        if (previous != id)
+        {
+            NotifyError = null;
+            // Notify ProjectConnection first so ResetTimeline clears old-branch items before ViewedBranchId
+            // property notifications trigger ChatStreamProjection.Rebuild().
+            ViewedBranchChanged?.Invoke();
+        }
         RefreshSelectable();
         RebuildMembers();
         RaiseUnread();
         if (previous != id)
         {
             RefreshSideQuestions();
-            ViewedBranchChanged?.Invoke();
         }
     }
 

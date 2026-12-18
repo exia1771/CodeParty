@@ -213,6 +213,7 @@ public sealed partial class ProjectConnection : IDisposable
     private readonly Action<GroupViewModel, ProjectEventView, long>? incomingMention;
     private readonly long? attentionReplayAfter;
     private readonly CancellationTokenSource lifetime = new();
+    private CancellationTokenSource branchActivationCts;
     private readonly object historyLoadOwner = new();
     private CancellationTokenSource? eventLifetime;
     private Task eventPump = Task.CompletedTask;
@@ -321,6 +322,7 @@ public sealed partial class ProjectConnection : IDisposable
     public ProjectConnection(ServiceGateway gateway, GroupViewModel group, Dispatcher dispatcher, Action<UiError?> reportStatus, AvatarStore? avatars = null, AttachmentFiles? attachments = null,
         Action<GroupViewModel, ProjectEventView, long>? incomingMention = null, long? attentionReplayAfter = null)
     {
+        branchActivationCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         this.gateway = gateway;
         this.avatars = avatars;
         this.attachments = attachments;
@@ -408,6 +410,21 @@ public sealed partial class ProjectConnection : IDisposable
 
     private CancellationToken Lifetime => lifetime.Token;
 
+    private CancellationToken ActivationToken => Lifetime.IsCancellationRequested ? Lifetime : branchActivationCts.Token;
+
+    private CancellationToken ResetActivationToken()
+    {
+        var previous = branchActivationCts;
+        branchActivationCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        try { previous.Cancel(); }
+        catch (ObjectDisposedException) { }
+        previous.Dispose();
+        return branchActivationCts.Token;
+    }
+
+    private static void ObserveFaulted(Task task) =>
+        _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+
     /// <summary>Loads the first screen and starts following events. Call on the UI thread.</summary>
     public async Task StartAsync()
     {
@@ -416,7 +433,7 @@ public sealed partial class ProjectConnection : IDisposable
             // Both first-screen reads go out together. Before the first snapshot the shown branch is
             // the primary one; a window pinned to another branch discards this page in ReadMessagesAsync
             // and the loop below re-reads it after the snapshot applied that branch.
-            var snapshotTask = ReadRuntimeSnapshotAsync();
+            var snapshotTask = ReadRuntimeSnapshotAsync(Lifetime);
             var speculativeBranch = ShownBranchId;
             var pageVersion = activationVersion;
             long pageCompletedTicks = 0;
@@ -586,6 +603,7 @@ public sealed partial class ProjectConnection : IDisposable
         foreach (var entry in memberModelPickers.Values) entry.Picker.SetPaused(true);
         group.WorkspaceSessions?.SuspendRemoteResources();
         activationVersion++;
+        ResetActivationToken();
         SetBackground(true);
         UpdateWorkPolling();
         group.Thread = null;
@@ -608,6 +626,7 @@ public sealed partial class ProjectConnection : IDisposable
         foreach (var entry in memberModelPickers.Values) entry.Picker.SetPaused(background);
         group.WorkspaceSessions?.ResumeRemoteResources();
         var version = ++activationVersion;
+        ResetActivationToken();
         var stopped = eventPump;
         SetBackground(background);
         UpdateWorkPolling();
@@ -762,6 +781,7 @@ public sealed partial class ProjectConnection : IDisposable
         group.EndHistoryLoad(historyLoadOwner);
         StopEventPump();
         lifetime.Cancel();
+        branchActivationCts.Dispose();
         pendingRefresh?.Completion.TrySetResult();
         pendingRefresh = null;
         group.WorkspaceSessions?.CloseRemoteResources();
@@ -935,8 +955,9 @@ public sealed partial class ProjectConnection : IDisposable
         try
         {
             var version = activationVersion;
-            await historyGate.WaitAsync(Lifetime);
-            try { VerifyNavigation(version, Lifetime); await LoadOlderCoreAsync(Lifetime, version); }
+            var token = ActivationToken;
+            await historyGate.WaitAsync(token);
+            try { VerifyNavigation(version, token); await LoadOlderCoreAsync(token, version); }
             finally { historyGate.Release(); }
         }
         catch (OperationCanceledException) { }
@@ -2139,8 +2160,9 @@ public sealed partial class ProjectConnection : IDisposable
         try
         {
             var version = activationVersion;
-            await historyGate.WaitAsync(Lifetime);
-            try { VerifyNavigation(version, Lifetime); await OpenThreadCoreAsync(root, Lifetime, version); }
+            var token = ActivationToken;
+            await historyGate.WaitAsync(token);
+            try { VerifyNavigation(version, token); await OpenThreadCoreAsync(root, token, version); }
             finally { historyGate.Release(); }
         }
         catch (OperationCanceledException) { }
@@ -2152,12 +2174,13 @@ public sealed partial class ProjectConnection : IDisposable
         try
         {
             var version = activationVersion;
-            await historyGate.WaitAsync(Lifetime);
+            var token = ActivationToken;
+            await historyGate.WaitAsync(token);
             try
             {
-                VerifyNavigation(version, Lifetime);
+                VerifyNavigation(version, token);
                 if (!group.ContainsInlineThread(thread)) return;
-                await LoadOlderRepliesCoreAsync(thread, Lifetime, version);
+                await LoadOlderRepliesCoreAsync(thread, token, version);
             }
             finally { historyGate.Release(); }
         }
@@ -2576,31 +2599,51 @@ public sealed partial class ProjectConnection : IDisposable
 
     private async Task RefreshOnceAsync(RefreshBatch batch)
     {
-        var acquired = false;
+        var token = ActivationToken;
         try
         {
-            await refreshGate.WaitAsync(Lifetime);
-            acquired = true;
-            if (!IsCurrent(batch)) return;
-            if (batch.Runtime)
+            if (batch.Runtime && IsCurrent(batch))
             {
-                var (snapshot, snapshotReadOrder) = await ReadRuntimeSnapshotAsync();
-                if (!IsCurrent(batch))
+                var runtimeAcquired = false;
+                try
                 {
-                    return;
-                }
+                    await refreshGate.WaitAsync(token);
+                    runtimeAcquired = true;
+                    if (!IsCurrent(batch)) return;
+                    var (snapshot, snapshotReadOrder) = await ReadRuntimeSnapshotAsync(token);
+                    if (!IsCurrent(batch) || snapshotReadOrder < lastSnapshotReadOrder) return;
 
-                ApplyRuntime(snapshot, snapshotReadOrder);
-                if (resourcesDirty && group.Resources.IsLoaded)
+                    ApplyRuntime(snapshot, snapshotReadOrder);
+                    if (resourcesDirty && group.Resources.IsLoaded)
+                    {
+                        resourcesDirty = false;
+                        _ = LoadResourcesAsync();
+                    }
+                }
+                finally
                 {
-                    resourcesDirty = false;
-                    _ = LoadResourcesAsync();
+                    if (runtimeAcquired) refreshGate.Release();
                 }
             }
 
             if (batch.Messages && IsCurrent(batch))
             {
-                await CatchUpMessagesAsync(batch);
+                Task<(ProjectSnapshotView Snapshot, long ReadOrder)>? deferredSnapshot = null;
+                var historyAcquired = false;
+                try
+                {
+                    await historyGate.WaitAsync(token);
+                    historyAcquired = true;
+                    if (!IsCurrent(batch)) return;
+                    deferredSnapshot = await CatchUpMessagesAsync(batch, token);
+                }
+                finally
+                {
+                    if (historyAcquired) historyGate.Release();
+                }
+
+                if (deferredSnapshot is not null)
+                    _ = ApplyCatchUpSnapshotAsync(batch, deferredSnapshot, token);
             }
 
             if (IsCurrent(batch)) reportStatus(null);
@@ -2621,6 +2664,33 @@ public sealed partial class ProjectConnection : IDisposable
                 if (batch.Messages) ScheduleRecovery();
             }
         }
+    }
+
+    private async Task ApplyCatchUpSnapshotAsync(
+        RefreshBatch batch,
+        Task<(ProjectSnapshotView Snapshot, long ReadOrder)> snapshotTask,
+        CancellationToken cancellationToken)
+    {
+        var acquired = false;
+        try
+        {
+            var (snapshot, snapshotReadOrder) = await snapshotTask;
+            if (!IsCurrent(batch) || cancellationToken.IsCancellationRequested) return;
+            await refreshGate.WaitAsync(cancellationToken);
+            acquired = true;
+            if (!IsCurrent(batch) || cancellationToken.IsCancellationRequested || snapshotReadOrder < lastSnapshotReadOrder) return;
+            ApplyRuntime(snapshot, snapshotReadOrder);
+        }
+        catch (OperationCanceledException)
+        {
+            ObserveFaulted(snapshotTask);
+        }
+        catch (Exception exception) when (!Lifetime.IsCancellationRequested)
+        {
+            ObserveFaulted(snapshotTask);
+            if (IsCurrent(batch) && !cancellationToken.IsCancellationRequested)
+                reportStatus(UiError.From(exception));
+        }
         finally
         {
             if (acquired) refreshGate.Release();
@@ -2631,7 +2701,7 @@ public sealed partial class ProjectConnection : IDisposable
     /// Brings in everything newer than what is shown. A page holds only 50, so keep paging back until
     /// it overlaps what we have; if a burst is too large for that, rebuild instead of leaving a hole.
     /// </summary>
-    private async Task CatchUpMessagesAsync(RefreshBatch batch)
+    private async Task<Task<(ProjectSnapshotView Snapshot, long ReadOrder)>?> CatchUpMessagesAsync(RefreshBatch batch, CancellationToken cancellationToken)
     {
         var collected = new List<MessageView>();
         string? cursor = null;
@@ -2640,10 +2710,10 @@ public sealed partial class ProjectConnection : IDisposable
         for (var pageIndex = 0; pageIndex < MaxGapPages; pageIndex++)
         {
             var before = cursor;
-            var page = await ReadShownMessagesAsync(before, null, Lifetime);
+            var page = await ReadShownMessagesAsync(before, null, cancellationToken);
             if (!IsCurrent(batch))
             {
-                return;
+                return null;
             }
 
             collected.InsertRange(0, page.Items);
@@ -2654,7 +2724,7 @@ public sealed partial class ProjectConnection : IDisposable
             if (cursor is null || reachedAnchor)
             {
                 AppendNewMessages(collected.OrderBy(m => m.CreatedAt).ThenBy(m => m.MessageId).ToList(), fromContiguousCatchUp: true);
-                return;
+                return null;
             }
         }
 
@@ -2663,8 +2733,8 @@ public sealed partial class ProjectConnection : IDisposable
         BeginTimelineRebuildStaging(rebuildKey);
         try
         {
-            var snapshotTask = ReadRuntimeSnapshotAsync();
-            var latestTask = ReadShownMessagesAsync(null, null, Lifetime);
+            var snapshotTask = ReadRuntimeSnapshotAsync(cancellationToken);
+            var latestTask = ReadShownMessagesAsync(null, null, cancellationToken);
             PageResult<MessageView> latest;
             try
             {
@@ -2673,19 +2743,19 @@ public sealed partial class ProjectConnection : IDisposable
             }
             catch
             {
-                _ = snapshotTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                ObserveFaulted(snapshotTask);
                 throw;
             }
             if (!IsCurrent(batch))
             {
-                _ = snapshotTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                return;
+                ObserveFaulted(snapshotTask);
+                return null;
             }
             replyTallies.Clear();
             if (!await BuildTimelineAsync(lastSnapshot?.Tasks ?? [], latest, expectedVersion: batch.Version))
             {
-                _ = snapshotTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                return;
+                ObserveFaulted(snapshotTask);
+                return null;
             }
             var latestKey = BranchBucketKey(ShownBranchId);
             if (latest.EventCursor is { } exactLatest)
@@ -2708,9 +2778,7 @@ public sealed partial class ProjectConnection : IDisposable
             if (pendingThreadRefresh.Count > 0) _ = DrainThreadRefreshesAsync();
             if (replayed.Count > 0) await ProcessEventsAsync(replayed);
 
-            var (snapshot, snapshotReadOrder) = await snapshotTask;
-            if (IsCurrent(batch))
-                ApplyRuntime(snapshot, snapshotReadOrder);
+            return snapshotTask;
         }
         finally
         {
@@ -2781,16 +2849,17 @@ public sealed partial class ProjectConnection : IDisposable
         return true;
     }
 
-    private async Task<(ProjectSnapshotView Snapshot, long ReadOrder)> ReadRuntimeSnapshotAsync()
+    private async Task<(ProjectSnapshotView Snapshot, long ReadOrder)> ReadRuntimeSnapshotAsync(CancellationToken cancellationToken)
     {
         var readOrder = ++memberReadOrder;
-        var snapshot = await gateway.QueryAsync((queries, token) => queries.GetSnapshotAsync(projectId, token), Lifetime);
+        var snapshot = await gateway.QueryAsync((queries, token) => queries.GetSnapshotAsync(projectId, token), cancellationToken);
         return (snapshot, readOrder);
     }
 
     /// <summary>Group details, members, their runs and project usage; existing members are updated in place.</summary>
     private void ApplyRuntime(ProjectSnapshotView snapshot, long snapshotReadOrder)
     {
+        if (snapshotReadOrder < lastSnapshotReadOrder) return;
         runtimeEventCursor = Math.Max(runtimeEventCursor, snapshot.EventCursor);
         latestTasks = snapshot.Tasks;
         lastRuntimeRead = DateTimeOffset.UtcNow;
