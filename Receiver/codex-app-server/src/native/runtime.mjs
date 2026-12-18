@@ -1264,6 +1264,33 @@ export class NativeRuntime extends EventEmitter {
     return false;
   }
 
+  // A single message may overlap its read-only tool_help inventory with input
+  // preparation. Never persist inventory across turns or seed extension checks.
+  prepareToolHelp(threadId, eventId, generation) {
+    const thread = this.threads.get(threadId);
+    if (!thread || thread.active || thread.closing || this._usableOpenStatus(thread)) return null;
+    const epoch = thread.statusCatalogEpoch;
+    const manager = thread.extensionManager, state = thread.extensionState;
+    const current = () => this.threads.get(threadId) === thread && !thread.active && !thread.closing
+      && thread.statusCatalogEpoch === epoch && thread.extensionManager === manager && thread.extensionState === state;
+    // A control change can requeue the same delivery while this read is pending.
+    // Share only a still-current, unfinished read for this exact event.
+    const old = thread.helpRead;
+    let status;
+    if (old && old.eventId === eventId && old.generation === generation && old.current()) status = old.status;
+    else {
+      status = this._readMcpServerStatus(threadId, 'harnesshub', { pages: true }).catch(() => null);
+      thread.helpRead = { eventId, generation, current, status };
+      status.then(() => { if (thread.helpRead?.status === status) thread.helpRead = null; });
+    }
+    return async () => {
+      if (!current()) return null;
+      const read = await status;
+      if (!current() || !read?.pages || !read.server) return null;
+      return this._hasToolInStatusPages(read.pages, 'harnesshub', 'tool_help') ? current : null;
+    };
+  }
+
   /** Read-only check that one MCP server exposes a tool on this live thread. */
   async hasTool(threadId, serverName, toolName) {
     if (typeof threadId !== 'string' || typeof serverName !== 'string' || typeof toolName !== 'string') return false;

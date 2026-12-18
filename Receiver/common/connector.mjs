@@ -242,6 +242,7 @@ export class Connector {
     this.steeringReads = new Map();
     this.inboxPulls = new Map();
     this.projectWakes = new Map();
+    this.liveDeliveries = new WeakMap();
     this.timers = new Set();
     this.tasks = new Set();
     this.reportChain = Promise.resolve();
@@ -2467,7 +2468,7 @@ export class Connector {
           .catch(error => this.handleFailure(error)).finally(() => this.requestModelSettingsSync()));
         this.requestModelSettingsSync();
       },
-      onInboxWake: projectId => this.wakeProjectInbox(projectId),
+      onInboxWake: projectId => this.wakeProjectInbox(projectId, this.workspaceSubscription.stableInboxStream),
       onError: error => this.handleFailure(error) });
     if (enabled) this.workspaceSubscription.start();
     else this.workspaceSubscription.stop().catch(error => this.handleFailure(error));
@@ -2493,27 +2494,29 @@ export class Connector {
       this.current(route) && route.binding.project.project_id.toLowerCase() === target);
   }
 
-  wakeProjectInbox(projectId) {
+  wakeProjectInbox(projectId, stream = null) {
     if (this.stopped || !this.nativeReady || !UUID.test(projectId ?? '')) return;
     const routes = this.projectRoutes(projectId);
     if (!routes.length) return;
     const id = routes[0].binding.project.project_id;
     const existing = this.projectWakes.get(id);
     if (existing) {
+      existing.stream = existing.pending && existing.stream !== stream ? null : stream;
       existing.pending = true;
       return;
     }
-    const state = { pending: true };
+    const state = { pending: true, stream };
     this.projectWakes.set(id, state);
     this.track((async () => {
       try {
         while (state.pending && !this.stopped && this.nativeReady) {
           state.pending = false;
+          const wakeStream = state.stream;
           const active = this.projectRoutes(id);
           if (!active.length) break;
           const anchor = active.find(route => !route.extraBranch) ?? active[0];
           try {
-            await this.pullInbox(anchor, null, () => !this.stopped && this.nativeReady && this.projectRoutes(id).length > 0);
+            await this.pullInbox(anchor, null, () => !this.stopped && this.nativeReady && this.projectRoutes(id).length > 0, wakeStream);
             if (this.interactionEntries?.inbox_wake === true) {
               const cursor = this.store.cursor(id);
               this.steeringReads.set(id, { at: performance.now(), pending: false, after: cursor, promise: Promise.resolve(cursor) });
@@ -3158,10 +3161,30 @@ export class Connector {
     return value;
   }
 
-  async finalToolHelpText(route, item, text) {
+  liveForToolHelp(item) {
+    const stream = this.workspaceSubscription?.stableInboxStream;
+    return Boolean(stream && !this.hubRecoveryPending && !this.hasPendingModelNotice()
+      && this.liveDeliveries?.get(this.store.event(item.eventId)) === stream);
+  }
+
+  prepareToolHelp(route, item) {
+    if (!this.toolHelpProtocol || !route.threadId || item?.type !== 'message.created'
+      || !this.current(route) || route.frozen || !this.workspaceReady(route) || !this.leaseValid()) return null;
+    const threadId = route.threadId, generation = route.binding.workspace?.generation;
+    if (!this.runtime.prepareToolHelp || route.readyReportDeferred || !this.liveForToolHelp(item)) return null;
+    const resolve = this.runtime.prepareToolHelp(threadId, item.eventId, generation);
+    return resolve ? { event: item.eventId, threadId, generation, resolve } : null;
+  }
+
+  async finalToolHelpText(route, item, text, prepared) {
     const pending = route.pendingToolHelp;
     if (!pending || pending.eventId !== item.eventId) return text;
     route.pendingToolHelp = null;
+    if (prepared && prepared.event === item.eventId && this.liveForToolHelp(item)) {
+      const current = await prepared.resolve();
+      if (current?.() && this.liveForToolHelp(item) && this.toolHelpProtocol && this.current(route) && prepared.threadId === route.threadId
+        && prepared.generation === route.binding.workspace?.generation) return pending.text;
+    }
     return await this.routeHasToolHelp(route) ? pending.text : text;
   }
 
@@ -3521,7 +3544,9 @@ export class Connector {
     if (!this.current(route)) return;
     if (this.workspaceReports) await this.applyWorkspace(route);
     const id = route.binding.project.project_id;
-    const pendingInput = Boolean(this.nextQueued(route));
+    const pendingItem = this.nextQueued(route);
+    const pendingInput = Boolean(pendingItem);
+    let preparedHelp = pendingInput ? this.prepareToolHelp(route, pendingItem) : null;
     let deferredReport = Boolean(
       this.leaseValid()
       && this.workspaceReady(route)
@@ -3621,7 +3646,8 @@ export class Connector {
       if (!this.leaseValid() && !await this.renew()) return;
       // Let a recent message jump the backlog once per drain, then give older items their turn.
       if (item.eventId !== oldest.eventId) prioritizeRecent = false;
-      await this.processItem(route, item);
+      await this.processItem(route, item, null, preparedHelp);
+      preparedHelp = null;
       if (this.store.event(item.eventId)?.state === 'queued') {
         if (route.retryAt && performance.now() < route.retryAt) break;
         const following = this.nextQueued(route);
@@ -3703,7 +3729,7 @@ export class Connector {
       } });
   }
 
-  async pullInbox(route, after = null, current = () => this.current(route)) {
+  async pullInbox(route, after = null, current = () => this.current(route), stream = null) {
     const id = route.binding.project.project_id;
     const previous = this.inboxPulls.get(id) ?? Promise.resolve();
     let release;
@@ -3713,14 +3739,14 @@ export class Connector {
     try {
       const startAfter = after ?? this.store.cursor(id);
       if (!current()) return startAfter;
-      return await this.pullInboxNow(route, startAfter, current);
+      return await this.pullInboxNow(route, startAfter, current, stream);
     } finally {
       release();
       if (this.inboxPulls.get(id) === gate) this.inboxPulls.delete(id);
     }
   }
 
-  async pullInboxNow(route, after, current) {
+  async pullInboxNow(route, after, current, stream = null) {
     const id = route.binding.project.project_id;
     let received = after;
     // Only a brand-new cursor skips history the Hub already acknowledged. Later, an ACK the
@@ -3731,7 +3757,13 @@ export class Connector {
       if (!batch.length) return;
       const records = batch;
       batch = [];
-      await this.store.ingestBatch(records);
+      const added = await this.store.ingestBatch(records);
+      if (stream && stream === this.workspaceSubscription?.stableInboxStream && !this.hubRecoveryPending) {
+        for (const eventId of added) {
+          const event = this.store.event(eventId);
+          if (event?.type === 'message.created') this.liveDeliveries.set(event, stream);
+        }
+      }
     };
     for (let pages = 0; pages < 100; pages++) {
       const page = await this.hub.get(`/api/v1/projects/${id}/inbox`, { after });
@@ -4680,7 +4712,7 @@ export class Connector {
    * continuation, background-task wake-up) in the same thread under the same action. It never
    * changes the source event's state.
    */
-  async processItem(route, item, followup = null) {
+  async processItem(route, item, followup = null, preparedHelp = null) {
     if (!followup && await this.programMaintenanceActive()) return;
     const id = item.projectId;
     if (!followup) await this.acceptRetryEvent(item);
@@ -5037,7 +5069,10 @@ export class Connector {
         route.sourceTaskId = followup.source.taskId ?? null;
         route.sourcePeerHandoff = false;
         route.sourceMessage = null;
-      } else text = await this.input(route, item);
+      } else {
+        if (!preparedHelp || preparedHelp.event !== item.eventId) preparedHelp = this.prepareToolHelp(route, item);
+        text = await this.input(route, item);
+      }
       if (!this.current(route)) return;
       if (!this.workspaceReady(route)) return;
       if (text === null) {
@@ -5137,7 +5172,7 @@ export class Connector {
       }
       // The session that will actually receive this prompt is now final (including a
       // unified-extension close/resume). Only here may the compact prompt be selected.
-      if (!followup) text = await this.finalToolHelpText(route, item, text);
+      if (!followup) text = await this.finalToolHelpText(route, item, text, preparedHelp);
       // The source of this turn's background tasks and of later follow-ups.
       const sourceMessage = route.sourceMessage;
       route.currentSource = followup?.source ?? { item, taskId: route.sourceTaskId, threadId: route.threadId,

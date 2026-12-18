@@ -842,3 +842,80 @@ test('an open extra branch keeps the aggregate ready-report path instead of defe
     'the ready receipt was reported before any first submission');
   assert.ok(beforePromptReports.some(item => item.activity === 'responding' && item.queue?.in_flight === 1));
 });
+
+test('only messages newly ingested by a stable online wake read ahead, including after reconnect', async t => {
+  const runtime = new FakeRuntime();
+  const prepared = [];
+  runtime.prepareToolHelp = (threadId, eventId, generation) => {
+    prepared.push({ threadId, eventId, generation });
+    return async () => () => true;
+  };
+  let cold;
+  const { connector, hub } = await createHarness(t, {
+    runtime,
+    beforeStart(source) { cold = source.commitMessage('Cold delivery'); },
+  });
+  const route = connector.routes.get(ID.project);
+  const settled = async message => until(() => !route.busy
+    && connector.store.event(message.eventId)?.state === 'completed'
+    && !connector.hasPendingModelNotice());
+  const mature = () => {
+    // Advance only the observed connection age, not the lease or retry clocks.
+    const subscription = connector.workspaceSubscription;
+    subscription.liveInboxStream.since = performance.now() - 2000;
+    assert.ok(subscription.stableInboxStream);
+  };
+
+  await settled(cold);
+  assert.deepEqual(prepared, []);
+  const threadId = route.threadId;
+  const generation = route.binding.workspace.generation;
+  mature();
+  const online = hub.commitMessage('Online delivery');
+  hub.wake();
+  await settled(online);
+  assert.deepEqual(prepared, [{ threadId, eventId: online.eventId, generation }]);
+
+  const oldStream = connector.workspaceSubscription.liveInboxStream;
+  hub.disconnectStream();
+  const offline = hub.commitMessage('Offline delivery');
+  await until(() => hub.connectionCount === 2 && connector.workspaceSubscription.liveInboxStream
+    && connector.workspaceSubscription.liveInboxStream !== oldStream);
+  await settled(offline);
+  assert.equal(prepared.length, 1, 'a reconnect catch-up uses the normal final check');
+  mature();
+  const recovered = hub.commitMessage('Online after recovery');
+  hub.wake();
+  await settled(recovered);
+  assert.deepEqual(prepared.map(p => p.eventId), [online.eventId, recovered.eventId]);
+  assert.equal(runtime.hasToolCalls, 2, 'cold and recovery each checked at the input boundary');
+  assert.deepEqual(runtime.prompts.map(p => p.threadId), Array(4).fill(threadId));
+});
+
+test('a changed stream cannot reuse a prepared tool check', async t => {
+  const runtime = new FakeRuntime();
+  const { connector, hub } = await createHarness(t, { runtime });
+  const route = connector.routes.get(ID.project);
+  await until(() => route.workspace?.receipt?.state === 'ready'
+    && connector.workspaceSubscription.liveInboxStream && !route.busy && !connector.hasPendingModelNotice());
+  const initial = connector.workspaceSubscription.liveInboxStream;
+  initial.since = performance.now() - 2000;
+  let entered = false;
+  const release = Promise.withResolvers();
+  runtime.prepareToolHelp = () => async () => {
+    entered = true;
+    await release.promise;
+    return () => true;
+  };
+  const message = hub.commitMessage('Online before disconnect');
+  hub.wake();
+  try {
+    await until(() => entered);
+    assert.equal(runtime.prompts.length, 0);
+    hub.disconnectStream();
+    await until(() => connector.workspaceSubscription.liveInboxStream !== initial);
+  } finally { release.resolve(); }
+  await until(() => connector.store.event(message.eventId)?.state === 'completed');
+  assert.equal(runtime.hasToolCalls, 1);
+  assert.equal(runtime.prompts.length, 1);
+});
