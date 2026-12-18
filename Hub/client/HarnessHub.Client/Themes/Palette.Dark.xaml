@@ -346,4 +346,12 @@
     <SolidColorBrush x:Key="Brush.PendingCard.ButtonBorder" Color="#5A4524" />
     <SolidColorBrush x:Key="Brush.TextFaint" Color="#758077" />
     <SolidColorBrush x:Key="Brush.Bubble.MineMentionBg" Color="#2C4E41" />
+    <!-- 思考级别档位渐进配色（low → ultra，2026-12-18）：深色下同样由冷到暖逐级提亮，保证各档位可辨 -->
+    <SolidColorBrush x:Key="Brush.Tier.0" Color="#A9BCD6" />
+    <SolidColorBrush x:Key="Brush.Tier.1" Color="#7FB0F0" />
+    <SolidColorBrush x:Key="Brush.Tier.2" Color="#4FD0DC" />
+    <SolidColorBrush x:Key="Brush.Tier.3" Color="#63D48E" />
+    <SolidColorBrush x:Key="Brush.Tier.4" Color="#EBC24F" />
+    <SolidColorBrush x:Key="Brush.Tier.5" Color="#F59A56" />
+    <SolidColorBrush x:Key="Brush.Tier.6" Color="#F76B6B" />
 </ResourceDictionary>

@@ -28,8 +28,12 @@ public partial class ModelPickerPopupView : UserControl
     private static readonly TimeSpan UltrafastSpeedFlowPeriod = TimeSpan.FromMilliseconds(720);
     private const double DefaultLeftColumnWidth = 240;
     private const double MinRightColumnWidth = 260;
-    private const double SpeedFlowSpacing = 18;
-    private const double SpeedFlowDotSize = 3.5;
+    private const double SpeedFlowSpacing = 22;
+    private const double SpeedFlowStreakWidth = 9;
+    private const double SpeedFlowStreakHeight = 3;
+    private const double TrackThickness = 3;
+    private const double TrackTop = 9.5;
+    private const double TrackNodeGap = 6.5;
     public const double CompactLeftRailThreshold = 224;
 
     private static readonly DependencyPropertyKey IsCompactLeftRailPropertyKey = DependencyProperty.RegisterReadOnly(
@@ -58,6 +62,7 @@ public partial class ModelPickerPopupView : UserControl
     private string lastEffortStepSignature = string.Empty;
     private bool speedFlowUpdateScheduled;
     private string speedFlowKey = string.Empty;
+    private string trackKey = string.Empty;
 
     public ModelPickerPopupView()
     {
@@ -286,6 +291,10 @@ public partial class ModelPickerPopupView : UserControl
             case "HasServiceTiers":
                 ScheduleSpeedFlowUpdate();
                 break;
+            case "IsAccelerated":
+                ScheduleEffortThumbSync(animate: false);
+                ScheduleSpeedFlowUpdate();
+                break;
         }
     }
 
@@ -355,29 +364,30 @@ public partial class ModelPickerPopupView : UserControl
             return;
         }
 
-        var leftInset = double.IsFinite(EffortTrackLine.Margin.Left) ? EffortTrackLine.Margin.Left : 0;
-        var rightInset = double.IsFinite(EffortTrackLine.Margin.Right) ? EffortTrackLine.Margin.Right : 0;
-        var layerWidth = Math.Max(0, EffortBarHost.ActualWidth - leftInset - rightInset);
-        var key = $"{layerWidth:0.##}|{period.TotalMilliseconds:0}|{leftInset:0.##}|{rightInset:0.##}";
+        var stepCount = CollectEffortStepSnapshots(DataContext).Count;
+        var inset = stepCount > 0 ? EffortBarHost.ActualWidth / stepCount / 2.0 : 0;
+        var layerWidth = Math.Max(0, EffortBarHost.ActualWidth - inset * 2);
+        var key = $"{layerWidth:0.##}|{period.TotalMilliseconds:0}|{inset:0.##}";
         if (IsSpeedFlowActive && string.Equals(key, speedFlowKey, StringComparison.Ordinal)) return;
         if (layerWidth <= 0) { StopSpeedFlow(); return; }
 
-        SpeedFlowLayer.Margin = new Thickness(leftInset, 0, rightInset, 0);
+        SpeedFlowLayer.Margin = new Thickness(inset, 0, inset, 0);
         SpeedFlowNodes.Children.Clear();
-        var dotBrush = TryFindResource("Brush.AccentStrong") as Brush ?? Brushes.SeaGreen;
         for (var x = 0.0; x <= layerWidth + SpeedFlowSpacing; x += SpeedFlowSpacing)
         {
-            var dot = new Ellipse
+            // 背景拖影：只在节点和连线之下流动（Panel.ZIndex 低于节点层），加速时它才是“往后退”的那一层。
+            var streak = new Border
             {
-                Width = SpeedFlowDotSize,
-                Height = SpeedFlowDotSize,
-                Fill = dotBrush,
-                Opacity = 0.55,
+                Width = SpeedFlowStreakWidth,
+                Height = SpeedFlowStreakHeight,
+                CornerRadius = new CornerRadius(SpeedFlowStreakHeight / 2),
+                Opacity = 0.38,
                 IsHitTestVisible = false
             };
-            Canvas.SetLeft(dot, x - SpeedFlowDotSize / 2);
-            Canvas.SetTop(dot, 11.0 - SpeedFlowDotSize / 2);
-            SpeedFlowNodes.Children.Add(dot);
+            streak.SetResourceReference(Border.BackgroundProperty, "Brush.AccentStrong");
+            Canvas.SetLeft(streak, x - SpeedFlowStreakWidth / 2);
+            Canvas.SetTop(streak, 11.0 - SpeedFlowStreakHeight / 2);
+            SpeedFlowNodes.Children.Add(streak);
         }
         SpeedFlowLayer.Visibility = Visibility.Visible;
         speedFlowKey = key;
@@ -405,8 +415,8 @@ public partial class ModelPickerPopupView : UserControl
         if (count <= 0 || trackWidth <= 0)
         {
             EffortActiveThumb.Visibility = Visibility.Collapsed;
-            EffortTrackLine.Visibility = Visibility.Collapsed;
-            EffortStrengthTrackLine.Visibility = Visibility.Collapsed;
+            EffortTrackLayer.Children.Clear();
+            trackKey = string.Empty;
             hasThumbPosition = false;
             lastActiveEffortIndex = -1;
             lastEffortStepSignature = string.Empty;
@@ -414,32 +424,9 @@ public partial class ModelPickerPopupView : UserControl
         }
 
         var stepWidth = trackWidth / count;
-        if (count >= 2)
-        {
-            var inset = stepWidth / 2.0;
-            EffortTrackLine.Margin = new Thickness(inset, 9.5, inset, 0);
-            EffortTrackLine.Visibility = Visibility.Visible;
-            var strengthIndices = steps
-                .Select((step, index) => ModelPickerPopupViewModel.TryEffortStrengthRank(step.Value, out _) ? index : -1)
-                .Where(index => index >= 0)
-                .ToArray();
-            if (strengthIndices.Length >= 2)
-            {
-                var startX = (strengthIndices.Min() + 0.5) * stepWidth;
-                var endX = (strengthIndices.Max() + 0.5) * stepWidth;
-                EffortStrengthTrackLine.Margin = new Thickness(startX, 9.5, Math.Max(0, trackWidth - endX), 0);
-                EffortStrengthTrackLine.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                EffortStrengthTrackLine.Visibility = Visibility.Collapsed;
-            }
-        }
-        else
-        {
-            EffortTrackLine.Visibility = Visibility.Collapsed;
-            EffortStrengthTrackLine.Visibility = Visibility.Collapsed;
-        }
+        RebuildEffortTrack(steps, stepWidth);
+        // 加速时连线整体退到背景；未选中节点由样式里的 MultiDataTrigger 同步退后。
+        EffortTrackLayer.Opacity = GetPropertyValue(DataContext, "IsAccelerated") is true ? 0.45 : 1.0;
 
         var activeIndex = ResolveActiveEffortIndex(DataContext, steps);
         if (activeIndex < 0 || activeIndex >= count)
@@ -465,6 +452,8 @@ public partial class ModelPickerPopupView : UserControl
 
         EffortActiveThumb.Visibility = Visibility.Visible;
         EffortActiveThumb.Opacity = ResolveCanPickEffort(DataContext) ? 1.0 : 0.55;
+        ApplyTierBrush(EffortThumbCore, Shape.FillProperty, steps[activeIndex].Value);
+        ApplyTierBrush(EffortHeaderTitleText, TextBlock.ForegroundProperty, steps[activeIndex].Value);
 
         if (shouldAnimate)
         {
@@ -480,6 +469,53 @@ public partial class ModelPickerPopupView : UserControl
         lastActiveEffortIndex = activeIndex;
         lastEffortMember = member;
         lastEffortStepSignature = stepSignature;
+    }
+
+    /// <summary>
+    /// Draws the connecting line as segments between neighbouring nodes, leaving a gap on both sides of every node,
+    /// so the line can never cover a node (2026-12-18). Segments between two strength tiers use the accent colour,
+    /// the rest stay on the neutral track colour.
+    /// </summary>
+    private void RebuildEffortTrack(IReadOnlyList<(string Value, bool IsCurrent)> steps, double stepWidth)
+    {
+        var key = $"{stepWidth:0.##}|{string.Join('|', steps.Select(step => step.Value))}";
+        if (string.Equals(key, trackKey, StringComparison.Ordinal)) return;
+        trackKey = key;
+        EffortTrackLayer.Children.Clear();
+        if (steps.Count < 2 || stepWidth <= 0) return;
+
+        for (var index = 0; index < steps.Count - 1; index++)
+        {
+            var start = (index + 0.5) * stepWidth + TrackNodeGap;
+            var end = (index + 1.5) * stepWidth - TrackNodeGap;
+            if (end - start < 1) continue;
+            var strength = ModelPickerPopupViewModel.TryEffortStrengthRank(steps[index].Value, out _)
+                && ModelPickerPopupViewModel.TryEffortStrengthRank(steps[index + 1].Value, out _);
+            var segment = new Border
+            {
+                Width = end - start,
+                Height = TrackThickness,
+                CornerRadius = new CornerRadius(TrackThickness / 2),
+                Opacity = strength ? 0.45 : 1.0,
+                IsHitTestVisible = false
+            };
+            segment.SetResourceReference(Border.BackgroundProperty, strength ? "Brush.AccentStrong" : "Brush.Ring.Track");
+            Canvas.SetLeft(segment, start);
+            Canvas.SetTop(segment, TrackTop);
+            EffortTrackLayer.Children.Add(segment);
+        }
+    }
+
+    /// <summary>Points a shape / text at the tier colour of a strength level; none and neutral keep their style triggers.</summary>
+    private void ApplyTierBrush(FrameworkElement target, DependencyProperty property, string? value)
+    {
+        var key = ModelPickerPopupViewModel.EffortTierBrushKey(value);
+        if (key is null)
+        {
+            target.ClearValue(property);
+            return;
+        }
+        target.SetResourceReference(property, key);
     }
 
     private void OnEffortBarSizeChanged(object sender, SizeChangedEventArgs e)

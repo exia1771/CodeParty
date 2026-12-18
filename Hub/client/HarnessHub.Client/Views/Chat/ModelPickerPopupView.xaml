@@ -107,16 +107,9 @@
                                        Margin="2,2,2,0" />
                         </Grid>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Dot" Property="Width" Value="9" />
-                                <Setter TargetName="Dot" Property="Height" Value="9" />
-                                <Setter TargetName="Dot" Property="Opacity" Value="1" />
-                                <Setter TargetName="StepLabel" Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                                <Setter TargetName="StepLabel" Property="Opacity" Value="1" />
-                            </Trigger>
+                            <!-- 选中态先声明：后面的档位规则（none 的浅色透明度等）仍然优先。 -->
                             <DataTrigger Binding="{Binding IsCurrent}" Value="True">
                                 <Setter TargetName="Dot" Property="Opacity" Value="0" />
-                                <Setter TargetName="StepLabel" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
                                 <Setter TargetName="StepLabel" Property="FontWeight" Value="SemiBold" />
                                 <Setter TargetName="StepLabel" Property="Opacity" Value="1" />
                             </DataTrigger>
@@ -129,6 +122,50 @@
                                 <Setter TargetName="StepLabel" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
                                 <Setter TargetName="StepLabel" Property="Opacity" Value="0.52" />
                             </DataTrigger>
+                            <!-- 档位渐进配色（minimal → ultra 由冷到暖）：各档位靠色相可辨，不再统一用强调色。 -->
+                            <DataTrigger Binding="{Binding TierRank}" Value="0">
+                                <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource Brush.Tier.0}" />
+                                <Setter TargetName="StepLabel" Property="Foreground" Value="{DynamicResource Brush.Tier.0}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding TierRank}" Value="1">
+                                <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource Brush.Tier.1}" />
+                                <Setter TargetName="StepLabel" Property="Foreground" Value="{DynamicResource Brush.Tier.1}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding TierRank}" Value="2">
+                                <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource Brush.Tier.2}" />
+                                <Setter TargetName="StepLabel" Property="Foreground" Value="{DynamicResource Brush.Tier.2}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding TierRank}" Value="3">
+                                <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource Brush.Tier.3}" />
+                                <Setter TargetName="StepLabel" Property="Foreground" Value="{DynamicResource Brush.Tier.3}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding TierRank}" Value="4">
+                                <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource Brush.Tier.4}" />
+                                <Setter TargetName="StepLabel" Property="Foreground" Value="{DynamicResource Brush.Tier.4}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding TierRank}" Value="5">
+                                <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource Brush.Tier.5}" />
+                                <Setter TargetName="StepLabel" Property="Foreground" Value="{DynamicResource Brush.Tier.5}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding TierRank}" Value="6">
+                                <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource Brush.Tier.6}" />
+                                <Setter TargetName="StepLabel" Property="Foreground" Value="{DynamicResource Brush.Tier.6}" />
+                            </DataTrigger>
+                            <!-- 加速时未选中节点退到背景，只有选中节点留在前景。 -->
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding IsCurrent}" Value="False" />
+                                    <Condition Binding="{Binding DataContext.IsAccelerated, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True" />
+                                </MultiDataTrigger.Conditions>
+                                <!-- 退背景只由圆点、连线层和拖影承担；档位文字保持可读的深色阶。 -->
+                                <Setter TargetName="Dot" Property="Opacity" Value="0.45" />
+                            </MultiDataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Dot" Property="Width" Value="9" />
+                                <Setter TargetName="Dot" Property="Height" Value="9" />
+                                <Setter TargetName="Dot" Property="Opacity" Value="1" />
+                                <Setter TargetName="StepLabel" Property="Opacity" Value="1" />
+                            </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Cursor" Value="Arrow" />
                                 <Setter TargetName="Dot" Property="Opacity" Value="0.45" />
@@ -215,19 +252,19 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <!-- 顶部标题栏（可拖拽移动窗口，不显示会话标题） -->
-            <Border x:Name="PickerHeader" Grid.Row="0" Padding="16,10,10,10" Background="Transparent"
+            <!-- 弹窗里不再有顶部标题行（2026-12-18 Exia：“移除红框标题吧，没啥用也不好看”）：搜索和选项直接从卡片顶部开始。
+                 只有独立窗口宿主（FillsHost）保留一条无标题的拖拽区，用来移动窗口和最小化。 -->
+            <Border x:Name="PickerHeader" Grid.Row="0" Padding="16,6,10,6" Background="Transparent"
                     BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1"
-                    PreviewMouseLeftButtonDown="OnHeaderMouseDown">
-                <DockPanel>
+                    PreviewMouseLeftButtonDown="OnHeaderMouseDown"
+                    Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource VisibleWhen}}">
+                <DockPanel LastChildFill="False">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="MinimizeButton" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="8,0,0,0"
                                 VerticalAlignment="Center" Command="{x:Static SystemCommands.MinimizeWindowCommand}"
                                 Content="&#xE921;" FontFamily="{DynamicResource Font.Icon}" FontSize="12" ToolTip="{loc:T Ui.0123}"
                                 AutomationProperties.Name="{loc:T Ui.0123}" Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
                     </StackPanel>
-                    <TextBlock x:Name="HeaderTitleText" Text="{Binding HeaderTitle}" FontSize="13.5" FontWeight="SemiBold"
-                               Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
                 </DockPanel>
             </Border>
 
@@ -613,19 +650,12 @@
                                       Visibility="{Binding HasEfforts, Converter={StaticResource VisibleWhen}}"
                                       SizeChanged="OnEffortBarSizeChanged"
                                       PreviewKeyDown="OnEffortBarKeyDown">
-                                    <Border x:Name="EffortTrackLine" Height="3" CornerRadius="1.5" Background="{DynamicResource Brush.Ring.Track}"
-                                            VerticalAlignment="Top" Margin="16,9.5,16,0" IsHitTestVisible="False" />
-                                    <Border x:Name="EffortStrengthTrackLine" Height="3" CornerRadius="1.5" Background="{DynamicResource Brush.AccentStrong}"
-                                            VerticalAlignment="Top" Margin="16,9.5,16,0" IsHitTestVisible="False" Visibility="Collapsed">
-                                        <Border.OpacityMask>
-                                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                                                <GradientStop Color="#40FFFFFF" Offset="0" />
-                                                <GradientStop Color="#FFFFFFFF" Offset="1" />
-                                            </LinearGradientBrush>
-                                        </Border.OpacityMask>
-                                    </Border>
+                                    <!-- 连线只在相邻节点之间绘制，并在每个节点两侧留空：连线永远不覆盖节点。
+                                         加速时整层退到背景（透明度由代码按 IsAccelerated 设置）。 -->
+                                    <Canvas x:Name="EffortTrackLayer" Height="22" VerticalAlignment="Top"
+                                            IsHitTestVisible="False" Panel.ZIndex="0" />
                                     <Canvas x:Name="SpeedFlowLayer" Height="14" VerticalAlignment="Top"
-                                            IsHitTestVisible="False" ClipToBounds="True" Visibility="Collapsed">
+                                            IsHitTestVisible="False" ClipToBounds="True" Visibility="Collapsed" Panel.ZIndex="1">
                                         <Canvas x:Name="SpeedFlowNodes">
                                             <Canvas.RenderTransform>
                                                 <TranslateTransform x:Name="SpeedFlowTranslate" />
@@ -633,7 +663,7 @@
                                         </Canvas>
                                     </Canvas>
                                     <ItemsControl x:Name="EffortStepsList" ItemsSource="{Binding EffortSteps}" Focusable="False"
-                                                  AutomationProperties.Name="{loc:T Chat.0729}">
+                                                  Panel.ZIndex="2" AutomationProperties.Name="{loc:T Chat.0729}">
                                         <ItemsControl.ItemsPanel>
                                             <ItemsPanelTemplate>
                                                 <UniformGrid Rows="1" />
@@ -649,12 +679,13 @@
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
-                                    <Canvas x:Name="EffortThumbLayer" Height="22" VerticalAlignment="Top" IsHitTestVisible="False" ClipToBounds="False">
-                                        <Grid x:Name="EffortActiveThumb" Width="18" Height="18" Canvas.Top="2" Visibility="Collapsed">
+                                    <Canvas x:Name="EffortThumbLayer" Height="22" VerticalAlignment="Top" IsHitTestVisible="False"
+                                            ClipToBounds="False" Panel.ZIndex="3">
+                                        <Grid x:Name="EffortActiveThumb" Width="20" Height="20" Canvas.Top="1" Visibility="Collapsed">
                                             <Grid.RenderTransform>
                                                 <TranslateTransform x:Name="EffortThumbTranslate" />
                                             </Grid.RenderTransform>
-                                            <Ellipse x:Name="EffortThumbHalo" Width="18" Height="18" Opacity="0.95">
+                                            <Ellipse x:Name="EffortThumbHalo" Width="20" Height="20" Opacity="0.95">
                                                 <Ellipse.Style>
                                                     <Style TargetType="Ellipse">
                                                         <Setter Property="Fill" Value="{DynamicResource Brush.AccentSoft}" />
@@ -666,7 +697,7 @@
                                                     </Style>
                                                 </Ellipse.Style>
                                             </Ellipse>
-                                            <Ellipse x:Name="EffortThumbCore" Width="13" Height="13"
+                                            <Ellipse x:Name="EffortThumbCore" Width="14" Height="14"
                                                      Stroke="{DynamicResource Brush.Surface.Card}" StrokeThickness="2">
                                                 <Ellipse.Style>
                                                     <Style TargetType="Ellipse">

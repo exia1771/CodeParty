@@ -380,26 +380,35 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         return max <= min ? 1 : (rank - min) / (double)(max - min);
     }
 
+    /// <summary>
+    /// Strength tiers stay fully opaque (2026-12-18): the low → high ramp is carried by the per-tier colour
+    /// (<c>Brush.Tier.0..6</c>) instead of an opacity ramp, so a node is never see-through and the track line
+    /// behind it can never read as covering it. Only "none" / "neutral" keep their subdued opacity.
+    /// </summary>
     internal static double TierDotOpacityFor(string tierKind, double strength) => tierKind switch
     {
         "none" => 0.16,
         "neutral" => 0.55,
-        _ => 0.25 + 0.75 * strength
+        _ => 1.0
     };
 
     internal static double TierLabelOpacityFor(string tierKind, double strength) => tierKind switch
     {
         "none" => 0.52,
         "neutral" => 1.0,
-        _ => 0.62 + 0.38 * strength
+        _ => 1.0
     };
 
     internal static double EffortTitleOpacityFor(string tierKind, double strength) => tierKind switch
     {
         "none" => 0.52,
         "neutral" => 1.0,
-        _ => 0.66 + 0.34 * strength
+        _ => 1.0
     };
+
+    /// <summary>Palette key of a strength tier (minimal = 0 … ultra = 6); null for none / neutral.</summary>
+    internal static string? EffortTierBrushKey(string? value) =>
+        TryEffortStrengthRank(value, out var rank) ? $"Brush.Tier.{rank}" : null;
     public bool HasEfforts => EffortSteps.Count > 0;
     public bool CanPickEffort => !applying && ActivePicker?.CanPick == true && ActiveEffortChoices.Count > 0;
     private IReadOnlyList<RouteServiceTierChoice> ActiveServiceTierChoices =>
@@ -408,6 +417,12 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     private RouteServiceTierChoice? SelectedSpeed => ActiveServiceTierChoices.FirstOrDefault(choice => choice.IsSelected);
     public string SpeedTitle => SelectedSpeed?.DisplayName ?? Loc.T("Chat.0356");
     public string SpeedIcon => ModelSpeedPresentation.Icon(SelectedSpeed?.Value);
+
+    /// <summary>
+    /// A Fast / Ultrafast speed is selected (draft or inherited): the effort track pushes every unselected node
+    /// and the connecting line into the background and only keeps the selected node in the foreground.
+    /// </summary>
+    public bool IsAccelerated => SpeedIcon is "LightningFast" or "LightningUltrafast";
     public string SpeedToolTip => SelectedSpeed?.Description ?? Loc.T("Chat.0357");
     public string SpeedButtonName => Loc.F("Chat.0358", SpeedTitle);
     public bool IsApplyingAll => applying;
@@ -695,7 +710,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             nameof(HasCatalogModels), nameof(HasVisibleGroups), nameof(EmptyCatalogText),
             nameof(EffortText), nameof(EffortTitle), nameof(HasEfforts), nameof(CanPickEffort), nameof(EffortSummaryHint),
             nameof(SelectedEffortIndex), nameof(EffortTitleKind), nameof(EffortTitleOpacity),
-            nameof(HasServiceTiers), nameof(SpeedTitle), nameof(SpeedIcon), nameof(SpeedToolTip), nameof(SpeedButtonName)
+            nameof(HasServiceTiers), nameof(SpeedTitle), nameof(SpeedIcon), nameof(SpeedToolTip), nameof(SpeedButtonName),
+            nameof(IsAccelerated)
         })
         {
             OnPropertyChanged(name);
@@ -1357,6 +1373,9 @@ public sealed class ModelEffortStepItem(int index, int count, string value, stri
     public string DisplayName { get; } = displayName;
     public string TierKind { get; } = tierKind;
     public double TierStrength { get; } = tierStrength;
+
+    /// <summary>Strength rank (minimal = 0 … ultra = 6) used by the view to pick <c>Brush.Tier.N</c>; -1 for none / neutral.</summary>
+    public int TierRank { get; } = ModelPickerPopupViewModel.TryEffortStrengthRank(value, out var rank) ? rank : -1;
     public double TierDotOpacity => ModelPickerPopupViewModel.TierDotOpacityFor(TierKind, TierStrength);
     public double TierLabelOpacity => ModelPickerPopupViewModel.TierLabelOpacityFor(TierKind, TierStrength);
     public bool IsCurrent => current;
