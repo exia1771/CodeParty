@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -918,4 +918,91 @@ test('a changed stream cannot reuse a prepared tool check', async t => {
   await until(() => connector.store.event(message.eventId)?.state === 'completed');
   assert.equal(runtime.hasToolCalls, 1);
   assert.equal(runtime.prompts.length, 1);
+});
+
+test('startup starts the native runtime while project discovery is still in flight, before lease/report', async t => {
+  const runtime = new FakeRuntime();
+  const projectsGate = Promise.withResolvers();
+  const order = [];
+  let discoveryPending = false;
+  let startedDuringDiscovery = false;
+  const originalStart = runtime.start.bind(runtime);
+  runtime.start = async () => {
+    startedDuringDiscovery = discoveryPending;
+    order.push('runtime.start');
+    projectsGate.resolve();
+    return originalStart();
+  };
+  const f = await createHarness(t, {
+    runtime,
+    beforeStart(hub) {
+      const originalGet = hub.get.bind(hub);
+      hub.get = async (url, query) => {
+        if (url === '/api/v1/projects') {
+          order.push('projects.start');
+          discoveryPending = true;
+          await Promise.race([projectsGate.promise, delay(500)]);
+          order.push('projects.end');
+          discoveryPending = false;
+        }
+        return originalGet(url, query);
+      };
+      const originalPost = hub.post.bind(hub);
+      hub.post = async (url, body) => {
+        order.push(`post:${url}`);
+        return originalPost(url, body);
+      };
+      const originalCommand = hub.command.bind(hub);
+      hub.command = async (projectId, operation, ...rest) => {
+        order.push(`command:${operation}`);
+        return originalCommand(projectId, operation, ...rest);
+      };
+    },
+  });
+  const { hub, connector } = f;
+  assert.equal(startedDuringDiscovery, true, 'native runtime start overlaps Hub project discovery');
+  assert.ok(order.indexOf('runtime.start') < order.indexOf('projects.end'),
+    'native runtime start begins before discovery returns its project list');
+  const route = connector.routes.get(ID.project);
+  await until(() => route.workspace?.receipt?.state === 'ready' && !route.busy, 4000);
+  const renew = order.indexOf('command:receivers.renew');
+  const firstReport = order.indexOf('command:receivers.report');
+  const firstModelSync = order.findIndex(item => item === 'post:/api/v1/receiver-model-settings/sync');
+  assert.ok(renew >= 0, 'lease renewal still happens at startup');
+  assert.ok(firstReport === -1 || renew < firstReport, 'lease renewal still precedes receiver reports');
+  assert.ok(firstModelSync >= 0, 'model settings are synced after native readiness');
+  assert.ok(renew < firstModelSync, 'lease renewal still precedes the startup model settings sync');
+});
+
+test('workspace preflight validation overlaps the initial model settings sync', async t => {
+  let harnessRoot = null;
+  let observedDuringModelSync = false;
+  const f = await createHarness(t, {
+    beforeStart(hub, { root, workDir }) {
+      harnessRoot = path.join(workDir, '.harness');
+      const originalPost = hub.post.bind(hub);
+      let checked = false;
+      hub.post = async (url, body) => {
+        if (url === '/api/v1/receiver-model-settings/sync' && !checked) {
+          checked = true;
+          const deadline = Date.now() + 500;
+          while (Date.now() < deadline) {
+            if (await lstat(harnessRoot).then(() => true, () => false)) {
+              observedDuringModelSync = true;
+              break;
+            }
+            await delay(5);
+          }
+        }
+        return originalPost(url, body);
+      };
+    },
+  });
+  const { connector } = f;
+  const route = connector.routes.get(ID.project);
+  await until(() => route.workspace?.receipt?.state === 'ready' && !route.busy, 4000);
+  assert.ok(harnessRoot);
+  assert.equal(observedDuringModelSync, true, 'workspace validation starts before the first model settings response');
+  assert.equal(route.workspace.receipt.state, 'ready');
+  assert.equal(connector.workspacePreflights.get(route), undefined, 'the preflight result is consumed by workspace application');
 });

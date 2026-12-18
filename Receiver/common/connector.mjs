@@ -243,6 +243,7 @@ export class Connector {
     this.inboxPulls = new Map();
     this.projectWakes = new Map();
     this.liveDeliveries = new WeakMap();
+    this.workspacePreflights = new WeakMap();
     this.timers = new Set();
     this.tasks = new Set();
     this.reportChain = Promise.resolve();
@@ -528,28 +529,59 @@ export class Connector {
     this.operationApprovals = this.approvalScopes && meta.entries?.interaction_operation_approvals === true;
     this.configureModelSettings(meta);
     await this.store.ensureInstallationId(() => randomUUID());
-    await this.discover(meta);
-    // A managed clone without its claimed membership cannot receive any input.
-    // Let the supervisor report failure and retry instead of announcing readiness.
-    if (this.cloneMembershipId && !this.routes.size) throw fault('PARTICIPATION_STALE');
-    if (this.workSync.enabled) await this.workStore.prune(key => this.routes.has(key.split(':')[0]));
-    // A restarted nonzero generation must not send an incomplete workspace
-    // report: the Hub would reject it as stale and revoke the saved route.
-    // Renewal acquires the lease without replacing the durable route receipt.
-    if (this.workspaceReports && this.routes.size || this.modelSettings.enabled || this.costSync.enabled
-      || this.quotaSync.enabled || this.usageSync.enabled || this.memorySettingsEnabled) {
-      if (!await this.renew()) throw fault('RECEIVER_CONFLICT');
-    } else for (const route of this.routes.values()) await this.report(route);
-    if (this.interactionEntries.receiver_shared_mcp === true) await this.syncExtensions();
-    await this.waitForProgramMaintenance();
-    try { this.nativeInfo = await this.runtime.start(); }
-    catch (error) {
-      if (error?.code === this.harness.codes.auth) {
-        this.quotaLoggedOut = true;
-        await this.syncQuotas();
+    const discovery = this.discover(meta);
+    discovery.catch(() => {});
+    const sharedMcpExtensions = this.interactionEntries.receiver_shared_mcp === true;
+    const overlapRuntime = !sharedMcpExtensions && !this.cloneMembershipId;
+    let runtimeStart = null;
+    const launchRuntime = () => {
+      const started = (async () => {
+        try {
+          this.nativeInfo = await this.runtime.start();
+          return this.nativeInfo;
+        } catch (error) {
+          if (error?.code === this.harness.codes.auth) {
+            this.quotaLoggedOut = true;
+            await this.syncQuotas();
+          }
+          throw error;
+        } finally { this.programStarting = false; }
+      })();
+      started.catch(() => {});
+      return started;
+    };
+    try {
+      // Hub discovery and native runtime initialization are independent; keep lease
+      // renewal and route checks before nativeReady/SSE/apply as before. Shared MCP
+      // extension sync must still update runtime options before the child is spawned,
+      // and managed clones must validate membership before starting a native process.
+      if (overlapRuntime) {
+        await this.waitForProgramMaintenance();
+        runtimeStart = launchRuntime();
       }
+      await discovery;
+      // A managed clone without its claimed membership cannot receive any input.
+      // Let the supervisor report failure and retry instead of announcing readiness.
+      if (this.cloneMembershipId && !this.routes.size) throw fault('PARTICIPATION_STALE');
+      if (this.workSync.enabled) await this.workStore.prune(key => this.routes.has(key.split(':')[0]));
+      // A restarted nonzero generation must not send an incomplete workspace
+      // report: the Hub would reject it as stale and revoke the saved route.
+      // Renewal acquires the lease without replacing the durable route receipt.
+      if (this.workspaceReports && this.routes.size || this.modelSettings.enabled || this.costSync.enabled
+        || this.quotaSync.enabled || this.usageSync.enabled || this.memorySettingsEnabled) {
+        if (!await this.renew()) throw fault('RECEIVER_CONFLICT');
+      } else for (const route of this.routes.values()) await this.report(route);
+      if (sharedMcpExtensions) await this.syncExtensions();
+      if (!overlapRuntime) {
+        await this.waitForProgramMaintenance();
+        runtimeStart = launchRuntime();
+      }
+      await runtimeStart;
+      runtimeStart = null;
+    } catch (error) {
+      if (runtimeStart) await runtimeStart.catch(() => {});
       throw error;
-    } finally { this.programStarting = false; }
+    }
     this.nativeReady = true;
     // Establish the workspace/inbox-wake stream before the first route and before
     // account-level refreshes; the initial valid snapshot triggers one catch-up
@@ -557,6 +589,7 @@ export class Connector {
     this.configureWorkspaceSubscription();
     this.track(this.refreshNativeModelDefault());
     await this.observeProgramInstance();
+    this.preflightWorkspaceRoutes();
     await this.syncExtensions();
     this.pollEndpointProfile();
     // Publish the first selectable catalog with native capabilities already available.
@@ -1218,11 +1251,62 @@ export class Connector {
     }
   }
 
+  workspacePreflightFence(route, intent, requested) {
+    return JSON.stringify([this.routeKey(route), route.binding.membershipId, route.binding.connectorId,
+      route.binding.contextVersion, this.workspaceIds(route), intent.generation, intent.requestId,
+      intent.requestedPath, intent.historyAfterEventSeq, intent.permissionMode ?? null,
+      intent.permissionRevision ?? 0, intent.extensions ?? null, requested?.state ?? null]);
+  }
+
+  preflightWorkspaceRoutes() {
+    if (!this.workspaceReports || !this.nativeReady || this.stopped) return;
+    for (const route of this.routes.values()) {
+      if (this.current(route)) void this.preflightWorkspace(route);
+    }
+  }
+
+  preflightWorkspace(route) {
+    if (!this.workspaceReports || !this.nativeReady || this.stopped || !this.current(route)
+      || route.extraBranch || route.workspaceApplying || this.modelSettings.applying.has(route)) return null;
+    const requested = route.binding.workspace;
+    let intent;
+    try { intent = this.desiredWorkspace(route); } catch { return null; }
+    if (intent.permissionMode && !this.permissionModesEnabled()) return null;
+    if (intent.permissionMode && !['workspace_write', 'full_access'].includes(intent.permissionMode)) return null;
+    if (intent.extensions && (!this.extensions.enabled || !this.extensions.exclusive)) return null;
+    if (requested?.state === 'failed' && requested.applied?.state === 'failed'
+      && sameReceiptGeneration(requested.applied, requested)) return null;
+    if (route.workspace && sameWorkspace(route.workspace, intent)
+      && this.workspaceReceiptMatches(route.workspace.receipt, requested)) return null;
+    if (route.executing || this.queueCounts(route).in_flight || route.waiting.size) return null;
+    const fence = this.workspacePreflightFence(route, intent, requested);
+    const existing = this.workspacePreflights.get(route);
+    if (existing?.fence === fence) return existing.promise;
+    const promise = (async () => {
+      try {
+        if (await this.programMaintenanceActive() || !this.current(route)
+          || this.workspacePreflights.get(route)?.fence !== fence) return null;
+        const resolved = await resolveWorkspace(intent.requestedPath, { defaultPath: this.native.workspace,
+          windowsNative: Boolean(this.native.windows) });
+        if (!this.current(route) || this.workspacePreflights.get(route)?.fence !== fence) return null;
+        const prepared = await prepareWorkspaceSession(resolved.directory, this.workspaceIds(route), { returnPrepared: true });
+        return { resolved, prepared };
+      } catch { return null; }
+    })();
+    this.workspacePreflights.set(route, { fence, promise });
+    return promise;
+  }
+
   async applyWorkspaceInner(route) {
     if (!this.current(route) || !this.nativeReady || route.workspaceApplying || this.modelSettings.applying.has(route)) return;
     if (await this.programMaintenanceActive()) return;
-    if (this.modelSettings.enabled && !this.modelSettings.synced) return;
-    if (this.extensions.enabled && !this.extensions.synced) return;
+    if ((this.modelSettings.enabled && !this.modelSettings.synced)
+      || (this.extensions.enabled && !this.extensions.synced)) {
+      // Workspace validation does not depend on Hub model/extension readiness;
+      // prepare it while those initial syncs are still in flight.
+      this.preflightWorkspace(route);
+      return;
+    }
     const id = route.binding.project.project_id;
     let intent;
     try { intent = this.desiredWorkspace(route); }
@@ -1291,9 +1375,23 @@ export class Connector {
       if (intent.permissionMode && !['workspace_write', 'full_access'].includes(intent.permissionMode)) throw fault('WORKSPACE_UNSUPPORTED');
       if (intent.extensions && (!this.extensions.enabled || !this.extensions.exclusive)) throw fault('EXTENSIONS_UNSUPPORTED');
       if (route.executing || this.queueCounts(route).in_flight || route.waiting.size) throw fault('WORKSPACE_BUSY');
-      resolved = await resolveWorkspace(intent.requestedPath, { defaultPath: this.native.workspace,
-        windowsNative: Boolean(this.native.windows) });
-      if (!route.extraBranch) {
+      const preflightFence = this.workspacePreflightFence(route, intent, requested);
+      const preflight = this.workspacePreflights.get(route);
+      if (preflight?.fence === preflightFence) {
+        const prepared = await preflight.promise;
+        if (this.workspacePreflights.get(route)?.promise === preflight.promise) this.workspacePreflights.delete(route);
+        if (prepared && currentIntent() && this.workspacePreflightFence(route, intent, requested) === preflightFence) {
+          resolved = prepared.resolved;
+          preparedWorkspace = prepared.prepared;
+        }
+      } else if (preflight) {
+        this.workspacePreflights.delete(route);
+      }
+      if (!resolved) {
+        resolved = await resolveWorkspace(intent.requestedPath, { defaultPath: this.native.workspace,
+          windowsNative: Boolean(this.native.windows) });
+      }
+      if (!preparedWorkspace && !route.extraBranch) {
         preparedWorkspace = await prepareWorkspaceSession(resolved.directory, this.workspaceIds(route), { returnPrepared: true });
       }
       if (!currentIntent()) return;
