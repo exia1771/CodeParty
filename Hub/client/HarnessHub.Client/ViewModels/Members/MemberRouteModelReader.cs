@@ -41,6 +41,9 @@ internal sealed class MemberRouteModelReader
         {
             if (member.MembershipId is not { } membership) continue;
             seen.Add(membership);
+            // A card that already has a receiver runtime never falls back to the route configuration, so this member
+            // must not cause a model configuration read (an ordinary runtime report stays free of group-wide reads).
+            if (member.HasChatRuntime) continue;
             var connector = member.ParticipationConnectorId;
             bool clear;
             long read;
@@ -54,8 +57,8 @@ internal sealed class MemberRouteModelReader
             }
 
             // A route that moved to another branch or connector must not keep showing the previous configuration.
-            if (clear) Apply(member, null);
-            _ = ReadAsync(member, membership, branch, read);
+            if (clear) Clear(member);
+            _ = ReadAsync(member, membership, branch, connector, read);
         }
 
         lock (gate)
@@ -64,7 +67,7 @@ internal sealed class MemberRouteModelReader
         }
     }
 
-    private async Task ReadAsync(MemberViewModel member, Guid membership, Guid? branch, long read)
+    private async Task ReadAsync(MemberViewModel member, Guid membership, Guid? branch, Guid? connector, long read)
     {
         RouteModelSettingsView view;
         try
@@ -77,26 +80,47 @@ internal sealed class MemberRouteModelReader
             return;
         }
 
-        if (lifetime.IsCancellationRequested || !IsCurrent(membership, read)) return;
-        Apply(member, view);
+        if (lifetime.IsCancellationRequested) return;
+        Apply(member, membership, branch, connector, read, view);
     }
 
-    private bool IsCurrent(Guid membership, long read)
+    private bool IsCurrent(Guid membership, Guid? branch, Guid? connector, long read)
     {
-        lock (gate) return routes.TryGetValue(membership, out var known) && known.Serial == read;
+        lock (gate) return routes.TryGetValue(membership, out var known)
+            && known.Serial == read && known.Branch == branch && known.Connector == connector;
     }
 
-    private void Apply(MemberViewModel member, RouteModelSettingsView? view)
+    private void Clear(MemberViewModel member)
     {
         if (dispatcher.CheckAccess())
         {
-            member.UpdateRouteModelSettings(view);
+            member.UpdateRouteModelSettings(null);
             return;
         }
 
         dispatcher.BeginInvoke(new Action(() =>
         {
-            if (!lifetime.IsCancellationRequested) member.UpdateRouteModelSettings(view);
+            if (!lifetime.IsCancellationRequested) member.UpdateRouteModelSettings(null);
+        }));
+    }
+
+    private void Apply(MemberViewModel member, Guid membership, Guid? branch, Guid? connector, long read, RouteModelSettingsView? view)
+    {
+        if (dispatcher.CheckAccess())
+        {
+            if (IsCurrent(membership, branch, connector, read) && member.ParticipationConnectorId == connector)
+                member.UpdateRouteModelSettings(view);
+            return;
+        }
+
+        dispatcher.BeginInvoke(new Action(() =>
+        {
+            // The branch can move between queueing and applying: re-check the branch, connector and request serial
+            // here, so a late reply never overwrites the configuration of the session that is shown now.
+            if (lifetime.IsCancellationRequested) return;
+            if (!IsCurrent(membership, branch, connector, read)) return;
+            if (member.ParticipationConnectorId != connector) return;
+            member.UpdateRouteModelSettings(view);
         }));
     }
 }

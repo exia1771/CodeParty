@@ -1153,6 +1153,7 @@ public sealed partial class ProjectConnection : IDisposable
         var receiverReported = false;
         var branchMembersDirty = false;
         var modelSettingsChanged = false;
+        var modelConfigChanged = false;
         foreach (var pendingEvent in events)
         {
             var projectEvent = pendingEvent.Event;
@@ -1322,6 +1323,7 @@ public sealed partial class ProjectConnection : IDisposable
             else if (projectEvent.Type is "receiver.model_override_requested" or "receiver.model_override_updated" or "receiver.model_default_updated")
             {
                 modelSettingsChanged = true;
+                modelConfigChanged = true;
                 if (!inBackground && (projectEvent.Type == "receiver.model_default_updated" || BranchOfEvent(projectEvent) == ShownBranchId)
                     && projectEvent.Payload.ValueKind == JsonValueKind.Object
                     && projectEvent.Payload.TryGetProperty("membership_id", out var membership)
@@ -1361,6 +1363,9 @@ public sealed partial class ProjectConnection : IDisposable
                     || projectEvent.Type.StartsWith("member.", StringComparison.Ordinal);
                 receiverChanged |= isReceiverOrMembership;
                 receiverReported |= projectEvent.Type == "receiver.reported";
+                // An ordinary runtime report does not change the route configuration; the other receiver / membership
+                // events (catalog, connector, online state) do, and only those may force a re-read.
+                modelConfigChanged |= isReceiverOrMembership && projectEvent.Type != "receiver.reported";
                 if (isReceiverOrMembership)
                 {
                     var eventBranch = BranchOfEvent(projectEvent);
@@ -1379,7 +1384,7 @@ public sealed partial class ProjectConnection : IDisposable
             RequestRuntimeRefresh(immediate: receiverReported);
             if (receiverChanged)
             {
-                RefreshModelPickerSoon();
+                RefreshModelPickerSoon(modelConfigChanged);
                 if (branchMembersDirty && !inBackground && ShownBranchId is { } dirtyBranch)
                 {
                     branchMembersCache = null;
@@ -2862,6 +2867,9 @@ public sealed partial class ProjectConnection : IDisposable
             group.Members = current;
         }
         group.RefreshBranchReferenceWarning();
+        // Read the route configuration only after the member projection is published, so a first open or a newly
+        // joined member gets its card filled without waiting for the next refresh.
+        RefreshMemberRouteModels();
 
         lastSnapshot = snapshot;
         lastSnapshotReadOrder = snapshotReadOrder;

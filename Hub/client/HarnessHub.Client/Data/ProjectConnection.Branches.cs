@@ -522,8 +522,12 @@ public sealed partial class ProjectConnection
         }
     }
 
-    /// <summary>Receiver events (catalog, receipts, online state) re-read the model pill, at most every two seconds.</summary>
-    private void RefreshModelPickerSoon()
+    /// <summary>
+    /// Receiver events (catalog, receipts, online state) re-read the model pill, at most every two seconds.
+    /// The member hover cards only re-read their route configuration when the model configuration, catalog or
+    /// connector actually changed; an ordinary runtime report never forces a group-wide read.
+    /// </summary>
+    private void RefreshModelPickerSoon(bool modelConfigChanged)
     {
         if (inBackground || suspended) return;
         var now = DateTimeOffset.UtcNow;
@@ -531,7 +535,7 @@ public sealed partial class ProjectConnection
         lastPickerRefresh = now;
         if (modelPicker is not null) _ = modelPicker.RefreshAsync();
         foreach (var entry in memberModelPickers.Values) _ = entry.Picker.RefreshAsync();
-        RefreshMemberRouteModels(force: true);
+        RefreshMemberRouteModels(force: modelConfigChanged);
     }
 
     /// <summary>

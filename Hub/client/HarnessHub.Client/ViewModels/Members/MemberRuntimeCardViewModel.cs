@@ -16,7 +16,7 @@ namespace HarnessHub.Client.ViewModels.Members;
 public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.ObservableObject
 {
     private readonly string? modelName;
-    private readonly RouteModelEffectiveSelection? configured;
+    private readonly (string? Provider, string? ModelId, string? ReasoningEffort)? configured;
 
     public MemberRuntimeCardViewModel(
         MemberViewModel member,
@@ -35,7 +35,7 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
         // No receiver report at all (a new session before its first message): show what this conversation's route
         // is configured to use, marked as not confirmed by the receiver. A reported runtime always wins, and a
         // historical snapshot keeps its own values.
-        configured = Runtime is null ? member.RouteModelSettings?.Effective : null;
+        configured = Runtime is null ? ResolveConfigured(member.RouteModelSettings) : null;
 
         // Keep the chat-model spelling directly from the runtime model without parsing localized strings.
         var modelBasis = Runtime?.Runtime.Model?.Basis;
@@ -125,13 +125,28 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
     public string FreshnessText => HistoricalRuntimeText
         ?? (ShowStaleNotice ? Loc.F("Member.0284", UpdatedText) : UpdatedText);
 
+    /// <summary>
+    /// What this route is configured to use, following the composer picker's own source rule: an explicit effective
+    /// selection first, then the receiver's cached native default when the route inherits it (so a friend that
+    /// inherits the native default does not show an empty card). Nothing is invented beyond those two sources.
+    /// </summary>
+    private static (string? Provider, string? ModelId, string? ReasoningEffort)? ResolveConfigured(RouteModelSettingsView? settings)
+    {
+        if (settings is null) return null;
+        if (settings.Effective is { ModelId.Length: > 0 } effective)
+            return (effective.Provider, effective.ModelId, effective.ReasoningEffort);
+        if (settings.Effective?.Source == RouteModelSources.NativeDefault && settings.Catalog?.NativeDefault is { } cached)
+            return (cached.Provider, cached.ModelId, cached.ReasoningEffort);
+        return null;
+    }
+
     /// <summary>The configured model of this route; null when the configuration has none (never invented).</summary>
-    private string? ConfiguredModelName => configured?.ModelId is { Length: > 0 } modelId
-        ? ModelLabel.Of(configured.Provider, modelId)
+    private string? ConfiguredModelName => configured is { ModelId.Length: > 0 } value
+        ? ModelLabel.Of(value.Provider, value.ModelId)
         : null;
 
     /// <summary>The configured reasoning effort of this route; null when the configuration has none (never invented).</summary>
-    private string? ConfiguredReasoningRaw => configured?.ReasoningEffort is { Length: > 0 } effort ? effort : null;
+    private string? ConfiguredReasoningRaw => configured is { ReasoningEffort.Length: > 0 } value ? value.ReasoningEffort : null;
 
     /// <summary>Full model text in the receiver's wording ("配置为 X", "X（未确认）", "未提供").</summary>
     public string ModelToolTip => Runtime?.ChatModelText
