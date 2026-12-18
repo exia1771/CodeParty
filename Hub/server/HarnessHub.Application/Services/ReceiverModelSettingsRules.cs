@@ -25,12 +25,7 @@ internal static class ReceiverModelSettingsRules
             throw Fail.Validation("A catalog with at most 32 models is required.", "catalog");
         if (catalog.SpeedBilling is not (null or "chatgpt" or "api"))
             throw Fail.Validation("The speed billing source must be chatgpt or api.", "catalog.speed_billing");
-        if (catalog.NativeDefault is { } native)
-        {
-            Text(native.ModelId, "catalog.native_default.model_id", 512, false);
-            if (native.Provider is not null) Text(native.Provider, "catalog.native_default.provider", MaxProvider, false);
-            if (native.ReasoningEffort is not null) Text(native.ReasoningEffort, "catalog.native_default.reasoning_effort", 64, true);
-        }
+        ValidateNativeDefault(catalog.NativeDefault, "catalog.native_default");
         var ids = new HashSet<(string?, string)>();
         foreach (var model in catalog.Models)
         {
@@ -61,6 +56,14 @@ internal static class ReceiverModelSettingsRules
         if (!string.Equals(catalog.Version, CatalogHash(canonical), StringComparison.Ordinal))
             throw Fail.Validation("The catalog version does not match its canonical content.", "catalog.version");
         return canonical;
+    }
+
+    internal static void ValidateNativeDefault(ReceiverNativeModelDefault? nativeDefault, string field)
+    {
+        if (nativeDefault is not { } native) return;
+        Text(native.ModelId, $"{field}.model_id", 512, false);
+        if (native.Provider is not null) Text(native.Provider, $"{field}.provider", MaxProvider, false);
+        if (native.ReasoningEffort is not null) Text(native.ReasoningEffort, $"{field}.reasoning_effort", 64, true);
     }
 
     /// <summary>Provider-less entries first (as before providers existed), then by provider and model_id, all ordinal.</summary>

@@ -33,6 +33,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     private bool reading;
     private PendingRead? pendingRead;
     private CancellationTokenSource? readCancellation;
+    private (Guid? Connector, long Connection, Task<string?> Task)? catalogRead;
     private RouteModelSettingsView? view;
     private (bool? Active, bool HasStarted) branchSession;
     private bool isLoading;
@@ -667,7 +668,20 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     /// <summary>One read at a time, with one merged follow-up. Each caller waits for its own batch, not future polling.</summary>
     public Task RefreshAsync() => QueueRead(refreshCatalog: false);
 
-    internal Task<string?> RefreshCatalogAsync() => QueueRead(refreshCatalog: true);
+    internal bool SupportsOnDemandCatalog => gateway.SupportsOnDemandModelCatalog;
+    internal long CatalogConnection => gateway.Generation;
+    internal bool IsCatalogReadPending => catalogRead is { Task.IsCompleted: false } read
+        && read.Connector == view?.ConnectorId && read.Connection == CatalogConnection;
+
+    internal Task<string?> RefreshCatalogAsync()
+    {
+        if (IsCatalogReadPending && catalogRead is { } read) return read.Task;
+        var connector = view?.ConnectorId;
+        var connection = CatalogConnection;
+        var task = QueueRead(refreshCatalog: true);
+        catalogRead = (connector, connection, task);
+        return task;
+    }
 
     private Task<string?> QueueRead(bool refreshCatalog)
     {
@@ -690,6 +704,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         if (batch is null) { reading = false; return; }
         var owner = batch.Owner;
         var serial = ++readSerial;
+        var connection = gateway.Generation;
         string? refreshError = null;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         readCancellation = cancellation;
@@ -698,10 +713,10 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
             if (!Current(owner) || paused || membershipId is not { } membership) return;
             IsLoading = view is null;
             var branch = branchId;
-            var read = await gateway.AdminAsync(admin => batch.RefreshCatalog
+            var read = await gateway.AdminAsync(connection, cancellation.Token, admin => batch.RefreshCatalog
                 ? admin.RefreshRouteModelCatalogAsync(projectId, membership, branch, cancellation.Token)
                 : admin.GetRouteModelSettingsAsync(projectId, membership, branch, cancellation.Token));
-            if (!Current(owner) || cancellation.IsCancellationRequested || serial != readSerial) return;
+            if (!Current(owner) || cancellation.IsCancellationRequested || serial != readSerial || gateway.Generation != connection) return;
             Apply(read);
             if (Error is not null && !IsSubmitting) Error = null;
         }
@@ -729,6 +744,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     private void CancelReads()
     {
         readSerial++;
+        catalogRead = null;
         readCancellation?.Cancel();
         pendingRead?.Completion.TrySetResult(Loc.T("Chat.0457"));
         pendingRead = null;

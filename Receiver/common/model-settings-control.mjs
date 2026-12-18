@@ -37,6 +37,9 @@ export class ModelSettingsControl {
     this.applying = new Map();
     this.syncing = null;
     this.exchangeChain = Promise.resolve();
+    this.intentChain = Promise.resolve();
+    this.intentRead = false;
+    this.sentObservation = null;
     this.scope = null;
     this.epoch = 0;
     this.intentNotice = 0;
@@ -55,14 +58,15 @@ export class ModelSettingsControl {
   }
 
   configure(enabled, scope = this.scope, routeOverrides = this.routeOverrides, providers = false, branchOverrides = false,
-    serviceTiers = false, nativeDefaults = false) {
+    serviceTiers = false, nativeDefaults = false, intentRead = false) {
     routeOverrides = enabled && routeOverrides === true;
     providers = enabled && providers === true;
     branchOverrides = routeOverrides && branchOverrides === true;
     serviceTiers = branchOverrides && serviceTiers === true;
+    intentRead = enabled && intentRead === true;
     if (scope !== this.scope || !serviceTiers) this.nativeSpeeds = null;
     if (scope !== this.scope || enabled !== this.enabled || routeOverrides !== this.routeOverrides || providers !== this.providers
-      || branchOverrides !== this.branchOverrides || serviceTiers !== this.serviceTiers) {
+      || branchOverrides !== this.branchOverrides || serviceTiers !== this.serviceTiers || intentRead !== this.intentRead) {
       this.epoch++;
       this.synced = false;
       this.readIntentNotice = this.intentNotice;
@@ -71,6 +75,7 @@ export class ModelSettingsControl {
       this.connectorId = null;
       this.overrides.clear();
       this.sentRoutes.clear();
+      this.sentObservation = null;
     }
     this.enabled = enabled;
     this.scope = scope;
@@ -78,6 +83,7 @@ export class ModelSettingsControl {
     this.branchOverrides = branchOverrides;
     this.providers = providers;
     this.serviceTiers = serviceTiers;
+    this.intentRead = intentRead;
     this.nativeDefaultsSupported = enabled && nativeDefaults === true;
     this.catalog = this.#currentCatalog();
   }
@@ -126,13 +132,20 @@ export class ModelSettingsControl {
 
   #refreshCatalog() {
     const next = this.#currentCatalog();
-    if (next.version !== this.catalog.version) {
-      this.epoch++;
-      this.catalog = next;
-      this.synced = false;
-      this.states.clear();
-      this.sentRoutes.clear();
+    if (next.version === this.catalog.version) return;
+    this.catalog = next;
+    this.sentRoutes.clear();
+    if (this.intentRead) {
+      // Display catalog refreshes do not change the active selection or the native
+      // settings already applied to a session. Retry targets that become available.
+      for (const [key, state] of this.states) {
+        if (state.error === 'catalog_changed' && this.available(state.target)) this.states.delete(key);
+      }
+      return;
     }
+    this.epoch++;
+    this.synced = false;
+    this.states.clear();
   }
 
   available(selection = this.desired) {
@@ -172,9 +185,18 @@ export class ModelSettingsControl {
   }
 
   accept(view, instanceId) {
-    if (!view || view.receiver_instance_id !== instanceId || view.catalog?.version !== this.catalog.version
-      || typeof view.connector_id !== 'string' || !view.connector_id || this.connectorId && view.connector_id !== this.connectorId
-      || !Number.isSafeInteger(view.revision) || view.revision < 0) throw fault();
+    if (view?.catalog?.version !== this.catalog.version) throw fault();
+    this.#acceptIntent(view, instanceId);
+  }
+
+  #checkInstance(view, instanceId) {
+    if (!view || view.receiver_instance_id !== instanceId || typeof view.connector_id !== 'string' || !view.connector_id
+      || this.connectorId && view.connector_id !== this.connectorId) throw fault();
+  }
+
+  #acceptIntent(view, instanceId) {
+    this.#checkInstance(view, instanceId);
+    if (!Number.isSafeInteger(view.revision) || view.revision < 0) throw fault();
     const desired = view.desired ?? null;
     if (desired && (desired.revision !== view.revision || !Number.isSafeInteger(desired.revision) || desired.revision <= 0
       || typeof desired.model_id !== 'string' || !desired.model_id || desired.model_id.length > 512
@@ -237,6 +259,7 @@ export class ModelSettingsControl {
     if (!this.enabled) return null;
     const state = this.states.get(key);
     const running = state?.state === 'applied' && state.sessionId === sessionId ? state.target : null;
+    if (this.intentRead && !this.available(running)) return null;
     return JSON.stringify([this.epoch, running?.model_id ?? null, running?.reasoning_effort ?? null,
       running?.provider ?? null, running?.service_tier ?? null]);
   }
@@ -248,7 +271,8 @@ export class ModelSettingsControl {
     const target = this.selectionFor(identity);
     const state = this.states.get(key);
     if (target.source === 'native_default') return !this.#needsRevert(state, sessionId);
-    return state?.sessionId === sessionId && state.sig === targetSignature(target) && state.state === 'applied';
+    return state?.sessionId === sessionId && state.sig === targetSignature(target) && state.state === 'applied'
+      && (!this.intentRead || this.available(target));
   }
 
   /** True when this route's current target revision has terminally failed and cannot drain queued work. */
@@ -403,6 +427,7 @@ export class ModelSettingsControl {
     const add = (route, onlyFailed) => {
       const receipt = this.routeReceipt(route);
       if (!receipt || (onlyFailed && receipt.state !== 'failed')) return;
+      if (this.intentRead && receipt.route_revision === 0 && receipt.connector_revision === null) return;
       const key = routeKeyOf({ projectId: receipt.project_id, membershipId: receipt.membership_id, branchId: receipt.branch_id }, this.branchOverrides);
       if (seen.has(key)) return;
       seen.add(key);
@@ -418,9 +443,36 @@ export class ModelSettingsControl {
     return changed.slice(0, ROUTE_RECEIPT_LIMIT);
   }
 
-  /** Check the revision just before native work and publish an applying receipt for the current request. */
+  /** Check the revision just before applying native settings. */
   async refreshSelection(hub, instanceId, routes) {
+    if (this.intentRead) return this.readIntent(hub, instanceId);
     await this.#exchange(hub, instanceId, routes, this.epoch);
+  }
+
+  readIntent(hub, instanceId) {
+    const epoch = this.epoch;
+    const operation = this.intentChain.then(async () => {
+      if (epoch !== this.epoch || !this.intentRead) throw fault();
+      const notice = this.intentNotice;
+      const view = await hub.get('/api/v1/receiver-model-settings/intent', {
+        receiver_instance_id: instanceId,
+        ...(this.branchOverrides ? { supports_branch_overrides: 'true' } : {}),
+        ...(this.serviceTiers ? { supports_service_tiers: 'true' } : {}),
+      });
+      if (epoch !== this.epoch || !this.intentRead) throw fault();
+      this.#acceptIntent(view, instanceId);
+      this.readIntentNotice = notice;
+    });
+    this.intentChain = operation.catch(() => {});
+    return operation;
+  }
+
+  publishObservations(hub, instanceId, routes) {
+    const epoch = this.epoch;
+    return this.#queueExchange(async () => {
+      if (epoch !== this.epoch || !this.intentRead || !this.synced) return;
+      await this.#exchangeNow(hub, instanceId, routes(), epoch, null, true);
+    });
   }
 
   #queueExchange(exchange) {
@@ -443,18 +495,21 @@ export class ModelSettingsControl {
       const read = await reloadCatalog();
       if (!this.enabled || scope !== this.scope || (!refreshId && this.synced)) return;
       await this.#exchangeNow(hub, instanceId, null, this.epoch,
-        refreshId ? { request_id: refreshId, success: read } : null);
+        refreshId ? { request_id: refreshId, success: read } : null, this.intentRead && !read);
     });
   }
 
-  async #exchangeNow(hub, instanceId, routes, epoch, catalogRefresh) {
+  async #exchangeNow(hub, instanceId, routes, epoch, catalogRefresh, preserveCatalog = false) {
     if (epoch !== this.epoch || !this.enabled) throw fault();
     const notice = this.intentNotice;
     const receipt = routes ? this.receipt(routes) : null;
     const changed = routes ? this.changedRouteReceipts(routes) : [];
-    const catalog = this.nativeDefaultsSupported && this.nativeDefault
-      ? { ...this.catalog, native_default: this.nativeDefault } : this.catalog;
-    const body = { receiver_instance_id: instanceId, catalog, ...(receipt ? { receipt } : {}),
+    const nativeDefault = this.nativeDefaultsSupported ? this.nativeDefault : null;
+    const catalog = nativeDefault ? { ...this.catalog, native_default: nativeDefault } : this.catalog;
+    const observation = receipt || nativeDefault ? JSON.stringify([receipt, nativeDefault]) : null;
+    if (preserveCatalog && !catalogRefresh && !changed.length && observation === this.sentObservation) return receipt;
+    const catalogFields = preserveCatalog ? { native_default: nativeDefault ?? undefined } : { catalog };
+    const body = { receiver_instance_id: instanceId, ...catalogFields, ...(receipt ? { receipt } : {}),
       ...(catalogRefresh ? { catalog_refresh: catalogRefresh } : {}),
       ...(this.routeOverrides ? { supports_route_overrides: true } : {}),
       ...(this.branchOverrides ? { supports_branch_overrides: true } : {}),
@@ -470,13 +525,20 @@ export class ModelSettingsControl {
       view = await hub.post('/api/v1/receiver-model-settings/sync', body);
     }
     if (epoch !== this.epoch || !this.enabled) throw fault();
-    this.accept(view, instanceId);
-    this.readIntentNotice = notice;
+    if (this.intentRead) {
+      // A publication can finish after a newer intent read. Its response must not
+      // replace the selection or acknowledge a notification handled by that read.
+      this.#checkInstance(view, instanceId);
+      if (preserveCatalog) this.sentObservation = observation;
+    } else {
+      this.accept(view, instanceId);
+      this.readIntentNotice = notice;
+    }
     for (const item of changed) this.sentRoutes.set(item.key, item.text);
     return receipt;
   }
 
-  async sync({ hub, instanceId, renew, routes, apply }) {
+  async sync({ hub, instanceId, renew, routes, apply, prepare }) {
     if (!this.enabled) return;
     // A caller at an input boundary can arrive while a periodic exchange is in flight. That
     // exchange may predate the saved intent, so wait for it and read again instead of
@@ -487,13 +549,18 @@ export class ModelSettingsControl {
     const operation = (async () => {
       const epoch = this.epoch;
       if (!await renew()) throw fault();
+      if (epoch !== this.epoch) throw fault();
       const post = () => this.#exchange(hub, instanceId, routes(), epoch);
-      const sentReceipt = await post();
+      let sentReceipt;
+      if (this.intentRead) {
+        await this.readIntent(hub, instanceId);
+        await prepare?.(routes().map(route => this.selectionFor(this.#identity(route))));
+      } else sentReceipt = await post();
       for (const route of routes()) {
         if (epoch !== this.epoch) return;
         await this.ensure(route.key, route.sessionId, route.busy, selected => apply(route, selected), this.#identity(route));
       }
-      if (epoch !== this.epoch) return;
+      if (epoch !== this.epoch || this.intentRead) return;
       // Publish only native-confirmed route counts. A newer intent returned here is
       // left pending, and every prompt rechecks it before delivery.
       const currentRoutes = routes();

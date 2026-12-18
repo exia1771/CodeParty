@@ -8,10 +8,12 @@ using HarnessHub.Application.Security;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Desktop;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
 using HarnessHub.Domain;
+using HarnessHub.Remote;
 using Xunit;
 
 namespace HarnessHub.Server.Tests;
@@ -19,6 +21,7 @@ namespace HarnessHub.Server.Tests;
 public sealed class ReceiverModelSettingsTests(ServerTestFixture fixture) : IClassFixture<ServerTestFixture>
 {
     private const string Endpoint = "/api/v1/receiver-model-settings/sync";
+    private const string IntentEndpoint = "/api/v1/receiver-model-settings/intent";
     private IAdminService Admin => fixture.GetService<IAdminService>();
 
     [Fact]
@@ -45,6 +48,89 @@ public sealed class ReceiverModelSettingsTests(ServerTestFixture fixture) : ICla
         Assert.Equal(1, lease.MaxSeq);
         Assert.Empty(session.QueryNoTracking<ProjectMember>().Where(item => item.AgentId == receiver.AgentId));
         Assert.True(fixture.GetService<IMetaQuery>().GetMeta().Entries.ReceiverModelSettings);
+    }
+
+    [Fact]
+    public async Task Intent_read_checks_current_lease_and_leaves_the_first_catalog_unpublished()
+    {
+        var receiver = await CreateAsync();
+        using var client = receiver.Client;
+        var uri = $"{IntentEndpoint}?receiver_instance_id={receiver.InstanceId:D}";
+        using (var missingLease = await client.GetAsync(uri)) Assert.Equal(HttpStatusCode.Conflict, missingLease.StatusCode);
+        await RenewAsync(receiver, 1);
+        using (var wrongInstance = await client.GetAsync($"{IntentEndpoint}?receiver_instance_id={Guid.NewGuid():D}"))
+            Assert.Equal(HttpStatusCode.Conflict, wrongInstance.StatusCode);
+        var unrelated = await CreateAsync();
+        using var unrelatedClient = unrelated.Client;
+        await RenewAsync(unrelated, 1);
+        using (var wrongConnector = await unrelatedClient.GetAsync(uri))
+            Assert.Equal(HttpStatusCode.Conflict, wrongConnector.StatusCode);
+
+        await using (var writer = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
+        {
+            using var response = await client.GetAsync(uri).WaitAsync(TimeSpan.FromSeconds(5));
+            response.EnsureSuccessStatusCode();
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var data = document.RootElement.GetProperty("data");
+            Assert.False(data.TryGetProperty("catalog", out _));
+            Assert.False(data.TryGetProperty("receipt", out _));
+            Assert.False(data.TryGetProperty("route_overrides", out _));
+            var intent = data.Deserialize<ReceiverModelSettingsIntentView>(HarnessJson.Options)!;
+            Assert.Equal(receiver.ConnectorId, intent.ConnectorId);
+            Assert.Equal(receiver.InstanceId, intent.ReceiverInstanceId);
+            Assert.Equal(0, intent.Revision);
+            Assert.Null(intent.Desired);
+        }
+
+        Assert.Null((await Admin.GetReceiverModelSettingsAsync(receiver.ConnectorId)).Catalog);
+        Assert.True(fixture.GetService<IMetaQuery>().GetMeta().Entries.ReceiverModelSettingsIntentRead);
+
+        var native = new ReceiverNativeModelDefault { ModelId = "observed-model", ReasoningEffort = "high" };
+        using var published = await client.PostAsync(Endpoint,
+            Body(new ReceiverModelSettingsSync { ReceiverInstanceId = receiver.InstanceId, NativeDefault = native }));
+        published.EnsureSuccessStatusCode();
+        var catalog = (await Admin.GetReceiverModelSettingsAsync(receiver.ConnectorId)).Catalog!;
+        Assert.Equal(native, catalog.NativeDefault);
+        Assert.Equal(Catalog().Version, catalog.Version);
+        Assert.Empty(catalog.Models);
+    }
+
+    [Fact]
+    public async Task Intent_capability_is_advertised_only_to_opted_in_meta_clients()
+    {
+        var receiver = await CreateAsync();
+        using var client = receiver.Client;
+        using (var legacy = await client.GetAsync("/api/v1/meta"))
+        {
+            legacy.EnsureSuccessStatusCode();
+            using var document = JsonDocument.Parse(await legacy.Content.ReadAsStringAsync());
+            Assert.False(document.RootElement.GetProperty("data").GetProperty("entries")
+                .TryGetProperty("receiver_model_settings_intent_read", out _));
+        }
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/v1/meta");
+        request.Headers.Add(DesktopProtocol.ReceiverModelSettingsIntentReadHeader, DesktopProtocol.Version);
+        using (var optedIn = await client.SendAsync(request))
+        {
+            optedIn.EnsureSuccessStatusCode();
+            using var document = JsonDocument.Parse(await optedIn.Content.ReadAsStringAsync());
+            Assert.True(document.RootElement.GetProperty("data").GetProperty("entries")
+                .GetProperty("receiver_model_settings_intent_read").GetBoolean());
+        }
+
+        using var desktopClient = fixture.CreateClient(ServerTestFixture.DesktopToken);
+        using var legacyProbe = new HttpRequestMessage(HttpMethod.Get, DesktopProtocol.Path + "/connection");
+        legacyProbe.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
+        using (var legacyDesktop = await desktopClient.SendAsync(legacyProbe))
+        {
+            legacyDesktop.EnsureSuccessStatusCode();
+            using var document = JsonDocument.Parse(await legacyDesktop.Content.ReadAsStringAsync());
+            Assert.False(document.RootElement.GetProperty("meta").GetProperty("entries")
+                .TryGetProperty("receiver_model_settings_intent_read", out _));
+        }
+
+        await using var desktop = new RemoteServiceFactory(new DesktopConnectionOptions
+            { ServerUrl = "http://localhost", AccessToken = ServerTestFixture.DesktopToken }, desktopClient);
+        Assert.True((await desktop.ProbeAsync()).Meta.Entries.ReceiverModelSettingsIntentRead);
     }
 
     [Fact]
@@ -200,12 +286,23 @@ public sealed class ReceiverModelSettingsTests(ServerTestFixture fixture) : ICla
         Assert.False(between.Online);
         Assert.Null(between.Receipt);
         using (var stale = await SyncAsync(receiver, catalog)) Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
-        var current = await AcceptSyncAsync(replacement, catalog);
+        using (var staleIntent = await client.GetAsync($"{IntentEndpoint}?receiver_instance_id={receiver.InstanceId:D}"))
+            Assert.Equal(HttpStatusCode.Conflict, staleIntent.StatusCode);
+        using (var intentRead = await client.GetAsync($"{IntentEndpoint}?receiver_instance_id={replacement.InstanceId:D}"))
+        {
+            intentRead.EnsureSuccessStatusCode();
+            using var document = JsonDocument.Parse(await intentRead.Content.ReadAsStringAsync());
+            var intent = document.RootElement.GetProperty("data").Deserialize<ReceiverModelSettingsIntentView>(HarnessJson.Options)!;
+            Assert.Equal(replacement.InstanceId, intent.ReceiverInstanceId);
+            Assert.Equal(1, intent.Desired!.Revision);
+        }
+        var current = await AcceptSyncAsync(replacement, null);
         Assert.True(current.Online);
         Assert.Equal(replacement.InstanceId, current.ReceiverInstanceId);
         Assert.Equal(1, current.Desired!.Revision);
+        Assert.Equal(catalog.Version, current.Catalog!.Version);
         Assert.Null(current.Receipt);
-        Assert.Equal("applied", (await AcceptSyncAsync(replacement, catalog, Receipt(1, "applied", applied: 1))).Receipt!.State);
+        Assert.Equal("applied", (await AcceptSyncAsync(replacement, null, Receipt(1, "applied", applied: 1))).Receipt!.State);
     }
 
     [Fact]
@@ -331,7 +428,7 @@ public sealed class ReceiverModelSettingsTests(ServerTestFixture fixture) : ICla
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
-    private async Task<ReceiverModelSettingsView> AcceptSyncAsync(Receiver receiver, ReceiverModelCatalog catalog, ReceiverModelReceipt? receipt = null)
+    private async Task<ReceiverModelSettingsView> AcceptSyncAsync(Receiver receiver, ReceiverModelCatalog? catalog, ReceiverModelReceipt? receipt = null)
     {
         using var response = await SyncAsync(receiver, catalog, receipt);
         var text = await response.Content.ReadAsStringAsync();
@@ -341,7 +438,7 @@ public sealed class ReceiverModelSettingsTests(ServerTestFixture fixture) : ICla
         return document.RootElement.GetProperty("data").Deserialize<ReceiverModelSettingsView>(HarnessJson.Options)!;
     }
 
-    private Task<HttpResponseMessage> SyncAsync(Receiver receiver, ReceiverModelCatalog catalog, ReceiverModelReceipt? receipt = null) =>
+    private Task<HttpResponseMessage> SyncAsync(Receiver receiver, ReceiverModelCatalog? catalog, ReceiverModelReceipt? receipt = null) =>
         receiver.Client.PostAsync(Endpoint, Body(new ReceiverModelSettingsSync { ReceiverInstanceId = receiver.InstanceId, Catalog = catalog, Receipt = receipt }));
     private static StringContent Body(object value) => new(JsonSerializer.Serialize(value, HarnessJson.Options), Encoding.UTF8, "application/json");
     private static RequestReceiverModelSettingsCommand Request(ReceiverModelCatalog catalog, long revision = 0, string? effort = "high") =>

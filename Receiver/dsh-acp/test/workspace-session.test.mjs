@@ -77,7 +77,8 @@ input.on('close',()=>process.exit(0));
 `;
 
 async function setup(t, { delay = 0, repository = false, secondProject = false, crashOnce = false, permission = false, group = false,
-  settings = null, desiredSettings = {}, modelControl = false, noProjects = false, task = false, taskSupport = false, noClose = false, history = false, turnControls = false, interactionEntries = {} } = {}) {
+  settings = null, desiredSettings = {}, modelControl = false, modelSelection = { revision: 1, model_id: 'after', reasoning_effort: 'high' },
+  noProjects = false, task = false, taskSupport = false, noClose = false, history = false, turnControls = false, interactionEntries = {} } = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-dsh-workspace-'));
   const work = path.join(dir, 'work'), second = path.join(dir, 'second'), trace = path.join(dir, 'trace.jsonl');
   await mkdir(work); await mkdir(second);
@@ -85,7 +86,7 @@ async function setup(t, { delay = 0, repository = false, secondProject = false, 
   await writeFile(agent, source, { mode: 0o700 });
   const hub = {
     reports: [], events: [], commands: [], notifyUnmentioned: false, messageAuthor: null, modelSyncs: [], projectQueries: [], taskArchived: false, visible: true, controls: [],
-    modelSelection: { revision: 1, model_id: 'after', reasoning_effort: 'high' },
+    modelSelection,
     workspace: { generation: 0, request_id: null, requested_path: null, history_after_event_seq: 0, state: 'pending' },
     workspace2: { generation: 0, request_id: null, requested_path: null, history_after_event_seq: 0, state: 'pending' },
     async loadContractVersion() {},
@@ -101,9 +102,14 @@ async function setup(t, { delay = 0, repository = false, secondProject = false, 
       assert.equal(url, '/api/v1/receiver-model-settings/sync');
       this.modelSyncs.push(structuredClone(body));
       return { connector_id: connectorId, receiver_instance_id: body.receiver_instance_id, catalog: body.catalog,
-        revision: this.modelSelection.revision, desired: structuredClone(this.modelSelection) };
+        revision: this.modelSelection?.revision ?? 0, desired: structuredClone(this.modelSelection) };
     },
     async get(url, query = {}) {
+      if (url === '/api/v1/receiver-model-settings/intent') {
+        assert.equal(interactionEntries.receiver_model_settings_intent_read, true);
+        return { connector_id: connectorId, receiver_instance_id: query.receiver_instance_id,
+          revision: this.modelSelection?.revision ?? 0, desired: structuredClone(this.modelSelection) };
+      }
       const selected = secondProject && url.includes(ids[12]) ? ids[12] : projectId;
       const project = { project_id: selected, name: 'Synthetic', conversation_kind: group ? 'group' : 'direct',
         notify_unmentioned_members: this.notifyUnmentioned, repository: repository ? second : null,
@@ -383,6 +389,20 @@ test('DSH publishes its model catalog and pending intent even before joining any
   assert.equal(f.hub.modelSyncs.at(-1).receipt.state, 'pending');
   assert.equal(f.hub.modelSyncs.at(-1).receipt.applied_routes, 0);
   assert.equal((await f.frames()).some(frame => frame.method === 'session/new'), false);
+});
+
+test('DSH reports the first real session default without opening a separate catalog probe', options, async t => {
+  const f = await setup(t, { modelControl: true, modelSelection: null, settings: 'normal',
+    interactionEntries: { receiver_model_settings_intent_read: true, receiver_native_model_defaults: true } });
+  f.hub.message();
+  await until(async () => (await f.frames()).some(frame => frame.method === 'session/prompt')
+    && f.hub.modelSyncs.some(body => body.native_default?.model_id === 'before'));
+  const frames = await f.frames();
+  assert.equal(frames.filter(frame => frame.method === 'initialize').length, 1);
+  assert.equal(frames.filter(frame => frame.method === 'session/new').length, 1);
+  assert.equal(frames.filter(frame => frame.method === 'session/prompt').length, 1);
+  assert.equal(frames.some(frame => frame.method === 'session/set_config_option'), false);
+  assert.ok(f.hub.modelSyncs.every(body => !Object.hasOwn(body, 'catalog')));
 });
 
 test('DSH model failures do not fail the workspace, and a corrected revision reuses native history', options, async t => {

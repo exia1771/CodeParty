@@ -124,6 +124,10 @@ public sealed record MetaEntriesView
 
     [JsonPropertyName("receiver_model_settings")]
     public bool ReceiverModelSettings { get; init; }
+    /// <summary>Lease-scoped intent reads and settings sync without a catalog.</summary>
+    [JsonPropertyName("receiver_model_settings_intent_read")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReceiverModelSettingsIntentRead { get; init; }
     /// <summary>Route (conversation) model overrides in the model-settings sync (receiver-route-model-settings.md).</summary>
     [JsonPropertyName("receiver_route_model_overrides")]
     public bool ReceiverRouteModelOverrides { get; init; }

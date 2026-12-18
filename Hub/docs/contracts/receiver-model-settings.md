@@ -10,6 +10,12 @@
 
 `meta.entries.receiver_model_settings=true`协商。旧端不调用，桌面显示未提供；旧Hub不接收新字段。独立Connector token认证`POST /api/v1/receiver-model-settings/sync`，不映射MCP，不要求project或已有会话。请求`ReceiverModelSettingsSync`先复用receivers.renew取得现有ReceiverLease；服务端重验当前未撤销Connector/好友/凭据及实例持有活租约，其他实例/过期租约403或409。实例级同步不消耗已有report/renew seq，也不延长租约。
 
+### 按需目录与配置读取
+
+Receiver 用 `X-HarnessHub-Receiver-Model-Settings-Intent-Read: 1` 请求 meta。当 `meta.entries.receiver_model_settings_intent_read=true`，Receiver 可在持有活租约时调用 `GET /api/v1/receiver-model-settings/intent?receiver_instance_id=<uuid>` 读当前目标。响应包含 `connector_id`、当前 `receiver_instance_id`、`revision`、`desired`。按能力可附 `supports_branch_overrides=true` 请求 `route_overrides`；支持速度时再附 `supports_service_tiers=true`。省略这些参数视为不支持，对路由和速度配置沿用同步接口的投影规则。没有已发布目录也能读取，未设置好友级覆盖时 `desired` 为空。读取不发布目录或回执，不变更租约、目录或配置。
+
+在相同能力下，`POST /api/v1/receiver-model-settings/sync` 可省略 `catalog`，沿用已发布目录校验回执，保留其版本、选项和速度数据。尚无已发布目录时可用空目录保存新观察到的默认模型。省略目录时可用顶层 `native_default` 报告默认证据，完整目录仍在 `catalog.native_default` 内报告。成功的显式目录刷新附完整目录。旧 Hub 继续使用原同步格式。
+
 ### 接收端默认模型缓存
 
 当 `meta.entries.receiver_native_model_defaults=true`，Receiver 可在 `catalog.native_default` 上报 `{model_id, provider?, reasoning_effort}`。该值独立于可选目录及其版本哈希，也独立于好友/分支覆盖与生效回执。首次连接启动后台原生默认读取（无需已有会话，不提交模型输入）；以后在取得新的默认证据时同步，包含刷新目录或确认新的未覆盖原生会话。禁止用已覆盖会话的运行模型冒充默认值。

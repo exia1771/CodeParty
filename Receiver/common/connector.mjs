@@ -583,17 +583,19 @@ export class Connector {
       throw error;
     }
     this.nativeReady = true;
+    const initialModelIntent = this.modelSettings.intentRead ? this.readModelIntent() : null;
+    initialModelIntent?.catch(() => {});
     // Establish the workspace/inbox-wake stream before the first route and before
     // account-level refreshes; the initial valid snapshot triggers one catch-up
     // Inbox pull per project, while workspace/model gates still hold delivery.
     this.configureWorkspaceSubscription();
-    this.track(this.refreshNativeModelDefault());
+    if (!initialModelIntent) this.track(this.refreshNativeModelDefault());
     await this.observeProgramInstance();
     this.preflightWorkspaceRoutes();
     await this.syncExtensions();
     this.pollEndpointProfile();
-    // Publish the first selectable catalog with native capabilities already available.
-    await this.syncModelSettings();
+    if (initialModelIntent) await initialModelIntent;
+    else await this.syncModelSettings();
     for (const item of this.store.recoverable()) {
       let replied = false;
       try { replied = await this.hasReply(item); } catch { /* uncertainty must not replay a native turn */ }
@@ -606,7 +608,8 @@ export class Connector {
     }
     if (this.cloneMembershipId) this.log.info('clone-receiver-ready', {});
     await this.reportSuspendedBases();
-    await this.syncModelSettings();
+    if (this.modelSettings.intentRead) this.publishModelObservations();
+    else await this.syncModelSettings();
     this.repeat(() => this.discover(), this.config.poll.discoveryMs);
     if (this.config.poll.discoveryMs > LEGACY_MODEL_SYNC_MS)
       this.repeat(() => this.checkLegacyModelSettings(), LEGACY_MODEL_SYNC_MS);
@@ -2964,6 +2967,7 @@ export class Connector {
       try { await this.modelSettings.refreshSelection(this.hub, this.instanceId, this.modelRoutes()); }
       catch { throw fault('MODEL_SETTINGS_DEFERRED'); }
       check();
+      if (this.modelSettings.intentRead) this.publishModelObservations();
     }
     try { return await this.applyModelSettings(route, selected); }
     finally { this.track(Promise.resolve().then(() => this.wakeAfterControl(route))); }
@@ -2977,7 +2981,7 @@ export class Connector {
     const modelIdentity = this.modelIdentity(route);
     const modelTarget = this.modelSettings.signature(modelIdentity);
     // A catalog-only update can finish while the native reconfiguration is in flight.
-    const modelIsObsolete = () => epoch !== this.modelSettings.epoch && (modelScope !== this.modelSettings.scope
+    const modelIsObsolete = () => (epoch !== this.modelSettings.epoch || this.modelSettings.intentRead) && (modelScope !== this.modelSettings.scope
       || modelTarget !== this.modelSettings.signature(modelIdentity) || !this.modelSettings.available(selected));
     if (await this.programMaintenanceActive()) throw fault('MODEL_SETTINGS_DEFERRED');
     const id = route.binding.project.project_id;
@@ -3084,7 +3088,9 @@ export class Connector {
   observeNativeModelDefault(metadata) {
     if (!this.modelSettings.nativeDefaultsSupported || !metadata?.model) return;
     this.nativeDefaultObservation = (this.nativeDefaultObservation ?? 0) + 1;
-    if (this.modelSettings.updateNativeDefault(metadata)) this.requestModelSettingsSync();
+    if (!this.modelSettings.updateNativeDefault(metadata)) return;
+    if (this.modelSettings.intentRead) this.publishModelObservations();
+    else this.requestModelSettingsSync();
   }
 
   async refreshNativeModelDefault() {
@@ -3356,7 +3362,10 @@ export class Connector {
       return false;
     }
     // When deferred work finishes, report the new native state without waiting for discovery.
-    if (previous !== this.modelSettings.states.get(route)) this.requestModelSettingsSync();
+    if (previous !== this.modelSettings.states.get(route)) {
+      if (this.modelSettings.intentRead) this.publishModelObservations();
+      else this.requestModelSettingsSync();
+    }
     if (applied) {
       route.settingsThreadId = route.threadId;
       return true;
@@ -3376,8 +3385,8 @@ export class Connector {
       entries.receiver_route_model_overrides === true, entries.receiver_model_providers === true,
       entries.receiver_branch_model_overrides === true,
       this.harness.kind === 'codex' && entries.receiver_model_service_tiers === true,
-      entries.receiver_native_model_defaults === true);
-    if (!previouslySupported && this.modelSettings.nativeDefaultsSupported && this.nativeReady)
+      entries.receiver_native_model_defaults === true, entries.receiver_model_settings_intent_read === true);
+    if (!previouslySupported && this.modelSettings.nativeDefaultsSupported && this.nativeReady && !this.modelSettings.intentRead)
       this.track(this.refreshNativeModelDefault());
   }
 
@@ -3422,23 +3431,47 @@ export class Connector {
 
   async syncSavedModelCatalog(refreshId = null) {
     if (this.stopped || (!this.config.configFile && !refreshId)) return;
+    if (this.modelSettings.intentRead && !refreshId) {
+      // Keep local availability current after a saved configuration edit. The desktop's
+      // catalog refresh remains the only path that publishes the available options.
+      await this.reloadSavedModelCatalog();
+      return;
+    }
     if (refreshId) this.track(this.refreshNativeModelDefault());
     await this.modelSettings.syncCatalog({ hub: this.hub, instanceId: this.instanceId,
-      renew: () => this.leaseValid() || this.renew(), reloadCatalog: () => this.reloadSavedModelCatalog(), refreshId });
+      renew: () => this.leaseValid() || this.renew(), reloadCatalog: async () => {
+        const read = await this.reloadSavedModelCatalog();
+        if (read && this.modelSettings.intentRead) await this.refreshModelSpeedEvidence();
+        return read;
+      }, refreshId });
+    if (this.modelSettings.intentRead) this.requestModelSettingsSync();
+  }
+
+  async refreshModelSpeedEvidence() {
+    if (!this.modelSettings.serviceTiers || !this.nativeReady) return;
+    const epoch = this.modelSettings.epoch;
+    const evidence = await this.runtime.readModelServiceTiers?.();
+    if (epoch === this.modelSettings.epoch && !this.stopped) this.modelSettings.updateNativeSpeeds(evidence ?? null);
+  }
+
+  async readModelIntent() {
+    const noticeBefore = this.syncModelNotice();
+    if (!this.leaseValid() && !await this.renew()) throw fault('RECEIVER_CONFLICT');
+    await this.modelSettings.readIntent(this.hub, this.instanceId);
+    if (this.modelSettings.synced && !this.modelSettings.awaitingLatestIntent)
+      this.syncedModelSequence = Math.max(this.syncedModelSequence ?? 0, noticeBefore);
   }
 
   async syncModelSettings() {
     const noticeBefore = this.syncModelNotice();
-    if (this.modelSettings.serviceTiers && this.nativeReady && !this.modelSettings.syncing) {
-      const epoch = this.modelSettings.epoch;
-      const evidence = await this.runtime.readModelServiceTiers?.();
-      if (epoch === this.modelSettings.epoch && !this.stopped) this.modelSettings.updateNativeSpeeds(evidence ?? null);
-    }
+    if (!this.modelSettings.intentRead && !this.modelSettings.syncing) await this.refreshModelSpeedEvidence();
     const failedBefore = new Set([...this.routes.values()].filter(route => this.modelSettings.states.get(route)?.state === 'failed'));
     // The sync endpoint also checks the lease. A recently renewed lease needs no
     // extra command round trip on the path from an intent notification to native apply.
     await this.modelSettings.sync({ hub: this.hub, instanceId: this.instanceId, renew: () => this.leaseValid() || this.renew(),
-      routes: () => this.modelRoutes(), apply: (record, selected) => this.applyModelSettingsWhenIdle(record.key, selected) });
+      routes: () => this.modelRoutes(), apply: (record, selected) => this.applyModelSettingsWhenIdle(record.key, selected),
+      prepare: targets => targets.some(target => target.service_tier != null) ? this.refreshModelSpeedEvidence() : undefined });
+    if (this.modelSettings.intentRead) this.publishModelObservations();
     if (this.modelSettings.synced && !this.modelSettings.awaitingLatestIntent) {
       this.syncedModelSequence = Math.max(this.syncedModelSequence ?? 0, noticeBefore);
     }
@@ -3458,6 +3491,17 @@ export class Connector {
       this.requestModelSettingsSync();
     }
     this.wakeModelsAfterControl();
+  }
+
+  publishModelObservations() {
+    this.modelObservationsPending = true;
+    if (this.modelObservationWorker) return;
+    this.modelObservationWorker = this.track((async () => {
+      while (this.modelObservationsPending && !this.stopped && this.modelSettings.intentRead) {
+        this.modelObservationsPending = false;
+        await this.modelSettings.publishObservations(this.hub, this.instanceId, () => this.modelRoutes());
+      }
+    })().catch(error => this.handleFailure(error)).finally(() => { this.modelObservationWorker = null; }));
   }
 
   async syncCosts() {
@@ -4837,6 +4881,7 @@ export class Connector {
     // an already synced+configured route relies on model_settings_version wakeups
     // (including versions already received on the stream ahead of slow snapshotChain work).
     if (!this.workspaceSubscription?.hasModelVersion || !this.modelSettings.synced
+      || this.modelSettings.intentRead && route.modelFirstInputPending
       || this.hasPendingModelNotice() || !this.modelSessionConfigured(route)) {
       await this.syncModelSettings();
     }
@@ -4850,7 +4895,8 @@ export class Connector {
     const modelIdentity = this.modelIdentity(route);
     const desiredRevision = this.modelSettings.signature(modelIdentity);
     const admittedFollowup = followup !== null || this.hasBackgroundContinuation(route);
-    const sameRunningModel = () => modelRevision === this.modelSettings.runningSignature(route, route.threadId)
+    const sameRunningModel = () => (!this.modelSettings.intentRead || modelRevision !== null)
+      && modelRevision === this.modelSettings.runningSignature(route, route.threadId)
       && (route.modelFirstInputPending !== true || !this.modelSettings.enabled || !this.hasPendingModelNotice())
       && (admittedFollowup || (route.modelFirstInputPending !== true && this.modelSettings.selectionFor(modelIdentity).source === 'override')
         || (!this.hasPendingModelNotice() && desiredRevision === this.modelSettings.signature(modelIdentity)));

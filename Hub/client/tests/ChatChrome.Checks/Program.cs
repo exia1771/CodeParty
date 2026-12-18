@@ -303,6 +303,7 @@ internal static class Program
             }
             if (args.Contains("--model-picker-state-only"))
             {
+                ModelPickerWindowChecks.CheckOnDemandCatalogRefresh();
                 ModelPickerWindowChecks.CheckActualModelsNoDuplicateFailureAndUnstartedMismatch();
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;

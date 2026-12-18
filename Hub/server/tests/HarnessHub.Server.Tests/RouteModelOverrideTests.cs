@@ -307,6 +307,61 @@ public sealed class RouteModelOverrideTests(ServerTestFixture fixture) : IClassF
     }
 
     [Fact]
+    public async Task Intent_read_and_catalog_free_receipt_preserve_saved_selection_and_speed_catalog()
+    {
+        var setup = await SetupAsync();
+        var catalog = SpeedCatalog();
+        await AcceptSyncAsync(setup, catalog, true, speedSupports: true);
+        var desired = (await Admin.RequestReceiverModelSettingsAsync(setup.ConnectorId, new RequestReceiverModelSettingsCommand
+        {
+            ExpectedCatalogVersion = catalog.Version, ExpectedRevision = 0, ModelId = "other-model"
+        }, fixture.Options())).Data.Desired;
+        Assert.NotNull(desired);
+        await Admin.RequestRouteModelOverrideAsync(setup.ProjectId,
+            Request(setup, catalog, 0, "fixed-model", "high") with { ServiceTier = "fast" }, fixture.Options());
+
+        var url = $"/api/v1/receiver-model-settings/intent?receiver_instance_id={setup.InstanceId:D}&supports_branch_overrides=true";
+        using (var withoutSpeeds = await setup.Client.GetAsync(url))
+        {
+            withoutSpeeds.EnsureSuccessStatusCode();
+            using var document = JsonDocument.Parse(await withoutSpeeds.Content.ReadAsStringAsync());
+            var intent = document.RootElement.GetProperty("data").Deserialize<ReceiverModelSettingsIntentView>(HarnessJson.Options)!;
+            Assert.Empty(intent.RouteOverrides!);
+        }
+        using (var read = await setup.Client.GetAsync(url + "&supports_service_tiers=true"))
+        {
+            read.EnsureSuccessStatusCode();
+            using var document = JsonDocument.Parse(await read.Content.ReadAsStringAsync());
+            var intent = document.RootElement.GetProperty("data").Deserialize<ReceiverModelSettingsIntentView>(HarnessJson.Options)!;
+            Assert.Equal(setup.InstanceId, intent.ReceiverInstanceId);
+            Assert.Equal(desired, intent.Desired);
+            Assert.Equal(desired.Revision, intent.Revision);
+            var route = Assert.Single(intent.RouteOverrides!);
+            Assert.Equal(setup.MembershipId, route.MembershipId);
+            Assert.Equal(1, route.Revision);
+            Assert.Equal("fast", route.ServiceTier);
+        }
+
+        var native = new ReceiverNativeModelDefault { ModelId = "fixed-model", ReasoningEffort = "low" };
+        using var posted = await setup.Client.PostAsJsonAsync(Endpoint, new ReceiverModelSettingsSync
+        {
+            ReceiverInstanceId = setup.InstanceId,
+            SupportsRouteOverrides = true,
+            SupportsBranchOverrides = true,
+            SupportsServiceTiers = true,
+            NativeDefault = native,
+            RouteReceipts = [Receipt(setup, 1, "applied", "fixed-model", "high") with { ServiceTier = "fast" }]
+        }, HarnessJson.Options);
+        posted.EnsureSuccessStatusCode();
+        var current = await Admin.GetRouteModelSettingsAsync(setup.ProjectId, setup.MembershipId);
+        Assert.Equal(catalog.Version, current.Catalog!.Version);
+        Assert.Equal(catalog.SpeedBilling, current.Catalog.SpeedBilling);
+        Assert.Equal(native, current.Catalog.NativeDefault);
+        Assert.Equal("applied", current.Receipt!.State);
+        Assert.Equal("fast", current.Receipt.ServiceTier);
+    }
+
+    [Fact]
     public async Task Desktop_speed_fields_are_opt_in_for_strict_legacy_readers()
     {
         var setup = await SetupAsync();

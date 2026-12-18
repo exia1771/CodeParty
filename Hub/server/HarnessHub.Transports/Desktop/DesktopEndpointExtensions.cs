@@ -244,6 +244,8 @@ public static class DesktopEndpointExtensions
         if (!SupportsModelServiceTiers(context)) meta = meta with { Entries = meta.Entries with { ReceiverModelServiceTiers = false } };
         if (context.Request.Headers[DesktopProtocol.NativeModelDefaultsHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ReceiverNativeModelDefaults = false } };
+        if (context.Request.Headers[DesktopProtocol.ReceiverModelSettingsIntentReadHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ReceiverModelSettingsIntentRead = false } };
         if (context.Request.Headers[DesktopProtocol.BackgroundTaskHistoryHeader] != DesktopProtocol.BackgroundTaskHistoryVersion)
             meta = meta with { Entries = meta.Entries with { ReceiverBackgroundTaskHistory = false } };
         if (context.Request.Headers[DesktopProtocol.BackgroundTaskDetailsHeader] != DesktopProtocol.Version)

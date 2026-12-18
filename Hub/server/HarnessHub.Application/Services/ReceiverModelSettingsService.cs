@@ -14,10 +14,36 @@ namespace HarnessHub.Application.Services;
 public sealed class ReceiverModelSettingsService(IDataSessionFactory sessions, IPrincipalAccessor accessor, IClock clock,
     IEventNotifier notifier, ReceiverModelCatalogRefresh modelCatalogRefresh) : IReceiverModelSettingsService
 {
+    private static readonly ReceiverModelCatalog EmptyCatalog = CreateEmptyCatalog();
+
+    public async Task<ReceiverModelSettingsIntentView> ReadIntentAsync(Guid receiverInstanceId, bool supportsBranchOverrides,
+        bool supportsServiceTiers, CancellationToken cancellationToken = default)
+    {
+        if (receiverInstanceId == Guid.Empty) throw Fail.Validation("A receiver instance is required.", "receiver_instance_id");
+        if (supportsServiceTiers && !supportsBranchOverrides)
+            throw Fail.Validation("supports_service_tiers requires supports_branch_overrides=true.", "supports_service_tiers");
+        await using var session = await sessions.BeginReadAsync(cancellationToken);
+        var lease = RequireLease(session, receiverInstanceId, clock.UtcNow);
+        var settings = session.QueryNoTracking<ReceiverModelSettings>().SingleOrDefault(item => item.ConnectorId == lease.ConnectorId);
+        return new ReceiverModelSettingsIntentView
+        {
+            ConnectorId = lease.ConnectorId,
+            ReceiverInstanceId = lease.ReceiverInstanceId,
+            Revision = settings?.Revision ?? 0,
+            Desired = ReceiverModelSettingsRules.Read<ReceiverModelSelection>(settings?.DesiredJson),
+            RouteOverrides = supportsBranchOverrides ? RouteModelSettingsRules.Overrides(session, lease.ConnectorId, supportsServiceTiers) : null
+        };
+    }
+
     public async Task<ReceiverModelSettingsView> SyncAsync(ReceiverModelSettingsSync command, CancellationToken cancellationToken = default)
     {
         if (command is null || command.ReceiverInstanceId == Guid.Empty) throw Fail.Validation("A receiver instance is required.", "receiver_instance_id");
-        var catalog = ReceiverModelSettingsRules.ValidateCatalog(command.Catalog);
+        var submittedCatalog = command.Catalog is { } submitted ? ReceiverModelSettingsRules.ValidateCatalog(submitted) : null;
+        if (submittedCatalog is not null && command.NativeDefault is not null)
+            throw Fail.Validation("Include native_default inside a submitted catalog.", "native_default");
+        if (submittedCatalog is null && command.CatalogRefresh?.Success == true)
+            throw Fail.Validation("A successful catalog refresh requires a catalog.", "catalog");
+        ReceiverModelSettingsRules.ValidateNativeDefault(command.NativeDefault, "native_default");
         // receiver-route-model-settings.md §3: new fields only from an instance that implements the extension.
         var supportsRoutes = command.SupportsRouteOverrides == true;
         var supportsBranches = supportsRoutes && command.SupportsBranchOverrides == true;
@@ -26,7 +52,7 @@ public sealed class ReceiverModelSettingsService(IDataSessionFactory sessions, I
             throw Fail.Validation("supports_branch_overrides requires supports_route_overrides=true.", "supports_branch_overrides");
         if (supportsServiceTiers && !supportsBranches)
             throw Fail.Validation("supports_service_tiers requires supports_branch_overrides=true.", "supports_service_tiers");
-        if (!supportsServiceTiers && ReceiverModelSettingsRules.HasSpeedMetadata(catalog))
+        if (!supportsServiceTiers && submittedCatalog is not null && ReceiverModelSettingsRules.HasSpeedMetadata(submittedCatalog))
             throw Fail.Validation("Speed metadata requires supports_service_tiers=true.", "catalog");
         if (command.RouteReceipts is { } routeReceipts)
         {
@@ -50,10 +76,11 @@ public sealed class ReceiverModelSettingsService(IDataSessionFactory sessions, I
             var currentLease = RequireLease(snapshot, command.ReceiverInstanceId, observedAt);
             var observed = snapshot.QueryNoTracking<ReceiverModelSettings>()
                 .SingleOrDefault(item => item.ConnectorId == currentLease.ConnectorId);
+            var nextCatalog = ResolveCatalog(submittedCatalog, command.NativeDefault, ReadCatalog(observed));
             if (observed is not null && observed.ReceiverInstanceId == currentLease.ReceiverInstanceId
                 && observed.InstallationId == currentLease.InstallationId && observed.AccessTokenId == accessor.Current.TokenId
-                && observed.SupportsRouteOverrides == supportsBranches && observed.CatalogVersion == catalog.Version
-                && observed.CatalogJson == ReceiverModelSettingsRules.Json(WithNativeDefault(catalog, ReadNativeDefault(observed)))
+                && observed.SupportsRouteOverrides == supportsBranches && observed.CatalogVersion == nextCatalog.Version
+                && observed.CatalogJson == ReceiverModelSettingsRules.Json(nextCatalog)
                 && (command.Receipt is null || observed.ReceiptJson == ReceiverModelSettingsRules.Json(command.Receipt)))
                 return ReadView(snapshot, currentLease.ConnectorId, observed, observedAt, supportsBranches, supportsServiceTiers);
         }
@@ -63,8 +90,9 @@ public sealed class ReceiverModelSettingsService(IDataSessionFactory sessions, I
         var lease = RequireLease(session, command.ReceiverInstanceId, now);
         var connectorId = lease.ConnectorId;
         var row = session.Query<ReceiverModelSettings>().SingleOrDefault(item => item.ConnectorId == connectorId);
-        var previousDefault = ReadNativeDefault(row);
-        catalog = WithNativeDefault(catalog, previousDefault);
+        var previousCatalog = ReadCatalog(row);
+        var previousDefault = previousCatalog?.NativeDefault;
+        var catalog = ResolveCatalog(submittedCatalog, command.NativeDefault, previousCatalog);
         if (row is null) { row = ReceiverModelSettings.Create(connectorId); session.Add(row); }
         else if (row.CatalogVersion != catalog.Version)
         {
@@ -155,8 +183,21 @@ public sealed class ReceiverModelSettingsService(IDataSessionFactory sessions, I
         return supportsBranches ? view with { RouteOverrides = RouteModelSettingsRules.Overrides(session, connectorId, supportsServiceTiers) } : view;
     }
 
-    private static ReceiverNativeModelDefault? ReadNativeDefault(ReceiverModelSettings? row) =>
-        ReceiverModelSettingsRules.Read<ReceiverModelCatalog>(row?.CatalogJson)?.NativeDefault;
+    private static ReceiverModelCatalog? ReadCatalog(ReceiverModelSettings? row) =>
+        ReceiverModelSettingsRules.Read<ReceiverModelCatalog>(row?.CatalogJson);
+
+    private static ReceiverModelCatalog ResolveCatalog(ReceiverModelCatalog? submitted, ReceiverNativeModelDefault? nativeDefault,
+        ReceiverModelCatalog? saved)
+    {
+        var catalog = submitted ?? ((saved ?? EmptyCatalog) with { NativeDefault = nativeDefault });
+        return WithNativeDefault(catalog, saved?.NativeDefault);
+    }
+
+    private static ReceiverModelCatalog CreateEmptyCatalog()
+    {
+        var catalog = new ReceiverModelCatalog { Models = [], Version = string.Empty };
+        return catalog with { Version = ReceiverModelSettingsRules.CatalogHash(catalog) };
+    }
 
     private static ReceiverModelCatalog WithNativeDefault(ReceiverModelCatalog catalog, ReceiverNativeModelDefault? previousDefault)
     {

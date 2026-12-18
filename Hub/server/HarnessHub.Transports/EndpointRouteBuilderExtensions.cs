@@ -90,6 +90,8 @@ public static class EndpointRouteBuilderExtensions
                     view = view with { Entries = view.Entries with { ReceiverDisplayMetadata = false } };
                 if (context.Request.Headers[DesktopProtocol.ModelMcpSurfaceHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { ModelMcpSurface = false } };
+                if (context.Request.Headers[DesktopProtocol.ReceiverModelSettingsIntentReadHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { ReceiverModelSettingsIntentRead = false } };
                 if (context.Request.Headers[DesktopProtocol.KeyVaultHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { KeyVault = false } };
                 if (context.Request.Headers[DesktopProtocol.KeyVaultWebsiteAccountsHeader] != DesktopProtocol.Version)
@@ -255,6 +257,12 @@ public static class EndpointRouteBuilderExtensions
 
         // Instance-scoped receiver control, including friends with no project routes.
         // This is intentionally not an MCP tool or a remote administration endpoint.
+        api.MapGet("/receiver-model-settings/intent",
+            (Guid receiver_instance_id, bool? supports_branch_overrides, bool? supports_service_tiers,
+                IReceiverModelSettingsService settings, HttpContext context) => ApiResults.RunAsync(context, async () =>
+                ApiResults.Data(context, await settings.ReadIntentAsync(receiver_instance_id, supports_branch_overrides == true,
+                    supports_service_tiers == true, context.RequestAborted))));
+
         api.MapPost("/receiver-model-settings/sync",
             (IReceiverModelSettingsService settings, HttpContext context) => ApiResults.RunAsync(context, async () =>
             {

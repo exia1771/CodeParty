@@ -187,6 +187,7 @@ export class HubClient {
       method: 'GET', headers: {
         'X-HarnessHub-Receiver-Group-Workflows': '1',
         'X-HarnessHub-Receiver-Directory-V2': '1',
+        'X-HarnessHub-Receiver-Model-Settings-Intent-Read': '1',
         'X-HarnessHub-Background-Task-Details': '1',
         'X-HarnessHub-Background-Task-Targets': '1',
         'X-HarnessHub-Browser-Previews': '1',

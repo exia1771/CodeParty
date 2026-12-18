@@ -40,6 +40,7 @@ internal static class ModelPickerWindowChecks
         CheckSessionListActiveHighlight(screenshots);
         CheckWindowHostAndChatIntegration();
         CheckWindowSizePersistenceAndScreenClamp();
+        CheckOnDemandCatalogRefresh();
         CheckCloseAndEscDiscardDraftsInDirectAndGroupWindows(screenshots);
         CheckActualModelsNoDuplicateFailureAndUnstartedMismatch();
         CheckViewLayoutScrollingSplitterAndEffortRail(screenshots);
@@ -47,6 +48,115 @@ internal static class ModelPickerWindowChecks
         CheckCompactLeftRailSelection(screenshots);
         CheckEffortTierSemantics(screenshots);
         Console.WriteLine("PASS: session list active green fill, model picker unified green highlight, multi-friend draft batching and per-route receipts, close/Esc draft discard, actual receiver models, no duplicate left failure detail, unstarted/mismatch states, window host, size/splitter persistence, effort rail, scrolling, and C04 long model wrapping/marquee");
+    }
+
+    public static void CheckOnDemandCatalogRefresh()
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var project = Guid.NewGuid();
+        var branch = Guid.NewGuid();
+        var first = MakeMember("Fresh");
+        var second = MakeMember("Cached");
+        var firstId = first.MembershipId!.Value;
+        var secondId = second.MembershipId!.Value;
+        var catalog = new ReceiverModelCatalog
+        {
+            Version = "cached",
+            Models = [new ReceiverModelOption { Provider = "openai", ModelId = "codex", ReasoningEfforts = ["medium"] }]
+        };
+        var states = new ConcurrentDictionary<Guid, RouteModelSettingsView>();
+        states[firstId] = MakeRouteState(project, firstId, branch, first.AgentId!.Value, Guid.NewGuid(), catalog,
+            "openai", "codex", "medium", null, "applied", null) with { Catalog = null, Supported = false, Online = false };
+        states[secondId] = MakeRouteState(project, secondId, branch, second.AgentId!.Value, Guid.NewGuid(), catalog,
+            "openai", "codex", "medium", null, "applied", null);
+        var requests = new ConcurrentDictionary<Guid, TaskCompletionSource<RouteModelSettingsView>>();
+        requests[firstId] = NewRequest();
+        requests[secondId] = NewRequest();
+        var started = new ConcurrentQueue<Guid>();
+        var gateway = new ServiceGateway(
+            SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<IAdminService>((method, args) =>
+            {
+                var membership = (Guid)args![1]!;
+                if (method.Name == nameof(IAdminService.GetRouteModelSettingsAsync))
+                    return Task.FromResult(states[membership]);
+                if (method.Name != nameof(IAdminService.RefreshRouteModelCatalogAsync))
+                    throw new NotSupportedException(method.Name);
+                var request = requests[membership];
+                started.Enqueue(membership);
+                return request.Task;
+            }),
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            entries: new MetaEntriesView
+            {
+                Http = true, Mcp = true, A2a = false, EventStream = true, ReceiverModelSettingsIntentRead = true
+            });
+        using var firstPicker = new RouteModelPickerViewModel(gateway, project);
+        using var secondPicker = new RouteModelPickerViewModel(gateway, project);
+        firstPicker.SetBranch(branch);
+        firstPicker.SetRoute(firstId);
+        secondPicker.SetBranch(branch);
+        secondPicker.SetRoute(secondId);
+        PumpTask(firstPicker.RefreshAsync());
+        PumpTask(secondPicker.RefreshAsync());
+        Assert(started.IsEmpty, "native catalog lookup started before opening the model picker");
+
+        var group = new GroupViewModel("Catalog", "", [Colors.CadetBlue, Colors.SteelBlue], [first, second], new NullChannel())
+        {
+            ProjectId = project,
+            MemberModelPickerProvider = member => member.MembershipId == firstId ? firstPicker : secondPicker
+        };
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window { Content = chat, Width = 900, Height = 640, ShowInTaskbar = false, ShowActivated = false };
+        window.Show();
+        try
+        {
+            Drain();
+            var popup = chat.OpenModelPickerPopup(second) ?? throw new InvalidOperationException("catalog picker did not open");
+            WaitForCondition(() => started.Count == 1, "selected cached catalog lookup");
+            Assert(started.SequenceEqual([secondId]) && popup.HasCatalogModels && popup.IsRefreshingCatalog,
+                "opening a specific friend must show its cached list while refreshing only that friend");
+            chat.OpenModelPickerPopup(first);
+            WaitForCondition(() => started.Count == 2, "catalog lookup for a live receiver without a published catalog");
+            Assert(started.SequenceEqual([secondId, firstId]) && !popup.HasCatalogModels && popup.IsRefreshingCatalog,
+                "a fresh receiver without a previously published catalog did not begin its lookup");
+            chat.OpenModelPickerPopup(second);
+            Assert(popup.HasCatalogModels && popup.IsRefreshingCatalog,
+                "returning to an in-flight lookup did not restore its refresh state");
+            chat.OpenModelPickerPopup(first);
+            requests[secondId].SetException(new HarnessHubBusinessException(BusinessErrorCodes.ResourceBusy, "Synthetic offline",
+                new Dictionary<string, object?> { ["catalog_refresh"] = "offline" }));
+            WaitForCondition(() => !secondPicker.IsCatalogReadPending, "unselected catalog failure");
+            Assert(started.Count == 2 && popup.IsRefreshingCatalog && popup.CatalogRefreshError is null,
+                "a late failure affected another friend or a repeated selection restarted an in-flight lookup");
+            states[firstId] = states[firstId] with { Catalog = catalog with { Version = "fresh" }, Online = true, Supported = true };
+            requests[firstId].SetResult(states[firstId]);
+            WaitForCondition(() => popup.HasCatalogModels && !popup.IsRefreshingCatalog, "fresh catalog arrival");
+
+            requests[secondId] = NewRequest();
+            chat.CloseModelPickerPopup(restoreFocus: false);
+            var closed = chat.OpenModelPickerPopup(second) ?? throw new InvalidOperationException("second picker did not reopen");
+            WaitForCondition(() => started.Count == 3, "catalog refresh after reopening");
+            chat.CloseModelPickerPopup(restoreFocus: false);
+            popup = chat.OpenModelPickerPopup(second) ?? throw new InvalidOperationException("catalog picker did not reopen during refresh");
+            states[secondId] = states[secondId] with { Catalog = catalog with { Version = "refreshed" } };
+            requests[secondId].SetResult(states[secondId]);
+            WaitForCondition(() => secondPicker.Settings?.Catalog?.Version == "refreshed" && !popup.IsRefreshingCatalog,
+                "reopened catalog arrival");
+            Assert(started.Count == 3 && closed.Members.Count == 0 && popup.HasCatalogModels,
+                "reopening ran a duplicate lookup or applied a late response to the closed picker");
+        }
+        finally
+        {
+            foreach (var (membership, request) in requests)
+                request.TrySetResult(states[membership]);
+            window.Close();
+        }
+
+        static MemberViewModel MakeMember(string name) => new(name, "developer", Colors.CadetBlue, Colors.SteelBlue,
+            Presence.Idle, "", []) { AgentId = Guid.NewGuid(), MembershipId = Guid.NewGuid() };
+        static TaskCompletionSource<RouteModelSettingsView> NewRequest() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private static void CheckSessionListActiveHighlight(string? screenshots)

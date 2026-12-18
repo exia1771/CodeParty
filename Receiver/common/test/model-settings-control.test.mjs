@@ -237,6 +237,84 @@ function routeSetup({ desired = { revision: 3, model_id: 'fixed-model', reasonin
 }
 const r1 = { key: 'r1', projectId: P1, membershipId: M1 }, r2 = { key: 'r2', projectId: P2, membershipId: M2 };
 
+test('publishing a display observation cannot replace a newer intent read', async () => {
+  const control = new ModelSettingsControl(models);
+  control.configure(true, 'hub', true, false, true, false, true, true);
+  let desired = null;
+  const identity = { connector_id: connector, receiver_instance_id: instance };
+  const posting = Promise.withResolvers(), release = Promise.withResolvers();
+  const hub = {
+    get: async (url, query) => {
+      assert.equal(url, '/api/v1/receiver-model-settings/intent');
+      assert.deepEqual(query, { receiver_instance_id: instance, supports_branch_overrides: 'true' });
+      return { ...identity, revision: desired?.revision ?? 0, desired, route_overrides: [] };
+    },
+    post: async (url, body) => {
+      assert.equal(url, '/api/v1/receiver-model-settings/sync');
+      assert.equal(Object.hasOwn(body, 'catalog'), false);
+      assert.deepEqual(body.native_default, { model_id: 'fixed-model', reasoning_effort: 'medium' });
+      posting.resolve();
+      await release.promise;
+      return { ...identity, revision: 0, desired: null, route_overrides: [] };
+    },
+  };
+  await control.readIntent(hub, instance);
+  control.updateNativeDefault({ model: 'fixed-model', reasoningEffort: 'medium' });
+  const publication = control.publishObservations(hub, instance, () => []);
+  try {
+    await posting.promise;
+    desired = { revision: 1, model_id: 'fixed-model', reasoning_effort: 'high' };
+    control.noticeIntentChanged();
+    await control.readIntent(hub, instance);
+  } finally { release.resolve(); }
+  await publication;
+  assert.equal(control.awaitingLatestIntent, false);
+  assert.deepEqual(control.desired, desired);
+});
+
+test('an explicit speed is checked before apply while catalog refreshes preserve applied native state', async () => {
+  const control = new ModelSettingsControl(models);
+  control.configure(true, 'hub', true, false, true, true, false, true);
+  const route = { ...r1, branchId: '00000000-0000-4000-8000-0000000000c1', sessionId: 'session' };
+  const override = { project_id: P1, membership_id: M1, branch_id: route.branchId, revision: 1,
+    model_id: 'fixed-model', reasoning_effort: 'high', service_tier: 'fast' };
+  const hub = { get: async () => ({ connector_id: connector, receiver_instance_id: instance, revision: 0,
+    desired: null, route_overrides: [override] }) };
+  const speedEvidence = { provider: 'openai', speed_billing: 'chatgpt_credits',
+    models: [{ model_id: 'fixed-model', service_tiers: ['fast'] }] };
+  const applied = [];
+  await control.sync({ hub, instanceId: instance, renew: async () => true, routes: () => [route],
+    prepare: targets => {
+      assert.equal(targets[0].service_tier, 'fast');
+      control.updateNativeSpeeds(speedEvidence);
+    },
+    apply: async (_route, selected) => { applied.push(selected.service_tier); return route.sessionId; } });
+  assert.deepEqual(applied, ['fast']);
+  control.updateCatalog([...models, { model_id: 'other-model', reasoning_efforts: [] }]);
+  assert.equal(control.confirmed(route.key, route.sessionId, route), true);
+  control.updateNativeSpeeds(null);
+  assert.equal(control.confirmed(route.key, route.sessionId, route), false);
+  assert.equal(control.runningSignature(route.key, route.sessionId), null);
+  assert.equal(await control.ensure(route.key, route.sessionId, false, () => assert.fail(), route), false);
+});
+
+test('a requested catalog refresh publishes options only if the saved model list could be read', async () => {
+  const control = new ModelSettingsControl(models);
+  control.configure(true, 'hub', true, false, true, false, false, true);
+  const reports = [];
+  const options = { instanceId: instance, renew: async () => true, hub: { post: async (_url, body) => {
+    reports.push(body);
+    return { connector_id: connector, receiver_instance_id: instance };
+  } } };
+  await control.syncCatalog({ ...options, refreshId: 'try-1', reloadCatalog: async () => false });
+  await control.syncCatalog({ ...options, refreshId: 'try-2', reloadCatalog: async () => true });
+  assert.deepEqual(reports[0].catalog_refresh, { request_id: 'try-1', success: false });
+  assert.equal(Object.hasOwn(reports[0], 'catalog'), false);
+  assert.deepEqual(reports[1].catalog_refresh, { request_id: 'try-2', success: true });
+  assert.deepEqual(reports[1].catalog.models, control.catalog.models);
+  assert.equal(control.synced, false, 'Publishing choices never supplies an effective selection');
+});
+
 test('returning to the running selection acknowledges the latest route revision without another switch', async () => {
   const intent = { project_id: P1, membership_id: M1, revision: 1, model_id: 'fixed-model', reasoning_effort: 'medium' };
   const { control, view } = routeSetup({ desired: null, overrides: [intent] });

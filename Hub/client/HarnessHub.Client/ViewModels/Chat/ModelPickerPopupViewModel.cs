@@ -21,6 +21,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
 {
     private readonly GroupViewModel group;
     private readonly List<ModelPickerMemberItem> trackedItems = [];
+    private readonly HashSet<CatalogTarget> requestedCatalogs = [];
     private ConversationBranchesViewModel? observedBranches;
     private ModelPickerMemberItem? selectedMember;
     private RouteModelPickerViewModel? observedPicker;
@@ -28,6 +29,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     private string? lastCatalogSignature;
     private bool applying;
     private bool refreshing;
+    private bool refreshCatalogOnSelection;
+    private CatalogTarget? catalogTarget;
     private bool catalogRefreshed;
     private string? catalogRefreshError;
     private string? catalogVersionAtRefresh;
@@ -63,11 +66,25 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         : catalogRefreshed ? Loc.F("Chat.0343", ActivePicker?.Choices.Count ?? 0)
         : Loc.T("Chat.0344");
 
-    private async Task RefreshCatalogAsync()
+    internal void SetPopupOpen(bool value)
     {
-        if (ActivePicker is not { } picker || refreshing) return;
-        var branch = picker.BranchId;
-        var membership = picker.MembershipId;
+        refreshCatalogOnSelection = value;
+        if (value) RefreshSelectedCatalog();
+        else ClearCatalogRefreshState();
+    }
+
+    private void RefreshSelectedCatalog()
+    {
+        if (refreshCatalogOnSelection && ActivePicker is { SupportsOnDemandCatalog: true, Settings.ConnectorId: not null })
+            _ = RefreshCatalogAsync(automatic: true);
+    }
+
+    private async Task RefreshCatalogAsync(bool automatic = false)
+    {
+        if (disposed || ActivePicker is not { HasRoute: true } picker || refreshing || applying) return;
+        var target = new CatalogTarget(picker, picker.MembershipId, picker.BranchId, picker.Settings?.ConnectorId, picker.CatalogConnection);
+        if (!requestedCatalogs.Add(target) && automatic && !picker.IsCatalogReadPending) return;
+        catalogTarget = target;
         refreshing = true;
         catalogRefreshed = false;
         catalogRefreshError = null;
@@ -76,7 +93,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         try
         {
             var error = await picker.RefreshCatalogAsync();
-            if (!disposed && ReferenceEquals(picker, ActivePicker) && picker.BranchId == branch && picker.MembershipId == membership)
+            if (!disposed && ReferenceEquals(catalogTarget, target) && target.Matches(ActivePicker))
             {
                 catalogRefreshError = error;
                 catalogRefreshed = error is null;
@@ -84,9 +101,21 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         }
         finally
         {
-            refreshing = false;
-            if (!disposed) RaiseCatalogRefreshState();
+            if (ReferenceEquals(catalogTarget, target))
+            {
+                refreshing = false;
+                if (!disposed) RaiseCatalogRefreshState();
+            }
         }
+    }
+
+    private void ClearCatalogRefreshState()
+    {
+        catalogTarget = null;
+        refreshing = false;
+        catalogRefreshed = false;
+        catalogRefreshError = null;
+        catalogVersionAtRefresh = null;
     }
 
     private void RaiseCatalogRefreshState()
@@ -114,8 +143,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         set
         {
             if (ReferenceEquals(selectedMember, value)) return;
-            catalogRefreshed = false;
-            catalogRefreshError = null;
+            ClearCatalogRefreshState();
             if (selectedMember is not null) selectedMember.IsSelected = false;
             if (observedPicker is not null)
             {
@@ -132,7 +160,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             lastCatalogSignature = null;
             OnPropertyChanged();
             RaiseActiveState(forceRebuild: true);
-            OnPropertyChanged(nameof(RefreshCatalogToolTip));
+            OnPropertyChanged(nameof(IsRefreshingCatalog));
+            RefreshSelectedCatalog();
         }
     }
 
@@ -593,10 +622,17 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         }
         if (args.PropertyName is null or "" or nameof(RouteModelPickerViewModel.Settings) or nameof(RouteModelPickerViewModel.DraftEffortChoices))
         {
+            if (catalogTarget is { } target && !target.Matches(ActivePicker))
+            {
+                ClearCatalogRefreshState();
+                OnPropertyChanged(nameof(IsRefreshingCatalog));
+            }
             if (catalogRefreshError is not null && ActivePicker?.Settings?.Catalog is { Models.Count: > 0 } catalog
                 && catalog.Version != catalogVersionAtRefresh)
                 catalogRefreshError = null;
             RaiseActiveState(forceRebuild: false);
+            if (args.PropertyName is null or "" or nameof(RouteModelPickerViewModel.Settings))
+                RefreshSelectedCatalog();
         }
     }
 
@@ -1068,6 +1104,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     {
         if (disposed) return;
         disposed = true;
+        SetPopupOpen(false);
         group.PropertyChanged -= OnGroupPropertyChanged;
         group.RouteModelPickersInvalidated -= OnPickersInvalidated;
         AttachBranches(null);
@@ -1088,6 +1125,14 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
 
     private sealed record BatchEntry(ModelPickerMemberItem Item, Guid? MembershipId, Guid? BranchId,
         long DraftGeneration, RouteModelDraftSnapshot? Snapshot);
+
+    private sealed record CatalogTarget(RouteModelPickerViewModel Picker, Guid? Membership, Guid? Branch, Guid? Connector, long Connection)
+    {
+        public bool Matches(RouteModelPickerViewModel? picker) => ReferenceEquals(Picker, picker)
+            && Picker.MembershipId == Membership && Picker.BranchId == Branch
+            && (Connector is null || Connector == Picker.Settings?.ConnectorId)
+            && Picker.CatalogConnection == Connection;
+    }
 }
 
 /// <summary>One friend row in the left pane of <see cref="ModelPickerPopupViewModel"/>.</summary>

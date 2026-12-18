@@ -55,7 +55,10 @@ public sealed record ReceiverModelReceipt
 public sealed record ReceiverModelSettingsSync
 {
     [JsonPropertyName("receiver_instance_id")] public required Guid ReceiverInstanceId { get; init; }
-    [JsonPropertyName("catalog")] public required ReceiverModelCatalog Catalog { get; init; }
+    /// <summary>Omit when the Hub supports intent reads and the saved catalog should be preserved.</summary>
+    [JsonPropertyName("catalog")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ReceiverModelCatalog? Catalog { get; init; }
+    /// <summary>New native-default evidence when synchronizing without a catalog.</summary>
+    [JsonPropertyName("native_default")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ReceiverNativeModelDefault? NativeDefault { get; init; }
     [JsonPropertyName("receipt")] public ReceiverModelReceipt? Receipt { get; init; }
     /// <summary>receiver-route-model-settings.md §3: only sent when meta.entries.receiver_route_model_overrides is true; omitted keeps old request hashes.</summary>
     [JsonPropertyName("supports_route_overrides")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? SupportsRouteOverrides { get; init; }
@@ -72,6 +75,15 @@ public sealed record ReceiverModelCatalogRefreshReceipt
 {
     [JsonPropertyName("request_id")] public required Guid RequestId { get; init; }
     [JsonPropertyName("success")] public required bool Success { get; init; }
+}
+
+public sealed record ReceiverModelSettingsIntentView
+{
+    [JsonPropertyName("connector_id")] public required Guid ConnectorId { get; init; }
+    [JsonPropertyName("receiver_instance_id")] public required Guid ReceiverInstanceId { get; init; }
+    [JsonPropertyName("revision")] public long Revision { get; init; }
+    [JsonPropertyName("desired")] public ReceiverModelSelection? Desired { get; init; }
+    [JsonPropertyName("route_overrides")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<RouteModelOverrideView>? RouteOverrides { get; init; }
 }
 
 public sealed record ReceiverModelSettingsView

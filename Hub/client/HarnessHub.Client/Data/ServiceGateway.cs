@@ -102,6 +102,9 @@ public sealed class ServiceGateway
 
     public bool SupportsBrowserPreviews => (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverBrowserPreviews: true };
 
+    internal bool SupportsOnDemandModelCatalog =>
+        (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverModelSettingsIntentRead: true };
+
     /// <summary>Tenant Key Vault metadata, grants and audit ledger advertised in Hub meta.</summary>
     public bool SupportsKeyVault => (connection?.Meta?.Entries ?? fixedEntries) is { KeyVault: true };
 

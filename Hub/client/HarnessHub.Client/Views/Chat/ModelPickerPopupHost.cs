@@ -139,6 +139,7 @@ public sealed class ModelPickerPopupHost : IDisposable
         if (member is not null) SelectMember(member);
         sessionActive = true;
         popup.IsOpen = true;
+        viewModel?.SetPopupOpen(true);
         ScheduleFocusDefault();
         return viewModel;
     }
@@ -393,6 +394,7 @@ public sealed class ModelPickerPopupHost : IDisposable
         anchorToggles = false;
         if (model is not null)
         {
+            model.SetPopupOpen(false);
             model.ApplyCompleted -= OnApplyCompleted;
             model.PropertyChanged -= OnViewModelPropertyChanged;
             if (model.IsApplyingAll)

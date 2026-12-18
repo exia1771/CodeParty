@@ -160,6 +160,7 @@ async function createHarness(t, {
   const commands = [];
   const posts = [];
   const modelSyncs = [];
+  const modelIntentReads = [];
   const sequenceLog = [];
   const hub = {
     metaCalls: 0,
@@ -174,6 +175,7 @@ async function createHarness(t, {
     commands,
     posts,
     modelSyncs,
+    modelIntentReads,
     sequenceLog,
     allWorkspaces,
     readMessageGate: null,
@@ -241,6 +243,12 @@ async function createHarness(t, {
       }
     },
     async get(url, query = {}) {
+      if (url === '/api/v1/receiver-model-settings/intent') {
+        assert.equal(entries.receiver_model_settings_intent_read, true);
+        modelIntentReads.push(structuredClone(this.desired));
+        return { connector_id: ID.connector, receiver_instance_id: query.receiver_instance_id,
+          revision: this.desired?.revision ?? 0, desired: structuredClone(this.desired), route_overrides: [] };
+      }
       if (url === '/api/v1/projects') {
         return { projects: this.visible ? [{ project_id: ID.project, name: 'Probe', conversation_kind: 'direct', membership_id: ID.membership }] : [] };
       }
@@ -288,12 +296,12 @@ async function createHarness(t, {
       posts.push({ url, body: structuredClone(body) });
       if (url === '/api/v1/receiver-model-settings/sync') {
         modelSyncs.push({ desired: structuredClone(this.desired), body: structuredClone(body) });
-        sequenceLog.push(`model-sync:${this.desired.model_id}:${this.desired.reasoning_effort}`);
+        sequenceLog.push(`model-sync:${this.desired?.model_id}:${this.desired?.reasoning_effort}`);
         return {
           connector_id: ID.connector,
           receiver_instance_id: body.receiver_instance_id,
           catalog: body.catalog,
-          revision: this.desired.revision,
+          revision: this.desired?.revision ?? 0,
           desired: structuredClone(this.desired),
           route_overrides: [],
         };
@@ -367,6 +375,55 @@ async function createHarness(t, {
   t.after(async () => { await connector.stop(); await rm(root, { recursive: true, force: true }); });
   return { hub, connector, runtime, root, workDir, stateDir, workspace, branchWorkspaces };
 }
+
+test('cold default input does not wait for the display catalog or for publication of the observed default', async t => {
+  const runtime = new FakeRuntime();
+  const report = Promise.withResolvers();
+  let defaultPublication;
+  let message;
+  runtime.readNativeModelDefault = async () => assert.fail('Startup probed a display default');
+  runtime.readModelServiceTiers = async () => assert.fail('An ordinary default turn probed the speed catalog');
+  t.after(() => report.resolve());
+  const { connector, hub } = await createHarness(t, {
+    runtime, desired: null,
+    entries: { receiver_model_settings_intent_read: true, receiver_native_model_defaults: true,
+      receiver_branch_model_overrides: true, receiver_model_service_tiers: true },
+    beforeStart(hub) {
+      message = hub.commitMessage('First input uses the native default');
+      const post = hub.post.bind(hub);
+      hub.post = async (url, body) => {
+        if (url === '/api/v1/receiver-model-settings/sync' && body.native_default) {
+          defaultPublication = body;
+          await report.promise;
+        }
+        return post(url, body);
+      };
+    },
+  });
+  try {
+    await until(() => defaultPublication && connector.store.event(message.eventId)?.state === 'completed');
+    assert.deepEqual(defaultPublication.native_default, { model_id: 'gpt-5', reasoning_effort: 'medium' });
+    assert.equal(Object.hasOwn(defaultPublication, 'catalog'), false);
+    assert.equal(hub.modelSyncs.length, 0, 'Native input completed while the display update was outstanding');
+    assert.ok(hub.modelIntentReads.length >= 2, 'startup and first input confirm the effective intent');
+    assert.deepEqual(runtime.prompts.map(({ model, reasoningEffort }) => [model, reasoningEffort]), [['gpt-5', 'medium']]);
+  } finally { report.resolve(); }
+});
+
+test('the first input re-reads an explicit model change before the stream announces it', async t => {
+  const { connector, hub, runtime } = await createHarness(t, {
+    desired: null, entries: { receiver_model_settings_intent_read: true },
+  });
+  const route = connector.routes.get(ID.project);
+  await until(() => connector.workspaceSubscription.hasModelVersion && !connector.hasPendingModelNotice() && !route.busy);
+  hub.desired = structuredClone(MODEL_B);
+  const message = hub.commitMessage('First input uses the freshly saved model');
+  hub.wake();
+  await until(() => connector.store.event(message.eventId)?.state === 'completed');
+  assert.deepEqual(runtime.prompts.map(({ model, reasoningEffort }) => [model, reasoningEffort]), [['gpt-5-mini', 'high']]);
+  assert.ok(hub.modelIntentReads.some(selection => selection?.revision === MODEL_B.revision));
+  assert.ok(hub.modelSyncs.every(({ body }) => !Object.hasOwn(body, 'catalog')));
+});
 
 test('first-frame model change is confirmed before the first native submit and delivers once', async t => {
   const streamGate = Promise.withResolvers();
