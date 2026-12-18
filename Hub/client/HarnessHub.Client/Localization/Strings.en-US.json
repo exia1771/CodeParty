@@ -4433,6 +4433,8 @@
   "Member.0659": "Path format or host differs from the shared folder; choose a directory manually",
   "Member.0660": "Choose a target workspace directory for this receiver",
   "Member.0661": "Using the directory previously mapped to this receiver on this branch",
+  "Member.0662": "Reasoning effort: configured as {0} for this conversation; the receiver has not confirmed it yet.",
+  "Member.0663": "Model: configured as {0} for this conversation; the receiver has not confirmed it yet.",
   "Shell.0241": "The selected receiver has no registered default workspace. Choose a folder for this conversation.",
   "Shell.0242": "{0} default workspace is unavailable ({1}). Choose another folder.",
   "Shell.0243": "Cancelled: no valid workspace directory was selected for the target receiver.",

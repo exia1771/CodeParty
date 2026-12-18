@@ -19,6 +19,7 @@ public sealed partial class ProjectConnection
 {
     private ConversationBranchesViewModel branches = null!;
     private RouteModelPickerViewModel? modelPicker;
+    private MemberRouteModelReader? memberRouteModels;
     private readonly Dictionary<Guid, (Guid? Connector, RouteModelPickerViewModel Picker)> memberModelPickers = [];
     private bool branchReloadRunning;
     private bool branchReloadAgain;
@@ -59,6 +60,7 @@ public sealed partial class ProjectConnection
         branches.BranchDeleted += OnBranchDeleted;
         branches.HistoryCleared += OnBranchHistoryCleared;
         group.SetBranches(branches);
+        memberRouteModels = new MemberRouteModelReader(gateway, projectId, dispatcher, Lifetime);
         group.MemberModelPickerProvider = GetMemberModelPicker;
         group.CloneFriendProvider = gateway.SupportsFriendClones ? CreateCloneFriendViewModel : null;
         workPoller.ShownBranch = () => ShownBranchId;
@@ -96,6 +98,7 @@ public sealed partial class ProjectConnection
         if (ReferenceEquals(group.Branches, branches)) group.SetBranches(null);
         if (modelPicker is not null && ReferenceEquals(group.ModelPicker, modelPicker)) group.SetModelPicker(null);
         modelPicker = null;
+        memberRouteModels = null;
         group.MemberModelPickerProvider = null;
         group.CloneFriendProvider = null;
         branchMembersCache = null;
@@ -109,6 +112,7 @@ public sealed partial class ProjectConnection
 
     private void OnViewedBranchChanged()
     {
+        RefreshMemberRouteModels();
         modelPicker?.SetBranch(ShownBranchId);
         foreach (var entry in memberModelPickers.Values) entry.Picker.SetBranch(ShownBranchId);
         if (branchMembersCache is { } cached && cached.BranchId != ShownBranchId)
@@ -314,6 +318,7 @@ public sealed partial class ProjectConnection
             modelPicker.SetRoute(friend is { MembershipId: var membership } && membership != Guid.Empty ? membership : null);
         }
         UpdateModelSessionStates();
+        RefreshMemberRouteModels();
         group.NotifyRouteModelPickersChanged();
         if (gateway.SupportsFriendClones && ShownBranchId is { } currentBranch)
         {
@@ -526,7 +531,15 @@ public sealed partial class ProjectConnection
         lastPickerRefresh = now;
         if (modelPicker is not null) _ = modelPicker.RefreshAsync();
         foreach (var entry in memberModelPickers.Values) _ = entry.Picker.RefreshAsync();
+        RefreshMemberRouteModels(force: true);
     }
+
+    /// <summary>
+    /// Member hover cards show this route's configured model / reasoning effort while the receiver reported no
+    /// runtime yet (a new session before its first message). Read-only; the composer picker owns saving.
+    /// </summary>
+    private void RefreshMemberRouteModels(bool force = false) =>
+        memberRouteModels?.Refresh(group.Members, ShownBranchId, force);
 
     /// <summary>Called on the UI thread whenever the shown branch moved; coalesces bursts into one rebuild at a time.</summary>
     private void ScheduleBranchReload()
