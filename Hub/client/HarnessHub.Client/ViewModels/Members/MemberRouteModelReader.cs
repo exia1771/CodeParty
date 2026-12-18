@@ -67,6 +67,32 @@ internal sealed class MemberRouteModelReader
         }
     }
 
+    /// <summary>
+    /// Re-reads a single route after a model configuration event for that membership (receiver.model_override_* /
+    /// model_default_updated). Other routes keep their cache, so one configuration event never turns into a
+    /// group-wide read, and a member that already has a receiver runtime is still skipped.
+    /// </summary>
+    public void RefreshRoute(MemberViewModel member, Guid? branch, bool force = true)
+    {
+        if (lifetime.IsCancellationRequested) return;
+        if (member.MembershipId is not { } membership) return;
+        if (member.HasChatRuntime) return;
+        var connector = member.ParticipationConnectorId;
+        bool clear;
+        long read;
+        lock (gate)
+        {
+            var known = routes.TryGetValue(membership, out var entry);
+            clear = known && (entry.Branch != branch || entry.Connector != connector);
+            if (known && !clear && !force) return;
+            read = ++serial;
+            routes[membership] = (branch, connector, read);
+        }
+
+        if (clear) Clear(member);
+        _ = ReadAsync(member, membership, branch, connector, read);
+    }
+
     private async Task ReadAsync(MemberViewModel member, Guid membership, Guid? branch, Guid? connector, long read)
     {
         RouteModelSettingsView view;

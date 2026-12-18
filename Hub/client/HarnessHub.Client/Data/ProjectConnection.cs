@@ -1331,6 +1331,10 @@ public sealed partial class ProjectConnection : IDisposable
                 {
                     if (modelPicker?.MembershipId == membershipId) _ = modelPicker.RefreshAsync();
                     else if (memberModelPickers.TryGetValue(membershipId, out var entry)) _ = entry.Picker.RefreshAsync();
+                    // The configuration event itself refreshes the affected route of the shown branch, so a hover
+                    // card follows a real save without waiting for a runtime report (which stays non-forcing).
+                    var affected = group.Members.FirstOrDefault(candidate => candidate.MembershipId == membershipId);
+                    if (affected is not null) memberRouteModels?.RefreshRoute(affected, ShownBranchId);
                 }
             }
             else if (projectEvent.Type == "decision.routing_rules.changed")
