@@ -244,6 +244,46 @@ public sealed class RouteModelOverrideTests(ServerTestFixture fixture) : IClassF
     }
 
     [Fact]
+    public async Task Fresh_clone_confirms_its_initial_speed_with_its_own_catalog_before_first_input()
+    {
+        var source = await SetupAsync();
+        var branch = source.World.Project.ActiveBranchId!.Value;
+        var clone = (await Admin.CreateFriendCloneAsync(source.ProjectId, new CreateFriendCloneCommand
+        {
+            BranchId = branch, ExpectedBranchRevision = source.World.Project.BranchRevision, SourceMembershipId = source.MembershipId,
+            Model = new FriendCloneModel { ModelId = "fixed-model", ReasoningEffort = "high", ServiceTier = "fast" }
+        }, fixture.Options())).Data;
+        var instance = Guid.NewGuid();
+        using var claim = await source.Client.PostAsJsonAsync("/api/v1/receiver-launches/claim", new ReceiverLaunchClaim
+        {
+            AgentId = clone.AgentId, SourceReceiverInstanceId = source.InstanceId, CloneReceiverInstanceId = instance
+        }, HarnessJson.Options);
+        claim.EnsureSuccessStatusCode();
+        using var envelope = JsonDocument.Parse(await claim.Content.ReadAsStringAsync());
+        var credentials = envelope.RootElement.GetProperty("data").Deserialize<ReceiverLaunchClaimResult>(HarnessJson.Options)!;
+        using var client = fixture.CreateClient(credentials.AccessToken);
+        var setup = source with { Client = client, ConnectorId = clone.ConnectorId, MembershipId = clone.MembershipId, InstanceId = instance };
+        await RenewAsync(setup);
+
+        var sync = new ReceiverModelSettingsSync
+        {
+            ReceiverInstanceId = instance, SupportsRouteOverrides = true, SupportsBranchOverrides = true, SupportsServiceTiers = true,
+            RouteReceipts = [Receipt(setup, 1, "applied", "fixed-model", "high") with
+                { BranchId = branch, SessionGeneration = 0, ServiceTier = "fast" }]
+        };
+        using var missing = await client.PostAsJsonAsync(Endpoint, sync, HarnessJson.Options);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, missing.StatusCode);
+        using var subscription = fixture.GetService<IEventNotifier>().Subscribe(source.ProjectId);
+        using var confirmed = await client.PostAsJsonAsync(Endpoint, sync with { Catalog = SpeedCatalog() }, HarnessJson.Options);
+        confirmed.EnsureSuccessStatusCode();
+        var view = await Admin.GetRouteModelSettingsAsync(source.ProjectId, clone.MembershipId, branch);
+        Assert.True(view is { Online: true, SessionActive: true, Receipt: { State: "applied", ServiceTier: "fast" } });
+        Assert.True(subscription.Reader.TryRead(out var cursor));
+        await using var session = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
+        Assert.Equal("receiver.model_override_updated", session.QueryNoTracking<EventRecord>().Single(item => item.Seq == cursor).Type);
+    }
+
+    [Fact]
     public async Task Service_tier_is_validated_persisted_and_confirmed_for_one_branch()
     {
         var setup = await SetupAsync();

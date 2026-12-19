@@ -214,13 +214,29 @@ internal static class ModelSpeedChecks
                 && !overflowBadge.IsVisible && picker.StateText.Contains("空闲"),
                 "Apply must submit one branch-scoped intent and wait for the busy receiver");
 
-            state = state with { Receipt = state.Receipt! with { State = "applied", ServiceTier = ModelServiceTiers.Standard } };
+            // A clone can be working on its initial settings before Hub has a matching receipt.
+            var rowModel = group.Activity.AllRows.Single(item => item.Member?.MembershipId == membership);
+            var receipt = state.Receipt!;
+            Assert(rowModel.HasPendingModelSwitch && !rowModel.IsSwitchingModel, "deferred switch lost its activity badge");
+            foreach (var busy in new[] { true, false })
+            {
+                state = state with { SessionActive = true, ReceiverBusy = busy, Receipt = null };
+                await picker.RefreshAsync();
+                Assert(picker.IsPending && picker.StateText == "未确认" && !picker.IsWaitingForIdle && !picker.IsSwitchingModel
+                    && !rowModel.HasPendingModelSwitch && !rowModel.IsSwitchingModel && !overflowBadge.IsVisible,
+                    $"a missing receipt invented a queued or active model switch (busy={busy})");
+            }
+            state = state with { Receipt = receipt with { State = "applying" } };
+            await picker.RefreshAsync();
+            Assert(rowModel.IsSwitchingModel && !rowModel.HasPendingModelSwitch, "applying switch did not animate");
+            state = state with { Receipt = receipt with { State = "applied", ServiceTier = ModelServiceTiers.Standard } };
             await picker.RefreshAsync();
             Assert(picker.ConfirmedServiceTier is null && !badge.IsVisible && !picker.StateText.Contains("已生效"),
                 "an applied receipt for a different speed cannot confirm Fast");
             state = state with { Receipt = state.Receipt! with { ServiceTier = ModelServiceTiers.Fast } };
             await picker.RefreshAsync();
-            Assert(picker.ConfirmedServiceTier == ModelServiceTiers.Fast && badge is { IsVisible: true, Kind: "LightningFast" }
+            Assert(!rowModel.IsSwitchingModel && !rowModel.HasPendingModelSwitch
+                && picker.ConfirmedServiceTier == ModelServiceTiers.Fast && badge is { IsVisible: true, Kind: "LightningFast" }
                 && model.SelectedMember!.AccessibleName.Contains("Fast"),
                 $"matching applied receipt must confirm Fast (confirmed={picker.ConfirmedServiceTier ?? "null"}, badge={badge?.Kind}/{badge?.IsVisible}, state='{picker.StateText}', accessible='{model.SelectedMember?.AccessibleName}')");
             Assert(overflowBadge is { IsVisible: true, Kind: "LightningFast" } &&

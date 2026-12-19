@@ -513,13 +513,14 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
                 return view.Effective.Source switch
                 {
                     RouteModelSources.NativeDefault => offline + Loc.T("Chat.0353"),
-                    RouteModelSources.Override => offline + Loc.T("Chat.0449"),
+                    RouteModelSources.Override => offline + Loc.T(view.SessionActive is null ? "Chat.0449" : "Chat.0400"),
                     _ => offline + Loc.T("Chat.0453")
                 };
             return offline + receipt.State switch
             {
                 "applied" => Loc.T("Chat.0399"),
-                "applying" or "pending" => Loc.T("Chat.0449"),
+                "applying" => Loc.T("Chat.0449"),
+                "pending" => Loc.T(view.SessionActive is null ? "Chat.0449" : "Settings.0208"),
                 "failed" => Loc.T("Chat.0454") + FailureName(receipt.ErrorCode),
                 _ => Loc.T("Chat.0453")
             };
@@ -547,9 +548,11 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     private bool HasQueuedSwitch => view is { ConnectorId: { } connector } current && queuedSwitch is { } queued
         && queued.Connector == connector && (current.RouteRevision == queued.Revision ||
             IsSubmitting && current.RouteRevision == queued.Revision - 1);
+    // ReceiverBusy covers every conversation on the connector, including ordinary
+    // work on a clone's initial configuration. Only a queued request or a
+    // deferred receipt establishes that this route is waiting for idle.
     public bool IsWaitingForIdle => !SessionInactive &&
-        (EffectiveReceipt?.State == "deferred" || (HasQueuedSwitch || view is { ReceiverBusy: true, RouteRevision: > 0 })
-            && EffectiveReceipt?.State is null or "pending");
+        (EffectiveReceipt?.State == "deferred" || HasQueuedSwitch && EffectiveReceipt?.State is null or "pending");
     public string? PendingModelSwitchTip => !lifetime.IsCancellationRequested && IsWaitingForIdle
         ? (view?.Online == false ? Loc.T("Chat.0349") : string.Empty) + Loc.T("Chat.0450")
         : null;
@@ -576,8 +579,11 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         && applied.ReasoningEffort == DraftEffort
         && applied.ServiceTier == NormalizedDraftServiceTier;
     private bool SuppressSwitchProgress => SessionInactive || HasQueuedSwitch || IsWaitingForIdle;
+    // Older Hub versions omit session_active. Keep their progress indication
+    // while current sessions with no receipt continue polling without an animation.
     public bool IsSwitchingModel => !lifetime.IsCancellationRequested && Error is null && !SuppressSwitchProgress && (IsSubmitting
-        || (view is { Online: true, RouteRevision: > 0 } && EffectiveReceipt?.State is null or "pending" or "applying"));
+        || view is { Online: true, RouteRevision: > 0 } && (EffectiveReceipt?.State == "applying"
+            || view.SessionActive is null && EffectiveReceipt?.State is null or "pending"));
     public string? ModelChangeProblem => !lifetime.IsCancellationRequested && !IsSubmitting
         && (Error is not null || EffectiveReceipt?.State == "failed")
         ? StateText : null;
@@ -861,7 +867,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         else if (lastApplied?.Connector != read.ConnectorId)
             lastApplied = null;
         if (queuedSwitch is { } queued && (read.ConnectorId != queued.Connector || read.RouteRevision > queued.Revision
-            || EffectiveReceipt?.State is "applied" or "failed"))
+            || EffectiveReceipt?.State is "applying" or "applied" or "failed"))
             queuedSwitch = null;
         if (!IsSubmitting) ClearSatisfiedDraft();
         Raise();

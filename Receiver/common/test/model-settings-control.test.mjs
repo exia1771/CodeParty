@@ -294,8 +294,41 @@ test('an explicit speed is checked before apply while catalog refreshes preserve
   assert.equal(control.confirmed(route.key, route.sessionId, route), true);
   control.updateNativeSpeeds(null);
   assert.equal(control.confirmed(route.key, route.sessionId, route), false);
+  assert.equal(control.routeReceipt(route).error_code, 'catalog_changed');
   assert.equal(control.runningSignature(route.key, route.sessionId), null);
   assert.equal(await control.ensure(route.key, route.sessionId, false, () => assert.fail(), route), false);
+});
+
+test('a rejected route batch remains unsent until a later publication succeeds', async () => {
+  const control = new ModelSettingsControl(models);
+  control.configure(true, 'hub', true, false, true, true, true, true);
+  const route = { ...r1, branchId: '00000000-0000-4000-8000-0000000000c1', sessionId: 'session' };
+  const override = { project_id: P1, membership_id: M1, branch_id: route.branchId, revision: 1,
+    model_id: 'fixed-model', reasoning_effort: 'high', service_tier: 'default' };
+  const identity = { connector_id: connector, receiver_instance_id: instance };
+  const bodies = [];
+  const hub = {
+    get: async () => ({ ...identity, revision: 0, desired: null, route_overrides: [override] }),
+    post: async (_url, body) => {
+      bodies.push(structuredClone(body));
+      if (bodies.length === 1) throw Object.assign(new Error('Rejected receipt'), { status: 422 });
+      return identity;
+    },
+  };
+  await control.readIntent(hub, instance);
+  control.updateNativeSpeeds({ provider: 'openai', models: [{ model_id: 'fixed-model', service_tiers: ['fast'] }] });
+  control.updateNativeDefault({ model: 'fixed-no-effort' });
+  await control.ensure(route.key, route.sessionId, false, async () => route.sessionId, route);
+  const publish = () => control.publishObservations(hub, instance, () => [route]);
+  await publish();
+  assert.equal(bodies[0].route_receipts[0].state, 'applied');
+  assert.equal(bodies[1].route_receipts, undefined);
+  await publish();
+  assert.deepEqual(bodies[2]?.route_receipts, bodies[0].route_receipts);
+  assert.equal(bodies[2].catalog.native_default.model_id, 'fixed-no-effort');
+  assert.equal(Object.hasOwn(bodies[2], 'native_default'), false);
+  await publish();
+  assert.equal(bodies.length, 3, 'accepted observations are deduplicated');
 });
 
 test('a requested catalog refresh publishes options only if the saved model list could be read', async () => {

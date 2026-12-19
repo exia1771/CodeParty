@@ -49,7 +49,8 @@ export class ModelSettingsControl {
     this.routeOverrides = false;
     this.branchOverrides = false;
     this.serviceTiers = false;
-    this.nativeSpeeds = null;
+    // undefined until the first probe, null when the probe found no speed support.
+    this.nativeSpeeds = undefined;
     this.nativeDefaultsSupported = false;
     this.nativeDefault = null;
     this.overrides = new Map();
@@ -64,7 +65,7 @@ export class ModelSettingsControl {
     branchOverrides = routeOverrides && branchOverrides === true;
     serviceTiers = branchOverrides && serviceTiers === true;
     intentRead = enabled && intentRead === true;
-    if (scope !== this.scope || !serviceTiers) this.nativeSpeeds = null;
+    if (scope !== this.scope || !serviceTiers) this.nativeSpeeds = undefined;
     if (scope !== this.scope || enabled !== this.enabled || routeOverrides !== this.routeOverrides || providers !== this.providers
       || branchOverrides !== this.branchOverrides || serviceTiers !== this.serviceTiers || intentRead !== this.intentRead) {
       this.epoch++;
@@ -119,7 +120,7 @@ export class ModelSettingsControl {
     this.#refreshCatalog();
   }
 
-  updateNativeSpeeds(capabilities) {
+  updateNativeSpeeds(capabilities = null) {
     if (!this.serviceTiers) return;
     this.nativeSpeeds = capabilities;
     this.#refreshCatalog();
@@ -403,6 +404,8 @@ export class ModelSettingsControl {
     const identity = this.#identity(route);
     if (!routeKeyOf(identity, this.branchOverrides)) return null;
     const target = this.selectionFor(identity);
+    // Startup observations can run before the on-demand speed probe finishes.
+    if (this.intentRead && target.service_tier != null && this.nativeSpeeds === undefined) return null;
     const sig = targetSignature(target);
     const state = this.states.get(route.key);
     let value = 'pending', error = null;
@@ -508,7 +511,10 @@ export class ModelSettingsControl {
     const catalog = nativeDefault ? { ...this.catalog, native_default: nativeDefault } : this.catalog;
     const observation = receipt || nativeDefault ? JSON.stringify([receipt, nativeDefault]) : null;
     if (preserveCatalog && !catalogRefresh && !changed.length && observation === this.sentObservation) return receipt;
-    const catalogFields = preserveCatalog ? { native_default: nativeDefault ?? undefined } : { catalog };
+    // A new connector (including a clone) may have no published catalog yet.
+    // Hub validates an applied tier against the catalog in this same exchange.
+    const confirmsTier = changed.some(({ receipt }) => receipt.state === 'applied' && receipt.service_tier != null);
+    const catalogFields = preserveCatalog && !confirmsTier ? { native_default: nativeDefault ?? undefined } : { catalog };
     const body = { receiver_instance_id: instanceId, ...catalogFields, ...(receipt ? { receipt } : {}),
       ...(catalogRefresh ? { catalog_refresh: catalogRefresh } : {}),
       ...(this.routeOverrides ? { supports_route_overrides: true } : {}),
@@ -520,7 +526,6 @@ export class ModelSettingsControl {
     catch (error) {
       // A route receipt rejected by the Hub cannot block reading the latest target.
       if (error?.status !== 422 || !changed.length) throw error;
-      for (const item of changed) this.sentRoutes.set(item.key, item.text);
       delete body.route_receipts;
       view = await hub.post('/api/v1/receiver-model-settings/sync', body);
     }
@@ -534,7 +539,10 @@ export class ModelSettingsControl {
       this.accept(view, instanceId);
       this.readIntentNotice = notice;
     }
-    for (const item of changed) this.sentRoutes.set(item.key, item.text);
+    // The fallback request did not deliver any route receipts.
+    if (body.route_receipts) {
+      for (const item of changed) this.sentRoutes.set(item.key, item.text);
+    }
     return receipt;
   }
 

@@ -411,6 +411,47 @@ test('cold default input does not wait for the display catalog or for publicatio
   } finally { report.resolve(); }
 });
 
+test('a fresh branch clone confirms Fast without a prior catalog refresh or user input', async t => {
+  const speedProbe = Promise.withResolvers();
+  t.after(() => speedProbe.resolve());
+  const { hub, runtime, workspace } = await createHarness(t, {
+    branchSessions: true, desired: null,
+    entries: { receiver_model_settings_intent_read: true, receiver_branch_model_overrides: true,
+      receiver_model_service_tiers: true },
+    beforeStart(hub, { runtime, workspace }) {
+      workspace.generation = 0;
+      workspace.request_id = null;
+      runtime.readModelServiceTiers = async () => {
+        await speedProbe.promise;
+        return { provider: 'openai', models: [{ model_id: MODEL_A.model_id, service_tiers: ['fast'] }] };
+      };
+      const get = hub.get.bind(hub);
+      hub.get = async (url, query) => {
+        const result = await get(url, query);
+        if (url.endsWith('/members')) result.members[0].scope_branch_id = workspace.branch_id;
+        if (url.endsWith('/receiver-model-settings/intent')) result.route_overrides = [{
+          ...MODEL_A, project_id: ID.project, membership_id: ID.membership, branch_id: workspace.branch_id, service_tier: 'fast',
+        }];
+        return result;
+      };
+    },
+  });
+  speedProbe.resolve();
+  const reports = () => hub.modelSyncs.map(({ body }) => body).filter(body => body.route_receipts?.length);
+  await until(() => reports().some(body => body.route_receipts[0].state === 'applied'));
+  const applied = reports().find(body => body.route_receipts[0].state === 'applied');
+  const receipt = applied.route_receipts[0];
+  assert.equal(receipt.branch_id, workspace.branch_id);
+  assert.equal(receipt.session_generation, 0);
+  assert.equal(receipt.service_tier, 'fast');
+  assert.ok(reports().every(body => body.route_receipts[0].state !== 'failed'),
+    'an unprobed speed must not be reported as unsupported');
+  assert.ok(applied.catalog?.models.some(model => model.model_id === receipt.model_id && model.service_tiers?.includes('fast')),
+    'Hub needs the speed catalog of the new connector to accept the applied receipt');
+  assert.deepEqual(runtime.reconfigures.map(change => change.settings.serviceTier), ['fast']);
+  assert.equal(runtime.prompts.length, 0);
+});
+
 test('the first input re-reads an explicit model change before the stream announces it', async t => {
   const { connector, hub, runtime } = await createHarness(t, {
     desired: null, entries: { receiver_model_settings_intent_read: true },

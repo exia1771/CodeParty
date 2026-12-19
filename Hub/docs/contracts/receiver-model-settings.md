@@ -16,6 +16,8 @@ Receiver 用 `X-HarnessHub-Receiver-Model-Settings-Intent-Read: 1` 请求 meta�
 
 在相同能力下，`POST /api/v1/receiver-model-settings/sync` 可省略 `catalog`，沿用已发布目录校验回执，保留其版本、选项和速度数据。尚无已发布目录时可用空目录保存新观察到的默认模型。省略目录时可用顶层 `native_default` 报告默认证据，完整目录仍在 `catalog.native_default` 内报告。成功的显式目录刷新附完整目录。旧 Hub 继续使用原同步格式。
 
+新克隆的接收端有独立的模型目录。对带显式速度（含 `default`）的会话，Receiver 等待原生速度查询完成后再报告结果，提交 `applied` 回执时在同一请求中附上已核实的目录，供 Hub 校验。若 Hub 拒收一批路由回执，去掉回执后的同步成功只确认其余字段，后续同步仍需报告尚未送达的回执。
+
 ### 接收端默认模型缓存
 
 当 `meta.entries.receiver_native_model_defaults=true`，Receiver 可在 `catalog.native_default` 上报 `{model_id, provider?, reasoning_effort}`。该值独立于可选目录及其版本哈希，也独立于好友/分支覆盖与生效回执。首次连接启动后台原生默认读取（无需已有会话，不提交模型输入）；以后在取得新的默认证据时同步，包含刷新目录或确认新的未覆盖原生会话。禁止用已覆盖会话的运行模型冒充默认值。

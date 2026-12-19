@@ -3497,8 +3497,8 @@ export class Connector {
   async syncSavedModelCatalog(refreshId = null) {
     if (this.stopped || (!this.config.configFile && !refreshId)) return;
     if (this.modelSettings.intentRead && !refreshId) {
-      // Keep local availability current after a saved configuration edit. The desktop's
-      // catalog refresh remains the only path that publishes the available options.
+      // Keep availability current locally. Publish choices on desktop refresh
+      // or with a confirmed speed that Hub needs to validate.
       await this.reloadSavedModelCatalog();
       return;
     }
