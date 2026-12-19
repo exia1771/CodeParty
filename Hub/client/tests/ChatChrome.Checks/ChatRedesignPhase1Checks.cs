@@ -2272,6 +2272,7 @@ internal static class ChatRedesignPhase1Checks
         var afterSequencesSeen = new List<long>();
         var historyQueryHadTurns = false;
         var detailQueryCount = 0;
+        var detailActions = new List<string>();
 
         var snap20 = MakeSilentSnap(evt20, action20, 20, now.AddMinutes(1));
         var snap120 = MakeSilentSnap(evt120, action120, 120, now.AddMinutes(2));
@@ -2302,6 +2303,7 @@ internal static class ChatRedesignPhase1Checks
             }
 
             detailQueryCount++;
+            detailActions.AddRange(query.Turns.Select(turn => turn.ActionId));
             // Detail-only query returning a much higher Sequence=999 MUST NOT advance incremental history cursor!
             if (query.Turns.Any(t => t.ActionId == action999))
                 return Task.FromResult(new ChatActivitySnapshotPage(pId, bId, [snap999], HasMore: false, LatestSequence: 999, NextSequence: null));
@@ -2354,6 +2356,46 @@ internal static class ChatRedesignPhase1Checks
             && part1Group.DefaultTurnAnchorResolver.TryGetSnapshot(branchId, aliceMem, action500, out _)
             && part1Group.DefaultTurnAnchorResolver.TryGetSnapshot(branchId, aliceMem, action999, out _),
             "incremental continuation or detail refresh missed expected snapshots");
+
+        // A runtime report refreshes current turns plus a bounded slice of already
+        // known history. A delayed usage or plan update can keep its old sequence.
+        var history = Enumerable.Range(0, 360).Select(_ => Guid.NewGuid()).Select(id =>
+            new ActivityTurnAttribution(aliceMem, aliceAgent, ActionOf(id), id, root1Id, root1Id)).ToArray();
+        part1Group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(projectId, branchId, history, [], [], []));
+        detailActions.Clear();
+        Phase1MainWindowFixture.PumpTask(part1Loader.FlushAsync());
+        Assert(history.All(turn => detailActions.Contains(turn.ActionId)), "A new attribution was left behind the history rotation.");
+        var covered = new HashSet<string>();
+        var maxRead = 0;
+        for (int i = 0; i < 16; i++)
+        {
+            detailActions.Clear();
+            part1Loader.RequestRuntimeRefresh();
+            Phase1MainWindowFixture.PumpTask(part1Loader.FlushAsync());
+            Assert(detailActions.Contains(action500) && detailActions.Count <= 25,
+                "A report skipped the active turn or re-read the full branch.");
+            maxRead = Math.Max(maxRead, detailActions.Count);
+            covered.UnionWith(detailActions);
+        }
+        Assert(history.All(turn => covered.Contains(turn.ActionId)), "A historical turn never received a late-detail check.");
+        detailActions.Clear();
+        Phase1MainWindowFixture.PumpTask(part1Loader.FlushAsync(refreshKnownTurns: true));
+        Assert(history.All(turn => detailActions.Contains(turn.ActionId)) && part1Loader.AfterHistorySequence == 500,
+            "Explicit resync missed a known turn or changed the history cursor.");
+        Console.WriteLine($"PASS: snapshot details per runtime report <= {maxRead}, full refresh {detailActions.Count}, late details covered");
+
+        // All three references lie outside the next historical slice.
+        alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ActionId = history[240].ActionId, ExecutionId = Guid.NewGuid(), StartedAt = now },
+            LastOutcome = snap999.LastOutcome
+        }, selected: true, DateTimeOffset.UtcNow));
+        detailActions.Clear();
+        part1Loader.RequestRuntimeRefresh();
+        Phase1MainWindowFixture.PumpTask(part1Loader.FlushAsync());
+        Assert(detailActions.Contains(action500) && detailActions.Contains(action999) && detailActions.Contains(history[240].ActionId),
+            "A receiver change skipped the previous execution, last outcome or new execution.");
 
         // ---- Part 2: Real ProjectConnection + HistoryEdgeViewModel when messages are exhausted (NextCursor == null) ----
         var connProjectId = Guid.NewGuid();

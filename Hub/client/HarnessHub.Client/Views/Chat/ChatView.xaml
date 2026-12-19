@@ -1575,6 +1575,7 @@
                      VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page"
                      ItemsSource="{Binding SelectedGroup.ChatItems}"
                      behaviors:ChatScroll.IsEnabled="True"
+                     behaviors:ChatScroll.SmoothWheel="True"
                      AutomationProperties.Name="{loc:T Chat.0634}">
                 <ListBox.ItemContainerStyle>
                     <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">

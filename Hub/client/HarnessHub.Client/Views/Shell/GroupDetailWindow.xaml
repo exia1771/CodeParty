@@ -76,7 +76,7 @@
                             <Border Style="{StaticResource Secondary.SectionHeaderRow}">
                                 <TextBlock Text="{loc:T Shell.0031}" Style="{StaticResource Secondary.SectionTitle}" />
                             </Border>
-                            <ItemsControl x:Name="MemberList" ItemsSource="{Binding DetailMembers}" Focusable="False" AutomationProperties.Name="{loc:T Shell.0031}">
+                            <ItemsControl x:Name="MemberList" behaviors:StableItems.InPlaceSource="{Binding DetailMembers}" Focusable="False" AutomationProperties.Name="{loc:T Shell.0031}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <Border Style="{StaticResource Secondary.FlatRow}" Background="Transparent" Padding="14,10" AutomationProperties.Name="{Binding AccessibleName}">

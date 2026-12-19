@@ -226,7 +226,7 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
         var build = group.Work.Build;
         if (ReferenceEquals(build, mirrored)) return;
         if (build.IsEmpty) Work.Clear();
-        else Work.ApplyBuilt(build, WorkProjection.Create(build, AgentId, mirrored, now), AgentId);
+        else Work.ApplyBuilt(build, WorkProjection.Create(build, AgentId, mirrored, now, Work.Plans), AgentId);
         mirrored = build;
     }
 

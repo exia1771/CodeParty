@@ -155,9 +155,12 @@ internal static class FriendQuotaChecks
         var updates = 0;
         member.PropertyChanged += (_, args) => { if (args.PropertyName == nameof(MemberViewModel.Quota)) updates++; };
         member.UpdateQuota(newer, DateTimeOffset.UtcNow);
+        member.UpdateQuota(new AgentQuotaView { Sources = [Source(connector, "Codex", Snapshot(Percent("five_hour", "5 小时", "20")), Now)] }, DateTimeOffset.UtcNow);
         Assert(updates == 0, "an identical refresh rebuilt the quota within 30 s");
         member.UpdateQuota(newer, DateTimeOffset.UtcNow.AddMinutes(1));
         Assert(updates == 1, "an unchanged quota was not rebuilt so countdowns and staleness could advance");
+        member.UpdateQuota(new AgentQuotaView { Sources = [Source(connector, "Codex", Snapshot(Percent("five_hour", "5 小时", "19")), Now)] }, DateTimeOffset.UtcNow.AddMinutes(1));
+        Assert(updates == 2 && member.Quota!.Sources[0].Meters[0].ValueText == "剩 19%", "a changed meter was suppressed");
     }
 
     private static void CheckViews(string? screenshots)

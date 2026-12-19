@@ -86,6 +86,17 @@ internal static class MessageBodyFold
         {
             pending = false;
             if (!body.IsVisible || body.ActualWidth <= 0) return;
+            // The StackPanel measures its child at full height even when the preview
+            // is clipped. A short single paragraph already fits the provisional cap.
+            // Avoid asking PTS to format its lines again or changing the cap on scroll.
+            if (body.ActualHeight > 0 && body.ActualHeight < EstimatedPreviewHeight(body)
+                && body.Document.Blocks.FirstBlock is Paragraph { NextBlock: null } paragraph
+                && body.ActualHeight < PreviewLines * paragraph.LineHeight)
+            {
+                measured = false;
+                Apply(holdScroll: toggle.IsVisible);
+                return;
+            }
             var start = body.Document.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
             var next = start.GetLineStartPosition(PreviewLines, out var moved);
             var rect = moved == PreviewLines && next is not null

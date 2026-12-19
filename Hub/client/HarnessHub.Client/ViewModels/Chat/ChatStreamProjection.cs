@@ -37,7 +37,8 @@ public sealed class ChatStreamProjection : IDisposable
     private Dictionary<Guid, MessageItemViewModel> displayParents = [];
     internal event Action? DisplayParentsChanged;
     private readonly List<(MessageItemViewModel Root, int Start, int End)> expandedThreads = [];
-    private readonly Dictionary<MemberViewModel, (string? Action, bool Working, bool Turn)> liveState = [];
+    private readonly record struct LiveState(Guid? Membership, string? Action, bool Working, bool Turn, string? Outcome);
+    private readonly Dictionary<MemberViewModel, LiveState> liveState = [];
     private readonly Dictionary<MessageItemViewModel, FlatThreadBarViewModel> threadBarsByRoot = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<InteractionCardViewModel> observedCards = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<MessageItemViewModel> observedRoots = new(ReferenceEqualityComparer.Instance);
@@ -114,15 +115,15 @@ public sealed class ChatStreamProjection : IDisposable
     /// <summary>Re-evaluates the projection (e.g. after explicit backend turn attribution updates).</summary>
     public void Refresh() => Rebuild();
 
-    // A revision of an already attributed tool need not re-project history. Match by
-    // exact old DTO so a missed page, detached feed or new activity takes the full path.
+    // Match the exact old DTO. A missed page, detached feed or new activity
+    // requires resolving the live turns again, but doesn't move any messages.
     internal void RefreshActivities(IReadOnlyDictionary<TimelineActivityView, TimelineActivityView>? revisions)
     {
         if (disposed) return;
         if (rebuilding || revisions is not { Count: > 0 } || CurrentBranchId() != trackedBranchId
             || group.TurnAnchorResolver != group.DefaultTurnAnchorResolver)
         {
-            Rebuild();
+            Rebuild(activitiesOnly: true);
             return;
         }
 
@@ -133,7 +134,7 @@ public sealed class ChatStreamProjection : IDisposable
             if (bubble.IsHistoricalSnapshot) continue;
             if (bubble.ActionId is null || DefaultFriendTurnAnchorResolver.ActiveActionOf(group, bubble.Member) != bubble.ActionId)
             {
-                Rebuild();
+                Rebuild(activitiesOnly: true);
                 return;
             }
             if (bubble.AttributedTimelineActivities.Count == 0) continue;
@@ -144,7 +145,7 @@ public sealed class ChatStreamProjection : IDisposable
         }
         if (matched != revisions.Count)
         {
-            Rebuild();
+            Rebuild(activitiesOnly: true);
             return;
         }
 
@@ -203,12 +204,15 @@ public sealed class ChatStreamProjection : IDisposable
 
     // ActivityBar publishes HasRows after synchronizing the entire roster, including removals.
     private void OnActivityRowsChanged(object? sender, NotifyCollectionChangedEventArgs args) => activityRowsChanged = true;
-    private (string? Action, bool Working, bool Turn) StateOf(MemberViewModel member, ActivityRowViewModel? row) =>
-        (DefaultFriendTurnAnchorResolver.ActiveActionOf(group, member),
-            !member.Receiver.IsCurrentTurnEnded && !member.Receiver.IsStopped
-                && (member.Receiver.IsResponding || member.Receiver.IsRetrying
-                    || (!member.Receiver.HasReport && row?.IsWorking == true)),
-            row?.HasTurn == true || row?.HasWorkspaceWarning == true);
+    private LiveState StateOf(MemberViewModel member, ActivityRowViewModel row)
+    {
+        var receiver = member.Receiver;
+        var action = DefaultFriendTurnAnchorResolver.ActiveActionOf(group, member);
+        var working = !receiver.IsCurrentTurnEnded && !receiver.IsStopped
+            && (action is not null || receiver.IsResponding || receiver.IsRetrying || (!receiver.HasReport && row.IsWorking));
+        return new(member.MembershipId, action, working, row.HasTurn || row.HasWorkspaceWarning,
+            action is null ? receiver.LastOutcome?.ActionId : null);
+    }
 
     private void OnActivityChanged(object? sender, PropertyChangedEventArgs args)
     {
@@ -221,14 +225,15 @@ public sealed class ChatStreamProjection : IDisposable
             return;
         }
         foreach (var row in group.Activity.AllRows)
-            if (row.Member is { } member && liveState.GetValueOrDefault(member) != StateOf(member, row))
+            if (row.Member is { } member && (!liveState.TryGetValue(member, out var previous)
+                || previous != StateOf(member, row) || row.LiveActivity?.CanResolveDeferredPlan == true))
             {
                 Rebuild();
                 return;
             }
     }
 
-    private void OnWorkChanged(WorkChange change) => Rebuild();
+    private void OnWorkChanged(WorkChange change) => Rebuild(activitiesOnly: true);
     private void OnBackgroundPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
         // Only the member badges depend on background pages. Avoid rebuilding chat history.
@@ -247,7 +252,9 @@ public sealed class ChatStreamProjection : IDisposable
 
     private void OnGroupPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is nameof(GroupViewModel.Members) or nameof(GroupViewModel.DirectFriend)
+        // RefreshMemberSummary also announces DirectFriend on every status report.
+        // The final roster and turn state arrive together via Activity.HasRows above.
+        if (args.PropertyName is nameof(GroupViewModel.Members)
             or nameof(GroupViewModel.Thread) or nameof(GroupViewModel.TurnAnchorResolver)
             or nameof(GroupViewModel.UserCallName) or nameof(GroupViewModel.MentionMembers) or null or "")
         {
@@ -355,7 +362,7 @@ public sealed class ChatStreamProjection : IDisposable
             Rebuild();
     }
 
-    private void Rebuild(bool messageAppended = false)
+    private void Rebuild(bool messageAppended = false, bool activitiesOnly = false)
     {
         if (disposed) return;
         if (rebuilding)
@@ -374,8 +381,13 @@ public sealed class ChatStreamProjection : IDisposable
                 pendingRebuild = false;
                 var isHistoryPrepend = pendingHistoryPrepend || group.IsPrependingHistory;
                 pendingHistoryPrepend = false;
-                RebuildCore(suppress || group.IsHistoryLoading || isHistoryPrepend, isHistoryPrepend, messageAppended);
-                messageAppended = false; // A reentrant refresh can have a different source.
+                if (activitiesOnly && !suppress && !group.IsHistoryLoading && !isHistoryPrepend
+                    && CurrentBranchId() == trackedBranchId && group.TurnAnchorResolver == group.DefaultTurnAnchorResolver)
+                    RefreshMemberActivities(DefaultFriendTurnAnchorResolver.BuildMessageIndex(group), reuseUnchanged: true);
+                else
+                    RebuildCore(suppress || group.IsHistoryLoading || isHistoryPrepend, isHistoryPrepend, messageAppended);
+                // Reentrant requests can include a message or thread change.
+                messageAppended = activitiesOnly = false;
                 suppress |= group.IsHistoryLoading || isHistoryPrepend;
             }
             while (pendingRebuild && !disposed);
@@ -433,7 +445,7 @@ public sealed class ChatStreamProjection : IDisposable
             && (group.TurnAnchorResolver.ResolveBackgroundTaskAttribution(group, task, index)?.ActionId is not { } action
                 ? task.IsLiveRunning : action == activity.ActionId)).ToArray();
     }
-    private void RefreshMemberActivities(Dictionary<Guid, MessageItemViewModel> messageIndex, bool messageAppended)
+    private void RefreshMemberActivities(Dictionary<Guid, MessageItemViewModel> messageIndex, bool reuseUnchanged)
     {
         var resolver = group.TurnAnchorResolver;
         var activeKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -448,17 +460,15 @@ public sealed class ChatStreamProjection : IDisposable
             if (row.Member is not { } member) continue;
             var state = liveState[member] = StateOf(member, row);
             var cards = pending[row.Key].ToArray();
-            var working = state.Working || (state.Action is not null
-                && !member.Receiver.IsCurrentTurnEnded && !member.Receiver.IsStopped);
-            if (!working && !state.Turn && cards.Length == 0) continue;
+            if (!state.Working && !state.Turn && cards.Length == 0) continue;
 
             // No previous publication is a fallback for a new live turn.
             var attr = resolver.ResolveAnchor(group, member, [], cards, row, messageIndex);
             var key = $"live:{row.Key}:{attr.ActionId ?? "working"}";
             activeKeys.Add(key);
             bubblesByKey.TryGetValue(key, out var activity);
-            // The appended message can itself resolve a previously unloaded anchor.
-            var sameTurn = messageAppended && activity is not null && activity.Member == member
+            // A new message or attribution can resolve a previously unloaded anchor.
+            var sameTurn = reuseUnchanged && activity is not null && activity.Member == member
                 && row.LiveActivity == activity && activity.ActivityRow == row && activity.ActionId == attr.ActionId
                 && activity.AnchorRootMessageId == attr.AnchorRootMessageId && activity.TriggerMessageId == attr.SourceMessageId
                 && activity.UnloadedAnchorMessageId == attr.UnloadedAnchorMessageId;
@@ -492,12 +502,12 @@ public sealed class ChatStreamProjection : IDisposable
 
             var snapshot = attr.ActionId is null ? null : snapshots.FirstOrDefault(s =>
                 s.Attribution.MembershipId == member.MembershipId && s.Attribution.ActionId == attr.ActionId);
-            if (plan is not null && state.Action is not null)
+            if (state.Action is not null)
             {
-                if (plan.PlanUpdatedAt is { } version)
+                if (plan?.PlanUpdatedAt is { } version)
                     planAction ??= snapshots.FirstOrDefault(s => s.Attribution.MembershipId == member.MembershipId
                         && s.Plan?.PlanUpdatedAt == version)?.Attribution.ActionId;
-                if (row.LiveActivity is { } prior && prior != activity && prior.Plan == plan)
+                if (plan is not null && row.LiveActivity is { } prior && prior != activity && prior.Plan == plan)
                     planAction ??= prior.ActionId;
                 plan = activity.ResolveRoundPlan(plan, planAction);
             }

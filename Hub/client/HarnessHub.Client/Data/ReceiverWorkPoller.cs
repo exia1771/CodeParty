@@ -102,11 +102,12 @@ public sealed class ReceiverWorkPoller : IDisposable
                     member => new WorkOwner(member.AgentId!.Value, member.Name, member.Initial, member.StartColor, member.EndColor, member.AvatarImage, true));
             var scope = Work.Scope;
             var previous = Work.Build;
+            var previousPlans = Work.Plans;
             var (built, projection) = await Task.Run(() =>
             {
                 var now = DateTimeOffset.UtcNow;
                 var next = WorkBuild.Create(list, tasks, owners, now);
-                return (next, WorkProjection.Create(next, scope, previous, now));
+                return (next, WorkProjection.Create(next, scope, previous, now, previousPlans));
             }, token);
             if (version != generation || lifetime.IsCancellationRequested) return;
             Work.ApplyBuilt(built, projection, scope);

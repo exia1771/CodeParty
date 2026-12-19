@@ -135,8 +135,9 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
         if (group is null) return;
         if (args.PropertyName is nameof(GroupViewModel.TurnControls) or null or "")
             WatchTurnControls(group.TurnControls);
-        if (args.PropertyName is nameof(GroupViewModel.Members) or nameof(GroupViewModel.MemberSummary)
-            or nameof(GroupViewModel.DirectFriend) or nameof(GroupViewModel.TurnControls) or null or "")
+        // Summary text and DirectFriend are announced on each receiver report.
+        // Row changes and roster updates already cover membership and ordering.
+        if (args.PropertyName is nameof(GroupViewModel.Members) or nameof(GroupViewModel.TurnControls) or null or "")
         {
             OnGroupActivityChanged();
         }
@@ -151,7 +152,7 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
 
     private void OnTurnControlsChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is nameof(ReceiverTurnControlsViewModel.CanStop) or nameof(ReceiverTurnControlsViewModel.IsCompactVisible) or null or "")
+        if (args.PropertyName is nameof(ReceiverTurnControlsViewModel.CanStop) or null or "")
             OnGroupActivityChanged();
     }
 

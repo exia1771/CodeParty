@@ -877,6 +877,34 @@ internal static partial class WorkPanelChecks
         Console.WriteLine("PASS: 80-item step/activity timelines open fast, stay virtualized with 0 eager detail controls, fold all node types to single-line summaries, lazily expand on click, and keep expansion + scroll + unchanged slots on live refresh");
     }
 
+    internal static void CheckWorkUpdates()
+    {
+        CheckProjection();
+        var members = Enumerable.Range(0, 12).Select(i => Friend($"Synthetic {i}", Colors.Teal, Colors.CadetBlue)).ToArray();
+        var owners = Owners(members);
+        var work = new ConversationWorkViewModel();
+        var views = members.Select(m => View(m, "s1", 1, true, [], SamplePlan(), SampleSteps())).ToArray();
+        work.Apply(List(views), owners);
+        var before = work.Plans.ToDictionary(p => p.Owner.AgentId);
+        views[0] = views[0] with { Revision = 2 };
+        work.Apply(List(views), owners);
+        Assert(work.Plans.Count(p => ReferenceEquals(p, before[p.Owner.AgentId])) == 11
+            && work.FindPlan(views[0].AgentId) != before[views[0].AgentId], "one revision must replace only its own plan");
+        views[1] = views[1] with { Current = false };
+        views[2] = views[2] with { SessionKey = "s2" };
+        views[3] = views[3] with { BranchId = Guid.NewGuid() };
+        views[4] = views[4] with { ReceivedAt = Now.AddMinutes(1) };
+        work.Apply(List(views), owners);
+        Assert(views.Skip(1).Take(4).All(v => work.FindPlan(v.AgentId) != before[v.AgentId])
+            && work.FindPlan(views[1].AgentId)!.IsLastKnown, "a changed owner, route or receipt retained stale work");
+        work.Apply(List(views[5] with { Snapshot = views[5].Snapshot with
+            { Files = [File("partial", "modified", 0, null, 1)] } }), owners);
+        Assert(!work.Plans.Single().ShowOwner && work.AddedTotal == 0 && work.RemovedTotal is null
+            && work.TotalsPartial && !work.HasDiffBar, "single-owner layout or partial totals are stale");
+        CheckCompactFilesTile();
+        Console.WriteLine("PASS: one of 12 plans changed, scope and session changes applied, zero and unknown totals preserved");
+    }
+
     private static void CheckCompactFilesTile()
     {
         var owner = Friend("合成磁贴", Colors.CadetBlue, Colors.SteelBlue);
@@ -923,6 +951,14 @@ internal static partial class WorkPanelChecks
             view.CompactFilesCollapsed = false;
             Drain();
             Assert(files.IsVisible && inner.ScrollableHeight > 0 && added.IsVisible, "the compact tile did not restore its scrollable contents");
+            var plans = (ItemsControl)view.FindName("PlanCards");
+            Assert(group.Work.Plans.Count > 0 && plans.Items.Count == 0, "the files tile retained hidden plans");
+            view.CompactFilesTile = false;
+            Drain();
+            Assert(plans.Items.Count == group.Work.Plans.Count, "showing plans did not restore current rows");
+            view.ShowsPlans = false;
+            Drain();
+            Assert(plans.Items.Count == 0, "disabling plan cards left their templates bound");
         }
         finally { window.Close(); }
         Console.WriteLine("PASS: the compact files tile has a bounded internal scroll and a header-only state");

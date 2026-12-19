@@ -58,8 +58,8 @@ public sealed class ContextRing : FrameworkElement
     private static readonly Color Yellow = Color.FromRgb(0xF5, 0xB8, 0x3D);
     private static readonly Color Red = Color.FromRgb(0xEF, 0x4E, 0x5A);
 
-    private DrawingGroup? cachedContext;
-    private (Point Center, double Radius, double Thickness, double Sweep, Brush? Solid) cachedContextKey;
+    private DrawingGroup? gradient;
+    private (Point Center, double Radius, double Thickness, int Segments) gradientKey;
     private bool phaseRunning;
     private bool switchBlendTarget;
 
@@ -133,7 +133,12 @@ public sealed class ContextRing : FrameworkElement
         var ring = (ContextRing)element;
         var value = (double)eventArgs.NewValue;
         var target = double.IsNaN(value) ? 0 : Math.Clamp(value, 0, 1);
-        Motion.To(ring, SweepProperty, target, Motion.Expand * 2);
+        // Consecutive token samples usually move the tip by less than one pixel.
+        // Paint the exact new value once instead of restarting an animation each time.
+        var arcPixels = Math.Abs(target - (double)ring.GetValue(SweepProperty)) * Math.PI
+            * Math.Min(ring.ActualWidth, ring.ActualHeight) * VisualTreeHelper.GetDpi(ring).PixelsPerDip;
+        var animate = ring.IsVisible && !double.IsNaN(value) && arcPixels >= 1;
+        Motion.To(ring, SweepProperty, target, animate ? Motion.Expand * 2 : TimeSpan.Zero);
     }
 
     protected override void OnRender(DrawingContext drawingContext)
@@ -151,15 +156,8 @@ public sealed class ContextRing : FrameworkElement
         if (!double.IsNaN(Value) && sweep > 0.001)
         {
             var solid = SolidBrush ?? (SystemParameters.HighContrast ? SystemColors.HighlightBrush : null);
-            var key = (center, radius, thickness, sweep, solid);
-            if (cachedContext is null || key != cachedContextKey)
-            {
-                cachedContext = new DrawingGroup();
-                using (var layer = cachedContext.Open()) DrawContextArc(layer, center, radius, thickness, sweep, solid);
-                cachedContextKey = key;
-            }
             drawingContext.PushOpacity(1 - 0.78 * blend);
-            drawingContext.DrawDrawing(cachedContext);
+            DrawContextArc(drawingContext, center, radius, thickness, sweep, solid);
             drawingContext.Pop();
         }
 
@@ -216,7 +214,7 @@ public sealed class ContextRing : FrameworkElement
         }
     }
 
-    private static void DrawContextArc(DrawingContext drawingContext, Point center, double radius, double thickness, double sweep, Brush? solid)
+    private void DrawContextArc(DrawingContext drawingContext, Point center, double radius, double thickness, double sweep, Brush? solid)
     {
         if (solid is not null)
         {
@@ -227,21 +225,34 @@ public sealed class ContextRing : FrameworkElement
 
         // Paint the arc as short segments, each coloured by its position on the ring, so the
         // gradient follows the circle (a LinearGradientBrush would run straight across it).
-        var count = Math.Max(1, (int)Math.Ceiling(sweep * Segments));
-        var step = sweep / count;
-        for (var index = 0; index < count; index++)
+        // Keep the full segments fixed as the tip advances. Only the final
+        // partial segment and round cap move between segment boundaries.
+        const double step = 1d / Segments;
+        var count = (int)Math.Ceiling(sweep * Segments) - 1;
+        var key = (center, radius, thickness, count);
+        if (gradient is null || gradientKey != key)
         {
-            var from = index * step;
-            var to = Math.Min(sweep, from + step + 0.004); // tiny overlap hides seams between segments
-            var pen = PenFor(from + step / 2, thickness);
-            DrawArc(drawingContext, pen, center, radius, from, to);
+            gradient = new DrawingGroup();
+            using (var layer = gradient.Open())
+            {
+                for (var index = 0; index < count; index++)
+                {
+                    var from = index * step;
+                    DrawArc(layer, PenFor(from + step / 2, thickness), center, radius, from, from + step + 0.004);
+                }
+                var tail = PointOnCircle(center, radius, 0);
+                layer.DrawEllipse(new SolidColorBrush(Green), null, tail, thickness / 2, thickness / 2);
+            }
+            gradient.Freeze();
+            gradientKey = key;
         }
+        drawingContext.DrawDrawing(gradient);
+        var start = count * step;
+        DrawArc(drawingContext, PenFor((start + sweep) / 2, thickness), center, radius, start, sweep);
 
         // Round cap at the head so the fill ends softly.
         var head = PointOnCircle(center, radius, sweep * 360);
         drawingContext.DrawEllipse(new SolidColorBrush(ColorAt(sweep)), null, head, thickness / 2, thickness / 2);
-        var tail = PointOnCircle(center, radius, 0);
-        drawingContext.DrawEllipse(new SolidColorBrush(ColorAt(0)), null, tail, thickness / 2, thickness / 2);
     }
 
     private static Pen PenFor(double position, double thickness)

@@ -55,16 +55,15 @@ public sealed class ConversationWorkViewModel : ObservableObject
     public bool FilesTruncated => projection.FilesTruncated;
     public bool IsAllScope => projection.IsAllScope;
     public bool HasLastKnown => projection.Files.Any(file => file.IsLastKnown) || projection.Plans.Any(plan => plan.IsLastKnown);
-    public bool FilesLastKnown => projection.Files.Count > 0 && projection.Files.All(file => file.IsLastKnown);
+    public bool FilesLastKnown => projection.FilesLastKnown;
     public string FileCountText => projection.Files.Count.ToString(CultureInfo.InvariantCulture);
 
-    public int? AddedTotal => Total(file => file.AddedLines);
-    public int? RemovedTotal => Total(file => file.RemovedLines);
+    public int? AddedTotal => projection.AddedTotal;
+    public int? RemovedTotal => projection.RemovedTotal;
     public string AddedTotalText => WorkText.AddedLines(AddedTotal);
     public string RemovedTotalText => WorkText.RemovedLines(RemovedTotal);
     /// <summary>Some rows have unknown counts: the totals are known subtotals.</summary>
-    public bool TotalsPartial => projection.Files.Any(file => file.AddedLines is null || file.RemovedLines is null)
-        && projection.Files.Any(file => file.AddedLines is not null || file.RemovedLines is not null);
+    public bool TotalsPartial => projection.TotalsPartial;
 
     public string FilesSummary => Loc.F("Work.0099", FileCountText, Describe(AddedTotal), Describe(RemovedTotal))
         + (TotalsPartial ? Loc.T("Work.0100") : string.Empty) + (FilesTruncated ? Loc.T("Work.0101") : string.Empty)
@@ -85,7 +84,7 @@ public sealed class ConversationWorkViewModel : ObservableObject
     {
         var now = DateTimeOffset.UtcNow;
         var next = WorkBuild.Create(list, tasks, owners, now);
-        ApplyBuilt(next, WorkProjection.Create(next, scope, build, now));
+        ApplyBuilt(next, WorkProjection.Create(next, scope, build, now, Plans));
     }
 
     /// <summary>Swaps in a projection built for <paramref name="projectedScope"/>; re-projects if the scope moved meanwhile.</summary>
@@ -222,12 +221,6 @@ public sealed class ConversationWorkViewModel : ObservableObject
         version++;
         OnPropertyChanged(string.Empty);
         Changed?.Invoke(change);
-    }
-
-    private int? Total(Func<WorkFileViewModel, int?> lines)
-    {
-        var known = projection.Files.Select(lines).Where(value => value is not null).ToArray();
-        return known.Length == 0 ? null : known.Sum(value => value!.Value);
     }
 
     private static string Describe(int? value) => value is { } known ? known.ToString(CultureInfo.InvariantCulture) : Loc.T("Update.0057");

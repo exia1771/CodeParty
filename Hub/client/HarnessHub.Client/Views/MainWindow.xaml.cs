@@ -106,7 +106,8 @@ public partial class MainWindow : Window
         RailScrim.MouseLeftButtonDown += (_, _) => viewModel.IsRailExpanded = false;
         // Remember what the user dragged a splitter to (mouse or arrow keys), not what a narrow window forced.
         RailSplitter.DragCompleted += (_, _) => RememberRailWidth();
-        Root.LayoutUpdated += (_, _) => UpdateChatInset();
+        ChatView.Header.SizeChanged += (_, _) => UpdateChatInset();
+        ChatView.Header.IsVisibleChanged += (_, _) => UpdateChatInset();
         RailSplitter.KeyUp += (_, _) => RememberRailWidth();
         OverviewSplitter.DragCompleted += (_, _) => RememberOverviewWidth();
         OverviewSplitter.KeyUp += (_, _) => RememberOverviewWidth();

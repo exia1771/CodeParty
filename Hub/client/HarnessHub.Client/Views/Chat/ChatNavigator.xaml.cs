@@ -108,11 +108,14 @@ public partial class ChatNavigator : UserControl
         Schedule();
     }
 
-    private void OnScrollChanged(object sender, ScrollChangedEventArgs args) => Schedule();
+    private void OnScrollChanged(object sender, ScrollChangedEventArgs args)
+    {
+        if (ReferenceEquals(args.OriginalSource, scroll)) Schedule();
+    }
 
     private void Schedule()
     {
-        if (pending is { Status: DispatcherOperationStatus.Pending }) return;
+        if (!IsVisible || pending is { Status: DispatcherOperationStatus.Pending }) return;
         pending = Dispatcher.BeginInvoke(DispatcherPriority.Background, Refresh);
     }
 

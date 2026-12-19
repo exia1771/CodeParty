@@ -2966,7 +2966,7 @@ public sealed partial class ProjectConnection : IDisposable
         var scope = group.SelectedOverviewScope;
         var agentId = group.IsDirect ? group.DirectAgentId : scope.Kind == UsageScopes.Agent ? scope.Id : null;
         var label = group.IsDirect ? group.DirectFriend?.Name ?? group.Name : scope.Label;
-        group.Overview = ProjectOverviewViewModel.FromSessions(label, group.Members, agentId);
+        group.RefreshSessionOverview(label, agentId);
         group.Work.SetScope(agentId);
     }
 

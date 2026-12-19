@@ -25,6 +25,7 @@ using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Interactions;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Telemetry;
 
 internal static class ActivityTimerPerfChecks
 {
@@ -33,6 +34,7 @@ internal static class ActivityTimerPerfChecks
         repeat = Math.Max(1, repeat);
         for (var round = 1; round <= repeat; round++)
         {
+            VerifyReceiverReports();
             VerifyRealTimerSteadyTicks(round);
             VerifyElapsedVisibilityTransitions(round);
             VerifyDependentVisibilityTransition();
@@ -42,6 +44,59 @@ internal static class ActivityTimerPerfChecks
         }
 
         Console.WriteLine($"PASS: pure timer notifications targeted (0 empty broadcasts, 0 command refreshes), detail member rename updates title/header in Stopping state, layout/converter stable, and LiveRegion suppresses hidden history lists while keeping visible two-pass alerts ({repeat} round(s))");
+    }
+
+    private static void VerifyReceiverReports()
+    {
+        var friend = WorkPanelChecks.Friend("Heartbeat", Colors.Teal, Colors.SteelBlue);
+        var group = new GroupViewModel("合成成员刷新", "", [Colors.Teal], [friend], new Channel());
+        var now = DateTimeOffset.UtcNow;
+        var turn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "first", StartedAt = now };
+        void Report(ReceiverActiveTurn active, int seconds, int? used = null)
+        {
+            using var batch = group.BeginMemberUpdate();
+            var at = now.AddSeconds(seconds);
+            friend.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+                ActiveTurn = active, ReportedAt = at, ExpiresAt = at.AddMinutes(5),
+                Runtime = used is null ? null : new ReceiverRuntime
+                {
+                    ObservedAt = at,
+                    Context = new ReceiverRuntimeContext
+                    {
+                        UsedTokens = new CounterValue { Value = used.Value, Quality = MetricQuality.Reported, Source = "synthetic" },
+                        WindowTokens = new WindowValue { Value = 100_000, Quality = MetricQuality.Reported },
+                        Basis = ContextBasis.ExactWindow
+                    }
+                }
+            }, true, at));
+            friend.Update(Presence.Idle, "", []);
+            group.Thinking.Update([friend]);
+            group.RefreshMemberSummary();
+        }
+
+        var stream = group.ChatStream;
+        Report(turn, 0);
+        using var monitor = new BubbleMonitor(stream.ActiveBubbles.Single());
+        var broadcasts = 0;
+        friend.PropertyChanged += (_, args) => { if (string.IsNullOrEmpty(args.PropertyName)) broadcasts++; };
+        Report(turn, 1);
+        Assert(friend.Receiver.ReportedAt == now.AddSeconds(1) && friend.Receiver.ExpiresAt == now.AddMinutes(5).AddSeconds(1),
+            "The latest receiver lease was lost.");
+        Assert(broadcasts == 0 && monitor.EmptyBroadcasts == 0 && monitor.TotalCommandRefreshes == 0
+            && ReferenceEquals(stream.ActiveBubbles.Single(), monitor.Bubble), "A heartbeat republished the member or live turn.");
+        Report(turn, 2, 20_000);
+        var card = friend.RuntimeCard;
+        Report(turn, 3, 60_000);
+        Assert(broadcasts == 0 && friend.HasChatRuntime && friend.ChatRuntime?.ContextRingValue == .6
+            && monitor.Bubble.LiveContextRingValue == .6 && !ReferenceEquals(friend.RuntimeCard, card),
+            "A runtime sample left stale context or republished the author.");
+        Report(turn, 4);
+        Assert(!friend.HasChatRuntime && !monitor.Bubble.HasLiveContext, "Missing runtime retained a live context ring.");
+        Report(turn with { ExecutionId = Guid.NewGuid(), ActionId = "next" }, 5);
+        Assert(stream.ActiveBubbles.Single().ActionId == "next", "A real turn change was suppressed.");
+        group.Thinking.Reset();
     }
 
     private static void VerifyRealTimerSteadyTicks(int round)

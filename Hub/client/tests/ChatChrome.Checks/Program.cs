@@ -33,8 +33,9 @@ internal static class Program
         {
             Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Theme.xaml")
         });
+        if (args.Contains("--shell-render-perf")) return ConversationBranchChecks.RunShellRender(args);
         if (args.Contains("--live-activity-perf"))
-            return LiveActivityCheck.Run(args.Contains("--with-members"), args.Contains("--compare-active"));
+            return LiveActivityCheck.Run(args);
         if (args.Contains("--switch-benchmark")) return SwitchBenchmark.Run();
         if (args.Contains("--real-switch-benchmark")) return RealSwitchBenchmark.Run();
         if (args.Contains("--new-session-latency-only")) return NewSessionLatencyChecks.Run(assertBudgets: true, includeBranch: true, includeRail: false);
@@ -259,6 +260,25 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--snapshot-refresh-only"))
+            {
+                ChatRedesignPhase1Checks.CheckSnapshotIncrementalContinuationAndHistoryEdge();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                Console.WriteLine("PASS: snapshot cursors, report detail budget and older history navigation");
+                return 0;
+            }
+            if (args.Contains("--context-ring-only"))
+            {
+                UiPhase1Checks.CheckContextRing();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--navigator-only"))
+            {
+                UiPhase1Checks.CheckNavigator(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--ui-phase1-only"))
             {
                 UiPhase1Checks.Run(output);
@@ -475,6 +495,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--work-updates-only"))
+            {
+                WorkPanelChecks.CheckWorkUpdates();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--work-only"))
             {
                 WorkPanelChecks.Run(output);
@@ -498,6 +524,7 @@ internal static class Program
             }
             if (args.Contains("--quota-only"))
             {
+                FriendLifetimeCostChecks.Run(output);
                 FriendQuotaChecks.Run(output);
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
@@ -1111,7 +1138,7 @@ internal static class Program
         for (DependencyObject? item = child; item is not null; item = VisualTreeHelper.GetParent(item)) if (ReferenceEquals(item, ancestor)) return true;
         return false;
     }
-    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
+    internal static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
     {
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
         {

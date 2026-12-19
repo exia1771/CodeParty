@@ -20,8 +20,10 @@ public sealed class RelayCommand : ICommand
 
     public event EventHandler? CanExecuteChanged
     {
-        add => CommandManager.RequerySuggested += value;
-        remove => CommandManager.RequerySuggested -= value;
+        // Input or a status change anywhere in the application can raise
+        // RequerySuggested. A command without a predicate is always enabled.
+        add { if (canExecute is not null) CommandManager.RequerySuggested += value; }
+        remove { if (canExecute is not null) CommandManager.RequerySuggested -= value; }
     }
 
     public bool CanExecute(object? parameter) => canExecute?.Invoke(parameter) ?? true;

@@ -75,7 +75,8 @@ public partial class ChatWindow : Window
             viewModel.PropertyChanged -= OnViewModelChanged;
         };
         Root.SizeChanged += (_, _) => ApplyLayout();
-        Root.LayoutUpdated += (_, _) => UpdateChatInset();
+        Chat.Header.SizeChanged += (_, _) => UpdateChatInset();
+        Chat.Header.IsVisibleChanged += (_, _) => UpdateChatInset();
         OverviewSplitter.DragCompleted += (_, _) => RememberWidth();
         OverviewSplitter.KeyUp += (_, _) => RememberWidth();
         // 搜索聊天记录 (2026-11-10): Ctrl+F anywhere in this window, side panel included, opens its chat's search palette.

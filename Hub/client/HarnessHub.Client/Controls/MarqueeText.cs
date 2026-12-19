@@ -136,10 +136,12 @@ public sealed class MarqueeText : Decorator
     {
         if (overflow <= 0.5 || IsScrolling || width <= FadeWidth)
         {
-            OpacityMask = null;
+            if (OpacityMask is not null) OpacityMask = null;
             return;
         }
 
+        if (OpacityMask is LinearGradientBrush { IsFrozen: true } mask
+            && mask.StartPoint.X == width - FadeWidth && mask.EndPoint.X == width) return;
         var fade = new LinearGradientBrush
         {
             MappingMode = BrushMappingMode.Absolute,

@@ -467,14 +467,6 @@ public sealed class SelectableMessage : RichTextBox
         // use the actual available width and retain native FlowDocument line wrapping.
         // A long paragraph skips the natural-width measurement: laying out 20k characters
         // unwrapped on every recycle is far more expensive than wrapping at the available width (P7).
-        var textLength = 0;
-        foreach (var run in Runs(paragraph.Inlines)) textLength += run.Text.Length;
-        if (textLength > LongTextNoNaturalWidth)
-        {
-            if (double.IsPositiveInfinity(constraint.Width)) constraint.Width = Math.Min(MaxWidth, 680);
-            return base.MeasureOverride(constraint);
-        }
-
         var pixelsPerDip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         var culture = CultureInfo.CurrentUICulture;
         var codeFont = TryFindResource("Font.Code");
@@ -482,13 +474,22 @@ public sealed class SelectableMessage : RichTextBox
         if (_widthCache is not { } cached || cached.PixelsPerDip != pixelsPerDip || cached.Culture != culture.Name ||
             !Equals(cached.CodeFont, codeFont) || !Equals(cached.MentionFont, mentionFont))
         {
-            var runs = Runs(paragraph.Inlines).ToArray();
-            var text = string.Concat(runs.Select(run => run.Text));
+            // A single Run already supplies the complete typeface. Avoid splitting
+            // and restyling its text on every newly realized history row.
+            var single = paragraph.Inlines.FirstInline is Run { NextInline: null } only ? only : null;
+            var runs = single is null ? Runs(paragraph.Inlines).ToArray() : Array.Empty<Run>();
+            if ((single?.Text.Length ?? runs.Sum(run => run.Text.Length)) > LongTextNoNaturalWidth)
+            {
+                if (double.IsPositiveInfinity(constraint.Width)) constraint.Width = Math.Min(MaxWidth, 680);
+                return base.MeasureOverride(constraint);
+            }
+            var text = single?.Text ?? string.Concat(runs.Select(run => run.Text));
             var width = 0d;
             if (text.Length > 0)
             {
-                var formatted = new FormattedText(text, culture, FlowDirection,
-                    new Typeface(FontFamily, FontStyle, FontWeight, FontStretch), FontSize, Foreground, pixelsPerDip);
+                var font = single is null ? new Typeface(FontFamily, FontStyle, FontWeight, FontStretch)
+                    : new Typeface(single.FontFamily, single.FontStyle, single.FontWeight, single.FontStretch);
+                var formatted = new FormattedText(text, culture, FlowDirection, font, single?.FontSize ?? FontSize, Foreground, pixelsPerDip);
                 var offset = 0;
                 foreach (var run in runs)
                 {
@@ -502,9 +503,9 @@ public sealed class SelectableMessage : RichTextBox
                     }
                     offset += run.Text.Length;
                 }
-                width = formatted.WidthIncludingTrailingWhitespace + InlineSpacingWidth(paragraph.Inlines);
+                width = formatted.WidthIncludingTrailingWhitespace;
             }
-            else width = InlineSpacingWidth(paragraph.Inlines);
+            if (single is null) width += InlineSpacingWidth(paragraph.Inlines);
             _widthCache = cached = new WidthCache(width, pixelsPerDip, culture.Name, codeFont, mentionFont);
         }
         if (cached.Width > 0)

@@ -38,6 +38,10 @@ internal static class FriendLifetimeCostChecks
             "lifetime depends on chat runtime or lacks its own update time");
 
         var member = ContractMapping.ToMember(Member(admin.AgentId, total), []);
+        var notifications = 0;
+        member.PropertyChanged += (_, args) => { if (args.PropertyName == nameof(MemberViewModel.LifetimeCost)) notifications++; };
+        member.UpdateLifetimeCost(total with { Estimate = total.Estimate with { Amounts = total.Estimate.Amounts.ToArray() } });
+        Assert(notifications == 0, "a fresh array with identical currency amounts refreshed the whole cost display");
         Assert(member.LifetimeCostText == friend.LifetimeCostText, "member initialization dropped the independent total");
         member.UpdateReceiver(ReceiverStatusViewModel.NotEnabled);
         member.UpdateProfile(member.Name, member.Role, member.RoleKey ?? "developer", "", [], 2, Guid.NewGuid(), Guid.NewGuid(), "pending", "new", at);

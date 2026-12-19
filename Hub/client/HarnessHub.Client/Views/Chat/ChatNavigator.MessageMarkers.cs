@@ -25,7 +25,10 @@ public partial class ChatNavigator
     private bool markerRetriesPaused;
 
     private sealed record MarkerTarget(Guid? Id, int Index, bool IsMine, string Description, object? LocalItem);
-    private sealed record MarkerBucket(Button Button, Border Shape, MarkerTarget[] Targets, bool IsMine);
+    private sealed record MarkerBucket(Button Button, Border Shape, MarkerTarget[] Targets, bool IsMine)
+    {
+        public bool Highlighted { get; set; }
+    }
 
     private void AttachMarkerGroup()
     {
@@ -284,7 +287,18 @@ public partial class ChatNavigator
     {
         foreach (var bucket in markerBuckets)
         {
-            var current = first >= 0 && bucket.Targets.Any(target => target.Index >= first && target.Index <= last);
+            // A bucket can contain non-adjacent messages. Check the actual targets
+            // without allocating a predicate or invalidating unchanged marker shapes.
+            var current = false;
+            foreach (var target in bucket.Targets)
+            {
+                if (target.Index > last) break;
+                if (target.Index < first) continue;
+                current = true;
+                break;
+            }
+            if (current == bucket.Highlighted) continue;
+            bucket.Highlighted = current;
             bucket.Shape.Opacity = current ? 1 : 0.55;
             bucket.Shape.Width = bucket.IsMine ? current ? 22 : 15 : current ? 9 : 7;
             bucket.Shape.Height = bucket.IsMine ? 3 : bucket.Shape.Width;

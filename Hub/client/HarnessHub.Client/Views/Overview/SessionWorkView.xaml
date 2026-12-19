@@ -779,16 +779,19 @@
         <!-- ============ 任务清单（每位有计划的好友一张） ============ -->
         <!-- 2026-11-07 用户：“就是不同好友的这个活动任务，和输入区域上面的药丸重复了”：全景（ShowsPlans=False）不再列好友卡片，
              它们在药丸打开的执行详情窗口里（ShowsPlans=True）。 -->
-        <ItemsControl x:Name="PlanCards" behaviors:StableItems.Source="{Binding Plans}" Focusable="False" ItemTemplate="{StaticResource PlanCardTemplate}"
+        <ItemsControl x:Name="PlanCards" Focusable="False" ItemTemplate="{StaticResource PlanCardTemplate}"
                       AutomationProperties.Name="{loc:T Work.0211}">
             <ItemsControl.Style>
                 <Style TargetType="ItemsControl">
+                    <Setter Property="behaviors:StableItems.Source" Value="{Binding Plans}" />
                     <Setter Property="Visibility" Value="{Binding HasPlans, Converter={StaticResource VisibleWhen}}" />
                     <Style.Triggers>
                         <DataTrigger Binding="{Binding ShowsPlans, ElementName=Root}" Value="False">
+                            <Setter Property="behaviors:StableItems.Source" Value="{x:Null}" />
                             <Setter Property="Visibility" Value="Collapsed" />
                         </DataTrigger>
                         <DataTrigger Binding="{Binding CompactFilesTile, ElementName=Root}" Value="True">
+                            <Setter Property="behaviors:StableItems.Source" Value="{x:Null}" />
                             <Setter Property="Visibility" Value="Collapsed" />
                         </DataTrigger>
                     </Style.Triggers>

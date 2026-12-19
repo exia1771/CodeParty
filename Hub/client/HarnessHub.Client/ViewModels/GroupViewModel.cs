@@ -788,10 +788,9 @@ public sealed partial class GroupViewModel : ObservableObject
     /// <summary>Members are updated in place; call after a refresh so summaries follow their state.</summary>
     public void RefreshMemberSummary()
     {
+        // The roster and DirectPeer setters already notify the identity and
+        // author visibility bindings. A status change only affects summaries.
         OnPropertyChanged(nameof(MemberSummary));
-        OnPropertyChanged(nameof(DirectFriend));
-        OnPropertyChanged(nameof(HideTaskAuthors));
-        OnPropertyChanged(nameof(RailTipPeer));
         RaiseRailTip();
     }
 
@@ -921,10 +920,35 @@ public sealed partial class GroupViewModel : ObservableObject
         }
     }
 
+    private (string Label, Guid? AgentId)? pendingOverview;
+
+    internal void RefreshSessionOverview(string label, Guid? agentId)
+    {
+        // Most windows only show the activity and files tiles. Aggregate
+        // session counters and currencies once, when a totals view reads them.
+        pendingOverview = (label, agentId);
+        overview = null;
+        OnPropertyChanged(nameof(Overview));
+    }
+
     public ProjectOverviewViewModel? Overview
     {
-        get => overview;
-        set => SetProperty(ref overview, value);
+        get
+        {
+            if (pendingOverview is { } scope)
+            {
+                overview = ProjectOverviewViewModel.FromSessions(scope.Label, Members, scope.AgentId);
+                pendingOverview = null;
+            }
+            return overview;
+        }
+        set
+        {
+            if (pendingOverview is null && ReferenceEquals(overview, value)) return;
+            pendingOverview = null;
+            overview = value;
+            OnPropertyChanged();
+        }
     }
 
     private readonly ObservableCollection<OverviewScope> overviewScopes = [OverviewScope.WholeGroup];

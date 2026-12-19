@@ -124,6 +124,23 @@ internal static class ReceiverTurnControlsChecks
     }
     private static async Task ExpiryAsync()
     {
+        using (var many = new Fixture(12))
+        {
+            many.Apply();
+            var refreshes = 0;
+            many.Controls.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(ReceiverTurnControlsViewModel.CanStop)) refreshes++;
+            };
+            await Task.Delay(1150);
+            Assert(refreshes == 0 && many.Controls.CanStop, "Unchanged controls republished a live roster on the one-second timer.");
+            many.ExpiresAt = DateTimeOffset.UtcNow.AddMilliseconds(150);
+            many.Apply();
+            refreshes = 0;
+            await Task.Delay(1250);
+            Assert(refreshes == 1 && !many.Controls.CanStop && !many.Controls.IsCompactVisible,
+                "The expiration timer failed to publish the expired targets exactly once.");
+        }
         using var f = new Fixture(1); f.ExpiresAt = DateTimeOffset.UtcNow.AddMilliseconds(150); f.Apply();
         f.Controls.SetPaused(true); f.Group.Thinking.SetPaused(true); await Task.Delay(250); f.Controls.SetPaused(false); f.Group.Thinking.SetPaused(false);
         Assert(!f.Controls.IsCompactVisible && !f.Controls.CanStop && !f.Group.Thinking.IsVisible && f.Controls.StatusRows.Single(row => row.HasStop).StateText.Contains("待确认", StringComparison.Ordinal), "expired lease stayed thinking/stoppable after resume");

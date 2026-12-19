@@ -58,16 +58,32 @@ public sealed class LiquidBorder : Border
     protected override void OnRender(DrawingContext drawing)
     {
         var rect = new Rect(0, 0, ActualWidth, ActualHeight);
-        var visibleSlab = Visible(Slab);
-        if (visibleSlab && ActualWidth >= 2 && ActualHeight >= 2) drawing.DrawGeometry(Slab, null, Outline(rect, CornerRadius));
+        Geometry? outline = null;
+        if (Visible(Slab) && ActualWidth >= 2 && ActualHeight >= 2)
+        {
+            outline = Outline(rect, CornerRadius);
+            drawing.DrawGeometry(Slab, null, outline);
+        }
         base.OnRender(drawing);
         if (ActualWidth < 2 || ActualHeight < 2) return;
+
+        // Ordinary and high-contrast palettes turn off the decorative layers.
+        // Avoid allocating a rounded clip and pens for transparent brushes.
+        var sheen = Visible(Sheen);
+        var lens = !IsRow && Visible(Lens);
+        var caustic = !IsRow && Visible(Caustic);
+        if (sheen || lens || caustic)
+        {
+            drawing.PushClip(outline ?? Outline(rect, CornerRadius));
+            if (sheen) drawing.DrawRectangle(Sheen, null, rect);
+            if (lens) drawing.DrawEllipse(Lens, null, new Point(ActualWidth * .77, 0),
+                ActualWidth * .36, Math.Min(ActualHeight * .2, 48));
+            if (caustic) drawing.DrawEllipse(Caustic, null, new Point(ActualWidth * .68, ActualHeight + 3),
+                Math.Min(ActualWidth * .46, 160), Math.Min(ActualHeight * .26, 30));
+            drawing.Pop();
+        }
         if (IsRow)
         {
-            var outline = Outline(rect, CornerRadius);
-            drawing.PushClip(outline);
-            if (Visible(Sheen)) drawing.DrawRectangle(Sheen, null, rect);
-            drawing.Pop();
             if (Visible(Edge))
             {
                 var edge = new Rect(0, 0, Math.Max(0, ActualWidth - 1), Math.Max(0, ActualHeight - 1));
@@ -79,16 +95,7 @@ public sealed class LiquidBorder : Border
             }
             return;
         }
-        drawing.PushClip(Outline(rect, CornerRadius));
-        drawing.DrawRectangle(Sheen, null, rect);
-        drawing.DrawEllipse(Lens, null, new Point(ActualWidth * .77, 0),
-            ActualWidth * .36, Math.Min(ActualHeight * .2, 48));
-        // A small pool of transmitted light at the lower edge suggests a convex surface, without
-        // brightening the text's whole reading area or sampling any private content behind it.
-        drawing.DrawEllipse(Caustic, null, new Point(ActualWidth * .68, ActualHeight + 3),
-            Math.Min(ActualWidth * .46, 160), Math.Min(ActualHeight * .26, 30));
-        drawing.Pop();
-        if (ActualWidth > 8 && ActualHeight > 8)
+        if (ActualWidth > 8 && ActualHeight > 8 && Visible(InnerRim))
         {
             // A second, inner specular edge just inside the rim: the double highlight is what makes iOS glass read as thick.
             drawing.PushTransform(new TranslateTransform(1.6, 1.6));
@@ -99,7 +106,8 @@ public sealed class LiquidBorder : Border
         }
     }
 
-    private static bool Visible(Brush? brush) => brush is not null && !(brush is SolidColorBrush { Color.A: 0 }) && brush.Opacity > 0;
+    private static bool Visible(Brush? brush) => brush is not null
+        && (brush.HasAnimatedProperties || brush.Opacity > 0 && brush is not SolidColorBrush { Color.A: 0 });
 
     private static Geometry Outline(Rect rect, CornerRadius corners)
     {

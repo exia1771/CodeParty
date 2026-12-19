@@ -943,6 +943,13 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             OnPropertyChanged(nameof(AuthorName));
         }
         else if (isHistoricalSnapshot) return;
+        else if (args.PropertyName is nameof(MemberViewModel.ConnectionDot) or nameof(MemberViewModel.ConnectionText))
+        {
+            OnPropertyChanged(args.PropertyName == nameof(MemberViewModel.ConnectionDot)
+                ? nameof(AvatarConnection) : nameof(AvatarConnectionText));
+            return;
+        }
+        else if (args.PropertyName is not (null or "" or nameof(MemberViewModel.ChatRuntime))) return;
         OnPropertyChanged(nameof(ConnectorOrModelText));
         if (!isHistoricalSnapshot)
         {
@@ -1227,12 +1234,19 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         nextPendingCommand.RaiseCanExecuteChanged();
     }
 
+    internal bool CanResolveDeferredPlan => deferredAtReport is { } report
+        && Member.Receiver.ReportedAt > report && Member.Receiver.ActiveTurn?.ActionId == ActionId;
+
     // Work is session-scoped. Keep the last continuous plan until a full replacement
     // is attributed to this action or a later status still reports the same action.
-    internal WorkPlanViewModel? ResolveRoundPlan(WorkPlanViewModel candidate, string? planAction)
+    internal WorkPlanViewModel? ResolveRoundPlan(WorkPlanViewModel? candidate, string? planAction)
     {
-        if (planAction is not null && planAction != ActionId) return plan;
-        if (planAction is null && plan is { HasPlan: true } prior && candidate != prior
+        if (candidate is null || planAction is not null)
+        {
+            deferredAtReport = null;
+            return planAction is not null && planAction != ActionId ? plan : candidate;
+        }
+        if (plan is { HasPlan: true } prior && candidate != prior
             && (prior.SessionKey != candidate.SessionKey || !prior.Entries.Select(step => (step.Id, step.Text))
                 .Intersect(candidate.Entries.Select(step => (step.Id, step.Text))).Any()))
         {
@@ -1356,13 +1370,23 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         var next = attributedTimelineActivities.Select(item => revisions.GetValueOrDefault(item, item)).ToArray();
         var previousCount = realToolCount;
         UpdateTools(Plan, next);
-        if (realToolCount == previousCount && previousPreview == EmptyBodyFallbackText)
-            OnPropertyChanged(nameof(AttributedTimelineActivities));
-        else
+        if (realToolCount != previousCount)
         {
             // A changed title can affect deduplication against a live work plan.
             RebuildProcessSummary();
             RaiseAllDisplayProperties();
+            return;
+        }
+        // A revised tool title updates the flyout and, for an otherwise empty
+        // round, its preview. It doesn't change navigation or turn commands.
+        OnPropertyChanged(nameof(AttributedTimelineActivities));
+        var preview = EmptyBodyFallbackText;
+        if (previousPreview == preview) return;
+        OnPropertyChanged(nameof(EmptyBodyFallbackText));
+        if (previousPreview is null || preview is null)
+        {
+            OnPropertyChanged(nameof(ShowsBodyArea));
+            OnPropertyChanged(nameof(HasBubbleSurface));
         }
     }
 
@@ -1386,7 +1410,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         foreach (var act in timelineTools.Values.OrderBy(a => a.StartedAt == default ? a.ObservedAt : a.StartedAt).ThenBy(a => a.Sequence))
         {
             attributedTimelineActivities.Add(act);
-            var row = new ChatListActivityRowViewModel(act);
+            // Only copy the labels. This temporary row is never bound to a view.
+            var row = new ChatListActivityRowViewModel(act, observeLanguage: false);
             var statusPart = FormatActivityStatus(act.Status);
             var meta = row.MetaText is { Length: > 0 } m ? $"{statusPart} · {m}" : statusPart;
             recentOps.Add(new BubbleOperationItem(row.Title, row.IconKind, meta, row.StartedAt));

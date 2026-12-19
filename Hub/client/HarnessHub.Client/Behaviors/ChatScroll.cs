@@ -1,5 +1,6 @@
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -29,6 +30,12 @@ public static class ChatScroll
     public static bool GetIsEnabled(DependencyObject element) => (bool)element.GetValue(IsEnabledProperty);
 
     public static void SetIsEnabled(DependencyObject element, bool value) => element.SetValue(IsEnabledProperty, value);
+
+    public static readonly DependencyProperty SmoothWheelProperty = DependencyProperty.RegisterAttached(
+        "SmoothWheel", typeof(bool), typeof(ChatScroll), new PropertyMetadata(false));
+
+    public static bool GetSmoothWheel(DependencyObject element) => (bool)element.GetValue(SmoothWheelProperty);
+    public static void SetSmoothWheel(DependencyObject element, bool value) => element.SetValue(SmoothWheelProperty, value);
 
     /// <summary>Expanding a card is a local reading action, not a request to follow its new bottom.</summary>
     public static readonly DependencyProperty PreserveViewportOnClickProperty = DependencyProperty.RegisterAttached(
@@ -317,6 +324,11 @@ public static class ChatScroll
         private bool readerScrollPending;
         private bool unseenCheckPending;
         private EventHandler? readerScrollFrame;
+        private double wheelDistance;
+        private double wheelApplied;
+        private long wheelStart;
+        private TimeSpan lastWheelFrame;
+        private VirtualizationCacheLength? restingCache;
         private EventHandler? contentSettleFrame;
         private EventHandler? contentSettleLayout;
         private bool inContentSettleLayout;
@@ -608,7 +620,17 @@ public static class ChatScroll
             if (viewer is null || !list.IsLoaded || readerScrollPending || revealing || held || following)
                 return new ContentUpdateHold(() => { });
             var current = operation;
-            var pinned = atBottom;
+            // A pinned viewport follows the new end and never uses a history anchor.
+            if (atBottom)
+            {
+                held = true;
+                return new ContentUpdateHold(() =>
+                {
+                    if (current != operation || viewer is null || !list.IsLoaded) return;
+                    held = false;
+                    ScrollToEnd();
+                });
+            }
             var offset = CurrentVerticalOffset();
             var first = VisibleItems(-1).FirstOrDefault();
             var outer = first.Item is { } item ? list.ItemContainerGenerator.ContainerFromItem(item) as FrameworkElement : null;
@@ -621,12 +643,7 @@ public static class ChatScroll
             return new ContentUpdateHold(() =>
             {
                 if (current != operation || viewer is null || !list.IsLoaded) return;
-                if (pinned)
-                {
-                    held = false;
-                    ScrollToEnd();
-                }
-                else ScheduleContentSettle(current, anchor, identity, top, offset, 0);
+                ScheduleContentSettle(current, anchor, identity, top, offset, 0);
             });
         }
 
@@ -758,6 +775,9 @@ public static class ChatScroll
         /// <param name="insertedAt">Where history was inserted; only items below it can be anchors. Null: nothing was inserted.</param>
         public void Hold(int? insertedAt)
         {
+            // If history arrives during a glide, the current row must survive the
+            // prepend. Stop spending wheel distance before capturing its position.
+            if (wheelDistance != 0) StopReaderScrollWait();
             if (viewer is null || held || revealing || readerScrollPending)
             {
                 return;
@@ -890,9 +910,9 @@ public static class ChatScroll
 
                 var top = container.TranslatePoint(default, viewer).Y;
                 var bottom = top + container.ActualHeight;
+                if (bottom <= 0 || top >= viewer.ViewportHeight) continue;
                 var item = list.ItemContainerGenerator.ItemFromContainer(container);
-                if (bottom > 0 && top < viewer.ViewportHeight
-                    && item != DependencyProperty.UnsetValue && list.Items.IndexOf(item) > afterIndex)
+                if (item != DependencyProperty.UnsetValue && (afterIndex < 0 || list.Items.IndexOf(item) > afterIndex))
                 {
                     found.Add((item, bottom));
                 }
@@ -917,6 +937,7 @@ public static class ChatScroll
 
             viewer.ScrollChanged += OnScrollChanged;
             itemsHost = FindDescendant<VirtualizingPanel>(list);
+            if (itemsHost is not null && GetSmoothWheel(list)) itemsHost.MouseWheel += OnPanelWheel;
             itemsHost?.AddHandler(FrameworkElement.RequestBringIntoViewEvent, new RequestBringIntoViewEventHandler(OnWholeElementBringIntoView));
             itemsSourceDescriptor ??= DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(ItemsControl));
             itemsSourceDescriptor?.AddValueChanged(list, OnItemsSourceChanged);
@@ -931,6 +952,7 @@ public static class ChatScroll
             renderingBodies.Clear();
             itemsSourceDescriptor?.RemoveValueChanged(list, OnItemsSourceChanged);
             UnsubscribeAnchorPolicy();
+            if (itemsHost is not null) itemsHost.MouseWheel -= OnPanelWheel;
             itemsHost?.RemoveHandler(FrameworkElement.RequestBringIntoViewEvent, new RequestBringIntoViewEventHandler(OnWholeElementBringIntoView));
             itemsHost = null;
             if (viewer is not null)
@@ -965,12 +987,61 @@ public static class ChatScroll
             // A nested thought/code viewer owns its own wheel gestures.
             if (eventArgs.OriginalSource is DependencyObject source && (source == list || OwningViewer(source) == viewer))
             {
+                if (wheelDistance * eventArgs.Delta < 0 && CanGlide(eventArgs))
+                {
+                    NoteReaderNavigation();
+                    return;
+                }
                 ReaderScroll(towardHistory: eventArgs.Delta > 0);
             }
             else
             {
                 NoteReaderNavigation();
             }
+        }
+
+        // Let inner scroll viewers handle the bubbling event first. Precision deltas,
+        // page-at-a-time scrolling and reduced motion keep their native behaviour.
+        private static bool CanGlide(MouseWheelEventArgs args) =>
+            args.Delta != 0 && args.Delta % Mouse.MouseWheelDeltaForOneLine == 0
+            && SystemParameters.WheelScrollLines > 0 && Keyboard.Modifiers == ModifierKeys.None && !Motion.IsReduced;
+
+        private void OnPanelWheel(object sender, MouseWheelEventArgs args)
+        {
+            if (readerScrollFrame is null || !CanGlide(args) || viewer is not { ScrollableHeight: > 0 }
+                || itemsHost is not IScrollInfo info || info.ScrollOwner != viewer) return;
+            // Match WPF's pixel-scrolling line distance. Accumulate unconsumed pixels,
+            // never an absolute offset: virtualization can rebase it between frames.
+            var delta = -args.Delta / (double)Mouse.MouseWheelDeltaForOneLine * SystemParameters.WheelScrollLines * 16;
+            // Keep the initial measured neighbours for the first notch. Under
+            // sustained motion the deferred cache pass otherwise detaches and
+            // rebinds an off-screen row on nearly every frame.
+            if (wheelDistance != 0 && restingCache is null)
+            {
+                restingCache = VirtualizingPanel.GetCacheLength(list);
+                list.SetCurrentValue(VirtualizingPanel.CacheLengthProperty, new VirtualizationCacheLength(0));
+            }
+            wheelDistance = Math.Clamp(wheelDistance - wheelApplied + delta, -info.VerticalOffset,
+                Math.Max(0, viewer.ScrollableHeight - info.VerticalOffset));
+            wheelApplied = 0;
+            wheelStart = Stopwatch.GetTimestamp();
+            args.Handled = true;
+        }
+
+        private bool AdvanceWheel(TimeSpan frame)
+        {
+            if (wheelDistance == 0 || itemsHost is not IScrollInfo info || viewer is null || !list.IsVisible) return false;
+            if (lastWheelFrame == frame) return true;
+            lastWheelFrame = frame;
+            const double durationMs = 84;
+            var t = Motion.IsReduced ? 1 : Math.Min(1, Stopwatch.GetElapsedTime(wheelStart).TotalMilliseconds / durationMs);
+            var desired = t == 1 ? wheelDistance : Math.Round(wheelDistance * t);
+            var step = desired - wheelApplied;
+            if (step == 0) return t < 1;
+            var target = Math.Clamp(info.VerticalOffset + step, 0, viewer.ScrollableHeight);
+            info.SetVerticalOffset(target);
+            wheelApplied = desired;
+            return t < 1 && target > 0 && target < viewer.ScrollableHeight;
         }
 
         private void OnKeyDown(object sender, KeyEventArgs eventArgs)
@@ -985,6 +1056,11 @@ public static class ChatScroll
 
         private void OnMouseDown(object sender, MouseButtonEventArgs eventArgs)
         {
+            if (wheelDistance != 0)
+            {
+                StopReaderScrollWait();
+                atBottom = IsAtBottomOffset();
+            }
             ClearRendererForUserInput(eventArgs.OriginalSource);
             if (eventArgs.OriginalSource is not DependencyObject source)
             {
@@ -1014,11 +1090,11 @@ public static class ChatScroll
             // interval must not capture the still-old viewport and restore it after the user's move.
             readerScrollPending = true;
             var current = operation;
-            readerScrollFrame = (_, _) =>
+            readerScrollFrame = (_, args) =>
             {
                 if (current != operation || !list.IsLoaded) return;
-                if (readerScrollFrame is not null) CompositionTarget.Rendering -= readerScrollFrame;
-                readerScrollFrame = null;
+                if (wheelDistance != 0 && AdvanceWheel(((RenderingEventArgs)args).RenderingTime)) return;
+                StopWheelFrames();
                 list.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
                 {
                     if (current != operation || !list.IsLoaded) return;
@@ -1039,8 +1115,17 @@ public static class ChatScroll
         private void StopReaderScrollWait()
         {
             readerScrollPending = false;
+            StopWheelFrames();
+        }
+
+        private void StopWheelFrames()
+        {
+            wheelDistance = wheelApplied = 0;
             if (readerScrollFrame is not null) CompositionTarget.Rendering -= readerScrollFrame;
             readerScrollFrame = null;
+            if (restingCache is not { } cache) return;
+            restingCache = null;
+            list.SetCurrentValue(VirtualizingPanel.CacheLengthProperty, cache);
         }
 
         private static ScrollViewer? OwningViewer(DependencyObject source)

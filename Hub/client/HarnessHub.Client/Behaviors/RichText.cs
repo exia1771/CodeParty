@@ -260,10 +260,14 @@ public static partial class RichText
 
     private static void StartRender(FrameworkElement target, RenderState state)
     {
-        var request = new RenderRequest(GetText(target) ?? string.Empty, GetFolder(target), GetMentionBrushKey(target),
-            MentionText.NamesOf(GetNames(target)).Concat(GetSelfName(target) is { Length: > 0 } self ? [self] : Array.Empty<string>())
+        var text = GetText(target) ?? string.Empty;
+        // Most recycled rows contain no mentions. HTML entities can decode to '@'.
+        var names = text.Contains('@') || text.Contains('&')
+            ? MentionText.NamesOf(GetNames(target)).Concat(GetSelfName(target) is { Length: > 0 } self ? [self] : Array.Empty<string>())
                 .Distinct(StringComparer.Ordinal).OrderByDescending(name => name.Length)
-                .ThenBy(name => name, StringComparer.Ordinal).ToArray(), GetIsPlainText(target));
+                .ThenBy(name => name, StringComparer.Ordinal).ToArray()
+            : Array.Empty<string>();
+        var request = new RenderRequest(text, GetFolder(target), GetMentionBrushKey(target), names, GetIsPlainText(target));
         if (request.SameAs(state.Request) && (state.Enriched || state.Probe is not null)) return;
 
         CancelRender(target, state);
@@ -331,6 +335,9 @@ public static partial class RichText
 
     private static bool CanSkipFileProbe(RenderRequest request) =>
         request.Text.Length == 0 ||
+        // ResolveFile needs an explicit @, a separator or an extension. Leave
+        // escaped Markdown destinations and HTML entities to the normal probe.
+        request.Text.AsSpan().IndexOfAny("@/\\.%&") < 0 ||
         (string.IsNullOrWhiteSpace(request.Folder) &&
          !request.Text.Contains('\\') &&
          !request.Text.Contains('/') &&
@@ -452,7 +459,7 @@ public static partial class RichText
         }
 
         var segment = text[from..to];
-        var mentions = allowMentions
+        var mentions = allowMentions && names.Count != 0 && segment.Contains('@')
             ? MentionText.Find(segment, names, fallback: false, ignoreQuotedLines: false)
                 .Where(span => !checkQuotedLines || !HarnessHub.Contracts.Queries.SelfMention.IsQuotedLineAt(text, from + span.Start))
                 .Select(span => new Token(from + span.Start, span.Length, TokenKind.Mention, null))

@@ -20,6 +20,7 @@ namespace HarnessHub.Client.Data;
 public sealed class ChatActivitySnapshotLoader : IDisposable
 {
     private const int MaxIncrementalPagesPerRefresh = 20;
+    private const int HistoricalTurnsPerReport = 24;
     private static readonly TimeSpan CoalesceDelay = TimeSpan.FromMilliseconds(150);
 
     private enum PageKind
@@ -51,6 +52,9 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
     private Task? inFlight;
     private bool again;
     private bool pendingDetailRefresh;
+    private bool pendingRuntimeRefresh;
+    private int historyReviewIndex;
+    private readonly HashSet<(Guid MembershipId, string ActionId)> previousActive = [];
     private bool disposed;
 
     public ChatActivitySnapshotLoader(ServiceGateway gateway, Guid projectId, GroupViewModel group, Dispatcher dispatcher)
@@ -155,6 +159,15 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
             return;
         }
         if (!coalesceTimer.IsEnabled) coalesceTimer.Start();
+    }
+
+    // Receiver heartbeats can arrive together for every active member. Keep
+    // current details hot without requesting the entire branch on every report.
+    internal void RequestRuntimeRefresh()
+    {
+        if (disposed || paused) return;
+        pendingRuntimeRefresh = true;
+        RequestRefresh();
     }
 
     /// <summary>Immediately runs pending snapshot history + turn-detail reads (deterministic entry for checks).</summary>
@@ -293,6 +306,9 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
         Coverage = "partial";
         queriedTurns.Clear();
         pendingDetailRefresh = false;
+        pendingRuntimeRefresh = false;
+        historyReviewIndex = 0;
+        previousActive.Clear();
     }
 
     private void SyncGatewayGeneration()
@@ -334,6 +350,8 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
         var capturedGatewayGen = gateway.Generation;
         var refreshDetails = pendingDetailRefresh;
         pendingDetailRefresh = false;
+        var runtime = pendingRuntimeRefresh;
+        pendingRuntimeRefresh = false;
 
         try
         {
@@ -397,7 +415,7 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
 
             // 2. On-demand turn details (IncludeHistory=false, chunked to MaxReferences=200).
             // Never mutates durable history cursors even when returned items carry higher/lower Sequences.
-            var turnsToQuery = GatherTurnRefs(branchId, includeAlreadyQueried: refreshDetails, exclude: freshlyReadTurns);
+            var turnsToQuery = GatherTurnRefs(branchId, refreshDetails, runtime, freshlyReadTurns);
             var maxRefs = ChatActivitySnapshotQuery.MaxReferences;
             var offset = 0;
             while (offset < turnsToQuery.Count)
@@ -522,45 +540,63 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
     private List<ActivityTurnRef> GatherTurnRefs(
         Guid branchId,
         bool includeAlreadyQueried,
+        bool runtime,
         HashSet<(Guid MembershipId, string ActionId)> exclude)
     {
         var seen = new HashSet<(Guid MembershipId, string ActionId)>();
         var list = new List<ActivityTurnRef>();
 
-        void Add(Guid? membershipId, string? actionId)
+        void Add(Guid? membershipId, string? actionId, bool force)
         {
             if (membershipId is not { } mem || mem == Guid.Empty) return;
             var action = actionId?.Trim();
             if (!ActivityAttributionLoader.IsValidActionId(action)) return;
             var key = (mem, action!);
             if (exclude.Contains(key)) return;
-            if (!includeAlreadyQueried && queriedTurns.Contains(key)) return;
+            if (!includeAlreadyQueried && !force && queriedTurns.Contains(key)) return;
             if (seen.Add(key))
                 list.Add(new ActivityTurnRef(mem, action!));
         }
 
-        // 1. Confirmed turns already discovered via GetActivityAttributionsAsync or prior snapshots.
-        foreach (var confirmed in group.DefaultTurnAnchorResolver.GetConfirmedTurns(branchId))
-            Add(confirmed.MembershipId, confirmed.ActionId);
-
-        // 2. Active turns & last outcomes on current conversation members.
+        // Fetch the previous targets once more when a receiver advances to a new
+        // execution before its final sample has appeared in the incremental page.
+        if (runtime)
+        {
+            foreach (var previous in previousActive) Add(previous.MembershipId, previous.ActionId, true);
+            previousActive.Clear();
+        }
+        void Active(Guid? membershipId, string? actionId)
+        {
+            if (membershipId is { } id && actionId is not null) previousActive.Add((id, actionId));
+            Add(membershipId, actionId, runtime);
+        }
         foreach (var member in group.Members)
         {
-            Add(member.MembershipId, member.Receiver.ActiveTurn?.ActionId);
-            Add(member.MembershipId, member.Receiver.LastOutcome?.ActionId);
+            Active(member.MembershipId, member.Receiver.ActiveTurn?.ActionId);
+            Add(member.MembershipId, member.Receiver.LastOutcome?.ActionId, runtime);
         }
         if (group.IsDirect && group.DirectFriend is { } direct)
         {
-            Add(direct.MembershipId, direct.Receiver.ActiveTurn?.ActionId);
-            Add(direct.MembershipId, direct.Receiver.LastOutcome?.ActionId);
+            Active(direct.MembershipId, direct.Receiver.ActiveTurn?.ActionId);
+            Add(direct.MembershipId, direct.Receiver.LastOutcome?.ActionId, runtime);
         }
-
-        // 3. Active turn-control targets.
         if (group.TurnControls is { } controls)
         {
             foreach (var target in controls.Targets)
-                Add(target.View.MembershipId, target.View.ActiveTurn.ActionId);
+                Active(target.View.MembershipId, target.View.ActiveTurn.ActionId);
         }
+
+        // AfterSequence discovers new turns, but late plan/usage details on an
+        // existing turn retain its sequence. Rotate through those known turns.
+        // New references and explicit full refreshes never wait for the rotation.
+        var confirmed = group.DefaultTurnAnchorResolver.GetConfirmedTurns(branchId);
+        var count = runtime && !includeAlreadyQueried ? Math.Min(confirmed.Count, HistoricalTurnsPerReport) : 0;
+        for (var i = 0; i < confirmed.Count; i++)
+        {
+            var turn = confirmed[(historyReviewIndex + i) % confirmed.Count];
+            Add(turn.MembershipId, turn.ActionId, i < count);
+        }
+        if (confirmed.Count != 0) historyReviewIndex = (historyReviewIndex + count) % confirmed.Count;
 
         return list;
     }

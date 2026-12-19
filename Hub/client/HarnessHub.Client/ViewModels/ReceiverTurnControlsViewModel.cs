@@ -18,6 +18,7 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
     private readonly CancellationTokenSource lifetime = new();
     private readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer freshness = new() { Interval = TimeSpan.FromSeconds(1) };
+    private DateTimeOffset nextExpiry = DateTimeOffset.MaxValue;
     private readonly Dictionary<Guid, StopObservation> observations = [];
     private readonly Dictionary<Guid, string> resumeKeys = [];
     private readonly Dictionary<Guid, long> resumeCursors = [];
@@ -44,6 +45,9 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
         poll.Tick += async (_, _) => await PollAsync();
         freshness.Tick += (_, _) =>
         {
+            // Fresh reports already publish synchronously. Time alone only
+            // changes these rows when a receiver lease expires.
+            if (DateTimeOffset.UtcNow < nextExpiry && !observations.Values.Any(item => item.View.State == "requested")) return;
             foreach (var item in observations.Values.Where(item => item.ProjectId == projectId && item.View.State == "requested").ToArray())
                 ObserveMember(item, ownMembers.FirstOrDefault(member => member.MembershipId == item.View.MembershipId));
             RaiseState(); UpdatePoll();
@@ -387,6 +391,11 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
     }
     private void RaiseState()
     {
+        var now = DateTimeOffset.UtcNow;
+        nextExpiry = DateTimeOffset.MaxValue;
+        foreach (var member in ownMembers)
+            if (member.Receiver is { Status: ReceiverStatuses.Live, ExpiresAt: { } expiry }
+                && expiry > now && expiry < nextExpiry) nextExpiry = expiry;
         RefreshRows();
         OnPropertyChanged(nameof(HasChoices)); OnPropertyChanged(nameof(HasTarget)); OnPropertyChanged(nameof(IsVisible));
         OnPropertyChanged(nameof(TargetLabel)); OnPropertyChanged(nameof(StatusText)); OnPropertyChanged(nameof(StopButtonText));

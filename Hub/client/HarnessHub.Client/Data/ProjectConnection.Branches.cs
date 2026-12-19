@@ -197,7 +197,7 @@ public sealed partial class ProjectConnection
         group.RefreshMemberSummary();
         ShowOverview();
         attributionLoader.RequestRefresh();
-        snapshotLoader.RequestRefresh(refreshKnownTurns: true);
+        snapshotLoader.RequestRuntimeRefresh();
     }
 
     private void ApplySteeringReceipt(MessageItemViewModel message)

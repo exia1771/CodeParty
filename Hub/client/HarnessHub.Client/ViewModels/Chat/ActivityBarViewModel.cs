@@ -135,8 +135,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
             RefreshModelSwitches();
         if (args.PropertyName is nameof(GroupViewModel.TurnControls) or null or "")
             Watch(group.TurnControls, refresh: true);
-        if (args.PropertyName is nameof(GroupViewModel.Members) or nameof(GroupViewModel.MemberSummary)
-            or nameof(GroupViewModel.DirectFriend) or null or "")
+        if (args.PropertyName is nameof(GroupViewModel.Members) or null or "")
         {
             WatchMembers();
             Refresh();
@@ -218,7 +217,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
     {
         if (disposed) return;
         // Raised together on every change of the turn state (stop sent / confirmed, pause, continue, busy).
-        if (args.PropertyName is nameof(ReceiverTurnControlsViewModel.CanStop) or nameof(ReceiverTurnControlsViewModel.IsCompactVisible) or null or "")
+        if (args.PropertyName is nameof(ReceiverTurnControlsViewModel.CanStop) or null or "")
             Refresh();
     }
 

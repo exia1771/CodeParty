@@ -46,7 +46,6 @@ public sealed class MemberViewModel : ObservableObject
     private RouteModelSettingsView? routeModelSettings;
     private AgentLifetimeCostView? lifetimeCost;
     private AgentQuotaView? quotaSource;
-    private string? quotaJson;
     private Guid? quotaConnectorId;
     private DateTimeOffset quotaBuiltAt;
     private FriendQuotaViewModel? quota;
@@ -448,6 +447,12 @@ public sealed class MemberViewModel : ObservableObject
             value?.UpdatedAt is null && lifetimeCost?.UpdatedAt is not null ||
             value?.UpdatedAt is { } incoming && lifetimeCost?.UpdatedAt is { } current && incoming < current ||
             Equals(lifetimeCost, value)) return;
+        // A fresh transport response owns a new amounts array even if every
+        // currency and the observation metadata are identical.
+        if (value is not null && lifetimeCost is { } previous
+            && value.UpdatedAt == previous.UpdatedAt && value.IsFrozen == previous.IsFrozen
+            && value.Estimate with { Amounts = previous.Estimate.Amounts } == previous.Estimate
+            && value.Estimate.Amounts.SequenceEqual(previous.Estimate.Amounts)) return;
         lifetimeCost = value;
         OnPropertyChanged(nameof(LifetimeCost));
         OnPropertyChanged(nameof(LifetimeCostText));
@@ -482,19 +487,37 @@ public sealed class MemberViewModel : ObservableObject
     public void UpdateQuota(AgentQuotaView? value, DateTimeOffset now)
     {
         if (value is null) return;
+        if (quotaConnectorId == ParticipationConnectorId && now - quotaBuiltAt < TimeSpan.FromSeconds(30)
+            && SameQuota(quotaSource, value)) return;
         var incomingNewest = value.Sources.Count == 0 ? (DateTimeOffset?)null : value.Sources.Max(source => source.ReceivedAt);
         var currentNewest = quotaSource is { Sources.Count: > 0 } current ? current.Sources.Max(source => source.ReceivedAt) : (DateTimeOffset?)null;
         if (incomingNewest is { } incoming && currentNewest is { } shown && incoming < shown) return;
-        var json = System.Text.Json.JsonSerializer.Serialize(value);
-        if (json == quotaJson && quotaConnectorId == ParticipationConnectorId && now - quotaBuiltAt < TimeSpan.FromSeconds(30)) return;
         quotaSource = value;
-        quotaJson = json;
         quotaConnectorId = ParticipationConnectorId;
         quotaBuiltAt = now;
         quota = FriendQuotaViewModel.From(value, ParticipationConnectorId, now);
         OnPropertyChanged(nameof(Quota));
         OnPropertyChanged(nameof(HasQuota));
         OnPropertyChanged(nameof(QuotaAccessibleText));
+    }
+
+    // Compare the ordered connector and meter lists directly. Serializing these
+    // on the Dispatcher for every copy of a team member creates large strings.
+    private static bool SameQuota(AgentQuotaView? current, AgentQuotaView next)
+    {
+        if (ReferenceEquals(current, next)) return true;
+        if (current is null || current.Sources.Count != next.Sources.Count) return false;
+        for (var i = 0; i < next.Sources.Count; i++)
+        {
+            var a = current.Sources[i];
+            var b = next.Sources[i];
+            if (a.ConnectorId != b.ConnectorId || a.HarnessName != b.HarnessName
+                || a.Live != b.Live || a.ReceivedAt != b.ReceivedAt
+                || a.Snapshot.ObservedAt != b.Snapshot.ObservedAt || a.Snapshot.Plan != b.Snapshot.Plan
+                || a.Snapshot.StaleAfterSeconds != b.Snapshot.StaleAfterSeconds || a.Snapshot.Error != b.Snapshot.Error
+                || !a.Snapshot.Meters.SequenceEqual(b.Snapshot.Meters)) return false;
+        }
+        return true;
     }
 
     /// <summary>Shown in the detail when there is neither a run nor a chat runtime: why nothing is shown (never as 0).</summary>
@@ -809,20 +832,47 @@ public sealed class MemberViewModel : ObservableObject
     /// <summary>Replaces the receiver picture; bindings refresh only when what is shown changed.</summary>
     public void UpdateReceiver(ReceiverStatusViewModel newReceiver)
     {
-        if (receiver.AccessibleText == newReceiver.AccessibleText &&
+        var sameStatus = receiver.AccessibleText == newReceiver.AccessibleText &&
             receiver.ImplementationText == newReceiver.ImplementationText &&
+            receiver.ReceiverInstanceId == newReceiver.ReceiverInstanceId &&
+            receiver.HasReport == newReceiver.HasReport &&
+            receiver.Tone == newReceiver.Tone &&
             receiver.IsLive == newReceiver.IsLive &&
-            receiver.ExpiresAt == newReceiver.ExpiresAt &&
             receiver.IsResponding == newReceiver.IsResponding &&
+            receiver.IsRetrying == newReceiver.IsRetrying &&
+            receiver.IsQueued == newReceiver.IsQueued &&
+            receiver.IsStarting == newReceiver.IsStarting &&
+            receiver.IsWaitingUser == newReceiver.IsWaitingUser &&
+            receiver.IsStopped == newReceiver.IsStopped &&
+            receiver.IsPaused == newReceiver.IsPaused &&
+            receiver.IsCurrentTurnEnded == newReceiver.IsCurrentTurnEnded &&
             receiver.ActivitySince == newReceiver.ActivitySince &&
             Equals(receiver.ActiveTurn, newReceiver.ActiveTurn) &&
             Equals(receiver.TurnStop, newReceiver.TurnStop) &&
             Equals(receiver.LastOutcome, newReceiver.LastOutcome) &&
             receiver.StoppedAt == newReceiver.StoppedAt &&
-            receiver.ReportedAt == newReceiver.ReportedAt &&
-            Equals(receiver.Runtime, newReceiver.Runtime) &&
-            receiver.Capabilities.SequenceEqual(newReceiver.Capabilities))
+            receiver.Capabilities.SequenceEqual(newReceiver.Capabilities);
+        if (sameStatus)
         {
+            if (!Equals(receiver.Runtime, newReceiver.Runtime))
+            {
+                // Token and usage samples change much more often than the author's
+                // identity, connection and turn. Only the runtime surfaces depend on them.
+                var hadRuntime = receiver.Runtime is not null;
+                receiver = newReceiver;
+                OnPropertyChanged(nameof(Receiver));
+                OnPropertyChanged(nameof(ChatRuntime));
+                if (hadRuntime != (receiver.Runtime is not null)) OnPropertyChanged(nameof(HasChatRuntime));
+                OnPropertyChanged(nameof(InlineRuntimeText));
+                OnPropertyChanged(nameof(RuntimeCard));
+                return;
+            }
+            if (receiver.ReportedAt == newReceiver.ReportedAt && receiver.ExpiresAt == newReceiver.ExpiresAt) return;
+            // Keep the new lease for expiry and plan attribution without rebuilding
+            // runtime cards or re-binding every visible message by this author.
+            if (ReferenceEquals(chatRuntimeSource, receiver)) chatRuntimeSource = newReceiver;
+            receiver = newReceiver;
+            OnPropertyChanged(nameof(Receiver));
             return;
         }
 
@@ -849,6 +899,11 @@ public sealed class MemberViewModel : ObservableObject
     /// <summary>Applies a fresh runtime picture; keeps the selected run when it is still active.</summary>
     public void Update(Presence newPresence, string newStatusText, IReadOnlyList<RunViewModel> newRuns)
     {
+        // A receiver turn often has no legacy runs. Reapplying that empty snapshot
+        // must not invalidate every binding to the author of a visible message.
+        if (runs.Count == 0 && newRuns.Count == 0 && selectedRun is null
+            && presence == newPresence && statusText == newStatusText) return;
+
         var selectedRunId = selectedRun?.RunId;
 
         // Runs are rebuilt on every refresh; keep what the reader opened.

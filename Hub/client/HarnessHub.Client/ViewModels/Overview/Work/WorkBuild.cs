@@ -9,6 +9,8 @@ public sealed record FriendWork(WorkOwner Owner, string SessionKey, IReadOnlyLis
     public FriendTasks Tasks { get; init; } = FriendTasks.None;
     public Guid MembershipId { get; init; }
     public Guid BranchId { get; init; }
+    internal long Revision { get; init; }
+    internal DateTimeOffset ReceivedAt { get; init; }
 }
 
 /// <summary>
@@ -67,6 +69,8 @@ public sealed class WorkBuild
                 {
                     Tasks = tasksByAgent.GetValueOrDefault(item.AgentId, FriendTasks.None),
                     MembershipId = item.MembershipId,
+                    Revision = item.Revision,
+                    ReceivedAt = item.ReceivedAt,
                     BranchId = item.BranchId ?? Guid.Empty
                 };
             })
@@ -108,7 +112,26 @@ public sealed class WorkProjection
         HasData = hasData;
         FilesTruncated = filesTruncated;
         IsAllScope = isAllScope;
+
+        // All the labels and the ratio bar share a single immutable projection.
+        // A missing count on either side is distinct from a reported zero.
+        var partial = false;
+        FilesLastKnown = files.Count > 0;
+        foreach (var file in files)
+        {
+            if (file.AddedLines is { } added) AddedTotal = checked((AddedTotal ?? 0) + added);
+            else partial = true;
+            if (file.RemovedLines is { } removed) RemovedTotal = checked((RemovedTotal ?? 0) + removed);
+            else partial = true;
+            if (!file.IsLastKnown) FilesLastKnown = false;
+        }
+        TotalsPartial = partial && (AddedTotal.HasValue || RemovedTotal.HasValue);
     }
+
+    public int? AddedTotal { get; }
+    public int? RemovedTotal { get; }
+    public bool TotalsPartial { get; }
+    public bool FilesLastKnown { get; }
 
     public IReadOnlyList<WorkFileViewModel> Files { get; }
     public IReadOnlyList<WorkPlanViewModel> Plans { get; }
@@ -118,7 +141,12 @@ public sealed class WorkProjection
 
     /// <param name="agentId">null = all friends (merge files, one plan card per friend), else that friend only.</param>
     /// <param name="previous">The build shown before; null on first show, so nothing pulses on open.</param>
-    public static WorkProjection Create(WorkBuild build, Guid? agentId, WorkBuild? previous, DateTimeOffset now)
+    public static WorkProjection Create(WorkBuild build, Guid? agentId, WorkBuild? previous, DateTimeOffset now) =>
+        Create(build, agentId, previous, now, null);
+
+    /// <param name="previousPlans">The same view's previous cards. Never share expansion state between windows.</param>
+    internal static WorkProjection Create(WorkBuild build, Guid? agentId, WorkBuild? previous, DateTimeOffset now,
+        IReadOnlyList<WorkPlanViewModel>? previousPlans)
     {
         var friends = build.Friends.Where(friend => agentId is null || friend.Owner.AgentId == agentId).ToArray();
         if (friends.Length == 0) return agentId is null ? Empty : new([], [], false, false, false);
@@ -130,11 +158,62 @@ public sealed class WorkProjection
             .ThenBy(pair => pair.file.Path, StringComparer.Ordinal)
             .Select(pair => new WorkFileViewModel(pair.friend.Owner, pair.file, IsFresh(previous, pair.friend, pair.file), showOwner, now))
             .ToArray();
+        // A poll replaces the whole list even when only one harness advanced.
+        // Use the same revision identity as SignatureOf. Session tasks have
+        // independent versions, so rebuild cards that contain those.
+        var reusable = previousPlans is { Count: > 0 } && previous is not null
+            && previous.BuiltAt.LocalDateTime.Date == now.LocalDateTime.Date
+            ? previous.Friends.Join(previousPlans, f => f.Owner.AgentId, p => p.Owner.AgentId,
+                (friend, plan) => (friend, plan)).ToDictionary(pair => pair.friend.Owner.AgentId)
+            : null;
+        WorkPlanViewModel ProjectPlan(FriendWork friend)
+        {
+            if (reusable is not null && reusable.TryGetValue(friend.Owner.AgentId, out var old)
+                && friend.Tasks.IsEmpty && old.friend.Tasks.IsEmpty && old.plan.ShowOwner == showOwner
+                && old.friend.Revision == friend.Revision && old.friend.ReceivedAt == friend.ReceivedAt
+                && old.friend.SessionKey == friend.SessionKey && old.friend.MembershipId == friend.MembershipId
+                && old.friend.BranchId == friend.BranchId && old.friend.Owner == friend.Owner
+                && SamePlan(old.friend.Snapshot, friend.Snapshot))
+                return old.plan;
+            return new WorkPlanViewModel(friend.Owner, friend.SessionKey, friend.Snapshot, showOwner, now,
+                friend.Tasks, friend.MembershipId, friend.BranchId);
+        }
+
         var plans = friends.Where(friend => friend.Snapshot.Plan.Count > 0 || !friend.Tasks.IsEmpty
                 || friend.Snapshot.UnplannedActivity is { Items.Count: > 0 } or { ItemsTruncated: true })
-            .Select(friend => new WorkPlanViewModel(friend.Owner, friend.SessionKey, friend.Snapshot, showOwner, now, friend.Tasks, friend.MembershipId, friend.BranchId))
+            .Select(ProjectPlan)
             .ToArray();
         return new(files, plans, true, friends.Any(friend => friend.FilesTruncated), all);
+    }
+
+    // An in-place update may carry different step items under the same revision.
+    // Their IDs, ordering and paths matter for navigation, even with identical titles.
+    private static bool SamePlan(ReceiverWorkSnapshot a, ReceiverWorkSnapshot b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.PlanUpdatedAt != b.PlanUpdatedAt || a.UpdatedAt != b.UpdatedAt
+            || !a.Plan.SequenceEqual(b.Plan) || a.Steps.Count != b.Steps.Count) return false;
+        for (var i = 0; i < a.Steps.Count; i++)
+        {
+            var left = a.Steps[i];
+            var right = b.Steps[i];
+            if (left.PlanEntryId != right.PlanEntryId || left.ItemsTruncated != right.ItemsTruncated
+                || !SameItems(left.Items, right.Items)) return false;
+        }
+        return a.UnplannedActivity == b.UnplannedActivity
+            || a.UnplannedActivity is { } first && b.UnplannedActivity is { } second
+            && first.ItemsTruncated == second.ItemsTruncated && SameItems(first.Items, second.Items);
+    }
+
+    private static bool SameItems(IReadOnlyList<ReceiverWorkItem> a, IReadOnlyList<ReceiverWorkItem> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i] == b[i]) continue;
+            if (a[i] with { Paths = b[i].Paths } != b[i] || !a[i].Paths.SequenceEqual(b[i].Paths)) return false;
+        }
+        return true;
     }
 
     private static bool IsFresh(WorkBuild? previous, FriendWork friend, ReceiverWorkFile file)

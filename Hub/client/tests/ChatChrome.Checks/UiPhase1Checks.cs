@@ -7,6 +7,7 @@ using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
@@ -76,7 +77,7 @@ internal static class UiPhase1Checks
         Console.WriteLine("PASS: dangerous commands (rm -rf, git reset --hard, git push --force, curl|sh, Remove-Item) flagged; ls / git status / npm run build not");
     }
 
-    private static void CheckContextRing()
+    internal static void CheckContextRing()
     {
         Assert(ContextRing.ColorAt(0) == Color.FromRgb(0x34, 0xC7, 0x7B) && ContextRing.ColorAt(1) == Color.FromRgb(0xEF, 0x4E, 0x5A)
             && ContextRing.ColorAt(-1) == ContextRing.ColorAt(0) && ContextRing.ColorAt(2) == ContextRing.ColorAt(1), "ring gradient is not green → red or not clamped");
@@ -93,7 +94,11 @@ internal static class UiPhase1Checks
             Assert(new FrameworkElementAutomationPeer(known).GetAutomationControlType() == AutomationControlType.ProgressBar
                 || UIElementAutomationPeer.CreatePeerForElement(known)!.GetAutomationControlType() == AutomationControlType.ProgressBar,
                 "context ring is not a progress bar for UI Automation");
+            known.Value = .701;
+            Pause(60);
             var rest = RingPixels(known);
+            Pause(180);
+            Assert(rest.SequenceEqual(RingPixels(known)), "Subpixel context samples kept the gradient animating");
             known.IsSwitchingModel = true;
             unknown.IsSwitchingModel = true;
             var reduced = Motion.IsReduced;
@@ -458,7 +463,76 @@ internal static class UiPhase1Checks
         Console.WriteLine("PASS: approval card shows a danger banner and inline bold/underlined fragments for rm -rf / git push --force; safe commands stay plain");
     }
 
-    private static void CheckNavigator(string? screenshots)
+    private static void CheckWheel(ListBox list, ScrollViewer viewer)
+    {
+        if (SystemParameters.WheelScrollLines is <= 0 or > 12) return;
+        // The panel can rebase the estimated extent and the offset together.
+        // Track a visible message instead of counting ScrollChanged events.
+        var source = Descendants<SelectableMessage>(list).First(m => m.IsVisible
+            && m.TranslatePoint(default, viewer).Y > 0 && m.TranslatePoint(default, viewer).Y < viewer.ViewportHeight / 2);
+        void Wheel(int delta)
+        {
+            var preview = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, delta) { RoutedEvent = UIElement.PreviewMouseWheelEvent };
+            source.RaiseEvent(preview);
+            if (!preview.Handled)
+                source.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, delta) { RoutedEvent = UIElement.MouseWheelEvent });
+        }
+        var reduced = Motion.IsReduced;
+        var moves = 0;
+        var y = source.TranslatePoint(default, viewer).Y;
+        void Moved(object? sender, EventArgs args)
+        {
+            if (!viewer.IsAncestorOf(source)) return;
+            var next = source.TranslatePoint(default, viewer).Y;
+            if (Math.Abs(next - y) > .5) moves++;
+            y = next;
+        }
+        CompositionTarget.Rendering += Moved;
+        try
+        {
+            var originalCache = VirtualizingPanel.GetCacheLength(list);
+            Motion.SetUserReduced(true);
+            Wheel(120);
+            Pause(200);
+            var native = viewer.ScrollableHeight - viewer.VerticalOffset;
+            Assert(native > 0 && moves == 1, $"Reduced-motion wheel moved {native:F1} DIP in {moves} steps");
+            ChatScroll.ScrollToEnd(list, readerInitiated: true);
+            Pause(200);
+            if (reduced) return;
+            Motion.SetUserReduced(false);
+            moves = 0;
+            Wheel(120);
+            Assert(VirtualizingPanel.GetCacheLength(list).Equals(originalCache), "First wheel step discarded the measured neighbours");
+            Wheel(120);
+            Assert(VirtualizingPanel.GetCacheLength(list).Equals(new VirtualizationCacheLength(0)),
+                "Repeated wheel input still schedules off-screen rows");
+            Pause(250);
+            Assert(VirtualizingPanel.GetCacheLength(list).Equals(originalCache), "The cache was not restored after settling");
+            var moved = viewer.ScrollableHeight - viewer.VerticalOffset;
+            Assert(moves > 1 && Math.Abs(moved - 2 * native) < 2 && !ChatScroll.FollowsEnd(list),
+                $"Wheel distance changed: native={native:F1}, two notches={moved:F1}, steps={moves}");
+            Wheel(120);
+            Wheel(-120);
+            Pause(200);
+            Assert(Math.Abs(viewer.ScrollableHeight - viewer.VerticalOffset - native) < 2,
+                "An opposing notch failed to cancel the pending movement");
+            Wheel(120);
+            Wheel(120);
+            ChatScroll.ScrollToEnd(list, readerInitiated: true);
+            Assert(VirtualizingPanel.GetCacheLength(list).Equals(originalCache), "Explicit navigation left the cache disabled");
+            Pause(200);
+            Assert(ChatScroll.FollowsEnd(list) && viewer.ScrollableHeight - viewer.VerticalOffset < 1,
+                "Wheel motion outlived explicit end navigation");
+            Console.WriteLine("PASS: message wheel glides, preserves distance, reverses, cancels and respects reduced motion");
+        }
+        finally
+        {
+            CompositionTarget.Rendering -= Moved;
+            Motion.SetUserReduced(reduced);
+        }
+    }
+
+    internal static void CheckNavigator(string? screenshots)
     {
         var friend = WorkPanelChecks.Friend("合成好友", Colors.CadetBlue, Colors.SteelBlue);
         var group = new GroupViewModel("合成导航群", "", Palette, [friend], new Channel()) { ProjectId = Guid.NewGuid() };
@@ -484,12 +558,24 @@ internal static class UiPhase1Checks
             scroll.ScrollToEnd();
             Pause(400);
             var navigator = (ChatNavigator)chat.FindName("Navigator");
+            CheckWheel(list, scroll);
             var markers = (Canvas)navigator.FindName("Markers");
             Assert(navigator.IsVisible && markers.Children.Count == mine
                 && markers.Children.OfType<FrameworkElement>().All(marker => AutomationProperties.GetName(marker).StartsWith("跳到我的消息：", StringComparison.Ordinal)),
                 $"navigator did not put one named anchor per own message ({markers.Children.Count} of {mine})");
             var tops = markers.Children.OfType<FrameworkElement>().Select(Canvas.GetTop).ToArray();
             Assert(tops.Zip(tops.Skip(1)).All(pair => pair.Second > pair.First), "anchors are not ordered top to bottom");
+            window.Width = 500;
+            WaitFor(() => !navigator.IsVisible);
+            Assert(!navigator.IsVisible, "navigator stayed visible in a narrow chat");
+            var oldMarker = markers.Children[0];
+            group.InvalidateMessageMarkers();
+            Pause(100);
+            Assert(ReferenceEquals(markers.Children[0], oldMarker), "hidden navigator rebuilt its markers");
+            window.Width = 760;
+            WaitFor(() => navigator.IsVisible && markers.Children.Count == mine && !ReferenceEquals(markers.Children[0], oldMarker));
+            Assert(navigator.IsVisible && markers.Children.Count == mine && !ReferenceEquals(markers.Children[0], oldMarker),
+                "navigator did not apply pending changes when the chat widened");
             var rootId = root.MessageId!.Value;
             var laterRoot = list.Items.OfType<MessageItemViewModel>().ElementAt(15).MessageId!.Value;
             void AssertNoFloatingReply()

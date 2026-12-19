@@ -91,6 +91,7 @@ public partial class SessionWorkView : UserControl
         InitializeComponent();
         clock = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromSeconds(1) };
         clock.Tick += (_, _) => Tick();
+        PlanCards.IsVisibleChanged += (_, _) => UpdateClock();
         DataContextChanged += (_, args) =>
         {
             activityWindow?.Close();
@@ -143,7 +144,7 @@ public partial class SessionWorkView : UserControl
 
     private void UpdateClock()
     {
-        var inlineLive = IsVisible && (StepFlyout.IsOpen || watched?.Plans.Any(plan => plan.UnplannedActivity?.HasRunningActivity == true) == true);
+        var inlineLive = IsVisible && (StepFlyout.IsOpen || PlanCards.IsVisible && watched?.Plans.Any(plan => plan.UnplannedActivity?.HasRunningActivity == true) == true);
         if (!IsLoaded || (!inlineLive && activityWindow is null))
         {
             clock.Stop();
@@ -272,7 +273,7 @@ public partial class SessionWorkView : UserControl
     {
         RefreshActivityWindow(change);
         // Cards are kept across refreshes (StableItems); their sections follow the new data in the same pass.
-        UpdateWorkSectionLayouts();
+        if (PlanCards.IsVisible) UpdateWorkSectionLayouts();
         UpdateClock();
         RefreshHistory(change);
         if (!StepFlyout.IsOpen || openKey is not { } key || watched is null) return;

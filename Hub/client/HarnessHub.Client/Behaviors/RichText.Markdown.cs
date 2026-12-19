@@ -156,6 +156,7 @@ public static partial class RichText
         IReadOnlyList<string> names, WorkspaceIndex? index, bool resolveFiles, CancellationToken cancellationToken)
     {
         var result = new Dictionary<string, List<Token>>(StringComparer.Ordinal);
+        if (!resolveFiles && names.Count == 0) return result;
         foreach (var part in parts)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -172,7 +173,7 @@ public static partial class RichText
                 AddInline(tokens, part.Text, 0, part.Text.Length, names, index, resolveFiles, cancellationToken,
                     allowMentions: !part.InQuote, checkQuotedLines: false);
             }
-            result[part.Key] = tokens;
+            if (tokens.Count != 0) result[part.Key] = tokens;
         }
         return result;
     }

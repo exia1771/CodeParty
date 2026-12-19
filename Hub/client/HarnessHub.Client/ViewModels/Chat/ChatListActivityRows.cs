@@ -223,11 +223,14 @@ public sealed class ChatListActivityRowViewModel : ObservableObject
     private string? snapshotSummary;
     private string? snapshotDetail;
 
-    public ChatListActivityRowViewModel(TimelineActivityView view)
+    public ChatListActivityRowViewModel(TimelineActivityView view) : this(view, observeLanguage: true) { }
+
+    internal ChatListActivityRowViewModel(TimelineActivityView view, bool observeLanguage)
     {
         View = view;
         FirstSequence = view.Sequence;
-        AppLocalization.Current.RegisterWeak(this, static target => ((ChatListActivityRowViewModel)target).RefreshLabels());
+        if (observeLanguage)
+            AppLocalization.Current.RegisterWeak(this, static target => ((ChatListActivityRowViewModel)target).RefreshLabels());
     }
 
     public TimelineActivityView View { get; private set; }
