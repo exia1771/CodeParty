@@ -674,6 +674,9 @@ test('DshNativeRuntime hasTool -> verify consumes single-use inventory cleanly a
       },
     };
     runtime.sessions.set('dsh-1', session);
+    assert.equal(await runtime.hasTool('dsh-1', 'harnesshub', 'tool_help'), false);
+    assert.equal(inventoryCalls, 0, 'no channel before the controlled compatibility handshake');
+    runtime.extensionsCompatible = true;
 
     assert.equal(await runtime.hasTool('dsh-1', 'harnesshub', 'tool_help'), true);
     assert.equal(inventoryCalls, 1);

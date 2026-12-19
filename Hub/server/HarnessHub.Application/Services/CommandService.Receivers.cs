@@ -273,6 +273,7 @@ public sealed partial class CommandService
         CommandOptions options,
         CancellationToken cancellationToken = default)
     {
+        ReceiverLease? authorizedLease = null;
         return executor.ExecuteGlobalAsync(
             CommandOperations.ReceiversRenew,
             options,
@@ -281,10 +282,11 @@ public sealed partial class CommandService
             {
                 var connectorId = context.Principal.ConnectorId!.Value;
                 var ttl = ReceiverTtl(command.TtlSeconds);
-                var wasLive = HoldsLiveLease(context, connectorId, command.ReceiverInstanceId);
+                // Authorization and mutation use the same write transaction, including a first lease.
+                var wasLive = authorizedLease?.IsHeldBy(command.ReceiverInstanceId, context.Now) == true;
                 var lease = AcceptReceiverLease(
                     context, connectorId, command.InstallationId, command.ReceiverInstanceId,
-                    command.InstanceStartedAt, command.Seq, ttl);
+                    command.InstanceStartedAt, command.Seq, ttl, existingLease: authorizedLease, hasExistingLease: true);
 
                 var reports = context.Session.Query<ReceiverReport>()
                     .Where(item =>
@@ -311,7 +313,7 @@ public sealed partial class CommandService
             {
                 var connectorId = RequireReceiverConnector(context);
                 RequireReceiverKey(options.IdempotencyKey, ReceiverKeys.Renew(command.ReceiverInstanceId, command.Seq));
-                RequireReceiverLease(
+                authorizedLease = RequireReceiverLease(
                     context, connectorId, command.InstallationId, command.ReceiverInstanceId, command.InstanceStartedAt);
                 return Task.CompletedTask;
             });
@@ -384,11 +386,6 @@ public sealed partial class CommandService
                 activity = report.Activity
             });
     }
-
-    private static bool HoldsLiveLease(CommandContext context, Guid connectorId, Guid receiverInstanceId) =>
-        context.Session.Query<ReceiverLease>()
-            .SingleOrDefault(item => item.ConnectorId == connectorId)
-            ?.IsHeldBy(receiverInstanceId, context.Now) == true;
 
     private static Guid RequireReceiverConnector(CommandContext context)
     {

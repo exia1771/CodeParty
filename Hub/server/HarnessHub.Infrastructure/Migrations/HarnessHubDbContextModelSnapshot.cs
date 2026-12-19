@@ -554,6 +554,10 @@ namespace HarnessHub.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("PrincipalId", "CreatedAt")
+                        .HasDatabaseName("IX_commands_renew_principal_created")
+                        .HasFilter("operation = 'receivers.renew'");
+
                     b.HasIndex("PrincipalId", "IdempotencyKey")
                         .IsUnique();
 

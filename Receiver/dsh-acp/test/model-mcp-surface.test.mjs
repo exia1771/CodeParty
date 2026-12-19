@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -532,7 +532,14 @@ test('controlled startup reuses only the compatibility handshake and starts a sh
     assert.equal(runtime.acceptsImages && runtime.sessionPermissionModes && runtime.nativeTurnSteering, true);
     assert.deepEqual(modes, [[started[0], 'workspace_write'], [started[0], 'full_access']]);
     const extensions = { catalog_version: extensionCatalog([], true).version, extension_ids: [], definition_versions: {} };
-    const id = await runtime.open({ cwd: dir, route, extensions, settings: { model: 'local-b' }, permissionMode: 'workspace_write' });
+    const branch = { ...route, branchId: '55555555-5555-4555-8555-555555555555' };
+    const hint = { ...branch, controlled: true, foreground: true, cwd: dir, catalogVersion: extensions.catalog_version };
+    await runtime.prewarm(hint);
+    await runtime.prewarm(hint);
+    assert.equal(started.length, 2);
+    assert.equal(seq, 1, 'only the offline compatibility session exists before open');
+    assert.equal(inventory.length, 1);
+    const id = await runtime.open({ cwd: dir, route: branch, extensions, settings: { model: 'local-b' }, permissionMode: 'workspace_write' });
     assert.equal(started.length, 2);
     assert.equal(runtime.sessions.get(id).process, started[1]);
     assert.equal(runtime.getMetadata(id).model, 'local-b');
@@ -547,13 +554,32 @@ test('controlled startup reuses only the compatibility handshake and starts a sh
     assert.equal(runtime.scoped.size, 0);
     assert.deepEqual(stopped, [started[0], started[1]]);
 
+    // An unclaimed standby has a private throwaway home but never a native project session.
+    const seqBefore = seq;
+    await runtime.prewarm(hint);
+    const unclaimed = runtime.standby.prepared.home;
+    assert.equal(started.length, 3);
+    await runtime.prewarm({ ...hint, branchId: 'other-branch' });
+    assert.equal(started.length, 4);
+    assert.equal(stopped.at(-1), started[2]);
+    assert.equal(seq, seqBefore);
+    assert.notEqual(runtime.standby.prepared.home, unclaimed);
+    await assert.rejects(access(unclaimed), { code: 'ENOENT' });
+    const spare = runtime.standby;
+    t.mock.timers.tick(300_000);
+    await spare.stopping;
+    assert.equal(stopped.at(-1), started[3]);
+    assert.equal(runtime.standby, null);
+    await runtime.prewarm({ ...hint, savedThreadId: '00000000-0000-4000-8000-888888888888' });
+    assert.equal(started.length, 4, 'unavailable history cannot acquire an unrelated home');
+
     // A restart can still encounter an old session without controlled extensions.
     const legacy = await Promise.all(['left', 'right'].map(projectId =>
       runtime.open({ cwd: dir, route: { ...route, projectId } })));
-    assert.equal(started.length, 3);
-    for (const threadId of legacy) assert.equal(runtime.sessions.get(threadId).process, started[2]);
+    assert.equal(started.length, 5);
+    for (const threadId of legacy) assert.equal(runtime.sessions.get(threadId).process, started[4]);
     await runtime.stop();
-    assert.equal(stopped.length, 3);
+    assert.equal(stopped.length, 5);
   });
 
 test('resident DSH retires only parked sessions and joins a racing close before resuming', async t => {
@@ -688,3 +714,43 @@ test('DSH shares one warm process, releases it only without leases and waits for
   assert.equal(stopped.length, 2);
   assert.equal(recoveries, 0);
 });
+
+
+test('controlled standby never crosses a membership change and failure does not poison a later start',
+  { skip: process.platform !== 'linux' }, async t => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'hh-dsh-standby-'));
+    const runtime = makeRuntime(dir, { peer: null, proc: null });
+    runtime.installationVersion = '0.3.0-rc.2';
+    runtime.agentInfo = { name: 'deepseek-harness-acp', version: '0.0.1' };
+    runtime.config.executable = path.join(dir, 'dsh');
+    await writeFile(runtime.config.executable, '');
+    t.after(async () => { await runtime.stop(); await rm(dir, { recursive: true, force: true }); });
+    const started = [], stopped = [];
+    let fail = true;
+    t.mock.method(AcpProcess.prototype, 'start', async function () {
+      started.push(this);
+      const peer = new EventEmitter();
+      peer.request = async () => { throw new Error('unexpected project RPC'); };
+      return { peer };
+    });
+    t.mock.method(AcpProcess.prototype, 'stop', async function () { stopped.push(this); });
+    t.mock.method(AcpProcess.prototype, 'initialize', async options => {
+      assert.ok(options.timeoutMs < 120000);
+      if (fail) throw Object.assign(new Error('probe failed'), { code: 'ACP_REQUEST_FAILED' });
+      return { agentInfo: runtime.agentInfo, agentCapabilities: runtime.capabilities };
+    });
+    const hint = { ...route, branchId: '55555555-5555-4555-8555-555555555555', controlled: true,
+      foreground: true, cwd: dir, catalogVersion: extensionCatalog([], true).version };
+    await assert.rejects(runtime.prewarm(hint), { code: 'ACP_REQUEST_FAILED' });
+    assert.equal(runtime.standby, null);
+    assert.equal(stopped[0], started[0]);
+    fail = false;
+    await runtime.prewarm(hint);
+    const previous = runtime.standby;
+    await runtime.prewarm({ ...hint, membershipId: 'replaced' });
+    assert.notEqual(runtime.standby, previous);
+    assert.equal(stopped[1], started[1]);
+    await runtime.stop();
+    assert.equal(stopped[2], started[2]);
+    assert.equal(runtime.sessions.size, 0);
+  });

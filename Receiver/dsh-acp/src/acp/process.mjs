@@ -56,7 +56,7 @@ export class AcpProcess extends EventEmitter {
   async start() {
     const { executable, profile, home, workspace, apiKeyEnv, extraEnv, permissionPatch } = this.#config;
     await mkdir(home, { recursive: true });
-    await mkdir(workspace, { recursive: true });
+    if (!this.#config.existingWorkspace) await mkdir(workspace, { recursive: true });
     // A followed standalone DSH setup is re-read at every launch, so its provider changes apply on restart.
     const followed = this.#config.follow
       ? await writeFollowPatch({ follow: this.#config.follow, executable, stateDir: this.#config.followDir, keyName: apiKeyEnv })

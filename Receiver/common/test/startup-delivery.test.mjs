@@ -1297,7 +1297,60 @@ test('only session-scoped adapters may initialize before shared MCP sync, openin
         };
       } });
     assert.ok(order.includes('sync'));
+    if (sessionScopedExtensions) assert.equal(order.filter(x => x === 'sync').length, 1);
     assert.equal(order.indexOf('start') < order.indexOf('sync'), sessionScopedExtensions);
     assert.ok(order.indexOf('sync') < order.indexOf('open'));
   }
+});
+
+
+test('discovery avoids unrelated members, preserves legacy lookups and checks nonzero cursor rollback', async t => {
+  const { connector } = await createHarness(t, { visible: false, branchSessions: true });
+  const probe = Object.create(connector);
+  probe.nativeReady = false;
+  const entries = { receiver_native_prewarm: true };
+  const project = { project_id: ID.project, conversation_kind: 'direct' };
+  let members = [{ membership_id: ID.membership, workspace: null }];
+  const queried = [];
+  probe.hub = { async get(url, query) {
+    if (url.endsWith('/members')) return { members };
+    if (url.endsWith('/snapshot')) { queried.push('snapshot'); return { event_cursor: 3 }; }
+    assert.ok(url.endsWith('/participation/context'));
+    queried.push(query.membership_id);
+    return { project, membership_id: query.membership_id };
+  } };
+  assert.equal(await probe.readProjectBinding(project, entries), null);
+  assert.deepEqual(queried, []);
+  members.push({ membership_id: ID.agent, workspace: { generation: 0 } });
+  assert.equal((await probe.readProjectBinding(project, entries)).membershipId, ID.agent);
+  members = [{ membership_id: ID.membership }];
+  await probe.readProjectBinding(project, entries);
+  assert.deepEqual(queried, [ID.agent, ID.membership]);
+  let cursor = 0;
+  probe.current = () => true;
+  probe.store = { cursor: () => cursor, resetProject: async id => { assert.equal(id, ID.project); cursor = 0; } };
+  await probe.initializeRoute({ binding: { project } });
+  assert.equal(queried.length, 2);
+  cursor = 10;
+  await probe.initializeRoute({ binding: { project } });
+  assert.equal(queried.at(-1), 'snapshot');
+  assert.equal(cursor, 0);
+});
+
+test('an idle account quota request cannot delay a connected project', async t => {
+  const gate = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const runtime = new FakeRuntime();
+  runtime.readQuotaSnapshot = async () => { entered.resolve(); return gate.promise; };
+  try {
+    const start = createHarness(t, { runtime, branchSessions: true, desired: null, entries: { receiver_quotas: true },
+      beforeStart(hub) { hub.allWorkspaces.splice(0); } });
+    await Promise.race([entered.promise, delay(3000, null, { ref: false })]);
+    const f = await Promise.race([start, delay(1000, null, { ref: false })]);
+    assert.ok(f?.connector.nativeReady);
+    assert.equal(f.hub.eventQueries.length, 1);
+    assert.equal(f.hub.posts.some(post => post.url === '/api/v1/receiver-quotas/sync'), false);
+    gate.resolve(null);
+    await until(() => f.hub.posts.some(post => post.url === '/api/v1/receiver-quotas/sync'));
+  } finally { gate.resolve(null); }
 });

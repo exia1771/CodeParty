@@ -71,17 +71,20 @@ async function copyTree(source, target, budget = { count: 0, bytes: 0 }, depth =
 
 export class DshExtensions {
   constructor(definitions = []) { this.definitions = definitions; }
-  async prepare({ intent, stateDir, route, config, version, cwd, resumeSessionId = null, environment = process.env, allowDynamicExtensions = false }) {
+  async prepare({ intent, stateDir, route, config, version, cwd, resumeSessionId = null, requireExistingHome = false, environment = process.env, allowDynamicExtensions = false }) {
     if (!supportsDshExtensions(version)) throw extensionFault('EXTENSIONS_UNSUPPORTED');
     const selected = selectExtensions(this.definitions, intent, extensionCatalog(this.definitions, true).version);
     await this.checkSelected(selected);
-    const home = await sessionExtensionHome(stateDir, resumeSessionId) ?? path.join(stateDir, 'extension-sessions', digest(route));
+    const previous = await sessionExtensionHome(stateDir, resumeSessionId);
+    if (requireExistingHome && !previous) return null;
+    const home = previous ?? path.join(stateDir, 'extension-sessions', digest(route));
     const snapshot = digest(selected.map(item => [item.extension_id, item.definition_version]).sort());
     let manifest;
     try { manifest = JSON.parse(await readFile(path.join(home, 'extensions.json'), 'utf8')); }
     catch (error) { if (error.code !== 'ENOENT') throw extensionFault('EXTENSIONS_UNCONFIRMED'); }
     const manifestMatches = manifest && manifest.snapshot === snapshot && typeof manifest.root === 'string'
       && /^imported-skills-[a-f0-9-]{36}$/.test(manifest.root) && Array.isArray(manifest.skills);
+    if (requireExistingHome && !manifestMatches) return null;
     if (manifest && !manifestMatches) {
       if (!allowDynamicExtensions) throw extensionFault('EXTENSIONS_CATALOG_CHANGED');
       manifest = null;

@@ -1658,6 +1658,13 @@ export class NativeRuntime extends EventEmitter {
       }
     }
 
+    // Only this session's ACP response can confirm an existing setting. The startup
+    // probe provides a fallback catalog, never evidence of a resumed session's values.
+    const sessionOptions = configOptions;
+    const selected = (id, value) => {
+      const option = optionById(sessionOptions, id);
+      return option?.currentValue === value && optionValues(option).includes(value);
+    };
     configOptions ??= this.configOptions.length ? this.configOptions : null;
     this._refreshProbeCapabilities(configOptions);
 
@@ -1671,10 +1678,12 @@ export class NativeRuntime extends EventEmitter {
 
     let confirmedPermissionMode = null;
     try {
-      if (requestedModel) {
+      const changeModel = requestedModel && !selected('model', requestedModel);
+      if (changeModel) {
         configOptions = await this._applyOption(sessionId, configOptions, 'model', requestedModel);
       }
-      if (requestedEffort) {
+      // Changing model can reset effort. Always apply the requested effort after a switch.
+      if (requestedEffort && (changeModel || !selected('thought_level', requestedEffort))) {
         configOptions = await this._applyOption(sessionId, configOptions, 'thought_level', requestedEffort);
       }
       if (permissionMode) {

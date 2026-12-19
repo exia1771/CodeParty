@@ -9,13 +9,13 @@ import { dshInventoryMatchesModelSurface, modelMcpSurfaceEnabled, resolveHubMcpU
 import { createHash, randomUUID } from 'node:crypto';
 import { NATIVE_STANDBY_MS } from '../../../common/native-command.mjs';
 import { EventEmitter } from 'node:events';
-import { unlink, writeFile } from 'node:fs/promises';
+import { realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { AcpProcess } from '../acp/process.mjs';
-import { DshExtensions, supportsDshExtensions } from '../acp/extensions.mjs';
+import { DshExtensions, supportsDshExtensions, sessionExtensionHome } from '../acp/extensions.mjs';
 import { verifyDshNativeCompatibility } from '../acp/compatibility.mjs';
 import { preparePermissionProfile } from '../acp/permission-profile.mjs';
 import { subagentModelSelectionPatch } from '../acp/subagent-model-selection.mjs';
@@ -250,6 +250,7 @@ export class DshNativeRuntime extends EventEmitter {
     this.installationVersion = null;
     this.extensionsCompatible = false;
     this.scoped = new Map();
+    this.standby = null;
     this.scopedRecoveries = new Map();
     this.idleTimers = new Map();
     this.retiring = new Map();
@@ -744,6 +745,30 @@ export class DshNativeRuntime extends EventEmitter {
   async #scopedProcess(route, extensions, checkpoint, allowDynamicExtensions = false) {
     const projectId = this.#routeKey(route);
     let scoped = this.scoped.get(projectId);
+    // Speculation is never a workspace grant. Bind the peer only after the real
+    // open has resolved the route and checked membership, history and catalog.
+    const spare = this.standby;
+    if (spare && spare.projectId === route.projectId && spare.branchId === route.branchId) {
+      const match = !scoped && spare.membershipId === route.membershipId &&
+        spare.connectorId === route.connectorId && spare.hub === this.store.hubInstanceId &&
+        spare.installation === this.store.installationId && spare.cwd === route.cwd &&
+        spare.savedThreadId === (route.savedThreadId ?? null) &&
+        extensionSignature(spare.intent) === extensionSignature(extensions);
+      if (match) await spare.ready.catch(() => this.#discardStandby(spare));
+      if (match && spare.prepared && (!spare.savedThreadId ||
+          await sessionExtensionHome(this.store.dir, spare.savedThreadId) === spare.prepared.home) &&
+          this.standby === spare && !spare.stopping && !this.shuttingDown && !this.stopped &&
+          spare.peer && !spare.peer.closed && spare.process.exitCode == null) {
+        clearTimeout(spare.timer);
+        this.standby = null;
+        scoped = { process: spare.process, peer: spare.peer, extensions: spare.prepared,
+          intent: extensions, allowDynamicExtensions, route, restarting: false };
+        this.scoped.set(projectId, scoped);
+        this.#watch(spare.process, spare.peer, projectId);
+        return scoped;
+      }
+      await this.#discardStandby(spare);
+    }
     let prepared = null;
     if (extensions) {
       if (!this.extensionsSupported()) throw fault('EXTENSIONS_UNSUPPORTED');
@@ -909,17 +934,102 @@ export class DshNativeRuntime extends EventEmitter {
     this.idleTimers.set(key, timer);
   }
 
-  async prewarm({ foreground, projectId, branchId, controlled } = {}) {
-    if (!foreground || this.stopped || this.shuttingDown) return;
-    // A controlled home requires an authoritative workspace and extension intent.
-    // A hint can only refresh an existing scoped peer, never create one.
-    if (controlled && this.extensionsCompatible) {
-      const key = `${projectId}:${branchId}`;
-      if (this.scoped.has(key)) this.#scheduleIdle(key);
-      else if ([...this.idle.values()].some(s => s.projectId === projectId && s.route?.branchId === branchId))
-        this.#scheduleIdle(projectId);
-      return;
+  // Only one unclaimed process per receiver. It has no project session, MCP
+  // transport or approval state. A quick switch can keep an existing peer alive.
+  async #prewarmBranch({ projectId, branchId, membershipId, connectorId, cwd, savedThreadId = null, catalogVersion }) {
+    const key = `${projectId}:${branchId}`;
+    for (const [id, scoped] of this.scoped) {
+      if (scoped.route.projectId === projectId && scoped.route.branchId === branchId) {
+        this.#scheduleIdle(id);
+        return;
+      }
     }
+    if (!membershipId || !connectorId || !catalogVersion || !cwd || !this.store) return;
+    const existing = this.standby;
+    if (existing) {
+      if (!existing.stopping && !existing.peer?.closed && existing.process?.exitCode == null &&
+          existing.cwd === cwd && existing.projectId === projectId && existing.branchId === branchId &&
+          existing.membershipId === membershipId && existing.connectorId === connectorId &&
+          existing.savedThreadId === savedThreadId && existing.intent.catalog_version === catalogVersion &&
+          existing.hub === this.store.hubInstanceId && existing.installation === this.store.installationId) {
+        existing.timer?.refresh();
+        return existing.ready;
+      }
+      await this.#discardStandby(existing);
+    }
+    for (const id of [key, projectId]) {
+      if (this.retiring.has(id) && await this.retiring.get(id)) return;
+    }
+    if (this.standby || this.opening.has(key) || this.opening.has(projectId) || this.stopped || this.shuttingDown ||
+        this.scoped.has(key) || this.scoped.get(projectId)?.route.branchId === branchId) return;
+    const spare = { projectId, branchId, membershipId, connectorId, savedThreadId, cwd,
+      hub: this.store.hubInstanceId, installation: this.store.installationId,
+      intent: { catalog_version: catalogVersion, extension_ids: [], definition_versions: {} } };
+    this.standby = spare;
+    spare.ready = this.#initializeStandby(spare);
+    try {
+      await spare.ready;
+      if (!spare.prepared) return await this.#discardStandby(spare);
+      if (!spare.stopping && this.standby === spare) {
+        spare.timer = setTimeout(() => this.#discardStandby(spare).catch(() =>
+          this.log.warn('dsh-idle-stop-failed', {})), this.config.nativeIdleMs ?? NATIVE_STANDBY_MS);
+        spare.timer.unref();
+      }
+    } catch (error) {
+      await this.#discardStandby(spare);
+      throw error;
+    }
+  }
+
+  async #initializeStandby(spare) {
+    // Missing/replaced directories are never created by a foreground hint.
+    if (!path.isAbsolute(spare.cwd) || await realpath(spare.cwd) !== spare.cwd) return;
+    const prepared = await new DshExtensions(this.config.extensions ?? []).prepare({
+      stateDir: this.store.dir, config: this.config, version: this.installationVersion, cwd: spare.cwd,
+      intent: spare.intent, resumeSessionId: spare.savedThreadId, requireExistingHome: !!spare.savedThreadId,
+      route: { projectId: spare.projectId, branchId: spare.branchId, reservation: randomUUID() } });
+    if (!prepared) return;
+    spare.prepared = prepared;
+    if (spare.stopping || this.shuttingDown || this.stopped) return;
+    const proc = new AcpProcess({ ...this.config, permissionPatch: this.permissionPatch,
+      home: prepared.home, profile: prepared.profile, workspace: prepared.cwd, existingWorkspace: true, extensionInventory: true });
+    spare.process = proc;
+    const { peer } = await proc.start();
+    spare.peer = peer;
+    if (spare.stopping || this.stopped || this.shuttingDown) return;
+    this.#learnSecrets(proc);
+    const info = await proc.initialize({ ...CLIENT, timeoutMs: 8000 });
+    if (info.agentInfo?.name !== this.agentInfo?.name || info.agentInfo?.version !== this.agentInfo?.version ||
+        info.agentCapabilities?.mcpCapabilities?.http !== true) throw fault('EXTENSIONS_UNSUPPORTED');
+  }
+
+  #discardStandby(spare) {
+    if (this.standby !== spare) return Promise.resolve();
+    clearTimeout(spare.timer);
+    spare.stopping ??= (async () => {
+      // During shutdown close stdin immediately if the child already started.
+      if (!spare.peer) await spare.ready.catch(() => {});
+      if (spare.process) {
+        try { await spare.process.stop({ graceMs: 1000, termMs: 500, killMs: 500 }); }
+        catch (error) {
+          // A failed stop cannot permit a second writer to the saved home.
+          spare.process.exited.then(() => { if (this.standby === spare) this.standby = null; });
+          throw error;
+        }
+      }
+      if (this.standby === spare) this.standby = null;
+      // Only an unclaimed fresh reservation can be removed. A resume always
+      // points to durable history, including when initialization failed.
+      if (!spare.savedThreadId && spare.prepared)
+        await rm(spare.prepared.home, { recursive: true, force: true });
+    })();
+    return spare.stopping;
+  }
+
+  async prewarm(options = {}) {
+    const { foreground, controlled } = options;
+    if (!foreground || this.stopped || this.shuttingDown) return;
+    if (controlled && this.extensionsCompatible) return this.#prewarmBranch(options);
     const retirement = this.retiring.get(null);
     if (retirement && await retirement) return;
     if (this.stopped || this.shuttingDown || this.globalRecovery || this.opening.has(null)) return;
@@ -1668,7 +1778,9 @@ export class DshNativeRuntime extends EventEmitter {
     this.stopped = true;
     this.beginShutdown();
     this.recoveryAbort.abort();
-    await Promise.allSettled(this.retiring.values());
+    const pending = [...this.retiring.values()];
+    if (this.standby) pending.push(this.#discardStandby(this.standby));
+    await Promise.allSettled(pending);
     const closing = [...this.idle.values()].map(session => session.closing).filter(Boolean);
     this.sessions.clear();
     this.active.clear();

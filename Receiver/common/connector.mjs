@@ -485,6 +485,9 @@ export class Connector {
   get pidFile() { return path.join(this.store.dir, 'connector.pid'); }
 
   async start() {
+    const started = performance.now();
+    const phases = {};
+    const elapsed = () => Math.round(performance.now() - started);
     this.lockFile = await acquireStateLock(this.store.dir);
     const [meta] = await Promise.all([
       this.hub.meta(),
@@ -530,6 +533,7 @@ export class Connector {
     this.operationApprovals = this.approvalScopes && meta.entries?.interaction_operation_approvals === true;
     this.configureModelSettings(meta);
     await this.store.ensureInstallationId(() => randomUUID());
+    phases.metaMs = elapsed();
     const discovery = this.discover(meta);
     discovery.catch(() => {});
     const sharedMcpExtensions = this.interactionEntries.receiver_shared_mcp === true;
@@ -540,7 +544,9 @@ export class Connector {
     const launchRuntime = () => {
       const started = (async () => {
         try {
+          const runtimeAt = performance.now();
           this.nativeInfo = await this.runtime.start();
+          phases.nativeMs = Math.round(performance.now() - runtimeAt);
           return this.nativeInfo;
         } catch (error) {
           if (error?.code === this.harness.codes.auth) {
@@ -563,6 +569,7 @@ export class Connector {
         runtimeStart = launchRuntime();
       }
       await discovery;
+      phases.discoveredAtMs = elapsed();
       // A managed clone without its claimed membership cannot receive any input.
       // Let the supervisor report failure and retry instead of announcing readiness.
       if (this.cloneMembershipId && !this.routes.size) throw fault('PARTICIPATION_STALE');
@@ -574,7 +581,9 @@ export class Connector {
         || this.quotaSync.enabled || this.usageSync.enabled || this.memorySettingsEnabled) {
         if (!this.leaseValid() && !await this.renew()) throw fault('RECEIVER_CONFLICT');
       } else for (const route of this.routes.values()) await this.report(route);
-      if (sharedMcpExtensions) await this.syncExtensions();
+      // Session-scoped adapters bind extensions on open. Upload once with the
+      // verified runtime capabilities instead of publishing a provisional catalog.
+      if (sharedMcpExtensions && !overlapRuntime) await this.syncExtensions();
       if (!overlapRuntime) {
         await this.waitForProgramMaintenance();
         runtimeStart = launchRuntime();
@@ -596,6 +605,7 @@ export class Connector {
     // account-level refreshes; the initial valid snapshot triggers one catch-up
     // Inbox pull per project, while workspace/model gates still hold delivery.
     this.configureWorkspaceSubscription();
+    phases.subscriptionAtMs = elapsed();
     if (!initialModelIntent) this.track(this.refreshNativeModelDefault());
     await Promise.all([this.observeProgramInstance(), this.syncExtensions()]);
     this.pollEndpointProfile();
@@ -637,8 +647,9 @@ export class Connector {
     const refreshAccounts = () => Promise.all([this.syncCosts(), this.syncQuotas(), this.syncUsage()]);
     if ([...this.routes.values()].some(route => route.readyReportDeferred))
       this.later(() => refreshAccounts().catch(error => this.handleFailure(error)), 250);
+    else if (this.routes.size) this.track(refreshAccounts().catch(error => this.handleFailure(error)));
     else await refreshAccounts();
-    this.log.info('connector-started', { projects: this.routes.size });
+    this.log.info('connector-started', { projects: this.routes.size, ...phases, totalMs: elapsed() });
     return this;
   }
 
@@ -886,7 +897,13 @@ export class Connector {
     const id = project.project_id;
     const previous = this.routes.get(id);
     const members = (await this.hub.get(`/api/v1/projects/${id}/members`)).members ?? [];
-    for (const member of members) {
+    // Only our own membership receives a workspace from the current Hub.
+    // Prefer it without losing the fallback for legacy or changing bindings.
+    if (!this.nativeReady && !this.cloneMembershipId && this.branchSessionsOn() &&
+        entries.receiver_native_prewarm === true && members.every(member => member.workspace === null)) return null;
+    const candidates = this.workspaceReports && members.length > 1
+      ? [...members.filter(m => m.workspace), ...members.filter(m => !m.workspace)] : members;
+    for (const member of candidates) {
       if (!member.membership_id || (this.cloneMembershipId && member.membership_id !== this.cloneMembershipId)) continue;
       try {
         const context = await this.hub.get(`/api/v1/projects/${id}/participation/context`, { membership_id: member.membership_id,
@@ -1556,7 +1573,11 @@ export class Connector {
 
   async initializeRoute(route) {
     const id = route.binding.project.project_id;
-    const snapshot = await this.hub.get(`/api/v1/projects/${id}/snapshot`);
+    // Initial branch discovery also receives a full workspace snapshot. With no
+    // local cursor to rewind it need not fetch message history. Keep the route
+    // admission check for live re-discovery and older Hubs.
+    const coldBranch = !this.nativeReady && this.branchSessionsOn() && this.store.cursor(id) === 0;
+    const snapshot = coldBranch ? null : await this.hub.get(`/api/v1/projects/${id}/snapshot`);
     if (!this.current(route)) return;
     if (Number.isInteger(snapshot?.event_cursor) && this.store.cursor(id) > snapshot.event_cursor) {
       await this.store.resetProject(id);
@@ -1972,8 +1993,28 @@ export class Connector {
     try {
       await this.observeProgramInstance();
       if (this.maintenanceObserveError || await this.programMaintenanceActive() || this.maintenanceStateError) return;
-      if (eligible()) await this.runtime.prewarm(hint ? { foreground: true, projectId: hint.project_id,
-        branchId: hint.branch_id, controlled: this.extensions.enabled && this.extensions.exclusive } : undefined);
+      if (!eligible()) return;
+      if (!hint) return await this.runtime.prewarm();
+      const controlled = this.extensions.enabled && this.extensions.exclusive;
+      const options = { foreground: true, projectId: hint.project_id, branchId: hint.branch_id, controlled };
+      if (controlled) {
+        if (this.extensions.syncing) await this.extensions.syncing;
+        if (!this.extensions.synced || !eligible()) return;
+        const base = this.routes.get(hint.project_id);
+        const previous = this.savedBranchEntry(base, hint.branch_id);
+        const targetRoute = this.routes.get(`${hint.project_id}:${hint.branch_id}`) ?? base;
+        const workspace = this.historyWorkspace(targetRoute);
+        // Hints carry identity only. Never use a path, selection or session ID from a hint.
+        const saved = previous && !previous.sessionApproval && !previous.noHistory ? previous : null;
+        const requested = saved?.actualPath ?? (workspace?.branch_id === hint.branch_id
+          ? workspaceIntent({ ...targetRoute.binding, workspace }).requestedPath : null);
+        const { nativePath } = await resolveWorkspace(requested, { defaultPath: this.native.workspace,
+          windowsNative: Boolean(this.native.windows), translate: async () => '' });
+        if (!eligible() || saved && saved.actualPath !== nativePath) return;
+        Object.assign(options, { membershipId: hint.membership_id, connectorId, cwd: nativePath,
+          savedThreadId: saved?.sessionId ?? null, catalogVersion: this.extensions.catalog.version });
+      }
+      await this.runtime.prewarm(options);
     } catch (error) {
       // Speculation must not fail a branch or the workspace subscription.
       this.log.warn('native-prewarm-failed', { code: safeCode(error) });

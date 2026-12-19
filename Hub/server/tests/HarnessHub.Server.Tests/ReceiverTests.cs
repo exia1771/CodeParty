@@ -10,6 +10,7 @@ using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
 using HarnessHub.Domain;
+using Microsoft.EntityFrameworkCore;
 using Xunit;
 
 namespace HarnessHub.Server.Tests;
@@ -536,6 +537,27 @@ public sealed class ReceiverTests : IClassFixture<ServerTestFixture>
         Assert.True(entries.GetProperty("receiver_reports").GetBoolean());
         Assert.True(entries.GetProperty("message_lookup").GetBoolean());
         Assert.True(entries.GetProperty("action_outputs").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Renewal_expiry_uses_a_bounded_index_range()
+    {
+        // Use the real provider and migrated schema. SQLite can use the filtered index
+        // only if EF preserves the operation predicate in the prune query.
+        await using var session = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
+        var principalId = Guid.NewGuid().ToString("D");
+        var cutoff = DateTimeOffset.UtcNow.AddDays(-1);
+        await using var command = session.Query<CommandRecord>()
+            .Where(item => item.PrincipalId == principalId &&
+                item.Operation == CommandOperations.ReceiversRenew && item.CreatedAt < cutoff)
+            .Take(500)
+            .CreateDbCommand();
+        command.CommandText = "EXPLAIN QUERY PLAN " + command.CommandText;
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        var plan = reader.GetString(3);
+        Assert.Contains("IX_commands_renew_principal_created", plan);
+        Assert.Contains("created_at<", plan);
     }
 
     [Fact]

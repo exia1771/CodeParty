@@ -225,6 +225,29 @@ test('NativeRuntime starts with FakeAcpPeer, retrieves model catalog, and reject
   await assert.rejects(() => badRuntime.start(), { code: 'PROTOCOL_MISMATCH' });
 });
 
+test('open avoids redundant model writes only for options confirmed by that session', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'agy-config-readback-'));
+  const peer = new FakeAcpPeer();
+  const runtime = new NativeRuntime({ home: dir, workspace: dir, peer });
+  t.after(async () => { await runtime.stop(); await rm(dir, { recursive: true, force: true }); });
+  await runtime.start();
+  const settings = { model: 'gemini-3.1-pro', reasoningEffort: 'low' };
+  const writes = () => peer.requests.filter(call => call.method === 'session/set_config_option')
+    .map(call => call.params.configId);
+  const id = await runtime.open({ settings, permissionMode: 'workspace_write' });
+  assert.deepEqual(writes(), ['mode']);
+  assert.equal(runtime.getPermissionMode(id), 'workspace_write');
+  await runtime.close(id, { keepNative: true });
+
+  // A missing resume snapshot must not use the startup probe as proof of the current options.
+  peer.onResume = async () => ({ sessionId: id });
+  await runtime.open({ settings, savedThreadId: id });
+  assert.deepEqual(writes(), ['mode', 'model', 'thought_level']);
+  await runtime.open({ settings: { model: 'gemini-3.8-flash', reasoningEffort: 'low' } });
+  assert.deepEqual(writes(), ['mode', 'model', 'thought_level', 'model', 'thought_level'],
+    'a model switch can reset effort');
+});
+
 test('NativeRuntime opens session with namespaced system prompt and 0600 harnesshub_local MCP binding', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'agy-runtime-open-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

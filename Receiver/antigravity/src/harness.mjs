@@ -58,6 +58,9 @@ export const ANTIGRAVITY_HARNESS = Object.freeze({
   implementation: 'harnesshub-antigravity',
   profileId: 'antigravity',
   routeContext: true,
+  // The process only installs the fixed Hub transport. Project MCPs are bound on
+  // open(), so discovery and shared extension sync can overlap ACP initialization.
+  sessionScopedExtensions: true,
   inFlightBeforeNativeIsQueued: true,
   activeTurnAfterNativeStart: true,
   midTurnReport: true,

@@ -796,6 +796,10 @@ internal sealed class CommandRecordConfiguration : IEntityTypeConfiguration<Comm
         builder.Property(x => x.EntityKind).HasColumnName("entity_kind").HasMaxLength(32);
         builder.Property(x => x.EntityId).HasColumnName("entity_id");
         builder.HasIndex(x => new { x.PrincipalId, x.IdempotencyKey }).IsUnique();
+        // Each heartbeat prunes expired renewals while holding the tenant's single writer.
+        builder.HasIndex(x => new { x.PrincipalId, x.CreatedAt })
+            .HasFilter("operation = 'receivers.renew'")
+            .HasDatabaseName("IX_commands_renew_principal_created");
     }
 }
 

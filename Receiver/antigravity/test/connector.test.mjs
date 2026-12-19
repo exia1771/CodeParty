@@ -185,6 +185,45 @@ async function recoveryFixture(t, hub = fakeHub(), prepare = null) {
   return { hub, store, peer, runtime, instance, logs };
 }
 
+test('Antigravity probes the shared ACP process while Hub discovery is pending', async t => {
+  const hub = fakeHub();
+  const meta = await hub.meta();
+  hub.meta = async () => ({ ...meta, entries: { ...meta.entries, receiver_shared_mcp: true, receiver_extensions: true } });
+  const post = hub.post.bind(hub);
+  let synced = false;
+  hub.post = async (url, body) => {
+    if (url !== '/api/v1/receiver-extensions/sync') return post(url, body);
+    assert.equal(body.include_shared_mcp, true);
+    assert.equal(body.catalog.exclusive_selection, false);
+    synced = true;
+    return { connector_id: connectorId, receiver_instance_id: body.receiver_instance_id,
+      catalog: body.catalog, shared_mcp: [], online: true };
+  };
+  const get = hub.get.bind(hub);
+  const discovery = Promise.withResolvers();
+  const probe = Promise.withResolvers();
+  hub.get = async (url, ...args) => {
+    if (url === '/api/v1/projects') {
+      discovery.resolve();
+      await probe.promise;
+    }
+    return get(url, ...args);
+  };
+  let peer;
+  const starting = recoveryFixture(t, hub, ({ peer: acp }) => { peer = acp; });
+  try {
+    await discovery.promise;
+    await until(() => peer.requests.some(call => call.method === 'session/close'));
+    assert.deepEqual(peer.requests.map(call => call.method), ['initialize', 'session/new', 'session/close']);
+    assert.equal(peer.sessions.size, 0);
+    assert.equal(hub.reports.length, 0);
+  } finally {
+    probe.resolve();
+    await starting;
+  }
+  assert.equal(synced, true);
+});
+
 test('Antigravity handles the latest directed update ahead of the queued chat backlog', async t => {
   const f = await recoveryFixture(t, fakeHub({ steering: true }));
   const prompts = [];
