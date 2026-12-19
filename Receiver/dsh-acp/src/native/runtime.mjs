@@ -118,10 +118,16 @@ export class DshInsights {
   }
 
   setUsage(data = {}) {
-    if (data.callSample !== undefined) this.setCallThroughput(data.callSample);
-    if (data.liveOutput !== undefined) {
-      this.#checkpoint = turnCheckpoint(this.#startedTick, { value: data.liveOutput, quality: 'reported',
+    // A cache flush can advance tokenSeq without new output. Keep the original
+    // sample and its clock until a new decode or a usable checkpoint replaces it.
+    if (data.callSample) this.setCallThroughput(data.callSample);
+    if (data.liveOutput != null && data.liveOutput > (this.#checkpoint?.output_tokens.value ?? -1)) {
+      const checkpoint = turnCheckpoint(this.#startedTick, { value: data.liveOutput, quality: 'reported',
         source: 'dsh.session_projcache.tokenUsage.turn' }, 'main_loop_output', data.receivedTick);
+      if (checkpoint) {
+        this.#checkpoint = checkpoint;
+        if (!data.callSample) this.setCallThroughput(null);
+      }
     }
     if (data.usage !== undefined) this.#runtime.applyUsage(data.usage);
     if (data.sessionUsage !== undefined) this.#runtime.applySessionUsage(data.sessionUsage);
@@ -1611,8 +1617,10 @@ export class DshNativeRuntime extends EventEmitter {
         usage.sessionCostUsage = this.#costEnabled() ? costCounters(snapshot.totals) : undefined;
         usage.pressure = snapshot.pressure;
         usage.breakdown = this.#runtimeV2Enabled() ? snapshot.breakdown : undefined;
-        usage.liveOutput = turnCounters(turn.baseline, snapshot)?.output ?? null;
-        usage.receivedTick = performance.now();
+        if (this.entries.receiver_output_throughput_checkpoints === true) {
+          usage.liveOutput = turnCounters(turn.baseline, snapshot)?.output ?? null;
+          usage.receivedTick = performance.now();
+        }
       }
       // The connector owns a different DshInsights instance from the native adapter.
       turn.insights.setUsage(usage);

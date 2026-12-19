@@ -527,6 +527,36 @@ test('live DSH reports carry call speed, session cache and context, falling back
   } finally { await h.connector.stop(); }
 });
 
+test('DSH without a turn baseline keeps the last decode across usage-only refreshes', async () => {
+  const snapshot = (seq, steps, output) => ({
+    seq, lastTurn: 1, totals: totals(1000, output, 5000), pressure: { used: 25000 + seq, window: 1000000 },
+    stats: { turns: 1, steps, llmMs: 4000, toolMs: 0, ttftMs: 100, ttftSteps: steps,
+      decodeTokens: output, decodeMs: steps * 500 },
+  });
+  const h = await harness({
+    entries: { receiver_runtime: true, receiver_session_usage: true, receiver_output_throughput: true,
+      receiver_output_throughput_call: true, receiver_output_throughput_checkpoints: true },
+    cachePlan: [{ ...snapshot(1, 1, 200), notify: true }], stopPlan: [null],
+  });
+  try {
+    h.state.events = 1;
+    const cacheFile = path.join(h.config.dsh.home, 'storages', 'session_projcache', 'sessions', 'sess-1.json');
+    const refresh = async spec => {
+      if (spec.seq > 1) await writeFile(cacheFile, cacheTextFor(spec));
+      assert.ok(await h.until(() => h.lastReport()?.runtime?.context?.used_tokens?.value === spec.pressure.used));
+      return h.lastReport().runtime.output_throughput;
+    };
+    assert.equal(await refresh(snapshot(1, 1, 200)), undefined);
+    const first = await refresh(snapshot(2, 2, 260));
+    assert.equal(first.timing_basis, 'decode');
+    assert.equal(first.output_tokens.value, 60);
+    assert.deepEqual(await refresh(snapshot(3, 2, 260)), first);
+    const next = await refresh(snapshot(4, 3, 340));
+    assert.notEqual(next.sample_id, first.sample_id);
+    assert.equal(next.output_tokens.value, 80);
+  } finally { await h.connector.stop(); }
+});
+
 test('output_throughput reaches the report only when receiver_output_throughput is declared', async () => {
   const h = await harness({
     entries: { receiver_runtime: true, receiver_session_usage: true },
