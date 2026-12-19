@@ -42,8 +42,7 @@ import { WorkspaceResourcesControl } from './workspace-resources.mjs';
 import { workspaceIntentChanges, newerWorkspaceIntent, WorkspaceIntentSubscription } from './workspace-intents.mjs';
 import { loadExtensionDefinitions, selectExtensions } from './extensions.mjs';
 import { programProviderForSettingsSection } from './program-providers.mjs';
-import { GitWorktreeProbe, prepareWorkspaceSession, resolveWorkspace, sameWorkspace, workspaceFields, workspaceIntent, workspaceReceipt,
-  writeWorkspaceSession } from './workspace.mjs';
+import { GitWorktreeProbe, resolveWorkspace, sameWorkspace, workspaceFields, workspaceIntent, workspaceReceipt } from './workspace.mjs';
 import { ReceiverEndpointProfileSync } from './endpoint-profile.mjs';
 import { createMemoryStore } from './memory-store.mjs';
 import { clearExtensionTurnStamp, consumeExtensionActivationRequests, normalizeMemoryRoot, resolveMemoryRoot, writeExtensionTurnStamp } from './local-collaboration-tools.mjs';
@@ -243,7 +242,7 @@ export class Connector {
     this.inboxPulls = new Map();
     this.projectWakes = new Map();
     this.liveDeliveries = new WeakMap();
-    this.workspacePreflights = new WeakMap();
+    this.startupInbox = new WeakMap();
     this.timers = new Set();
     this.tasks = new Set();
     this.reportChain = Promise.resolve();
@@ -487,8 +486,10 @@ export class Connector {
 
   async start() {
     this.lockFile = await acquireStateLock(this.store.dir);
-    await writeFile(this.pidFile, String(process.pid), { mode: 0o600 });
-    const meta = await this.hub.meta();
+    const [meta] = await Promise.all([
+      this.hub.meta(),
+      writeFile(this.pidFile, String(process.pid), { mode: 0o600 }),
+    ]);
     await this.hub.loadContractVersion({ meta });
     if (this.harness.requiredHubEntries?.some(entry => meta.entries?.[entry] !== true)) throw fault('HUB_INCOMPATIBLE');
     this.explicitWebCli = this.explicitWebCliRequested && builtinExtensionsEnabled(meta.entries);
@@ -532,8 +533,10 @@ export class Connector {
     const discovery = this.discover(meta);
     discovery.catch(() => {});
     const sharedMcpExtensions = this.interactionEntries.receiver_shared_mcp === true;
-    const overlapRuntime = !sharedMcpExtensions && !this.cloneMembershipId;
+    const overlapRuntime = (!sharedMcpExtensions || this.harness.sessionScopedExtensions === true)
+      && !this.cloneMembershipId;
     let runtimeStart = null;
+    let initialModelIntent = null;
     const launchRuntime = () => {
       const started = (async () => {
         try {
@@ -552,9 +555,9 @@ export class Connector {
     };
     try {
       // Hub discovery and native runtime initialization are independent; keep lease
-      // renewal and route checks before nativeReady/SSE/apply as before. Shared MCP
-      // extension sync must still update runtime options before the child is spawned,
-      // and managed clones must validate membership before starting a native process.
+      // renewal and route checks before nativeReady/SSE/apply as before. Only adapters
+      // that bind shared MCPs exclusively at session open can start before sync.
+      // Managed clones must validate membership before starting a native process.
       if (overlapRuntime) {
         await this.waitForProgramMaintenance();
         runtimeStart = launchRuntime();
@@ -569,12 +572,18 @@ export class Connector {
       // Renewal acquires the lease without replacing the durable route receipt.
       if (this.workspaceReports && this.routes.size || this.modelSettings.enabled || this.costSync.enabled
         || this.quotaSync.enabled || this.usageSync.enabled || this.memorySettingsEnabled) {
-        if (!await this.renew()) throw fault('RECEIVER_CONFLICT');
+        if (!this.leaseValid() && !await this.renew()) throw fault('RECEIVER_CONFLICT');
       } else for (const route of this.routes.values()) await this.report(route);
       if (sharedMcpExtensions) await this.syncExtensions();
       if (!overlapRuntime) {
         await this.waitForProgramMaintenance();
         runtimeStart = launchRuntime();
+      }
+      // This read needs a lease and the discovered Hub capabilities, but no
+      // native session. Keep the separate confirmation at the first input.
+      if (this.modelSettings.intentRead) {
+        initialModelIntent = this.readModelIntent();
+        initialModelIntent.catch(() => {});
       }
       await runtimeStart;
       runtimeStart = null;
@@ -583,16 +592,12 @@ export class Connector {
       throw error;
     }
     this.nativeReady = true;
-    const initialModelIntent = this.modelSettings.intentRead ? this.readModelIntent() : null;
-    initialModelIntent?.catch(() => {});
     // Establish the workspace/inbox-wake stream before the first route and before
     // account-level refreshes; the initial valid snapshot triggers one catch-up
     // Inbox pull per project, while workspace/model gates still hold delivery.
     this.configureWorkspaceSubscription();
     if (!initialModelIntent) this.track(this.refreshNativeModelDefault());
-    await this.observeProgramInstance();
-    this.preflightWorkspaceRoutes();
-    await this.syncExtensions();
+    await Promise.all([this.observeProgramInstance(), this.syncExtensions()]);
     this.pollEndpointProfile();
     if (initialModelIntent) await initialModelIntent;
     else await this.syncModelSettings();
@@ -627,8 +632,12 @@ export class Connector {
       this.cloneSupervisorTask = this.startCloneSupervisor().catch(error =>
         this.log.warn('clone-supervisor-failed', { code: safeCode(error) }));
     }
-    // Account display refreshes are independent of receiving or submitting input.
-    await Promise.all([this.syncCosts(), this.syncQuotas(), this.syncUsage()]);
+    // Account display writes compete with the first ready/active report on
+    // the Hub. Give queued delivery a head start, even if the turn runs long.
+    const refreshAccounts = () => Promise.all([this.syncCosts(), this.syncQuotas(), this.syncUsage()]);
+    if ([...this.routes.values()].some(route => route.readyReportDeferred))
+      this.later(() => refreshAccounts().catch(error => this.handleFailure(error)), 250);
+    else await refreshAccounts();
     this.log.info('connector-started', { projects: this.routes.size });
     return this;
   }
@@ -780,47 +789,9 @@ export class Connector {
       await this.syncUsage();
     }
     const seen = new Set();
-    for (const project of projects) {
-      if (!taskConversationAllowed(project, meta.entries)) continue;
+    for await (const { project, binding } of this.discoveredBindings(projects, meta.entries)) {
       const id = project.project_id;
       const previous = this.routes.get(id);
-      let binding;
-      try {
-        const members = (await this.hub.get(`/api/v1/projects/${id}/members`)).members ?? [];
-        for (const member of members) {
-          if (!member.membership_id || (this.cloneMembershipId && member.membership_id !== this.cloneMembershipId)) continue;
-          try {
-            const context = await this.hub.get(`/api/v1/projects/${id}/participation/context`, { membership_id: member.membership_id,
-              ...(this.branchSessionsOn() && UUID.test(member.workspace?.branch_id ?? previous?.binding.workspace?.branch_id)
-                ? { branch_id: member.workspace?.branch_id ?? previous.binding.workspace.branch_id } : {}) });
-            if (!taskConversationAllowed(context.project ?? project, meta.entries, context.workspace ?? null)) continue;
-            binding = { project: context.project ?? project, membershipId: context.membership_id,
-              agentId: context.agent_id, connectorId: context.connector_id, contextVersion: context.context_version,
-              scopeBranchId: member.scope_branch_id ?? null,
-              permissions: context.permissions ?? [], workspace: this.workspaceReports ? context.workspace : null,
-              showThoughts: context.show_thoughts === true, persona: this.personaOfContext(context) };
-            break;
-          } catch (error) {
-            if (![403, 404, 409].includes(error.status)) throw error;
-            // A closed base session cannot yield participation context. Membership still
-            // supplies authenticated route identity so other open branches can be discovered.
-            if (this.branchSessionsOn() && error.status === 409 && member.participation_connector_id && member.workspace) {
-              binding = { project, membershipId: member.membership_id, agentId: member.agent_id,
-                connectorId: member.participation_connector_id, contextVersion: member.participation_context_version,
-                scopeBranchId: member.scope_branch_id ?? null,
-                permissions: member.permissions ?? [], workspace: member.workspace, showThoughts: false, persona: null };
-              break;
-            }
-          }
-        }
-      } catch (error) {
-        if (error.status === 401) throw error;
-        if (![403, 404].includes(error.status)) {
-          // A transient read is not evidence that membership was revoked.
-          if (previous) seen.add(id);
-          continue;
-        }
-      }
       if (!binding) {
         // A listed project can race a membership replacement while its contexts are read.
         // A failed old context is not proof that pending inputs were revoked.
@@ -892,6 +863,56 @@ export class Connector {
     else for (const route of [...this.routes.values()]) if (route.extraBranch) await this.suspendRoute(route);
   }
 
+  // Bound cold discovery fan-out. Only membership/context reads overlap;
+  // route replacement and durable writes still follow the Hub's project order.
+  async *discoveredBindings(projects, entries) {
+    const candidates = projects.filter(project => taskConversationAllowed(project, entries));
+    const width = this.nativeReady || this.cloneMembershipId ? 1 : 4;
+    for (let start = 0; start < candidates.length; start += width) {
+      const batch = candidates.slice(start, start + width);
+      const results = await Promise.all(batch.map(async project => {
+        try { return { project, binding: await this.readProjectBinding(project, entries) }; }
+        catch (error) {
+          if (error.status === 401) throw error;
+          // Failed reads are not proof of revoked membership.
+          return { project, binding: null };
+        }
+      }));
+      yield* results;
+    }
+  }
+
+  async readProjectBinding(project, entries) {
+    const id = project.project_id;
+    const previous = this.routes.get(id);
+    const members = (await this.hub.get(`/api/v1/projects/${id}/members`)).members ?? [];
+    for (const member of members) {
+      if (!member.membership_id || (this.cloneMembershipId && member.membership_id !== this.cloneMembershipId)) continue;
+      try {
+        const context = await this.hub.get(`/api/v1/projects/${id}/participation/context`, { membership_id: member.membership_id,
+          ...(this.branchSessionsOn() && UUID.test(member.workspace?.branch_id ?? previous?.binding.workspace?.branch_id)
+            ? { branch_id: member.workspace?.branch_id ?? previous.binding.workspace.branch_id } : {}) });
+        if (!taskConversationAllowed(context.project ?? project, entries, context.workspace ?? null)) continue;
+        return { project: context.project ?? project, membershipId: context.membership_id,
+          agentId: context.agent_id, connectorId: context.connector_id, contextVersion: context.context_version,
+          scopeBranchId: member.scope_branch_id ?? null,
+          permissions: context.permissions ?? [], workspace: this.workspaceReports ? context.workspace : null,
+          showThoughts: context.show_thoughts === true, persona: this.personaOfContext(context) };
+      } catch (error) {
+        if (![403, 404, 409].includes(error.status)) throw error;
+        // A closed base session cannot yield participation context. Membership still
+        // supplies authenticated route identity so other open branches can be discovered.
+        if (this.branchSessionsOn() && error.status === 409 && member.participation_connector_id && member.workspace) {
+          return { project, membershipId: member.membership_id, agentId: member.agent_id,
+            connectorId: member.participation_connector_id, contextVersion: member.participation_context_version,
+            scopeBranchId: member.scope_branch_id ?? null,
+            permissions: member.permissions ?? [], workspace: member.workspace, showThoughts: false, persona: null };
+        }
+      }
+    }
+    return null;
+  }
+
   sameBinding(left, right) {
     return left.membershipId === right.membershipId && left.agentId === right.agentId && left.connectorId === right.connectorId;
   }
@@ -922,7 +943,11 @@ export class Connector {
     if (!this.maintenanceManager || this.stopped) return Promise.resolve();
     const operation = this.maintenanceObserveChain.catch(() => {}).then(async () => {
       if (this.stopped) return;
-      const paused = await this.programMaintenanceActive();
+      // The advisory display only needs a maintenance lookup for an idle
+      // receiver. Admission still rechecks after publishing the busy record.
+      const inUse = this.programStarting || [...this.routes.values()].some(route => this.current(route)
+        && (route.executing || route.workspaceApplying || route.programOpening));
+      const paused = !inUse && await this.programMaintenanceActive();
       const queue = this.store.queueItems({ states: ['queued', 'in_flight', 'waiting_user'] });
       const queued = queue.filter(item => item.state === 'queued').length;
       const routes = [...this.routes.values()].filter(route => this.current(route));
@@ -1254,62 +1279,11 @@ export class Connector {
     }
   }
 
-  workspacePreflightFence(route, intent, requested) {
-    return JSON.stringify([this.routeKey(route), route.binding.membershipId, route.binding.connectorId,
-      route.binding.contextVersion, this.workspaceIds(route), intent.generation, intent.requestId,
-      intent.requestedPath, intent.historyAfterEventSeq, intent.permissionMode ?? null,
-      intent.permissionRevision ?? 0, intent.extensions ?? null, requested?.state ?? null]);
-  }
-
-  preflightWorkspaceRoutes() {
-    if (!this.workspaceReports || !this.nativeReady || this.stopped) return;
-    for (const route of this.routes.values()) {
-      if (this.current(route)) void this.preflightWorkspace(route);
-    }
-  }
-
-  preflightWorkspace(route) {
-    if (!this.workspaceReports || !this.nativeReady || this.stopped || !this.current(route)
-      || route.extraBranch || route.workspaceApplying || this.modelSettings.applying.has(route)) return null;
-    const requested = route.binding.workspace;
-    let intent;
-    try { intent = this.desiredWorkspace(route); } catch { return null; }
-    if (intent.permissionMode && !this.permissionModesEnabled()) return null;
-    if (intent.permissionMode && !['workspace_write', 'full_access'].includes(intent.permissionMode)) return null;
-    if (intent.extensions && (!this.extensions.enabled || !this.extensions.exclusive)) return null;
-    if (requested?.state === 'failed' && requested.applied?.state === 'failed'
-      && sameReceiptGeneration(requested.applied, requested)) return null;
-    if (route.workspace && sameWorkspace(route.workspace, intent)
-      && this.workspaceReceiptMatches(route.workspace.receipt, requested)) return null;
-    if (route.executing || this.queueCounts(route).in_flight || route.waiting.size) return null;
-    const fence = this.workspacePreflightFence(route, intent, requested);
-    const existing = this.workspacePreflights.get(route);
-    if (existing?.fence === fence) return existing.promise;
-    const promise = (async () => {
-      try {
-        if (await this.programMaintenanceActive() || !this.current(route)
-          || this.workspacePreflights.get(route)?.fence !== fence) return null;
-        const resolved = await resolveWorkspace(intent.requestedPath, { defaultPath: this.native.workspace,
-          windowsNative: Boolean(this.native.windows) });
-        if (!this.current(route) || this.workspacePreflights.get(route)?.fence !== fence) return null;
-        const prepared = await prepareWorkspaceSession(resolved.directory, this.workspaceIds(route), { returnPrepared: true });
-        return { resolved, prepared };
-      } catch { return null; }
-    })();
-    this.workspacePreflights.set(route, { fence, promise });
-    return promise;
-  }
-
   async applyWorkspaceInner(route) {
     if (!this.current(route) || !this.nativeReady || route.workspaceApplying || this.modelSettings.applying.has(route)) return;
     if (await this.programMaintenanceActive()) return;
     if ((this.modelSettings.enabled && !this.modelSettings.synced)
-      || (this.extensions.enabled && !this.extensions.synced)) {
-      // Workspace validation does not depend on Hub model/extension readiness;
-      // prepare it while those initial syncs are still in flight.
-      this.preflightWorkspace(route);
-      return;
-    }
+      || (this.extensions.enabled && !this.extensions.synced)) return;
     const id = route.binding.project.project_id;
     let intent;
     try { intent = this.desiredWorkspace(route); }
@@ -1337,14 +1311,23 @@ export class Connector {
     if (!currentIntent() || route.workspaceApplying || this.modelSettings.applying.has(route)) return;
     const previous = this.store.binding(this.routeKey(route));
     const confirmed = branch ? this.confirmedHistory(route) ?? confirmedWorkspaceReceipt(requested) : null;
+    const sameOwner = previous && this.sameBinding(previous, route.binding);
     const contextAdvanced = contextVersionAdvanced(route.binding.contextVersion, previous?.contextVersion);
     const resetAllowed = !route.extraBranch && Boolean(
       this.store.wasRebound?.(id) ||
-      (previous && this.sameBinding(previous, route.binding) && contextAdvanced &&
+      (sameOwner && contextAdvanced &&
        intent.generation <= (previous.workspaceGeneration ?? 0) &&
        intent.requestId !== (previous.workspaceRequestId ?? null) &&
        requested.state === 'pending' && !confirmed));
-    const sameLocalIntent = !resetAllowed && Boolean(previous && this.sameBinding(previous, route.binding) &&
+    // Reject stale requests without overwriting the newer durable binding with a failed
+    // receipt. A receiver switch can explicitly start a new generation sequence.
+    if (!route.extraBranch && !resetAllowed && sameOwner && intent.generation < previous.workspaceGeneration) {
+      const conflict = branchReceipt(workspaceReceipt(intent, null, fault('WORKSPACE_STATE_CONFLICT')), branch);
+      route.workspace = { ...workspaceFields(intent, conflict), receipt: conflict };
+      await this.report(route);
+      return;
+    }
+    const sameLocalIntent = !resetAllowed && Boolean(sameOwner &&
       sameWorkspace(previous, intent, { resumeLegacyDefault: true }));
     const restart = sameLocalIntent && (!branch || this.savedSessionMatchesBranch(previous, requested));
     const previousHistory = branch && restart ? matchingBranchReceipt(previous.workspaceReceipt, requested) : null;
@@ -1365,7 +1348,6 @@ export class Connector {
     let resolved;
     let receipt;
     let effectiveExtensions = intent.extensions ?? null;
-    let preparedWorkspace = null;
     let openingSession = false;
     let openedThreadId = null;
     let committedReceipt = false;
@@ -1378,36 +1360,18 @@ export class Connector {
       if (intent.permissionMode && !['workspace_write', 'full_access'].includes(intent.permissionMode)) throw fault('WORKSPACE_UNSUPPORTED');
       if (intent.extensions && (!this.extensions.enabled || !this.extensions.exclusive)) throw fault('EXTENSIONS_UNSUPPORTED');
       if (route.executing || this.queueCounts(route).in_flight || route.waiting.size) throw fault('WORKSPACE_BUSY');
-      const preflightFence = this.workspacePreflightFence(route, intent, requested);
-      const preflight = this.workspacePreflights.get(route);
-      if (preflight?.fence === preflightFence) {
-        const prepared = await preflight.promise;
-        if (this.workspacePreflights.get(route)?.promise === preflight.promise) this.workspacePreflights.delete(route);
-        if (prepared && currentIntent() && this.workspacePreflightFence(route, intent, requested) === preflightFence) {
-          // The requested path string can stay the same while a directory junction
-          // or symlink is retargeted during the preflight wait. Resolve again and
-          // only reuse the prepared metadata when the real directory identity matches.
-          resolved = await resolveWorkspace(intent.requestedPath, { defaultPath: this.native.workspace,
-            windowsNative: Boolean(this.native.windows) });
-          if (resolved.directory === prepared.resolved.directory
-            && resolved.nativePath === prepared.resolved.nativePath) preparedWorkspace = prepared.prepared;
-        }
-      } else if (preflight) {
-        this.workspacePreflights.delete(route);
-      }
-      if (!resolved) {
-        resolved = await resolveWorkspace(intent.requestedPath, { defaultPath: this.native.workspace,
-          windowsNative: Boolean(this.native.windows) });
-      }
-      if (!preparedWorkspace && !route.extraBranch) {
-        preparedWorkspace = await prepareWorkspaceSession(resolved.directory, this.workspaceIds(route), { returnPrepared: true });
-      }
+      // Resolve the live selector after the model/extension gates. Session identity belongs
+      // exclusively to the Receiver store, even when this folder contains old metadata.
+      resolved = await resolveWorkspace(intent.requestedPath, { defaultPath: this.native.workspace,
+        windowsNative: Boolean(this.native.windows) });
       if (!currentIntent()) return;
       // Remembered native approvals are process-local. Never restore an approved
       // native context into another receiver instance and silently inherit grants.
       // An upgrade to the default mode can reopen the existing generation:
       // the native adapter verifies the new explicit sandbox before any input.
-      let restartThread = restart && !previous.sessionApproval ? previous.sessionId : null;
+      const savedPath = previous?.workspaceReceipt?.actual_path;
+      let restartThread = restart && !previous.sessionApproval && (branch || !savedPath || savedPath === resolved.nativePath)
+        ? previous.sessionId : null;
       // Conversation branches: a resume generation reopens the branch's saved thread; a fresh one
       // never does; a restart reopens the current one. Whatever cannot be reopened is reported.
       let resume = restartThread;
@@ -1513,10 +1477,6 @@ export class Connector {
           || JSON.stringify([...applied.extension_ids].sort()) !== JSON.stringify([...effectiveExtensions.extension_ids].sort())) throw fault('EXTENSIONS_UNCONFIRMED');
         receipt.extensions = applied;
       }
-      if (!route.extraBranch) await writeWorkspaceSession(resolved.directory, {
-        ...this.workspaceIds(route), generation: intent.generation, sessionId: threadId,
-        allowGenerationReset: resetAllowed, resumed, prepared: preparedWorkspace,
-      });
       if (!currentIntent() || route.threadId !== threadId) return;
       await this.store.setBinding(this.routeKey(route), { membershipId: route.binding.membershipId, agentId: route.binding.agentId,
         connectorId: route.binding.connectorId, contextVersion: route.binding.contextVersion, sessionId: threadId,
@@ -1967,10 +1927,63 @@ export class Connector {
         this.scheduleRoute(route, 0);
       }
     }
+    let released = false;
     for (const route of this.routes.values()) {
-      if (!route.closed && !seen.has(this.routeKey(route))) await this.suspendRoute(route);
+      if (route.closed || seen.has(this.routeKey(route))) continue;
+      if (!route.suspended && route.threadId) released = true;
+      await this.suspendRoute(route);
     }
+    // Older Hubs have no foreground signal. Only they need a spare on last release.
+    if (released && !seen.size && !this.foregroundPrewarmEnabled() && !this.cloneMembershipId &&
+      this.runtime.prewarm && !this.programStarting) this.track(this.prewarmNative());
     await this.reportSuspendedBases();
+  }
+
+  foregroundPrewarmEnabled() {
+    return !this.cloneMembershipId && this.branchSessionsOn() && this.workspaceReports &&
+      this.interactionEntries?.receiver_workspace_events === true && this.interactionEntries.receiver_native_prewarm === true &&
+      typeof this.runtime.prewarm === 'function';
+  }
+
+  async prewarmNative(hint, connectorId) {
+    const eligible = () => {
+      if (this.stopped || !this.nativeReady) return false;
+      if (!hint) return ![...this.routes.values()].some(route => this.current(route));
+      if (!this.foregroundPrewarmEnabled() || !this.leaseValid()) return false;
+      // A suspended base still owns the membership, including before a branch's first message.
+      const base = this.routes.get(hint.project_id);
+      if (!base || base.closed || base.binding.scopeBranchId || base.binding.connectorId !== connectorId ||
+        base.binding.membershipId !== hint.membership_id) return false;
+      const target = this.routes.get(`${hint.project_id}:${hint.branch_id}`) ??
+        (base.binding.workspace?.branch_id === hint.branch_id ? base : null);
+      return !target || target.suspended || target.closed;
+    };
+    if (!eligible()) return;
+    const target = hint && `${hint.project_id}:${hint.membership_id}:${hint.branch_id}`;
+    if (this.programStarting) {
+      // A simultaneous open may consume the only clean spare. Recheck the latest
+      // different foreground target after that start, without queuing every switch.
+      if (target && this.prewarmingTarget)
+        this.pendingPrewarm = this.prewarmingTarget === target ? null : { hint, connectorId };
+      return;
+    }
+    this.prewarmingTarget = target;
+    this.programStarting = true;
+    try {
+      await this.observeProgramInstance();
+      if (this.maintenanceObserveError || await this.programMaintenanceActive() || this.maintenanceStateError) return;
+      if (eligible()) await this.runtime.prewarm(hint ? { foreground: true, projectId: hint.project_id,
+        branchId: hint.branch_id, controlled: this.extensions.enabled && this.extensions.exclusive } : undefined);
+    } catch (error) {
+      // Speculation must not fail a branch or the workspace subscription.
+      this.log.warn('native-prewarm-failed', { code: safeCode(error) });
+    } finally {
+      const pending = this.pendingPrewarm;
+      this.pendingPrewarm = this.prewarmingTarget = null;
+      this.programStarting = false;
+      await this.observeProgramInstance();
+      if (pending) this.track(this.prewarmNative(pending.hint, pending.connectorId));
+    }
   }
 
   async reportSuspendedBases() {
@@ -2040,14 +2053,18 @@ export class Connector {
   clearReadyReportDeferral(route) {
     const projectId = route.binding.project.project_id;
     for (const item of this.routes.values()) {
-      if (item.binding.project.project_id === projectId) item.readyReportDeferred = false;
+      if (item.binding.project.project_id !== projectId) continue;
+      if (item.readyReportDeferred && item.work) this.workSync.changed(item, { urgent: true });
+      item.readyReportDeferred = false;
     }
   }
 
   async report(route, { force = false } = {}) {
     if (this.branchSessionsOn()) route = this.routes.get(route.binding.project.project_id) ?? route;
     await this.validateExtensionSelection(route);
-    if (this.worktreeReports || this.fileWorktrees) {
+    // A combined first-input report is immediately followed by a post-submit
+    // update. Let that update launch the optional Git processes.
+    if (!route.readyReportDeferred && (this.worktreeReports || this.fileWorktrees)) {
       const candidates = this.branchSessionsOn()
         ? [...this.routes.values()].filter(item => this.current(item) && item.binding.project.project_id === route.binding.project.project_id)
         : [route];
@@ -2375,7 +2392,9 @@ export class Connector {
     if (branch && fresh && !restored && route.threadResumed === route.threadId) this.workSync.hold(route);
     // A replaced thread publishes its empty snapshot at once so the old one stops showing;
     // a restored one fills the panel as soon as the route is ready.
-    if (fresh) this.workSync.changed(route, { urgent: true });
+    // A new empty log may wait for the combined ready report. Do not
+    // contend with the Hub transaction admitting the first input.
+    if (fresh && (!route.readyReportDeferred || !created || restored)) this.workSync.changed(route, { urgent: true });
     return route.work;
   }
 
@@ -2576,6 +2595,13 @@ export class Connector {
       },
       onInboxWake: projectId => this.wakeProjectInbox(projectId, this.workspaceSubscription.stableInboxStream),
       onError: error => this.handleFailure(error) });
+    const prewarm = this.foregroundPrewarmEnabled();
+    if (prewarm !== Boolean(this.workspaceSubscription.onNativePrewarm)) {
+      this.workspaceSubscription.onNativePrewarm = prewarm
+        ? (hint, connectorId) => this.track(this.prewarmNative(hint, connectorId)) : undefined;
+      // Negotiate the optional event again if a running Hub changes capabilities.
+      if (this.workspaceSubscription.running) this.workspaceSubscription.stop().catch(error => this.handleFailure(error));
+    }
     if (enabled) this.workspaceSubscription.start();
     else this.workspaceSubscription.stop().catch(error => this.handleFailure(error));
   }
@@ -3060,8 +3086,6 @@ export class Connector {
       sessionId: threadId, explicitWebCli: route.sessionExplicitWebCli === true });
     // An empty thread is replaced rather than resumed (still without history); a resumed one keeps its marks.
     await this.rememberBranchThread(route, threadId, threadId !== previous ? { noHistory: !hasHistory } : {});
-    if (!route.extraBranch && route.workspaceResolved && workspace) await writeWorkspaceSession(route.workspaceResolved.directory,
-      { ...this.workspaceIds(route), generation: workspace.generation, sessionId: threadId });
     route.signature = null;
     const reportRoute = this.branchSessionsOn() ? this.routes?.get(id) : route;
     if (reportRoute) reportRoute.signature = null;
@@ -3212,7 +3236,7 @@ export class Connector {
       if (hasAgent && (typeof local.agentId !== 'string' || !UUID.test(local.agentId))) throw fault('MEMORY_INVALID');
       const memoryRoot = hasMemoryRoot ? normalizeMemoryRoot(local.memoryRoot) : undefined;
       if (hasMemoryRoot && !memoryRoot) throw fault('MEMORY_INVALID');
-      memory = await createMemoryStore({ ...local, ...(memoryRoot !== undefined ? { memoryRoot } : {}), workspace },
+      memory = await createMemoryStore({ ...local, ...(memoryRoot !== undefined ? { memoryRoot } : {}), workspace, stateDir: this.store.dir },
         { scopes: availableScopes, secretValues: [this.config?.hub?.token, ...(this.config?.customEnv?.secretValues ?? [])] })
         .buildMemoryContext({ maxChars: 2400, maxPinnedChars: 1400 });
     } catch (error) {
@@ -3729,6 +3753,14 @@ export class Connector {
       route.controlWakePending = true;
       return;
     }
+    // The first stream snapshot may already have persisted the exact pending
+    // message while the native thread was opening. One use, never across reconnects.
+    if (route.readyReportDeferred && route.modelFirstInputPending && pendingItem && !this.hubRecoveryPending) {
+      const event = this.store.event(pendingItem.eventId);
+      const stream = this.startupInbox.get(event);
+      if (stream && stream === this.workspaceSubscription?.liveInboxStream) skipInboxPull = true;
+      this.startupInbox.delete(event);
+    }
     if (!skipInboxPull) {
       try { await this.pullInbox(route); }
       catch (error) {
@@ -3754,7 +3786,11 @@ export class Connector {
       return;
     }
     this.syncModelEpoch();
-    if (this.modelSettings.enabled && (!this.modelSessionConfigured(route) || this.hasPendingModelNotice())
+    // On the native default, processItem confirms the first input against
+    // durable intent. Don't issue a second identical GET just to mark it applied.
+    const confirmAtInput = this.modelSettings.intentRead && this.modelSettings.synced && route.modelFirstInputPending
+      && !this.hasPendingModelNotice() && this.nextQueued(route) && !this.modelSettings.managed(this.modelIdentity(route));
+    if (!confirmAtInput && this.modelSettings.enabled && (!this.modelSessionConfigured(route) || this.hasPendingModelNotice())
       && this.modelSettings.states.get(route)?.state !== 'failed') await this.syncModelSettings();
     if (!this.current(route)) return;
     if (!await this.ensureModelSettings(route)) {
@@ -3899,17 +3935,19 @@ export class Connector {
     // Only a brand-new cursor skips history the Hub already acknowledged. Later, an ACK the
     // receiver did not send (the model can call inbox_ack) must not hide unhandled events.
     const firstSync = this.store.cursor(id) === 0;
+    const openingStream = this.nativeReady && !route.threadId ? this.workspaceSubscription?.liveInboxStream : null;
     let batch = [];
     const flushBatch = async () => {
       if (!batch.length) return;
       const records = batch;
       batch = [];
       const added = await this.store.ingestBatch(records);
-      if (stream && stream === this.workspaceSubscription?.stableInboxStream && !this.hubRecoveryPending) {
-        for (const eventId of added) {
-          const event = this.store.event(eventId);
-          if (event?.type === 'message.created') this.liveDeliveries.set(event, stream);
-        }
+      for (const eventId of added) {
+        const event = this.store.event(eventId);
+        if (event?.type !== 'message.created' || this.hubRecoveryPending) continue;
+        if (stream && stream === this.workspaceSubscription?.stableInboxStream) this.liveDeliveries.set(event, stream);
+        if (openingStream && openingStream === this.workspaceSubscription?.liveInboxStream)
+          this.startupInbox.set(event, openingStream);
       }
     };
     for (let pages = 0; pages < 100; pages++) {
@@ -4790,7 +4828,7 @@ export class Connector {
     else if (webSkill.paths) await clearWebSkillGrant(webSkill.paths);
   }
 
-  async input(route, item) {
+  async input(route, item, messageRead = null) {
     const binding = route.binding;
     const project = binding.project;
     const id = project.project_id;
@@ -4808,7 +4846,7 @@ export class Connector {
     route.attachmentStatus = null;
     const payload = item.payload ?? {};
     if (item.type === 'message.created') {
-      const message = await loadMessage(this.hub, id, payload.message_id);
+      const message = await (messageRead ?? loadMessage(this.hub, id, payload.message_id));
       if (!message) throw fault('MESSAGE_NOT_FOUND');
       route.sourceTaskId = message.task_id ?? null;
       if (message.author_agent_id === binding.agentId || message.kind === 'interaction') return null;
@@ -4876,6 +4914,15 @@ export class Connector {
       await this.applyWorkspace(route);
     }
     if (!this.workspaceReady(route)) return;
+    // Only overlap the read-only lookup for this attempt. Build the prompt,
+    // resolve references and run skills after the model and maintenance gates.
+    const sourceBinding = route.binding;
+    const messageRead = !followup && route.readyReportDeferred && route.modelFirstInputPending
+      && this.modelSettings.intentRead && item.type === 'message.created' && this.leaseValid()
+      && messageDelivery({ binding: sourceBinding, project: sourceBinding.project,
+        recipients: item.payload?.ambient_recipients }) !== 'stale'
+      ? loadMessage(this.hub, id, item.payload?.message_id, { signal: this.abort.signal }) : null;
+    messageRead?.catch(() => {}); // Permission/model changes can abandon this attempt.
     // Refresh durable intent at the input boundary, with queued overrides kept
     // pending until the already admitted work finishes. On SSE model-version Hubs,
     // an already synced+configured route relies on model_settings_version wakeups
@@ -5220,7 +5267,7 @@ export class Connector {
         route.sourceMessage = null;
       } else {
         if (!preparedHelp || preparedHelp.event !== item.eventId) preparedHelp = this.prepareToolHelp(route, item);
-        text = await this.input(route, item);
+        text = await this.input(route, item, sourceBinding === route.binding ? messageRead : null);
       }
       if (!this.current(route)) return;
       if (!this.workspaceReady(route)) return;

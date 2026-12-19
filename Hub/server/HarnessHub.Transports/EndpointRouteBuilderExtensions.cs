@@ -64,6 +64,8 @@ public static class EndpointRouteBuilderExtensions
             {
                 var view = meta.GetMeta();
                 // Strict older clients reject unfamiliar capability fields.
+                if (context.Request.Headers[DesktopProtocol.NativePrewarmHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { ReceiverNativePrewarm = false } };
                 if (context.Request.Headers[DesktopProtocol.UpdatesHeader] == DesktopProtocol.UpdatesVersion)
                     view = view with { Entries = view.Entries with { Updates = true } };
                 if (context.Request.Headers[DesktopProtocol.ReceiverGroupWorkflowsHeader] != "1")
@@ -311,8 +313,8 @@ public static class EndpointRouteBuilderExtensions
                     await workspaces.GetAsync(receiver_instance_id, context.RequestAborted))));
 
         api.MapGet("/receiver-workspaces/events",
-            (Guid receiver_instance_id, bool? inbox_wake, IReceiverWorkspaceService workspaces, HttpContext context) =>
-                HandleWorkspaceEventsAsync(receiver_instance_id, inbox_wake == true, context, workspaces));
+            (Guid receiver_instance_id, bool? inbox_wake, bool? native_prewarm, IReceiverWorkspaceService workspaces, HttpContext context) =>
+                HandleWorkspaceEventsAsync(receiver_instance_id, inbox_wake == true, native_prewarm == true, context, workspaces));
 
         api.MapPost("/receiver-memory/settings/sync",
             (IReceiverMemoryService memory, HttpContext context) => ApiResults.RunAsync(context, async () =>
@@ -745,12 +747,12 @@ public static class EndpointRouteBuilderExtensions
         });
     }
 
-    private static async Task<IResult> HandleWorkspaceEventsAsync(Guid receiverInstanceId, bool includeInboxWake,
+    private static async Task<IResult> HandleWorkspaceEventsAsync(Guid receiverInstanceId, bool includeInboxWake, bool includeNativePrewarm,
         HttpContext context, IReceiverWorkspaceService workspaces)
     {
         try
         {
-            await ServerSentEvents.StreamWorkspacesAsync(context, receiverInstanceId, includeInboxWake, workspaces);
+            await ServerSentEvents.StreamWorkspacesAsync(context, receiverInstanceId, includeInboxWake, includeNativePrewarm, workspaces);
             return Results.Empty;
         }
         catch (BusinessException exception) when (!context.Response.HasStarted)

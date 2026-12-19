@@ -16,17 +16,19 @@ internal static class BranchPresence
 
     private static readonly ConcurrentDictionary<Guid, State> Projects = new();
 
-    public static void Set(Guid projectId, IEnumerable<Guid> branchIds, DateTimeOffset now)
+    public static Guid[] Set(Guid projectId, IEnumerable<Guid> branchIds, DateTimeOffset now)
     {
         var state = Projects.GetOrAdd(projectId, _ => new State());
         lock (state)
         {
             var next = branchIds.ToHashSet();
+            var entered = next.Except(state.Foreground).ToArray();
             foreach (var left in state.Foreground.Where(branch => !next.Contains(branch)).ToList())
                 state.BackgroundSince[left] = now;
             foreach (var shown in next) state.BackgroundSince.Remove(shown);
             state.Foreground.Clear();
             state.Foreground.UnionWith(next);
+            return entered;
         }
     }
 

@@ -1,5 +1,6 @@
 // MiniMax Code (`mcode acp`) native runtime adapter for Code Party Receiver.
 import { createHash, randomUUID } from 'node:crypto';
+import { NATIVE_STANDBY_MS } from '../../../common/native-command.mjs';
 import { EventEmitter } from 'node:events';
 import { lstatSync, realpathSync } from 'node:fs';
 import { chmod, mkdir, unlink, writeFile } from 'node:fs/promises';
@@ -283,6 +284,9 @@ export class NativeRuntime extends EventEmitter {
   sessionPermissionModes = false;
 
   #idlePeer = null;
+  #idleTimer = null;
+  #warming = null;
+  #retiring = null;
   #peers = new Set();
   #peerOptions = null;
   #injectedPeer = null;
@@ -378,6 +382,7 @@ export class NativeRuntime extends EventEmitter {
 
   beginShutdown() {
     this.#shuttingDown = true;
+    clearTimeout(this.#idleTimer);
     for (const thread of this.#threads.values()) {
       thread.background?.close();
       for (const cancelPending of thread.pendingApprovals) cancelPending('receiver_stopped');
@@ -413,6 +418,8 @@ export class NativeRuntime extends EventEmitter {
       ? buildMcodeEnv({
           home: resolvedHome,
           baseEnv: mergedEnv,
+          executable: this.executable,
+          stateDir: this.stateDir,
           region: effectiveRegion,
           apiKeyEnv: this.apiKeyEnv,
           includeApiKey,
@@ -437,22 +444,25 @@ export class NativeRuntime extends EventEmitter {
     };
 
     try {
-      const { peer, init } = await this.#startPeer(this.#injectedPeer);
-      this.#idlePeer = peer;
-      this.protocolVersion = init.protocolVersion;
-      this.agentInfo = init.agentInfo ?? { name: 'minimax-code', title: 'MiniMax Code', version: null };
-      this.capabilities = init.agentCapabilities;
-      this.extensionsMeta = init._meta?.['minimax-code/extensions'] ?? null;
-
-      if (this.verifyAuth && resolvedHome) {
-        const ready = await verifyAuthReady({
+      // Checking a custom provider may launch a separate CLI. It can run
+      // during initialize, but no session may start before both succeed.
+      const [{ peer, init }, ready] = await Promise.all([
+        this.#startPeer(this.#injectedPeer),
+        this.verifyAuth && resolvedHome ? verifyAuthReady({
           home: resolvedHome,
           env,
           apiKeyEnv: this.apiKeyEnv,
           region: effectiveRegion,
           executable: this.executable,
           probeProviders: this.#probeProviders,
-        });
+        }) : null,
+      ]);
+      this.protocolVersion = init.protocolVersion;
+      this.agentInfo = init.agentInfo ?? { name: 'minimax-code', title: 'MiniMax Code', version: null };
+      this.capabilities = init.agentCapabilities;
+      this.extensionsMeta = init._meta?.['minimax-code/extensions'] ?? null;
+
+      if (ready) {
         if (ready.method.startsWith('oauth:')) {
           this.#quotaCredential = { kind: 'oauth', home: resolvedHome, region: ready.method.slice('oauth:'.length) };
         } else if (['api_key', 'api_key_env'].includes(ready.method) && env.MINIMAX_API_KEY?.startsWith('sk-api-')) {
@@ -460,19 +470,7 @@ export class NativeRuntime extends EventEmitter {
         }
       }
 
-      let probe;
-      try {
-        probe = await peer.request('session/new', { cwd: spawnCwd, mcpServers: [] }, { timeoutMs: SESSION_TIMEOUT_MS });
-      } catch (error) {
-        if (isAuthRpcError(error)) throw coded('MINIMAX_AUTH_REQUIRED', 'MiniMax Code authentication required.');
-        throw error;
-      }
-
-      if (!probe?.sessionId) throw coded('ACP_REQUEST_FAILED', 'ACP probe returned no sessionId.');
-      this.#refreshCatalog(probe.configOptions, probe.models);
-      this.sessionPermissionModes = await this.#setNativePermissions(peer, probe.sessionId, probe, null);
-      await peer.request('session/close', { sessionId: probe.sessionId }, { timeoutMs: 10_000 }).catch(() => {});
-
+      await this.#prepareStandby(peer);
       this.#started = true;
       return {
         name: this.agentInfo.title ?? this.agentInfo.name ?? 'MiniMax Code',
@@ -482,6 +480,67 @@ export class NativeRuntime extends EventEmitter {
       await this.stop().catch(() => {});
       throw error;
     }
+  }
+
+  // Loading the first session imports the model providers. Use the private
+  // default cwd without project MCPs, and verify the process permission mode.
+  async #prepareStandby(peer) {
+    let probe;
+    try {
+      probe = await peer.request('session/new', { cwd: this.#peerOptions.cwd, mcpServers: [] }, { timeoutMs: SESSION_TIMEOUT_MS });
+    } catch (error) {
+      if (isAuthRpcError(error)) throw coded('MINIMAX_AUTH_REQUIRED', 'MiniMax Code authentication required.');
+      throw error;
+    }
+    if (!probe?.sessionId) throw coded('ACP_REQUEST_FAILED', 'ACP probe returned no sessionId.');
+    const modes = await this.#setNativePermissions(peer, probe.sessionId, probe, null);
+    // Some older peers advertise no session/close. Their probe still supplies
+    // valid capabilities but a dirty process cannot be used by another session.
+    const closed = await peer.request('session/close', { sessionId: probe.sessionId }, { timeoutMs: 10_000 })
+      .then(() => true, () => false);
+    if (this.#shuttingDown || peer.closed || !this.#peers.has(peer)) throw coded('PEER_CLOSED', 'Standby closed.');
+    if (!this.#started) {
+      this.#refreshCatalog(probe.configOptions, probe.models);
+      this.sessionPermissionModes = modes;
+    }
+    if (!closed) {
+      await this.#releasePeer(peer);
+      return;
+    }
+    this.#idlePeer = peer;
+    this.#scheduleIdle(peer);
+  }
+
+  #scheduleIdle(peer) {
+    clearTimeout(this.#idleTimer);
+    this.#idleTimer = setTimeout(() => {
+      if (this.#idlePeer !== peer) return;
+      this.#idlePeer = null;
+      this.#retiring = this.#releasePeer(peer)
+        .catch(error => this.log?.warn?.('minimax-idle-stop-failed', { code: error?.code ?? 'UNKNOWN' }))
+        .finally(() => { this.#retiring = null; });
+    }, this.options.nativeIdleMs ?? NATIVE_STANDBY_MS);
+    this.#idleTimer.unref();
+  }
+
+  // A project peer may have changed process-level permissions. Only a fresh
+  // peer can be offered to another project, and only one is kept in reserve.
+  async prewarm({ foreground = false } = {}) {
+    if (foreground && this.#retiring) await this.#retiring;
+    if (this.#warming) return this.#warming;
+    if (!this.#started || this.#shuttingDown || this.#retiring) return;
+    if (this.#idlePeer) {
+      if (foreground) this.#scheduleIdle(this.#idlePeer);
+      return;
+    }
+    // Allow one clean spare next to active branches only for new foreground demand.
+    if ((!foreground && (this.#peers.size || this.#threads.size)) ||
+      (this.#injectedPeer && !this.options.peerFactory)) return;
+    this.#warming = this.#startPeer().then(async ({ peer }) => {
+      try { await this.#prepareStandby(peer); }
+      catch (error) { await this.#releasePeer(peer); throw error; }
+    }).finally(() => { this.#warming = null; });
+    return this.#warming;
   }
 
   async #startPeer(injected = null) {
@@ -541,6 +600,7 @@ export class NativeRuntime extends EventEmitter {
     this.#idlePeer = null;
     this.#peerOptions = null;
     await Promise.all([...this.#peers].map(peer => this.#releasePeer(peer)));
+    await Promise.allSettled([this.#warming, this.#retiring]);
     if (this.#instructionsFile) {
       await unlink(this.#instructionsFile).catch(() => {});
       this.#instructionsFile = null;
@@ -771,6 +831,10 @@ export class NativeRuntime extends EventEmitter {
     if (!this.#injectedPeer) await mkdir(targetCwd, { recursive: true, mode: 0o700 });
 
     const mcp = await this.#buildMcpServers({ cwd: targetCwd, attachment, route, extensions });
+    // Losing a speculative warmup must not prevent a normal cold open.
+    if (this.#retiring) await this.#retiring;
+    if (this.#warming) await this.#warming.catch(() => {});
+    clearTimeout(this.#idleTimer);
     let peer = this.#idlePeer;
     this.#idlePeer = null;
     try {
@@ -857,6 +921,7 @@ export class NativeRuntime extends EventEmitter {
     await this.#applyThreadSettings(thread, settings ?? (!resumed && this.model ? { model: this.model } : null));
     await this.#applyContextWindow(thread);
     if (this.#threads.has(sessionId)) await this.close(sessionId, { keepNative: true });
+    if (this.#shuttingDown || peer.closed || !this.#peers.has(peer)) throw coded('PEER_CLOSED', 'Session peer closed.');
     this.#threads.set(sessionId, thread);
     this.#configureBackground(thread);
     this.emit('metadata', { threadId: sessionId, ...this.getMetadata(sessionId) });
@@ -1571,8 +1636,9 @@ export class NativeRuntime extends EventEmitter {
   #handlePeerExit(peer, info) {
     if (!this.#peers.delete(peer) || this.#shuttingDown) return;
     if (this.#idlePeer === peer) {
+      // Losing an unassigned standby does not invalidate the receiver lease.
+      clearTimeout(this.#idleTimer);
       this.#idlePeer = null;
-      this.emit('closed', info);
       return;
     }
     for (const [threadId, thread] of this.#threads) {

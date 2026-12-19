@@ -1,19 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { mountedDrivePath, resolveWorkspace, windowsDrivePath, workspaceIntent, workspacePath, workspaceReceipt, writeWorkspaceSession } from '../src/workspace.mjs';
+import { mountedDrivePath, resolveWorkspace, windowsDrivePath, workspaceIntent, workspacePath, workspaceReceipt } from '../src/workspace.mjs';
 
 async function temporary(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-workspace-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
-const route = { kind: 'deepseek', installationId: 'installation-a', hubInstanceId: 'hub-a', projectId: 'project-a',
-  membershipId: 'member-a', connectorId: 'connector-a', generation: 1, sessionId: 'native-1' };
 
 test('an initial repository URL keeps the receiver default; explicit later paths are validated without fallback', () => {
   const binding = { project: { repository: 'https://example.invalid/project.git' },
@@ -60,51 +56,4 @@ test('directory must exist, be a directory, and its actual path is returned', as
   for (const selected of [path.join(dir, 'missing'), path.join(dir, 'file')]) {
     await assert.rejects(resolveWorkspace(selected), { code: 'WORKSPACE_UNAVAILABLE' });
   }
-});
-
-test('project metadata isolates receiver, Hub, project, member and connector while persisting no extra fields', async t => {
-  const dir = await temporary(t);
-  const file = await writeWorkspaceSession(dir, { ...route, secret: 'SYNTHETIC_SECRET', prompt: 'SYNTHETIC_PROMPT' });
-  assert.equal(file, path.join(dir, '.harness', 'deepseek', 'installation-a', 'hub-a', 'project-a', 'member-a', 'connector-a', 'session.json'));
-  const first = JSON.parse(await readFile(file, 'utf8'));
-  assert.deepEqual(first, { version: 1, installation_id: 'installation-a', hub_instance_id: 'hub-a', project_id: 'project-a',
-    membership_id: 'member-a', connector_id: 'connector-a', generation: 1, native_session_id: 'native-1' });
-  const other = await writeWorkspaceSession(dir, { ...route, installationId: 'installation-b', sessionId: 'other' });
-  await writeWorkspaceSession(dir, { ...route, generation: 2, sessionId: 'native-2' });
-  assert.equal(JSON.parse(await readFile(file, 'utf8')).generation, 2);
-  assert.equal(JSON.parse(await readFile(other, 'utf8')).native_session_id, 'other');
-  await assert.rejects(writeWorkspaceSession(dir, { ...route, membershipId: '../escape' }), { code: 'WORKSPACE_METADATA_INVALID' });
-  await assert.rejects(writeWorkspaceSession(dir, { ...route, connectorId: '../escape' }), { code: 'WORKSPACE_METADATA_INVALID' });
-});
-
-test('a .harness symlink cannot redirect metadata writes outside the selected workspace', async t => {
-  const dir = await temporary(t);
-  const work = path.join(dir, 'work'), outside = path.join(dir, 'outside');
-  await mkdir(work);
-  await mkdir(outside);
-  await symlink(outside, path.join(work, '.harness'), process.platform === 'win32' ? 'junction' : 'dir');
-  await assert.rejects(writeWorkspaceSession(work, route), { code: 'WORKSPACE_UNAVAILABLE' });
-});
-
-test('different connectors are isolated in metadata while unknown metadata and generation rollback cannot be overwritten', async t => {
-  const dir = await temporary(t);
-  const file = await writeWorkspaceSession(dir, route);
-  const otherFile = await writeWorkspaceSession(dir, { ...route, connectorId: 'connector-b', generation: 0, sessionId: 'native-b' });
-  assert.equal(otherFile, path.join(dir, '.harness', 'deepseek', 'installation-a', 'hub-a', 'project-a', 'member-a', 'connector-b', 'session.json'));
-  assert.equal(JSON.parse(await readFile(otherFile, 'utf8')).connector_id, 'connector-b');
-  await assert.rejects(writeWorkspaceSession(dir, { ...route, generation: 0 }), { code: 'WORKSPACE_STATE_CONFLICT' });
-  await writeFile(file, '{}');
-  await assert.rejects(writeWorkspaceSession(dir, route), { code: 'WORKSPACE_STATE_CONFLICT' });
-  assert.equal(await readFile(file, 'utf8'), '{}');
-});
-
-test('Git ignores receiver metadata and an already tracked .harness is rejected', async t => {
-  const dir = await temporary(t);
-  const exec = promisify(execFile);
-  await exec('git', ['init', '--quiet'], { cwd: dir, windowsHide: true });
-  const file = await writeWorkspaceSession(dir, route);
-  await exec('git', ['check-ignore', '--quiet', path.relative(dir, file)], { cwd: dir, windowsHide: true });
-  assert.equal((await exec('git', ['status', '--porcelain'], { cwd: dir, windowsHide: true })).stdout, '');
-  await exec('git', ['add', '-f', path.relative(dir, file)], { cwd: dir, windowsHide: true });
-  await assert.rejects(writeWorkspaceSession(dir, { ...route, generation: 2 }), { code: 'WORKSPACE_STATE_CONFLICT' });
 });

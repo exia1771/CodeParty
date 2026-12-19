@@ -10,7 +10,7 @@ import { AcpPeer } from './peer.mjs';
 import { writeFollowPatch } from '../native-follow.mjs';
 import { parseLiveActivity } from '../live-activity.mjs';
 import { MAX_SUBAGENT_OPERATIONS, parseBackgroundJob, parseBackgroundCommandResult, parseSubagentOperation } from '../background-jobs.mjs';
-import { nativeCommand } from '../../../common/native-command.mjs';
+import { configureNodeCompileCache, nativeCommand } from '../../../common/native-command.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const GUARD = path.resolve(HERE, '..', 'guard', 'stdout-guard.cjs');
@@ -86,6 +86,8 @@ export class AcpProcess extends EventEmitter {
       delete env.NODE_OPTIONS;
       env.DSH_TELEMETRY_DISABLED = '1';
     }
+    // On Windows this large dependency tree costs more cache I/O than it saves.
+    if (process.platform === 'linux') configureNodeCompileCache(env, executable, this.#config.stateDir);
     const nodeOptions = this.#nodeOptions();
     if (nodeOptions) env.NODE_OPTIONS = [env.NODE_OPTIONS, nodeOptions].filter(Boolean).join(' ');
 

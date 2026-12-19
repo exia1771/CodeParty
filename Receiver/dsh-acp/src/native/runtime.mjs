@@ -7,8 +7,9 @@ import { dshInventoryMatchesModelSurface, modelMcpSurfaceEnabled, resolveHubMcpU
 // ACP state: a private process/home per controlled route, sessions, prompts, cancellation,
 // permission RPCs, work/usage projections and plan progress.
 import { createHash, randomUUID } from 'node:crypto';
+import { NATIVE_STANDBY_MS } from '../../../common/native-command.mjs';
 import { EventEmitter } from 'node:events';
-import { writeFile } from 'node:fs/promises';
+import { unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -250,7 +251,9 @@ export class DshNativeRuntime extends EventEmitter {
     this.extensionsCompatible = false;
     this.scoped = new Map();
     this.scopedRecoveries = new Map();
-    this.processes = new Set();
+    this.idleTimers = new Map();
+    this.retiring = new Map();
+    this.opening = new Map();
     this.sessions = new Map();
     this.active = new Map();
     this.idle = new Map();
@@ -266,6 +269,7 @@ export class DshNativeRuntime extends EventEmitter {
     this.stopped = false;
     this.recoveryAbort = new AbortController();
     this.globalRecovery = null;
+    this.globalOpening = null;
     this.globalDead = [];
     this.restartAttempts = 0;
     this.connectedAt = 0;
@@ -389,16 +393,34 @@ export class DshNativeRuntime extends EventEmitter {
     this.shuttingDown = false;
     if (this.recoveryAbort.signal.aborted) this.recoveryAbort = new AbortController();
     this.installationVersion = await dshInstallationVersion(this.config.executable);
+    // Only this Windows package has been verified for close -> resume on the same ACP peer.
+    // This is independent of the approval and controlled-extension version allowlists.
+    this.keepSharedProcess = process.platform === 'win32' && this.installationVersion === '0.3.0-rc.4'
+      && !process.env.HARNESSHUB_CLONE_RECEIVER_INSTANCE_ID;
     this.apiKey = this.#resolveApiKey();
     this.extensionsCompatible = false;
     const eligible = Boolean(this.store) && supportsDshExtensions(this.installationVersion);
+    // New DSH builds already initialize a real isolated ACP peer in the
+    // compatibility probe. Controlled workspaces will open their own peer;
+    // reserve the shared one for legacy sessions. A followed profile still
+    // requires its startup credential/configuration check.
+    const controlled = this.entries.receiver_extensions === true && this.entries.receiver_workspaces === true
+      && !this.config.follow;
+    let verified;
     if (eligible && !KNOWN_DSH_VERSIONS.has(this.installationVersion)) {
-      await verifyDshNativeCompatibility(this.config.executable, this.installationVersion);
+      verified = await verifyDshNativeCompatibility(this.config.executable, this.installationVersion,
+        { readModes: controlled && this.#wantsModes(), stateDir: this.config.stateDir });
       this.log.info('dsh-native-compatibility-confirmed', { version: this.installationVersion });
     }
     if (this.stopped) throw fault('CONNECTOR_STOPPED');
     this.extensionsCompatible = eligible;
-    await this.#connect();
+    this.permissionPatch = eligible ? await this.#preparePermissions() : null;
+    if (this.stopped) throw fault('CONNECTOR_STOPPED');
+    if (controlled && verified) this.#acceptInitialization(verified.initialized, verified.modes);
+    else {
+      await this.#connect();
+      this.#scheduleIdle(null);
+    }
     return { name: this.agentInfo?.name ?? 'DeepSeek Harness', version: this.agentInfo?.version ?? this.installationVersion };
   }
 
@@ -413,59 +435,72 @@ export class DshNativeRuntime extends EventEmitter {
       (model === observed?.model ? observed?.reasoningEffort : null) ?? null } : null;
   }
 
+  #wantsModes() {
+    return this.entries.session_permission_modes === true || this.entries.turn_steering === true;
+  }
+
+  async #preparePermissions() {
+    const permissionPatch = path.join(this.store.dir, 'native-permission.patch.yml');
+    const plugin = fileURLToPath(new URL('../acp/extension-inventory.mjs', import.meta.url));
+    const flush = fileURLToPath(new URL('../acp/projection-flush.mjs', import.meta.url));
+    const stats = await resolveDshPlugin(this.config.executable, '@deepseek-ai/dsh-session-stats');
+    const helperSelection = await subagentModelSelectionPatch({ executable: this.config.executable,
+      version: this.installationVersion, models: this.config.models, model: this.config.model });
+    // ACP constructs and resolves an Agent before the receiver can set a session
+    // option. Seed the configured local default so a fresh session does not first
+    // bootstrap the bundled provider. Native resume still owns the recorded selection.
+    const model = this.installationVersion === '0.2.2-rc.5' ? parseNativeModelValue(this.config.model) : null;
+    const acpDefaults = model ? [{ id: 'acp', config: { provider: model.provider, model: model.model_id } }] : [];
+    await writeFile(permissionPatch, JSON.stringify([...helperSelection, ...acpDefaults, { insert: [
+      { id: 'harnesshub-extension-inventory', name: plugin },
+      { id: 'session-stats', name: stats ?? '@deepseek-ai/dsh-session-stats' },
+      { id: 'harnesshub-projection-flush', name: flush },
+    ] }]), { mode: 0o600 });
+    return permissionPatch;
+  }
+
   async #connect() {
-    let permissionPatch;
-    let permissionProfile;
-    if (this.extensionsSupported()) {
-      // Keep the same native home/session persistence, but never alter the user's
-      // selected profile to enable the official optional Auto reviewer. Bootstrap
-      // and isolated routes select the same bundle once through native composition.
-      permissionProfile = (await preparePermissionProfile(this.config.home, { bootstrap: true })).profile;
-      permissionPatch = path.join(this.store.dir, 'native-permission.patch.yml');
-      const plugin = fileURLToPath(new URL('../acp/extension-inventory.mjs', import.meta.url));
-      const flush = fileURLToPath(new URL('../acp/projection-flush.mjs', import.meta.url));
-      const stats = await resolveDshPlugin(this.config.executable, '@deepseek-ai/dsh-session-stats');
-      const helperSelection = await subagentModelSelectionPatch({ executable: this.config.executable,
-        version: this.installationVersion, models: this.config.models, model: this.config.model });
-      // ACP constructs and resolves an Agent before the receiver can set a session
-      // option. Seed the configured local default so a fresh session does not first
-      // bootstrap the bundled provider. Native resume still owns the recorded selection.
-      const model = this.installationVersion === '0.2.2-rc.5' ? parseNativeModelValue(this.config.model) : null;
-      const acpDefaults = model ? [{ id: 'acp', config: { provider: model.provider, model: model.model_id } }] : [];
-      await writeFile(permissionPatch, JSON.stringify([...helperSelection, ...acpDefaults, { insert: [
-        { id: 'harnesshub-extension-inventory', name: plugin },
-        { id: 'session-stats', name: stats ?? '@deepseek-ai/dsh-session-stats' },
-        { id: 'harnesshub-projection-flush', name: flush },
-      ] }]), { mode: 0o600 });
+    const permissionPatch = this.permissionPatch;
+    const bootstrap = permissionPatch ? await preparePermissionProfile(this.config.home, { bootstrap: true }) : null;
+    if (this.stopped || this.shuttingDown) throw fault('CONNECTOR_STOPPED');
+    const proc = new AcpProcess({ ...this.config, ...(bootstrap ? { profile: bootstrap.profile } : {}), permissionPatch });
+    try {
+      const { peer } = await proc.start();
+      this.globalProcess = proc;
+      if (this.stopped || this.shuttingDown) throw fault('CONNECTOR_STOPPED');
+      this.#learnSecrets(proc);
+      const initialized = await proc.initialize(CLIENT);
+      const modes = permissionPatch && this.#wantsModes() && initialized.agentInfo?.name === 'deepseek-harness-acp'
+        && initialized.agentInfo?.version === '0.0.1' ? await proc.permissionCapabilities().catch(() => null) : null;
+      if (this.stopped || this.shuttingDown) throw fault('CONNECTOR_STOPPED');
+      this.#acceptInitialization(initialized, modes);
+      this.globalPeer = peer;
+      this.#watch(proc, peer, null);
+      this.connectedAt = performance.now();
+    } catch (error) {
+      await proc.stop({ graceMs: 1000, termMs: 500, killMs: 500 }).catch(() => {});
+      this.globalProcess = null;
+      throw error;
     }
-    this.permissionPatch = permissionPatch;
-    const proc = new AcpProcess({ ...this.config, ...(permissionProfile ? { profile: permissionProfile } : {}), permissionPatch });
-    const { peer } = await proc.start();
-    this.#learnSecrets(proc);
-    this.globalProcess = proc;
-    this.globalPeer = peer;
-    this.#watch(proc, peer, null);
-    const initialized = await proc.initialize(CLIENT);
-    if (this.stopped) throw fault('CONNECTOR_STOPPED');
-    this.capabilities = initialized.agentCapabilities ?? {};
+  }
+
+  #acceptInitialization(initialized, modes) {
+    if (initialized.agentCapabilities?.mcpCapabilities?.http !== true) throw fault('MCP_HTTP_UNSUPPORTED');
+    this.capabilities = initialized.agentCapabilities;
     // ACP PromptCapabilities.image is an object ({}) or null/absent; tolerate an explicit
     // true/false too. `false` must stay unsupported, and null/absent is the documented "no".
     this.acceptsImages = acceptsImageCapability(this.capabilities?.promptCapabilities?.image);
     this.agentInfo = initialized.agentInfo ?? null;
     this.protocolVersion = initialized.protocolVersion ?? null;
-    if (this.capabilities.mcpCapabilities?.http !== true) throw fault('MCP_HTTP_UNSUPPORTED');
     this.sessionPermissionModes = false;
     this.nativeTurnSteering = false;
-    if (permissionPatch && (this.entries.session_permission_modes === true || this.entries.turn_steering === true)
-      && this.agentInfo?.name === 'deepseek-harness-acp' && this.agentInfo?.version === '0.0.1') {
-      const modes = await proc.permissionCapabilities().catch(() => null);
+    if (modes && this.agentInfo?.name === 'deepseek-harness-acp' && this.agentInfo?.version === '0.0.1') {
       this.sessionPermissionModes = Array.isArray(modes?.permission_modes)
         && ['workspace_write', 'full_access'].every(mode => modes.permission_modes.includes(mode));
       this.nativeTurnSteering = modes?.turn_steering === true;
     }
     this.log.info('acp-initialized', { protocolVersion: this.protocolVersion, agent: this.agentInfo,
       nativeTurnSteering: this.nativeTurnSteering, sessionPermissionModes: this.sessionPermissionModes });
-    this.connectedAt = performance.now();
   }
 
   #learnSecrets(proc) {
@@ -475,7 +510,6 @@ export class DshNativeRuntime extends EventEmitter {
   }
 
   #watch(proc, peer, projectId) {
-    this.processes.add(proc);
     proc.on('activity', frame => this.#onLiveActivity(proc, frame));
     peer.on('noise', () => this.emit('protocol-noise', { projectId }));
     peer.on('notification', frame => this.#onNotification(frame, peer));
@@ -492,11 +526,18 @@ export class DshNativeRuntime extends EventEmitter {
   }
 
   #onClosed(proc, peer, projectId) {
-    if (this.stopped) return;
+    // An idle shutdown has already detached this process. Late close events
+    // must not schedule recovery or affect a replacement peer.
+    if (this.stopped || this.shuttingDown || (projectId ? this.scoped.get(projectId)?.process !== proc
+      : proc !== this.globalProcess)) return;
     // peer.closed and proc.exited can both fire for the same process; handle it once.
     if (!closeProcessOnce(proc, () => {})) return;
     const dead = [...this.sessions.values()].filter(session => session.peer === peer);
-    for (const [sessionId, session] of this.sessions) if (session.peer === peer) this.sessions.delete(sessionId);
+    this.#forgetIdlePeer(proc);
+    for (const { sessionId } of dead) {
+      this.sessions.delete(sessionId);
+      this.active.delete(sessionId);
+    }
     for (const { sessionId } of dead) {
       const entry = this.work.get(sessionId);
       if (entry?.log.markBackgroundUnconfirmed()) entry.changed?.({ urgent: true });
@@ -526,8 +567,16 @@ export class DshNativeRuntime extends EventEmitter {
       }
       return; // A removed scoped process was intentionally stopped or replaced.
     }
+    if (!dead.length && !this.globalDead.length && !this.opening.has(null) && !this.globalRecovery) {
+      this.#cancelIdle(null);
+      this.#retire(null, proc);
+      return;
+    }
     this.globalDead.push(...dead);
-    if (!this.globalRecovery) this.globalRecovery = this.#recoverGlobal().finally(() => { this.globalRecovery = null; });
+    if (!this.globalRecovery) this.globalRecovery = this.#recoverGlobal().finally(() => {
+      this.globalRecovery = null;
+      this.#scheduleIdle(null);
+    });
   }
 
   async #recoverGlobal() {
@@ -625,13 +674,16 @@ export class DshNativeRuntime extends EventEmitter {
           this.emit('session-lost', { threadId: session.sessionId, projectId, code: acpResumeError(error) });
       }
     }
+    this.#scheduleIdle(projectId);
     this.emit('scoped-recovered', { projectId });
   }
 
   async #stopScoped(projectId) {
     const scoped = this.scoped.get(projectId);
     if (!scoped) return;
+    this.#cancelIdle(projectId);
     this.scoped.delete(projectId);
+    this.#forgetIdlePeer(scoped.process);
     await scoped.process.stop({ graceMs: 1000, termMs: 500, killMs: 500 }).catch(() => {});
   }
 
@@ -709,15 +761,26 @@ export class DshNativeRuntime extends EventEmitter {
       && extensionSignature(scoped.intent) === extensionSignature(extensions)) return scoped;
     if (scoped) await this.#stopScoped(projectId);
     checkpoint?.('previousProcessStopMs');
+    if (this.stopped || this.shuttingDown) throw fault('CONNECTOR_STOPPED');
     const nativeProcess = new AcpProcess({ ...this.config, permissionPatch: this.permissionPatch,
       ...(prepared ? { home: prepared.home, profile: prepared.profile, workspace: prepared.cwd, extensionInventory: true } : {}) });
     const { peer } = await nativeProcess.start();
+    if (this.stopped || this.shuttingDown) {
+      await nativeProcess.stop({ graceMs: 1000, termMs: 500, killMs: 500 });
+      throw fault('CONNECTOR_STOPPED');
+    }
     checkpoint?.('processStartMs');
     this.#learnSecrets(nativeProcess);
     scoped = { process: nativeProcess, peer, extensions: prepared, intent: extensions, allowDynamicExtensions, route, restarting: false };
     this.scoped.set(projectId, scoped);
     this.#watch(nativeProcess, peer, projectId);
-    const info = await nativeProcess.initialize(CLIENT);
+    let info;
+    try { info = await nativeProcess.initialize(CLIENT); }
+    catch (error) {
+      if (this.scoped.get(projectId) === scoped) await this.#stopScoped(projectId);
+      throw error;
+    }
+    if (this.stopped || this.shuttingDown || this.scoped.get(projectId) !== scoped) throw fault('CONNECTOR_STOPPED');
     checkpoint?.('acpInitializeMs');
     if (info.agentInfo?.name !== this.agentInfo?.name || info.agentInfo?.version !== this.agentInfo?.version
       || info.agentCapabilities?.mcpCapabilities?.http !== true) {
@@ -740,7 +803,164 @@ export class DshNativeRuntime extends EventEmitter {
     } catch { return null; }
   }
 
-  async open({ savedThreadId = null, cwd = null, settings = null, extensions = null, allowDynamicExtensions = false, permissionMode = null, route = {} } = {}) {
+  #forgetIdlePeer(proc) {
+    for (const [id, session] of this.idle) {
+      if (session.process !== proc) continue;
+      clearTimeout(session.idleTimer);
+      // Keep only the evidence needed to verify the same controlled surface
+      // after resume. Never retain a retired peer or its MCP definitions.
+      if (session.extensions?.fingerprint) {
+        this.idle.set(id, { sessionId: id, projectId: session.projectId,
+          hubMcpSurface: session.hubMcpSurface, extensions: { fingerprint: session.extensions.fingerprint },
+          extensionIntent: session.extensionIntent });
+      } else this.idle.delete(id);
+    }
+  }
+
+  #retire(key, proc) {
+    // Detach before closing stdin. Preserve durable IDs and avoid session/close
+    // so a later branch activation can resume in the same native home.
+    if (key === null) this.globalProcess = this.globalPeer = null;
+    else this.scoped.delete(key);
+    this.#forgetIdlePeer(proc);
+    const retirement = proc.stop({ graceMs: 1000, termMs: 500, killMs: 500 })
+      .then(() => { this.retiring.delete(key); }, error => {
+        // Refuse a second writer until the original process really exits.
+        this.log.warn('dsh-idle-stop-failed', { code: error?.code ?? 'UNKNOWN' });
+        proc.exited.then(() => this.retiring.delete(key));
+        return error;
+      });
+    this.retiring.set(key, retirement);
+  }
+
+  #cancelIdle(key) {
+    clearTimeout(this.idleTimers.get(key));
+    this.idleTimers.delete(key);
+  }
+
+  #resident() {
+    const caps = this.capabilities?.sessionCapabilities;
+    return this.keepSharedProcess && caps?.close != null && caps.resume != null;
+  }
+
+  #parkSession(session) {
+    const { sessionId, peer } = session;
+    clearTimeout(session.idleTimer);
+    session.idleTimer = setTimeout(() => {
+      if (this.stopped || this.shuttingDown || this.globalPeer !== peer || peer.closed ||
+        this.idle.get(sessionId) !== session || this.sessions.has(sessionId)) return;
+      const turn = this.turns.get(session.projectId);
+      if (peer.activePrompt?.(sessionId) || (turn?.sessionId === sessionId && turn.active)) return this.#parkSession(session);
+      // Keep the promise on the exact parked record so a racing open waits for
+      // this close, without stalling any other conversation on the same peer.
+      session.closing = this.#releaseParkedSession(session);
+    }, this.config.nativeIdleMs ?? NATIVE_STANDBY_MS);
+    session.idleTimer.unref();
+  }
+
+  async #releaseParkedSession(session) {
+    const { sessionId, peer, projectId } = session;
+    try {
+      await peer.request('session/close', { sessionId }, 15000);
+    } catch (error) {
+      if (this.idle.get(sessionId) !== session || this.stopped || this.shuttingDown) return;
+      // A timeout can mean the native side already closed it. Never reattach
+      // that handle. Recycle the peer only once its last active owner leaves.
+      session.closeFailed = true;
+      this.log.warn('dsh-session-close-failed', { code: error?.code ?? 'UNKNOWN' });
+      this.#scheduleIdle(null);
+      return;
+    }
+    if (this.idle.get(sessionId) !== session) return;
+    this.idle.delete(sessionId);
+    this.seenToolCalls.delete(sessionId);
+    if (![...this.sessions.values(), ...this.idle.values()].some(s => s.projectId === projectId)) {
+      this.insights.delete(projectId);
+      this.toolActivity.delete(projectId);
+    }
+    if (session.attachmentPermissionState) await unlink(session.attachmentPermissionState).catch(() => {});
+  }
+
+  // null denotes the shared ACP process. Controlled processes belong to a
+  // single project/branch. Never stop a peer leased by even one open session.
+  #scheduleIdle(key) {
+    this.#cancelIdle(key);
+    const proc = key === null ? this.globalProcess : this.scoped.get(key)?.process;
+    if (!proc || this.stopped || this.shuttingDown || this.opening.has(key)
+      || [...this.sessions.values()].some(session => session.process === proc)) return;
+    if (key === null && this.#resident()) {
+      if ([...this.idle.values()].some(s => s.process === proc && s.closeFailed) &&
+        !this.globalRecovery && !this.promptTails.has(this.globalPeer)) this.#retire(null, proc);
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.idleTimers.delete(key);
+      const scoped = key === null ? null : this.scoped.get(key);
+      if (this.stopped || this.shuttingDown || this.opening.has(key)
+        || (key === null ? this.globalProcess !== proc || this.globalRecovery : scoped?.process !== proc || scoped.restarting)
+        || [...this.sessions.values()].some(session => session.process === proc)) return;
+      const peer = scoped?.peer ?? this.globalPeer;
+      if (this.promptTails.has(peer) || [...this.turns.values()].some(turn => turn.peer === peer && turn.active))
+        return this.#scheduleIdle(key);
+
+      this.#retire(key, proc);
+    }, this.config.nativeIdleMs ?? NATIVE_STANDBY_MS);
+    timer.unref();
+    this.idleTimers.set(key, timer);
+  }
+
+  async prewarm({ foreground, projectId, branchId, controlled } = {}) {
+    if (!foreground || this.stopped || this.shuttingDown) return;
+    // A controlled home requires an authoritative workspace and extension intent.
+    // A hint can only refresh an existing scoped peer, never create one.
+    if (controlled && this.extensionsCompatible) {
+      const key = `${projectId}:${branchId}`;
+      if (this.scoped.has(key)) this.#scheduleIdle(key);
+      else if ([...this.idle.values()].some(s => s.projectId === projectId && s.route?.branchId === branchId))
+        this.#scheduleIdle(projectId);
+      return;
+    }
+    const retirement = this.retiring.get(null);
+    if (retirement && await retirement) return;
+    if (this.stopped || this.shuttingDown || this.globalRecovery || this.opening.has(null)) return;
+    if (this.globalPeer) return this.#scheduleIdle(null);
+    this.globalWarmup ??= this.#connect().finally(() => {
+      this.globalWarmup = null;
+      this.#scheduleIdle(null);
+    });
+    return this.globalWarmup;
+  }
+
+  async open(options = {}) {
+    const key = options.extensions ? this.#routeKey(options.route ?? {}) : null;
+    const parked = options.savedThreadId && this.idle.get(options.savedThreadId);
+    if (parked) {
+      clearTimeout(parked.idleTimer);
+      if (parked.closing) await parked.closing;
+      if (parked.closeFailed && this.globalPeer === parked.peer) throw fault('ACP_SESSION_CLOSE_UNCONFIRMED');
+    }
+    this.#cancelIdle(key);
+    this.opening.set(key, (this.opening.get(key) ?? 0) + 1);
+    try {
+      // The previous process may still be flushing the same native home.
+      const retirement = this.retiring.get(key);
+      const error = retirement && await retirement;
+      if (error) throw error;
+      if (this.shuttingDown) throw fault('CONNECTOR_STOPPED');
+      return await this.#openSession(options);
+    } finally {
+      const count = this.opening.get(key) - 1;
+      if (count) this.opening.set(key, count);
+      else {
+        this.opening.delete(key);
+        if (parked && this.idle.get(parked.sessionId) === parked && !parked.closing &&
+          this.#resident() && parked.peer === this.globalPeer && !this.shuttingDown) this.#parkSession(parked);
+        this.#scheduleIdle(key);
+      }
+    }
+  }
+
+  async #openSession({ savedThreadId = null, cwd = null, settings = null, extensions = null, allowDynamicExtensions = false, permissionMode = null, route = {} } = {}) {
     if (this.stopped) throw fault('CONNECTOR_STOPPED');
     const started = performance.now();
     let checkpointAt = started;
@@ -750,11 +970,24 @@ export class DshNativeRuntime extends EventEmitter {
       timings[phase] = Math.round(now - checkpointAt);
       checkpointAt = now;
     };
-    if (!extensions && this.globalRecovery) await this.globalRecovery;
+    if (!extensions) {
+      // Join a foreground start, with one ordinary open attempt if speculation failed.
+      if (this.globalWarmup) await this.globalWarmup.catch(() => {});
+      if (this.shuttingDown) throw fault('CONNECTOR_STOPPED');
+      if (this.globalRecovery) await this.globalRecovery;
+      if (!this.globalPeer && !this.stopped) {
+        // Multiple legacy routes can open concurrently after a Hub capability change.
+        this.globalOpening ??= this.#connect().finally(() => { this.globalOpening = null; });
+        await this.globalOpening;
+      }
+    }
     checkpoint('recoveryMs');
     if (this.stopped) throw fault('CONNECTOR_STOPPED');
     const projectId = this.#routeKey(route);
     if (!projectId) throw fault('CONFIG_INVALID', 'route.projectId is required');
+    // The connector publishes workspaceResolved only after a successful open.
+    // Use the new verified directory, never a previous generation's cwd.
+    if (cwd) route = { ...route, cwd };
     // Controlled extensions need a private process/home for each route. Legacy
     // ACP sessions without that capability keep their shared peer and FIFO.
     let target = extensions
@@ -896,6 +1129,8 @@ export class DshNativeRuntime extends EventEmitter {
     const session = { sessionId, projectId, peer, process: target.process, configOptions,
       permissionMode, attachmentPermissionState, resumed, resumeError, home: target.extensions?.home ?? this.config.home,
       extensions: sessionExtensions, extensionIntent: extensions ?? null, builtinServerNames, hubMcpSurface: sessionSurface, route, cwd: effectiveCwd };
+    if (this.stopped || this.shuttingDown || peer.closed) throw fault('CONNECTOR_STOPPED');
+    if (savedThreadId) this.idle.delete(savedThreadId);
     this.sessions.set(sessionId, session);
     this.active.set(sessionId, session);
     const model = configOptions?.find(option => option?.id === 'model')?.currentValue ?? null;
@@ -986,7 +1221,8 @@ export class DshNativeRuntime extends EventEmitter {
   async hasTool(threadId, serverName, toolName) {
     if (typeof threadId !== 'string' || typeof serverName !== 'string' || typeof toolName !== 'string') return false;
     const session = this.#sessionFor(threadId);
-    if (!session?.process?.inventory) return false;
+    // Windows and older launchers have no private inventory channel.
+    if (!this.#canVerifyModelSurface(session?.process)) return false;
     session.lastInventory = null;
     const inventory = await session.process.inventory(threadId);
     const has = dshInventoryHasTool(inventory, serverName, toolName);
@@ -1389,12 +1625,20 @@ export class DshNativeRuntime extends EventEmitter {
     }
   }
 
-  beginShutdown() { this.shuttingDown = true; }
+  beginShutdown() {
+    this.shuttingDown = true;
+    for (const timer of this.idleTimers.values()) clearTimeout(timer);
+    this.idleTimers.clear();
+    for (const session of this.idle.values()) clearTimeout(session.idleTimer);
+  }
 
   async close(threadId, { keepNative = false } = {}) {
     this.globalDead = this.globalDead.filter(session => session.sessionId !== threadId);
     const session = this.sessions.get(threadId) ?? this.idle.get(threadId);
     if (!session) return;
+    if (!session.peer) { this.idle.delete(threadId); return; }
+    if (session.closing) return session.closing;
+    clearTimeout(session.idleTimer);
     const turn = this.#turnOf(threadId);
     if (turn?.active && !session.peer.closed) {
       try { session.peer.notify('session/cancel', { sessionId: threadId }); } catch { /* already gone */ }
@@ -1408,22 +1652,33 @@ export class DshNativeRuntime extends EventEmitter {
     // DSH rejects session/resume for a session that is already active on this peer.
     if (keepNative) {
       this.idle.set(threadId, session);
-      return;
+      if (this.#resident() && session.peer === this.globalPeer) this.#parkSession(session);
+    } else {
+      this.idle.delete(threadId);
+      if (!session.peer.closed && this.capabilities?.sessionCapabilities?.close !== undefined)
+        await session.peer.request('session/close', { sessionId: threadId }, 15000).catch(() => {});
     }
-    this.idle.delete(threadId);
-    if (!session.peer.closed && this.capabilities?.sessionCapabilities?.close !== undefined)
-      await session.peer.request('session/close', { sessionId: threadId }, 15000).catch(() => {});
+    const key = session.process === this.globalProcess ? null : session.projectId;
+    this.#scheduleIdle(key);
   }
 
   async stop() {
     // Shutdown owns the native processes: do not wait for per-session close RPCs first.
     // A wedged peer would otherwise hold the connector for one timeout per session.
     this.stopped = true;
+    this.beginShutdown();
     this.recoveryAbort.abort();
+    await Promise.allSettled(this.retiring.values());
+    const closing = [...this.idle.values()].map(session => session.closing).filter(Boolean);
     this.sessions.clear();
+    this.active.clear();
     this.idle.clear();
     await Promise.allSettled([...this.scoped.keys()].map(projectId => this.#stopScoped(projectId)));
     await this.globalProcess?.stop({ graceMs: 1000, termMs: 500, killMs: 500 }).catch(() => {});
+    await this.globalWarmup?.catch(() => {});
+    await Promise.allSettled(closing);
+    this.globalPeer = null;
+    this.globalProcess = null;
   }
 
   async readQuotaSnapshot() {

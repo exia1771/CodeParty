@@ -78,6 +78,8 @@ export class AcpPeer extends EventEmitter {
       this.#shutdown('PROCESS_EXIT');
     });
     this.#input.on('error', () => this.#shutdown('PROCESS_IO_FAILED'));
+    // A launcher can exit before the initialize frame reaches its stdin.
+    this.#output.on('error', () => this.#shutdown('PROCESS_IO_FAILED'));
   }
 
   #note(reason, length) {
@@ -107,7 +109,9 @@ export class AcpPeer extends EventEmitter {
         this.#note('duplicate-request-id', line.length);
         return;
       }
-      const incoming = { prompt: this.activePrompt(frame.params?.sessionId), done: false };
+      const sessionId = frame.params?.sessionId;
+      if (this.#closedSessions.has(sessionId)) return;
+      const incoming = { sessionId, prompt: this.activePrompt(sessionId), done: false };
       const respond = (result, error) => {
         if (incoming.done || this.#closed || this.#closedSessions.has(frame.params?.sessionId)) return false;
         if (frame.method === 'session/request_permission' && result?.outcome?.outcome === 'selected' &&
@@ -145,7 +149,20 @@ export class AcpPeer extends EventEmitter {
     clearTimeout(waiter.timer);
     if (waiter.prompt) this.#endPrompt(waiter.prompt, hasError ? 'error' : frame.result?.stopReason ?? 'completed');
     if (hasError) waiter.reject(new AcpProtocolError(`RPC ${frame.error?.code ?? 'error'} on ${waiter.method}`, frame.error?.code));
-    else waiter.resolve(frame.result);
+    else {
+      // A restored session reuses its ID. Retire old callbacks before accepting
+      // requests from the next generation, even in the same chunk of stdout.
+      if (waiter.method === 'session/close' && waiter.sessionId) {
+        this.#closedSessions.add(waiter.sessionId);
+        for (const [id, incoming] of this.#incoming) {
+          if (incoming.sessionId !== waiter.sessionId) continue;
+          incoming.done = true;
+          this.#incoming.delete(id);
+        }
+      }
+      if (waiter.method === 'session/resume') this.#closedSessions.delete(waiter.sessionId);
+      waiter.resolve(frame.result);
+    }
   }
 
   #write(frame) {
@@ -172,15 +189,9 @@ export class AcpPeer extends EventEmitter {
         if (this.#tombstones.size > MAX_TOMBSTONES) this.#tombstones.delete(this.#tombstones.values().next().value);
         reject(new AcpProtocolError(`Timeout waiting for ${method}.`, 'TIMEOUT'));
       }, timeoutMs);
-      this.#pending.set(id, { resolve, reject, timer, method, prompt });
+      this.#pending.set(id, { resolve, reject, timer, method, prompt, sessionId: params?.sessionId });
       this.#write({ jsonrpc: '2.0', id, method, params });
     });
-    if (method === 'session/close' && params?.sessionId) {
-      return request.then(result => {
-        this.#closedSessions.add(params.sessionId);
-        return result;
-      });
-    }
     return request;
   }
 

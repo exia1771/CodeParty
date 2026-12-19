@@ -53,6 +53,12 @@ internal static partial class ConversationBranchChecks
             model.Groups.Add(group);
             model.SelectedGroup = group;
             WaitFor(() => group.Branches is { IsSupported: true, IsListLoaded: true }, "main window branch list");
+            WaitFor(() => hub.ForegroundCalls.LastOrDefault()?.Count == 1, "initial chat foreground");
+            var initial = hub.ForegroundCalls.Last().Single();
+            model.Section = RailSection.Friends;
+            WaitFor(() => hub.ForegroundCalls.LastOrDefault()?.Count == 0, "friends hides the chat");
+            model.Section = RailSection.Conversations;
+            WaitFor(() => hub.ForegroundCalls.LastOrDefault()?.Contains(initial) == true, "returning to chat restores foreground");
             var chat = (ChatView)main.FindName("ChatView");
             branches = chat.OpenBranches() ?? throw new InvalidOperationException("branch window did not open");
             branches.Activated += (_, _) => messages.Add("branches activated");
@@ -66,6 +72,7 @@ internal static partial class ConversationBranchChecks
             Click(row);
             WaitFor(() => Application.Current.Windows.OfType<ChatWindow>().Any(), "branch pop-out");
             pop = Application.Current.Windows.OfType<ChatWindow>().Single();
+            WaitFor(() => hub.ForegroundCalls.LastOrDefault()?.Contains(hub.B2) == true, "visible branch pop-out");
             pop.Activate();
             messages.Add($"pop active={pop.IsActive}; branch active={branches.IsActive}");
             Click((Button)pop.FindName("CloseButton"));

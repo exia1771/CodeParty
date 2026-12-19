@@ -67,6 +67,8 @@ export const MINIMAX_HARNESS = Object.freeze({
   prioritizeRecentMessages: true,
   nativeSessionApproval: false,
   allowUnreviewedApproval: true,
+  // No project MCPs are bound by the process handshake or its private probe.
+  sessionScopedExtensions: true,
   permissionModesSupported: runtime => runtime?.sessionPermissionModes === true,
   codes: Object.freeze({
     auth: 'MINIMAX_AUTH_REQUIRED',

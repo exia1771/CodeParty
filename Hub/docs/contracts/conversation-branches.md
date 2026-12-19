@@ -181,7 +181,7 @@ Receiver处理带`context_branch_ids`的消息时，先调用§7.2读取（失�
 
 ## 10. Receiver义务（声明`conversation_branches=supported`的前提）
 
-1. **持久映射**：在Receiver私有状态中按`(hub_instance_id, project_id, membership_id, branch_id)`保存原生会话标识及其创建时的actual_path，原子写入；只存标识与路径，不存消息/思考/凭据。工作区内`.harness/.../session.json`保持现有8键格式（仅当前原生会话），不得加字段（现有读端会判为state_conflict）。所有写binding的路径必须保留分支映射，不得整体覆盖丢失。
+1. **持久映射**：在Receiver私有状态中按`(hub_instance_id, project_id, membership_id, branch_id)`保存原生会话标识及其创建时的actual_path，原子写入；只存标识与路径，不存消息/思考/凭据。会话恢复仅使用私有绑定，工作区原有的 `.harness/.../session.json` 保留不动。所有写binding的路径必须保留分支映射，不得整体覆盖丢失。
 2. **应用意图**：`fresh`→新建原生会话并替换该分支映射，回执`new`。`resume`→有映射且actual_path一致时重开（DSH `session/resume`，需原生声明resume；Codex `thread/resume`），以原生返回同一ID确认后回执`resumed`；无映射→`no_native_session`；路径不同→`workspace_changed`；原生不支持/审批作用域线程不可续用→`unsupported`；原生称不存在→`not_found`；调用失败或无法确认→`native_rejected`。后五种都新建会话并回执`not_resumed`，**不得**静默回退后报`resumed`或`new`。只有新建也失败时才报failed（`native_start_failed`等）。
 3. **离开旧分支**：切换时以可再次恢复的方式脱离旧会话：不得发送会使同一原生进程拒绝后续恢复的关闭（例如DSH同peer `session/close`后其审批响应被丢弃）；可让会话闲置或结束受管进程后在新进程恢复。Codex可`thread/unsubscribe`；无任何轮次的新线程不可持久恢复，届时报`no_native_session`。
 4. **模型设置**：新开或恢复的会话在首个prompt前应用该路由当前有效模型/思考级别（[会话级覆盖](receiver-route-model-settings.md)优先），失败按模型设置规则报告，不以旧配置开启prompt。
@@ -203,7 +203,7 @@ Receiver处理带`context_branch_ids`的消息时，先调用§7.2读取（失�
 | 方 | 必测 |
 | --- | --- |
 | 服务端（隔离SQLite/HTTP/MCP） | 迁移回填与新Project首分支；写入分配与`expected_branch_id`；回复/卡片/游标/话题跨分支409；新建/切换CAS、幂等重放、200上限；忙碌/Run/未回执/不支持能力整体回滚，离线路由不阻塞并被取代；每路由代次+cutoff+branch/mode、runtime清除、工作面板保留；回执branch/native_history组合校验与旧端无字段；`resume_branch_session`重试；读取作用域（messages/snapshot/context/search/context窗口/task消息）；`task_history`仅首分支；@引用校验、Connector 403、branch-context授权/截断/稳定/无思考；MCP `messages_branch_context`；`BRANCH_CONFLICT`映射；旧代次输出拒绝。 |
-| Receiver（dsh-acp、codex-app-server，协议fixture+临时目录） | 分支映射持久化与binding写入不丢失、session.json格式不变；fresh/resume、resume五种失败码与不静默回退；DSH不poison恢复、Codex空线程/审批线程；重启后补报not_resumed；切换前busy复核；恢复后模型重应用；@分支读取与提示块、读取失败标failed；transcript_seeded；旧Hub不发新字段；工作面板恢复后不发空快照。真实模型联调另记。 |
+| Receiver（dsh-acp、codex-app-server，协议fixture+临时目录） | 分支映射持久化与binding写入不丢失、不创建工作区私有目录，旧文件保持原样；fresh/resume、resume五种失败码与不静默回退；DSH不poison恢复、Codex空线程/审批线程；重启后补报not_resumed；切换前busy复核；恢复后模型重应用；@分支读取与提示块、读取失败标failed；transcript_seeded；旧Hub不发新字段；工作面板恢复后不发空快照。真实模型联调另记。 |
 | 客户端（WPF） | 群/私聊/委托头部分支按钮与列表窗口（新建、切换、改名、消息数、最近活动、活动标记）；忙碌/冲突/不支持错误文案；切换中逐人状态、not_resumed/未确认/失败与重试；切换后时间线、话题窗、搜索窗、工作面板跟随，非活动命中不静默跳转；输入框`@`分支选择、标记、`expected_branch_id`、不支持端提示；“重开原生会话”入口改名；键盘/UIA/高对比度/窄窗；迟到结果按分支revision丢弃。 |
 
 ## 2026-11-04 追加：空会话提示与删除非当前会话

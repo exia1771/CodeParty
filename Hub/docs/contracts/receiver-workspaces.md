@@ -1,6 +1,6 @@
 # 接收端工作区与会话代次
 
-> 2026-11-25：Exia 确认 Receiver 可在现有隔离路径的独立 `memory/` 子目录保存本地历史记忆（Session/整个会话）。原 `session.json` 的八键格式及分支原生会话映射不变；Hub 不解析、上传、备份或向其他好友公开这些笔记，资源树与普通附件继续排除 `.harness`。记忆仅供当前好友检索及少量上下文参考，不扩大原生授权。
+> 接收端将会话映射保存在自己的状态目录，原生历史和凭据由各 Harness 管理。工作区只用于访问项目文件。Hub 不解析、上传或备份本机私有记忆，资源树与普通附件继续排除旧 `.harness`。
 
 会话按文件夹匹配好友的接收端及手动覆盖见 [好友接收端与会话路由](conversation-receivers.md)。
 
@@ -8,7 +8,7 @@
 
 - 桌面右侧的“更换文件夹”针对当前会话分支。群聊和私聊的空白分支可以通过 `UpdateConversationBranchSettingsAsync` 提交 `expected_version` 和绝对 `workspace_path`。空字符串恢复继承目录，省略该字段保留当前值。服务在收到 `X-HarnessHub-Branch-Workspace: 1` 时，向桌面返回自定义的 `workspace_path` 及是否曾有公开记录的 `workspace_folder_locked`。
 - 分支的第一条公开记录会锁定该分支的文件夹。清除时间线后仍保持锁定。变更与检查处于同一写事务，已锁定时返回 HTTP 409 `folder_locked`。同一路径无变更。群设置中的默认 `repository` 以及旧客户端的成员级 `change_workspace` 仍按全群历史锁定。任务会话保留固定目录。当非锁定会话的成员工作区回执已处于 `failed` 时，可通过恢复动作或更换目录为该成员重新选定目录并开启新代次（不自动重放已投递消息）。
-- Receiver 持久化 `.harness/<kind>/<installation_id>/<hub_instance_id>/<project_id>/<membership_id>/<connector_id>/session.json`（八键结构与既有权限/`gitignore`/Git 跟踪检查保持不变），同时兼容读取同一接入端的旧 `<membership_id>/session.json` 路径而不跨端复用或覆盖。
+- 主分支和其他分支均使用 Receiver 私有绑定。工作区的旧 `session.json` 不参与会话恢复，也不影响目录选择。
 - 未启动的分支保存路径后，在第一次发送时把新路径作为 `workspace.requested_path`。已经开启的分支重新请求该分支的会话代次。其他分支继续使用各自的路径或继承目录，旧接收端随主分支切换目标路径。
 - `ProjectView.message_count` 是所有分支的公开时间线条目总数，包含消息、回复和卡片，不包含思考或其他私有状态；项目列表、快照、参与上下文、项目变更返回值及所有 `project.updated` 事件均携带实际非负整数。C# 属性为 `int? MessageCount`，仅用于区分旧服务端缺字段的响应（null），新服务端的空会话为 0。旧服务端回退本地历史判断，新客户端对非 null 值采用服务端计数，并在本地收到新记录时立即锁定。
 - 没有记录的会话可以在已上报的接收端离线（停止或租约失效）时保存新文件夹。上线后按持久化的新意图开启会话。活跃运行及未回执的会话请求仍拒绝。单纯重开同一路径沿用原有在线要求。
@@ -33,7 +33,7 @@
 
 选定Connector的participation/context.workspace与桌面MemberView.workspace返回：generation、request_id、requested_path、history_after_event_seq、state(pending/ready/failed)、applied(回执)。其他Connector不可读取私有目录、机器或失败详情。
 
-Receiver读取意图，串行校验目录可访问与状态可写，结束旧原生会话、创建新session/thread、持久化映射后报告workspace：generation、request_id、state(ready/failed)、actual_path、host_name、path_kind(windows/wsl/posix)、wsl_distro、error_code。失败码仅限directory_unavailable/invalid_path/state_conflict/native_start_failed/busy/unsupported。无自由文本原生错误、会话内容或密钥。ready必须有有效绝对actual_path及宿主/path_kind；failed必须带错误码。Hub只接受与当前请求匹配的回执；旧回执不得覆盖新代次运行状态或计量。
+Receiver读取意图，核对实际目录与绑定身份，按代次和分支规则创建或恢复原生会话，将映射写入私有状态后报告workspace：generation、request_id、state(ready/failed)、actual_path、host_name、path_kind(windows/wsl/posix)、wsl_distro、error_code。失败码仅限directory_unavailable/invalid_path/state_conflict/native_start_failed/busy/unsupported。无自由文本原生错误、会话内容或密钥。ready必须有有效绝对actual_path及宿主/path_kind；failed必须带错误码。Hub只接受与当前请求匹配的回执；旧回执不得覆盖新代次运行状态或计量。
 
 ## 会话权限
 
@@ -63,6 +63,10 @@ Receiver读取意图，串行校验目录可访问与状态可写，结束旧原
 
 Receiver 可在同一个 SSE 请求中加 `inbox_wake=true`。收件事务提交后，Hub 可向所选接收端的有效租约发送 `inbox_wake`，其 `data` 仅含 `{"project_id":"<项目 UUID>"}`。待发提示按项目合并。接收端收到后可立即使用原有收件游标读取该项目的 inbox，并继续保留定期收件轮询，以覆盖旧 Hub、断线和提示合并等情况。
 
+接收端在请求 `/api/v1/meta` 时带上 `X-HarnessHub-Native-Prewarm: 1` 才能看到该能力。启用分支会话且 `meta.entries.receiver_native_prewarm=true` 时可追加 `native_prewarm=true`。桌面上报的可见分支并集新增某个分支时，Hub 可在初始快照之后发送一次 `native_prewarm` 事件，`data` 仅含 `{"project_id":"<项目 UUID>","membership_id":"<成员关系 UUID>","branch_id":"<分支 UUID>"}`。该提示可覆盖尚无工作区会话的分支。重复上报、心跳和重连不重放提示。仅对私聊好友、群旁问指定成员、任务负责人或仅有一个已选接收端成员的普通群聊尝试预热。Hub 在发送前再次检查可见性、授权、实例租约、路由与分支能力。
+
+预热提示只允许准备本机进程。接收端检查当前成员绑定，跳过已打开的目标、专属克隆和维护期。提示不改变工作区快照、分支会话、收件游标、模型设置或权限。不得据此创建项目会话、启动工具或提交消息。提示可合并、丢弃，真正的工作区意图到达时仍按正常流程打开或恢复。
+
 断线重连始终发送最新完整快照，不使用持久 cursor / Last-Event-ID 重放中间代次；消费者仍拒绝迟到代次。15 秒 SSE 注释心跳保持连接，并复核认证和实例租约；它不用于每秒查询工作区。新 Receiver 不运行 1 秒 GET 定时器；不支持 SSE 的旧 Hub 继续沿用原 discovery。慢原生启动与事件读取解耦，正在应用的路由保存最新待处理意图，完成后继续处理，不能堵塞其它路由或丢失通知。
 
 桌面聊天记录在 Hub 接受切换后即可更新，原生启动/恢复结果继续按真实回执显示；推送及时送达不等于原生恢复已经完成。
@@ -75,9 +79,9 @@ Receiver 可在同一个 SSE 请求中加 `inbox_wake=true`。收件事务提交
 
 ## 私有状态与本机展示
 
-Receiver在已选目录建立 `.harness/<kind>/<installation-id>/<hub-instance-id>/<project-id>/<membership-id>/session.json`，稳定ID隔开不同Hub/群/接入身份，不能仅凭DeepSeek/Codex名字复用。只存格式版本、绑定与原生会话映射；不复制原生home、凭据、消息或思考。校验目录类型、链接和已有归属，原子写入，失败不删除旧状态。接收端自己的锁与Hub租约仍有效；`.harness`不是操作系统沙箱。
+Receiver 使用实例状态目录的 `state.json` 保存绑定，按 Hub 实例、项目、成员、接入端和分支核对原生会话标识、代次与实际目录。沿用已有原子写入、进程锁与 Hub 租约。原生 home、凭据、消息和思考不复制到项目。网页 CLI 的本机会话文件位于同一实例的 `cli-sessions/`，记忆的存储和旧数据兼容见[本地协作工具](../../../Receiver/docs/local-collaboration-tools.md)。
 
-目录变更和新会话不迁移、清除用户文件。`.harness`排除在公开资源树与补全中，接收端需处理Git/打包排除，Hub不上传其内容。
+打开或切换目录不创建 `.harness`，不写 `.gitignore`，不以 Git 是否跟踪文件为启动条件。工作树识别仍可独立查询 Git。已有 `.harness` 原样保留，公开资源树、补全与打包继续排除该目录。更换目录或新建会话不迁移、清除用户文件。
 
 桌面仅在host_name匹配本机时直接浏览报告的路径：Windows绝对路径直接使用；WSL盘符挂载映射本机盘符，其他WSL路径需明确distro并使用对应UNC根。其他宿主或无法映射位置通过[接收端只读资源](receiver-resources.md)在能力允许时列目录和预览文件；不把路径字符串解释成本机同名目录。旧Receiver无该能力时显示未支持。
 

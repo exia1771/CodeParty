@@ -8,7 +8,7 @@ import { lstat, mkdir, mkdtemp, realpath, rm, rmdir, symlink, unlink } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Connector, createConnector } from '../connector.mjs';
+import { createConnector } from '../connector.mjs';
 import { CODEX_HARNESS } from '../../codex-app-server/src/connector.mjs';
 
 const ID = {
@@ -121,6 +121,7 @@ async function createHarness(t, {
   inboxMs = 60000,
   discoveryMs = 60000,
   runtime = new FakeRuntime(),
+  harness = CODEX_HARNESS,
   visible = true,
   beforeStart = null,
   branchSessions = false,
@@ -260,7 +261,7 @@ async function createHarness(t, {
           workspaces: allWorkspaces.map(item => ({ project_id: ID.project, membership_id: ID.membership, workspace: structuredClone(item) })) };
       }
       if (url.endsWith('/participation/context')) {
-        const selected = allWorkspaces.find(item => item.branch_id === query.branch_id) ?? allWorkspaces[0];
+        const selected = allWorkspaces.find(item => item.branch_id === query.branch_id) ?? workspace;
         return {
           project: { project_id: ID.project, name: 'Probe', conversation_kind: 'direct' },
           membership_id: ID.membership,
@@ -363,7 +364,7 @@ async function createHarness(t, {
     config: {
       hub: { baseUrl: 'http://synthetic.invalid', token: 'SYNTHETIC_TOKEN' },
       models: MODELS,
-      harness: CODEX_HARNESS,
+      harness,
       codex: { executable: process.execPath, home: path.join(root, 'home'), workspace: workDir },
       stateDir,
       poll: { inboxMs, discoveryMs, backoffMs: [1], promptTimeoutMs: 500, permissionTimeoutMs: 200, failureBackoffMs: 20 },
@@ -624,6 +625,70 @@ class RecordingRuntime extends FakeRuntime {
     return super.prompt(threadId, text, options);
   }
 }
+
+test('cold discovery overlaps independent project reads with a bound and keeps Hub order', async t => {
+  const { connector } = await createHarness(t, { visible: false });
+  const projects = Array.from({ length: 6 }, (_, i) => ({ project_id: uuidOf('aaaaaaaa', i), conversation_kind: 'direct' }));
+  const discovery = Object.create(connector);
+  discovery.nativeReady = false;
+  let active = 0, peak = 0;
+  discovery.hub = {
+    async get(url) {
+      const project = projects.find(item => url.includes(item.project_id));
+      if (url.endsWith('/members')) {
+        peak = Math.max(peak, ++active);
+        await new Promise(resolve => setImmediate(resolve));
+        active--;
+        if (project === projects[1]) throw Object.assign(new Error('offline'), { status: 503 });
+        return { members: [{ membership_id: ID.membership }] };
+      }
+      assert.ok(url.endsWith('/participation/context'));
+      return { project, membership_id: ID.membership };
+    },
+  };
+  const results = await Array.fromAsync(discovery.discoveredBindings(projects, {}));
+  assert.equal(peak, 4);
+  assert.deepEqual(results.map(result => result.project), projects);
+  assert.equal(results[1].binding, null);
+  assert.equal(results[5].binding.membershipId, ID.membership);
+  discovery.hub.get = async () => { throw Object.assign(new Error('unauthorized'), { status: 401 }); };
+  await assert.rejects(Array.fromAsync(discovery.discoveredBindings(projects, {})), { status: 401 });
+});
+
+test('cold native startup overlaps the leased intent read and reuses the connected Inbox catch-up', async t => {
+  const runtime = new RecordingRuntime();
+  const intent = Promise.withResolvers();
+  const originalStart = runtime.start.bind(runtime);
+  let overlap = false, started = false, beforeInput, preload;
+  runtime.start = async () => {
+    started = true;
+    overlap = await Promise.race([intent.promise, delay(1000, false, { ref: false })]);
+    return originalStart();
+  };
+  const { connector } = await createHarness(t, {
+    runtime, branchSessions: true, desired: null,
+    entries: { receiver_turn_controls: true, receiver_model_settings_intent_read: true,
+      receiver_native_model_defaults: true, receiver_branch_model_overrides: true },
+    beforeStart(hub) {
+      preload = hub.commitMessage('Queued before initial connection');
+      const get = hub.get.bind(hub);
+      const renewals = () => hub.commands.filter(command => command.operation === 'receivers.renew').length;
+      hub.get = async (url, query) => {
+        if (url === '/api/v1/receiver-model-settings/intent') intent.resolve(started && renewals() === 1);
+        return get(url, query);
+      };
+      runtime.onPromptBeforeSubmit = () => {
+        beforeInput = { renewals: renewals(), pulls: hub.inboxPulls.length, reads: hub.modelIntentReads.length };
+      };
+    },
+  });
+  await until(() => connector.store.event(preload.eventId)?.state === 'completed');
+  assert.equal(overlap, true);
+  assert.equal(beforeInput.renewals, 1);
+  assert.equal(beforeInput.pulls, 1);
+  assert.ok(beforeInput.reads >= 2, 'durable model intent is still confirmed at first input');
+  assert.equal(runtime.prompts.length, 1);
+});
 
 test('a pending first input shares the same-generation ready receipt in one pre-submit report', async t => {
   let hubRef = null;
@@ -1031,37 +1096,26 @@ test('startup starts the native runtime while project discovery is still in flig
   assert.ok(renew < firstModelSync, 'lease renewal still precedes the startup model settings sync');
 });
 
-test('workspace preflight validation overlaps the initial model settings sync', async t => {
-  let harnessRoot = null;
-  let observedDuringModelSync = false;
+test('startup waits for model settings and opens the workspace without project metadata', async t => {
+  let checked = false;
   const f = await createHarness(t, {
-    beforeStart(hub, { root, workDir }) {
-      harnessRoot = path.join(workDir, '.harness');
+    beforeStart(hub, { workDir, runtime }) {
       const originalPost = hub.post.bind(hub);
-      let checked = false;
       hub.post = async (url, body) => {
         if (url === '/api/v1/receiver-model-settings/sync' && !checked) {
           checked = true;
-          const deadline = Date.now() + 500;
-          while (Date.now() < deadline) {
-            if (await lstat(harnessRoot).then(() => true, () => false)) {
-              observedDuringModelSync = true;
-              break;
-            }
-            await delay(5);
-          }
+          assert.equal(runtime.opens.length, 0);
+          await assert.rejects(lstat(path.join(workDir, '.harness')), { code: 'ENOENT' });
         }
         return originalPost(url, body);
       };
     },
   });
-  const { connector } = f;
-  const route = connector.routes.get(ID.project);
+  const route = f.connector.routes.get(ID.project);
   await until(() => route.workspace?.receipt?.state === 'ready' && !route.busy, 4000);
-  assert.ok(harnessRoot);
-  assert.equal(observedDuringModelSync, true, 'workspace validation starts before the first model settings response');
-  assert.equal(route.workspace.receipt.state, 'ready');
-  assert.equal(connector.workspacePreflights.get(route), undefined, 'the preflight result is consumed by workspace application');
+  assert.ok(checked);
+  assert.equal(f.connector.store.binding(ID.project).sessionId, route.threadId);
+  await assert.rejects(lstat(path.join(f.workDir, '.harness')), { code: 'ENOENT' });
 });
 
 test('startup cleans up the overlapped runtime after a lease conflict, without opening a workspace', async t => {
@@ -1103,96 +1157,147 @@ test('startup cleans up the overlapped runtime after a lease conflict, without o
   await assert.rejects(lstat(path.join(workDir, '.harness')), { code: 'ENOENT' });
 });
 
-test('workspace selector retargeted during preflight opens the new directory instead of stale preflight', async t => {
-  const runtime = new FakeRuntime();
-  let openedCwd = null;
-  const originalOpen = runtime.open.bind(runtime);
-  runtime.open = async options => {
-    openedCwd ??= options.cwd;
-    return originalOpen(options);
-  };
-  let connectorRef = null;
-  const originalStart = Connector.prototype.start;
-  Connector.prototype.start = function (...args) {
-    connectorRef = this;
-    return originalStart.apply(this, args);
-  };
-  try {
+for (const retarget of [true, false]) {
+  test(`workspace selector ${retarget ? 'retargeted' : 'removed'} during model sync never opens the stale directory`, async t => {
+    const runtime = new FakeRuntime();
+    const cwds = [];
+    const originalOpen = runtime.open.bind(runtime);
+    runtime.open = async options => {
+      cwds.push(options.cwd);
+      return originalOpen(options);
+    };
     const f = await createHarness(t, {
       runtime,
       async beforeStart(hub, { root, workDir, workspace }) {
         const target = path.join(root, 'new');
         const link = path.join(root, 'current');
         const linkType = process.platform === 'win32' ? 'junction' : 'dir';
-        await mkdir(target, { recursive: true });
+        await mkdir(target);
         await symlink(workDir, link, linkType);
         workspace.requested_path = link;
         const originalPost = hub.post.bind(hub);
-        let retargeted = false;
+        let changed = false;
         hub.post = async (url, body) => {
-          if (!retargeted && url === '/api/v1/receiver-model-settings/sync') {
-            retargeted = true;
-            const route = connectorRef?.routes.get(ID.project);
-            const deadline = Date.now() + 1000;
-            while (Date.now() < deadline) {
-              const entry = route && connectorRef.workspacePreflights?.get(route);
-              if (entry) { await entry.promise; break; }
-              await delay(5);
-            }
+          if (!changed && url === '/api/v1/receiver-model-settings/sync') {
+            changed = true;
             if (process.platform === 'win32') await rmdir(link); else await unlink(link);
-            await symlink(target, link, linkType);
+            if (retarget) await symlink(target, link, linkType);
           }
           return originalPost(url, body);
         };
       },
     });
     const route = f.connector.routes.get(ID.project);
-    await until(() => route.workspace?.receipt?.state === 'ready' && openedCwd != null, 4000);
-    assert.equal(path.basename(openedCwd), 'new', 'native open must follow the retargeted selector');
-    assert.equal(await realpath(f.workspace.requested_path), await realpath(path.join(f.root, 'new')));
-    assert.equal(await lstat(path.join(f.root, 'new', '.harness')).then(info => info.isDirectory(), () => false), true,
-      'the new directory must receive its own prepared metadata');
-  } finally {
-    Connector.prototype.start = originalStart;
-  }
+    await until(() => route.workspace?.receipt?.state === (retarget ? 'ready' : 'failed'), 4000);
+    assert.deepEqual(cwds, retarget ? [await realpath(path.join(f.root, 'new'))] : []);
+    for (const dir of [f.workDir, path.join(f.root, 'new')])
+      await assert.rejects(lstat(path.join(dir, '.harness')), { code: 'ENOENT' });
+  });
+}
+
+test('foreground hints prewarm a suspended membership once, independently of workspace and inbox frames', async t => {
+  const runtime = new FakeRuntime();
+  const gate = Promise.withResolvers();
+  const calls = [];
+  runtime.prewarm = async options => { calls.push(options); await gate.promise; };
+  const { hub, connector, workspace } = await createHarness(t, { runtime, branchSessions: true, desired: null,
+    entries: { receiver_model_settings: false, receiver_native_prewarm: true },
+    beforeStart: hub => { hub.allWorkspaces.splice(0); } });
+  t.after(() => gate.resolve());
+  await until(() => hub.eventQueries.length && connector.routes.get(ID.project)?.suspended);
+  assert.equal(hub.eventQueries[0].query.native_prewarm, 'true');
+  const hint = (overrides = {}) => hub.emitFrame({ event: 'native_prewarm', data: JSON.stringify({
+    project_id: ID.project, membership_id: ID.membership, branch_id: workspace.branch_id, ...overrides }) });
+  const snapshot = open => hub.emitFrame({ event: 'workspace_intents', data: JSON.stringify({
+    connector_id: ID.connector, receiver_instance_id: connector.instanceId,
+    workspaces: open ? [{ project_id: ID.project, membership_id: ID.membership, workspace }] : [] }) });
+  const other = uuidOf('cccccccc', 9);
+  hub.emitFrame({ event: 'native_prewarm', data: '{' });
+  hint({ membership_id: other });
+  hint({ project_id: other });
+  hint({ branch_id: 'invalid' });
+  await delay(25);
+  assert.equal(calls.length, 0);
+  hint();
+  hint();
+  await until(() => calls.length);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].foreground, true);
+  assert.equal(calls[0].branchId, workspace.branch_id);
+  assert.equal(runtime.opens.length, 0);
+  assert.equal(connector.routes.get(ID.project).suspended, true);
+  // A blocked speculative start cannot stop the next workspace frame.
+  snapshot(true);
+  await until(() => runtime.opens.length === 1);
+  hint({ branch_id: uuidOf('cccccccc', 7) });
+  hint({ branch_id: other });
+  await until(() => connector.pendingPrewarm?.hint.branch_id === other);
+  gate.resolve();
+  await until(() => calls.length === 2 && !connector.programStarting);
+  assert.equal(calls[1].branchId, other, 'the latest switch survives a concurrent first open');
+  hint();
+  await delay(25);
+  assert.equal(calls.length, 2, 'an active target does not request a spare');
+  snapshot(false);
+  await until(() => connector.routes.get(ID.project).suspended);
+  await delay(25);
+  assert.equal(calls.length, 2, 'release on a capable Hub does not refill');
+  connector.programMaintenanceActive = async () => true;
+  hint();
+  await delay(25);
+  assert.equal(calls.length, 2);
+  assert.equal(hub.eventQueries.length, 1);
 });
 
-test('workspace selector removed during preflight reports failure instead of reusing stale preflight', async t => {
-  let connectorRef = null;
-  const originalStart = Connector.prototype.start;
-  Connector.prototype.start = function (...args) {
-    connectorRef = this;
-    return originalStart.apply(this, args);
+test('only an actual branch release refills standby, never startup, empty snapshots or maintenance', async t => {
+  const runtime = new FakeRuntime();
+  let refills = 0;
+  runtime.prewarm = async () => { refills++; };
+  const { connector, workspace } = await createHarness(t, { runtime, branchSessions: true,
+    entries: { receiver_model_settings: false }, desired: null, workspaceEvents: false,
+    beforeStart: hub => { hub.allWorkspaces.splice(0); } });
+  const snapshot = async (open, generation = 1) => {
+    const next = { ...workspace, generation, request_id: uuidOf('aaaaaaaa', generation) };
+    await connector.receiveWorkspaceSnapshot({ connector_id: ID.connector, receiver_instance_id: connector.instanceId,
+      workspaces: open ? [{ project_id: ID.project, membership_id: ID.membership, workspace: next }] : [] });
+    if (open) await until(() => connector.routes.get(ID.project)?.workspace?.receipt?.state === 'ready');
+    await until(() => !connector.programStarting);
   };
-  try {
-    const f = await createHarness(t, {
-      async beforeStart(hub, { root, workDir, workspace }) {
-        const link = path.join(root, 'current');
-        const linkType = process.platform === 'win32' ? 'junction' : 'dir';
-        await symlink(workDir, link, linkType);
-        workspace.requested_path = link;
-        const originalPost = hub.post.bind(hub);
-        let retargeted = false;
+  assert.equal(runtime.opens.length, 0);
+  await snapshot(false);
+  assert.equal(refills, 0);
+  await snapshot(true);
+  assert.equal(runtime.opens.length, 1);
+  await snapshot(false);
+  assert.equal(refills, 1);
+  await snapshot(false);
+  assert.equal(refills, 1);
+  await snapshot(true, 2);
+  assert.equal(runtime.opens.length, 2);
+  connector.programMaintenanceActive = async () => true;
+  await snapshot(false);
+  assert.equal(refills, 1);
+});
+
+test('only session-scoped adapters may initialize before shared MCP sync, opening always waits', async t => {
+  for (const sessionScopedExtensions of [true, false]) {
+    const runtime = new FakeRuntime();
+    const order = [];
+    runtime.start = async () => { order.push('start'); return { name: 'synthetic' }; };
+    const open = runtime.open.bind(runtime);
+    runtime.open = options => { order.push('open'); return open(options); };
+    await createHarness(t, { runtime, harness: { ...CODEX_HARNESS, sessionScopedExtensions },
+      entries: { receiver_extensions: true, receiver_shared_mcp: true },
+      beforeStart(hub) {
+        const post = hub.post.bind(hub);
         hub.post = async (url, body) => {
-          if (!retargeted && url === '/api/v1/receiver-model-settings/sync') {
-            retargeted = true;
-            const route = connectorRef?.routes.get(ID.project);
-            const deadline = Date.now() + 1000;
-            while (Date.now() < deadline) {
-              const entry = route && connectorRef.workspacePreflights?.get(route);
-              if (entry) { await entry.promise; break; }
-              await delay(5);
-            }
-            if (process.platform === 'win32') await rmdir(link); else await unlink(link);
-          }
-          return originalPost(url, body);
+          const result = await post(url, body);
+          if (url === '/api/v1/receiver-extensions/sync') order.push('sync');
+          return result;
         };
-      },
-    });
-    const route = f.connector.routes.get(ID.project);
-    await until(() => route.workspace?.receipt?.state === 'failed', 4000);
-    assert.equal(f.runtime.opens.length, 0, 'a retargeted selector that no longer resolves must not open the old directory');
-  } finally {
-    Connector.prototype.start = originalStart;
+      } });
+    assert.ok(order.includes('sync'));
+    assert.equal(order.indexOf('start') < order.indexOf('sync'), sessionScopedExtensions);
+    assert.ok(order.indexOf('sync') < order.indexOf('open'));
   }
 });

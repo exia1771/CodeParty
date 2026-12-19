@@ -204,6 +204,30 @@ test('desktop-app and SDK copies stay read-only', async t => {
   assert.equal(cli.update.reason, 'no_verified_updater');
 });
 
+test('first heartbeat registers one shared install without probing and keeps public inspection independent', async t => {
+  const f = await fixture(t);
+  let probes = 0;
+  const options = { probeVersion: async () => { probes++; return '1.2.3'; } };
+  const first = manager(f, options), second = manager(f, options);
+  const target = { harness: 'claude', executable: f.executable };
+  const a = await first.observeInstance({ ...target, receiverInstanceId: 'starting-0', activity: 'starting', busy: true });
+  const b = await second.observeInstance({ ...target, receiverInstanceId: 'starting-1', activity: 'starting', busy: true });
+  assert.ok(a.install_id);
+  assert.equal(b.install_id, a.install_id);
+  assert.equal(a.running_version, null);
+  assert.equal((await first.instances({ installId: a.install_id })).alive, 2);
+  await first.maintenance({ installId: a.install_id, active: true, reason: 'update:test' });
+  assert.equal((await second.maintenanceStateFor(target)).active, true);
+  await second.observeInstance({ ...target, receiverInstanceId: 'starting-1', activity: 'maintenance', runningVersion: '1.2.2' });
+  assert.equal(probes, 0);
+
+  const view = await first.inspect(target);
+  assert.equal(probes, 1);
+  assert.equal(view.install_id, a.install_id);
+  assert.equal(view.probed_version, '1.2.3');
+  assert.equal(view.running_version, '1.2.2');
+});
+
 test('instance heartbeats aggregate per physical install; stale is never confirmed idle', async t => {
   const f = await fixture(t);
   const m = manager(f, { probeVersion: async () => '1.2.3' });

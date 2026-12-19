@@ -3,6 +3,7 @@ using HarnessHub.Application.Abstractions;
 using HarnessHub.Application.Commands;
 using HarnessHub.Application.Decisions;
 using HarnessHub.Application.Errors;
+using HarnessHub.Application.Events;
 using HarnessHub.Application.KeyVault;
 using HarnessHub.Application.Mapping;
 using HarnessHub.Application.Membership;
@@ -41,6 +42,7 @@ public sealed partial class AdminService : IAdminService
     private readonly DecisionService decisions;
     private readonly KeyVaultService keyVault;
     private readonly ReceiverModelCatalogRefresh modelCatalogRefresh;
+    private readonly ReceiverInboxNotifier inboxNotifier;
     private readonly HarnessHubServerOptions serverOptions;
 
     public AdminService(
@@ -55,6 +57,7 @@ public sealed partial class AdminService : IAdminService
         DecisionService decisions,
         KeyVaultService keyVault,
         ReceiverModelCatalogRefresh modelCatalogRefresh,
+        ReceiverInboxNotifier inboxNotifier,
         HarnessHubServerOptions serverOptions)
     {
         this.executor = executor;
@@ -68,6 +71,7 @@ public sealed partial class AdminService : IAdminService
         this.decisions = decisions;
         this.keyVault = keyVault;
         this.modelCatalogRefresh = modelCatalogRefresh;
+        this.inboxNotifier = inboxNotifier;
         this.serverOptions = serverOptions;
     }
 

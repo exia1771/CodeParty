@@ -49,6 +49,43 @@ public sealed class ReceiverWorkspaceIntentTests(ServerTestFixture fixture) : IC
     }
 
     [Fact]
+    public async Task Foreground_edges_hint_only_opted_in_routes_without_mutating_workspace_state()
+    {
+        var route = await RouteAsync();
+        var project = route.World.Project;
+        var branch = project.ActiveBranchId!.Value;
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var token = cancellation.Token;
+        using var response = await OpenStreamAsync(route.World.Developer.Client, route.InstanceId, token, true, nativePrewarm: true);
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(token));
+        using var legacyResponse = await OpenStreamAsync(route, token, inboxWake: true);
+        using var legacy = new StreamReader(await legacyResponse.Content.ReadAsStreamAsync(token));
+        Assert.NotNull(await NextFrameAsync(reader, token));
+        Assert.NotNull(await NextFrameAsync(legacy, token));
+        var before = await ControlMetadataSnapshotAsync(route);
+        var unrelated = NextEventAsync(legacy, token);
+        await Admin.SetForegroundBranchesAsync(project.ProjectId, [Guid.NewGuid(), branch, branch], token);
+        var frame = await NextEventAsync(reader, token).WaitAsync(TimeSpan.FromSeconds(2), token);
+        Assert.Equal("native_prewarm", frame?.Name);
+        using var payload = JsonDocument.Parse(frame!.Value.Data);
+        Assert.Equal(3, payload.RootElement.EnumerateObject().Count());
+        Assert.Equal(project.ProjectId, payload.RootElement.GetProperty("project_id").GetGuid());
+        Assert.Equal(route.MembershipId, payload.RootElement.GetProperty("membership_id").GetGuid());
+        Assert.Equal(branch, payload.RootElement.GetProperty("branch_id").GetGuid());
+
+        var next = NextEventAsync(reader, token);
+        await Admin.SetForegroundBranchesAsync(project.ProjectId, [branch], token);
+        await Admin.SetForegroundBranchesAsync(project.ProjectId, [], token);
+        await Task.Delay(120, token);
+        Assert.False(next.IsCompleted);
+        await Admin.SetForegroundBranchesAsync(project.ProjectId, [branch], token);
+        Assert.Equal(frame, await next.WaitAsync(TimeSpan.FromSeconds(2), token));
+        Assert.False(unrelated.IsCompleted);
+        Assert.Equal(before, await ControlMetadataSnapshotAsync(route));
+        cancellation.Cancel();
+    }
+
+    [Fact]
     public async Task Opted_in_stream_wakes_only_the_selected_recipient_after_inbox_commit()
     {
         var route = await RouteAsync();
@@ -200,9 +237,10 @@ public sealed class ReceiverWorkspaceIntentTests(ServerTestFixture fixture) : IC
     private Task<HttpResponseMessage> OpenStreamAsync(Route route, CancellationToken token, bool inboxWake = false) =>
         OpenStreamAsync(route.World.Developer.Client, route.InstanceId, token, inboxWake);
 
-    private static async Task<HttpResponseMessage> OpenStreamAsync(HttpClient client, Guid instanceId, CancellationToken token, bool inboxWake)
+    private static async Task<HttpResponseMessage> OpenStreamAsync(HttpClient client, Guid instanceId, CancellationToken token, bool inboxWake, bool nativePrewarm = false)
     {
         var query = inboxWake ? "&inbox_wake=true" : string.Empty;
+        if (nativePrewarm) query += "&native_prewarm=true";
         var response = await client.GetAsync(
             $"/api/v1/receiver-workspaces/events?receiver_instance_id={instanceId:D}{query}", HttpCompletionOption.ResponseHeadersRead, token);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);

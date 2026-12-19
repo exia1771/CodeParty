@@ -360,11 +360,18 @@ test('legacy binding without agentId stays private conversation-only and retired
     entries: [{ scope: 'conversation', key: 'legacy-conv', content: 'Legacy private chat note.', source: null, pinned: true,
       expires_at: null, trust: 'agent_note', revision: 1, created_at: ts, updated_at: ts, origin: { branch_id: BRANCH, generation: 4 } }],
   }));
+  const original = await readFile(path.join(legacyDir, 'conversation.json'), 'utf8');
   // Even if HARNESSHUB_MEMORY_STATE_DIR is in env, a legacy binding without agentId never widens scope.
   const legacyMcp = await f.mcp({ ...f.env, HARNESSHUB_MEMORY_STATE_DIR: f.memoryRoot,
     HARNESSHUB_LOCAL_CONTEXT: JSON.stringify(legacyRouteContext) });
   assert.deepEqual((await legacyMcp.call('memory_list')).payload.entries.map(entry => `${entry.scope}:${entry.key}`),
     ['conversation:legacy-conv']);
+  assert.equal((await legacyMcp.call('memory_delete', { scope: 'conversation', key: 'legacy-conv', expected_revision: 1 })).payload.deleted, true);
+  assert.equal((await legacyMcp.call('memory_save', note)).payload.entry.revision, 3);
+  const restarted = await f.mcp({ ...f.env, HARNESSHUB_LOCAL_CONTEXT: JSON.stringify(legacyRouteContext) });
+  assert.deepEqual((await restarted.call('memory_list')).payload.entries.map(entry => entry.key), [note.key]);
+  assert.equal((await readdir(path.join(f.state, 'legacy-memory'))).filter(name => /^[a-f0-9]{64}$/.test(name)).length, 1);
+  assert.deepEqual((await readdir(path.join(f.workspace, '.harness'))), [legacyRouteContext.kind]);
   for (const forbidden of ['friend', 'global', 'session']) {
     const denied = await legacyMcp.call('memory_save', { scope: forbidden, key: 'nope', content: 'must fail' });
     assert.equal(denied.error, true);
@@ -375,7 +382,8 @@ test('legacy binding without agentId stays private conversation-only and retired
   }
   // Modern binding migrates legacy conversation into conversation only; retired session file stays intact and invisible.
   const modernEntries = (await modern.call('memory_list')).payload.entries.map(entry => `${entry.scope}:${entry.key}`).sort();
-  assert.deepEqual(modernEntries, ['conversation:legacy-conv', 'friend:shared-friend', 'global:shared-global']);
+  assert.deepEqual(modernEntries, ['conversation:theme', 'friend:shared-friend', 'global:shared-global']);
+  assert.equal(await readFile(path.join(legacyDir, 'conversation.json'), 'utf8'), original);
   assert.equal(await readFile(path.join(legacyDir, 'sessions', `branch-${BRANCH}.json`), 'utf8'), legacySessionContent);
 });
 
@@ -534,8 +542,11 @@ test('shared Connector binds agentId/memoryRoot, injects three-scope index acros
   const legacyInstance = Object.assign(Object.create(Connector.prototype), {
     ...instance, current: target => target === legacyRoute,
   });
+  const legacyMcp = await f.mcp({ ...f.env, HARNESSHUB_LOCAL_CONTEXT: JSON.stringify(legacyBound) });
+  assert.equal((await legacyMcp.call('memory_save', { ...note, content: 'Private legacy preference.' })).error, false);
   const legacyPrompt = await legacyInstance.withLocalMemory(legacyRoute, input);
   assert.match(legacyPrompt, /Use conversation for durable facts/);
+  assert.match(legacyPrompt, /Private legacy preference/);
   assert.doesNotMatch(legacyPrompt, /Synthetic friend-wide fact|Synthetic global fact|Retired branch note/);
   current = false;
   assert.equal(await instance.withLocalMemory(route, input), input);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createConnector } from '../src/connector.mjs';
@@ -20,6 +20,8 @@ async function until(condition, ms = 5000) {
 const source = `#!${process.execPath}
 import { createInterface } from 'node:readline';
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+// A version probe has no ACP input stream. Report no version immediately.
+if (process.argv.includes('--version')) process.exit(0);
 const input = createInterface({ input: process.stdin });
 let sessions = 0;
 let pendingPermission = null;
@@ -80,6 +82,8 @@ async function setup(t, { delay = 0, repository = false, secondProject = false, 
   settings = null, desiredSettings = {}, modelControl = false, modelSelection = { revision: 1, model_id: 'after', reasoning_effort: 'high' },
   noProjects = false, task = false, taskSupport = false, noClose = false, history = false, turnControls = false, interactionEntries = {} } = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-dsh-workspace-'));
+  // Register this synthetic executable only in the disposable fixture, including restarts.
+  t.mock.property(process, 'env', { ...process.env, HARNESSHUB_UPDATE_STATE_DIR: path.join(dir, 'updates') });
   const work = path.join(dir, 'work'), second = path.join(dir, 'second'), trace = path.join(dir, 'trace.jsonl');
   await mkdir(work); await mkdir(second);
   const agent = path.join(dir, 'agent.mjs');
@@ -510,14 +514,14 @@ test('DSH native control approvals preserve a nonzero session context and never 
   assert.deepEqual(response.permissionOutcome, { outcome: 'selected', optionId: 'allow-once' });
 });
 
-test('DSH binds a project repository to the actual native cwd and persists metadata before ready', options, async t => {
+test('DSH binds a project repository to the actual native cwd and persists the private binding before ready', options, async t => {
   const f = await setup(t, { repository: true });
   const frames = await f.frames();
   assert.equal(frames.find(frame => frame.method === 'session/new').cwd, f.second);
   assert.equal(frames.some(frame => frame.method === 'session/prompt'), false);
   assert.equal(f.hub.reports.at(-1).workspace.actual_path, f.second);
-  const metadata = path.join(f.second, '.harness', 'deepseek', f.store.installationId, ids[15], projectId, membershipId, connectorId, 'session.json');
-  assert.equal(JSON.parse(await readFile(metadata, 'utf8')).native_session_id, 'native-1');
+  assert.equal((await Store.open(f.store.dir)).binding(projectId).sessionId, 'native-1');
+  await assert.rejects(lstat(path.join(f.second, '.harness')), { code: 'ENOENT' });
   assert.equal(f.store.binding(projectId).workspaceReceipt.state, 'ready');
 });
 

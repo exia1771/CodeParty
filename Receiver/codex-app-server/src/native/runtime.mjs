@@ -549,7 +549,9 @@ export class NativeRuntime extends EventEmitter {
         ?? agent?.match(new RegExp(`^${CLIENT_NAME}/(\\d[^\\s]*)`))?.[1];
       if (!version) throw nativeError('CODEX_UNSUPPORTED', 'Codex initialize did not identify its version');
       // Codex CLI 0.151 introduced serviceTierForTurn. Older servers can ignore the field.
-      const [major, minor] = version.split('.').map(Number);
+      const [major, minor, patch] = version.split('.').map(Number);
+      // 0.177.4's schema supports reusing one thread-local MCP connection.
+      this.supportsNamedMcpStatus = major > 0 || major === 0 && (minor > 177 || minor === 177 && patch >= 4);
       if (this.options.defaultSpeed !== null && !(major > 0 || major === 0 && minor >= 151)) {
         throw nativeError('CODEX_UNSUPPORTED', 'Receiver default speed requires Codex CLI 0.151 or newer');
       }
@@ -642,8 +644,11 @@ export class NativeRuntime extends EventEmitter {
       throw nativeError('PERMISSION_MODE_UNCONFIRMED', 'Codex session permission mode is invalid');
     }
     const permission = permissionMode === null ? null : PERMISSION_MODES[permissionMode];
-    if (permission) await stage('permissions_prepare', () => this._checkPermissionRequirements(permission));
     const windowsNative = process.platform === 'win32' || Boolean(o.windows);
+    const [nativeConfig] = await stage('permissions_prepare', () => Promise.all([
+      windowsNative ? this._request('config/read', { cwd: effectiveCwd, includeLayers: false }) : null,
+      permission ? this._checkPermissionRequirements(permission) : null,
+    ]));
     let permissionConfig = {};
     if (permissionMode === 'workspace_write') {
       permissionConfig = { sandbox_workspace_write: WORKSPACE_WRITE_CONFIG };
@@ -652,11 +657,10 @@ export class NativeRuntime extends EventEmitter {
         // Without a configured Windows sandbox, app-server silently returns readOnly.
         // Keep a configured implementation and use the native unelevated implementation
         // when none was selected. Host-managed sandbox requirements still apply.
-        const native = await stage('permissions_prepare', () => this._request('config/read', { cwd: effectiveCwd, includeLayers: false }));
-        if (!native?.config || typeof native.config !== 'object') {
+        if (!nativeConfig?.config || typeof nativeConfig.config !== 'object') {
           throw nativeError('PERMISSION_MODE_UNCONFIRMED', 'Codex Windows sandbox configuration is unavailable');
         }
-        if (native.config.windows?.sandbox == null) permissionConfig.windows = { sandbox: 'unelevated' };
+        if (nativeConfig.config.windows?.sandbox == null) permissionConfig.windows = { sandbox: 'unelevated' };
     }
     const extensionManager = this.extensions;
     if (extensions && o.windows) {
@@ -1144,7 +1148,7 @@ export class NativeRuntime extends EventEmitter {
 
   extensionsSupported() { return this.extensions.supported(this.version); }
 
-  async _readMcpServerStatus(threadId, serverName, { pages = false } = {}) {
+  async _readMcpServerStatus(threadId, serverName, { pages = false, named = false } = {}) {
     let cursor = null;
     const seen = new Set();
     const collected = [];
@@ -1155,6 +1159,7 @@ export class NativeRuntime extends EventEmitter {
       try {
         status = await this._request('mcpServerStatus/list', {
           threadId, limit: 100, ...(cursor ? { cursor } : {}),
+          ...(named ? { serverName, detail: 'toolsAndAuthOnly' } : {}),
         });
       } catch (error) {
         if (pages && found) return { server: found, pages: null };
@@ -1183,20 +1188,33 @@ export class NativeRuntime extends EventEmitter {
    * frozen v1 model allowlist (rejecting stale 26-tool lists, missing tools, or non-connected rows).
    */
   async _verifyModelMcpSurface(threadId) {
+    // A thread's initial ready notification can follow thread/start in the
+    // next stdout chunk. Capture the epoch after it, without depending on
+    // notifications for correctness (some resumes never emit one).
+    const opening = this.threads.get(threadId);
+    if (this.supportsNamedMcpStatus && opening && !opening.statusCatalogEpoch) {
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, 10);
+        opening.onHubStartup = () => { clearTimeout(timer); resolve(); };
+      });
+      delete opening.onHubStartup;
+    }
     const settled = new Set(['connected', 'failed', 'disabled', 'disconnected', 'error']);
     for (let attempt = 0; attempt < 5; attempt++) {
       const thread = this.threads.get(threadId);
       const epoch = thread?.statusCatalogEpoch ?? 0;
+      // The extension verifier needs a complete inventory.
+      const named = this.supportsNamedMcpStatus && !thread?.extensionState;
       let read;
       try {
-        read = await this._readMcpServerStatus(threadId, 'harnesshub', { pages: true });
+        read = await this._readMcpServerStatus(threadId, 'harnesshub', { pages: true, named });
       } catch (error) {
         if (error?.code === 'CODEX_UNSUPPORTED' || error?.code === 'CODEX_REQUEST_FAILED') return false;
         throw error;
       }
       const server = read.server;
       if (codexServerMatchesModelSurface(server, 'harnesshub')) {
-        if (read.pages) this._rememberOpenStatus(threadId, read.pages, { epoch, expected: thread });
+        if (read.pages) this._rememberOpenStatus(threadId, read.pages, { epoch, expected: thread, serverName: named ? 'harnesshub' : null });
         return true;
       }
       const lifecycle = server ? (server.runtimeStatus ?? server.status) : undefined;
@@ -1227,14 +1245,14 @@ export class NativeRuntime extends EventEmitter {
     return this.threads?.get?.(threadId)?.statusCatalogEpoch ?? 0;
   }
 
-  _usableOpenStatus(thread) {
+  _usableOpenStatus(thread, serverName = null) {
     const snap = thread?.openStatusSnapshot;
-    if (!snap || thread.closing || thread.active) return null;
+    if (!snap || thread.closing || thread.active || snap.serverName && snap.serverName !== serverName) return null;
     if (snap.manager !== thread.extensionManager || snap.state !== thread.extensionState) return null;
     return snap;
   }
 
-  _rememberOpenStatus(threadId, pages, { epoch = null, expected = null } = {}) {
+  _rememberOpenStatus(threadId, pages, { epoch = null, expected = null, serverName = null } = {}) {
     const thread = this.threads?.get?.(threadId);
     if (!thread || thread.closing || !Array.isArray(pages) || !pages.length) return;
     if (expected && expected !== thread) return;
@@ -1242,7 +1260,7 @@ export class NativeRuntime extends EventEmitter {
     let copy;
     try { copy = structuredClone(pages); }
     catch { return; }
-    thread.openStatusSnapshot = { pages: copy, manager: thread.extensionManager, state: thread.extensionState };
+    thread.openStatusSnapshot = { pages: copy, manager: thread.extensionManager, state: thread.extensionState, serverName };
   }
 
   _hasToolInStatusPages(pages, serverName, toolName) {
@@ -1268,7 +1286,7 @@ export class NativeRuntime extends EventEmitter {
   // preparation. Never persist inventory across turns or seed extension checks.
   prepareToolHelp(threadId, eventId, generation) {
     const thread = this.threads.get(threadId);
-    if (!thread || thread.active || thread.closing || this._usableOpenStatus(thread)) return null;
+    if (!thread || thread.active || thread.closing || this._usableOpenStatus(thread, 'harnesshub')) return null;
     const epoch = thread.statusCatalogEpoch;
     const manager = thread.extensionManager, state = thread.extensionState;
     const current = () => this.threads.get(threadId) === thread && !thread.active && !thread.closing
@@ -1279,7 +1297,9 @@ export class NativeRuntime extends EventEmitter {
     let status;
     if (old && old.eventId === eventId && old.generation === generation && old.current()) status = old.status;
     else {
-      status = this._readMcpServerStatus(threadId, 'harnesshub', { pages: true }).catch(() => null);
+      status = this._readMcpServerStatus(threadId, 'harnesshub', {
+        pages: true, named: this.supportsNamedMcpStatus && !state,
+      }).catch(() => null);
       thread.helpRead = { eventId, generation, current, status };
       status.then(() => { if (thread.helpRead?.status === status) thread.helpRead = null; });
     }
@@ -1295,7 +1315,7 @@ export class NativeRuntime extends EventEmitter {
   async hasTool(threadId, serverName, toolName) {
     if (typeof threadId !== 'string' || typeof serverName !== 'string' || typeof toolName !== 'string') return false;
     const thread = this.threads?.get?.(threadId) ?? null;
-    const open = this._usableOpenStatus?.(thread);
+    const open = this._usableOpenStatus?.(thread, serverName);
     if (open) return this._hasToolInStatusPages(open.pages, serverName, toolName);
     if (thread) thread.lastStatusSnapshot = null;
     const epoch = this._statusEpoch?.(threadId) ?? 0;
@@ -1304,6 +1324,8 @@ export class NativeRuntime extends EventEmitter {
     for (let page = 0; page < 20; page++) {
       const status = await this._request('mcpServerStatus/list', {
         threadId, limit: 100, ...(cursor ? { cursor } : {}),
+        ...(this.supportsNamedMcpStatus && thread && !thread.extensionState && serverName === 'harnesshub'
+          ? { serverName, detail: 'toolsAndAuthOnly' } : {}),
       });
       if (!Array.isArray(status?.data)) return false;
       let hasRequestedTool = false;
@@ -2153,6 +2175,8 @@ export class NativeRuntime extends EventEmitter {
       || method === 'thread/status/changed'
       || method === 'thread/closed') {
       this._invalidateStatusSnapshot(typeof params?.threadId === 'string' ? params.threadId : null);
+      if (method === 'mcpServer/startupStatus/updated' && params?.name === 'harnesshub' && params.status !== 'starting')
+        this.threads.get(params.threadId)?.onHubStartup?.();
       return;
     }
     if (method === 'mcpServer/event/stream/notification' || method === 'skills/changed') {

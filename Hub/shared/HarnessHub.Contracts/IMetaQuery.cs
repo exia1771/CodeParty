@@ -166,6 +166,9 @@ public sealed record MetaEntriesView
     public bool ReceiverWorkspaceIntents { get; init; }
     [JsonPropertyName("receiver_workspace_events")]
     public bool ReceiverWorkspaceEvents { get; init; }
+    [JsonPropertyName("receiver_native_prewarm")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReceiverNativePrewarm { get; init; }
     [JsonPropertyName("task_conversations")]
     public bool TaskConversations { get; init; }
     [JsonPropertyName("receiver_turn_controls")]

@@ -12,11 +12,11 @@ namespace HarnessHub.Transports.Http;
 
 internal static class ServerSentEvents
 {
-    public static async Task StreamWorkspacesAsync(HttpContext context, Guid instanceId, bool includeInboxWake, IReceiverWorkspaceService stream)
+    public static async Task StreamWorkspacesAsync(HttpContext context, Guid instanceId, bool includeInboxWake, bool includeNativePrewarm, IReceiverWorkspaceService stream)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted,
             context.RequestServices.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping);
-        await using var enumerator = stream.ReadAsync(instanceId, includeInboxWake, lifetime.Token).GetAsyncEnumerator(lifetime.Token);
+        await using var enumerator = stream.ReadAsync(instanceId, includeInboxWake, includeNativePrewarm, lifetime.Token).GetAsyncEnumerator(lifetime.Token);
         Task<bool>? moveNext = null;
         try
         {
@@ -33,6 +33,10 @@ internal static class ServerSentEvents
                 var (eventName, data) = enumerator.Current switch
                 {
                     ReceiverWorkspaceEvent.Intents intents => ("workspace_intents", JsonSerializer.Serialize(intents.View, jsonOptions)),
+                    ReceiverWorkspaceEvent.NativePrewarm hint => ("native_prewarm", JsonSerializer.Serialize(new
+                    {
+                        project_id = hint.ProjectId, membership_id = hint.MembershipId, branch_id = hint.BranchId
+                    }, jsonOptions)),
                     ReceiverWorkspaceEvent.InboxWake wake => ("inbox_wake", JsonSerializer.Serialize(new { project_id = wake.ProjectId }, jsonOptions)),
                     _ => throw new InvalidOperationException("Unknown receiver workspace event.")
                 };

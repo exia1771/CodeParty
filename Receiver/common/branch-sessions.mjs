@@ -4,8 +4,7 @@
 // private state and reports honestly what happened to the branch's native history.
 //
 // Only identifiers and the actual path the session was created in are kept: never messages,
-// thoughts, prompts or credentials. Nothing here is written into the workspace's
-// `.harness/.../session.json` (its 8-key format stays unchanged, conversation-branches §10.1).
+// thoughts, prompts or credentials. All branches use private Receiver state only.
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** One entry per branch; a conversation has at most 200 branches (conversation-branches §2). */

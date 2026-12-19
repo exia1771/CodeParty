@@ -16,11 +16,12 @@ const context = { projectId: id(1), membershipId: id(2), installationId: id(3), 
   unifiedExtensions: true };
 const explicit = ['web_artifact_publish', 'web_artifact_receive', 'web_draft_open', 'web_draft_close'];
 
-async function openServer(extra, { workspaceKind = 'dir' } = {}) {
+async function openServer(extra, { workspaceKind = 'dir', blockedState = false } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'hh-explicit-cli-tools-'));
   const state = path.join(root, 'state');
   const workspace = path.join(root, 'workspace');
   await mkdir(state);
+  if (blockedState) await writeFile(path.join(state, 'cli-sessions'), 'not a directory');
   if (workspaceKind === 'file') await writeFile(workspace, 'not a directory');
   else await mkdir(workspace);
   const input = new PassThrough(), output = new PassThrough(), error = new PassThrough();
@@ -38,7 +39,7 @@ async function openServer(extra, { workspaceKind = 'dir' } = {}) {
   };
   const paths = webCliPaths({ stateDir: state, workspace, projectId: id(1), membershipId: id(2), branchId: id(6) });
   const close = async () => { server.close(); input.end(); output.end(); await rm(root, { recursive: true, force: true }); };
-  return { rpc, paths, portal: () => diagnostics, close };
+  return { rpc, paths, workspace, portal: () => diagnostics, close };
 }
 
 async function listed(extra, options) {
@@ -46,6 +47,7 @@ async function listed(extra, options) {
   try {
     await opened.rpc('initialize', { protocolVersion: '2025-06-18' });
     const tools = (await opened.rpc('tools/list')).tools;
+    assert.equal(existsSync(path.join(opened.workspace, '.harness')), false);
     return { tools, sessionFile: opened.paths.sessionFile, sessionFileExists: existsSync(opened.paths.sessionFile),
       diagnostics: opened.portal() };
   } finally { await opened.close(); }
@@ -72,11 +74,13 @@ test('an old binding without the switch keeps all tool definitions and no endpoi
 
 test('an endpoint failure keeps all tool definitions and reports why', async () => {
   const full = await listed({});
-  const failed = await listed({ explicitWebCli: true }, { workspaceKind: 'file' });
-  assert.deepEqual(failed.tools, full.tools);
-  assert.equal(failed.sessionFileExists, false);
-  assert.ok(failed.tools.some(tool => tool.name === 'web_artifact_publish'));
-  assert.match(failed.diagnostics, /web-cli-unavailable/);
+  for (const options of [{ workspaceKind: 'file' }, { blockedState: true }]) {
+    const failed = await listed({ explicitWebCli: true }, options);
+    assert.deepEqual(failed.tools, full.tools);
+    assert.equal(failed.sessionFileExists, false);
+    assert.ok(failed.tools.some(tool => tool.name === 'web_artifact_publish'));
+    assert.match(failed.diagnostics, /web-cli-unavailable/);
+  }
 });
 
 test('a hidden migrated name is rejected by tools/call before any business bridge', async () => {

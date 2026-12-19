@@ -54,6 +54,24 @@ public sealed class DesktopTransportTests(ServerTestFixture fixture) : IClassFix
     }
 
     [Fact]
+    public async Task Native_prewarm_meta_is_only_exposed_to_opted_in_receivers()
+    {
+        using var receiver = new HttpRequestMessage(HttpMethod.Get, "/api/v1/meta");
+        using var legacy = new HttpRequestMessage(HttpMethod.Get, "/api/v1/meta");
+        using var desktop = DesktopRequest(HttpMethod.Get, "/connection");
+        receiver.Headers.Add(DesktopProtocol.NativePrewarmHeader, DesktopProtocol.Version);
+        foreach (var request in new[] { receiver, legacy, desktop })
+        {
+            using var response = await fixture.Client.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+            var entries = json.GetProperty(request == desktop ? "meta" : "data").GetProperty("entries");
+            Assert.Equal(request == receiver, entries.TryGetProperty("receiver_native_prewarm", out var flag));
+            if (request == receiver) Assert.True(flag.GetBoolean());
+        }
+    }
+
+    [Fact]
     public async Task Authenticated_probe_prefetches_metadata_without_synchronous_network_requests()
     {
         using var client = fixture.App.GetTestClient();

@@ -18,13 +18,16 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
     IConnectorAuthenticator authenticator, IClock clock, IEventNotifier notifier, ReceiverInboxNotifier inboxNotifier,
     ReceiverModelCatalogRefresh modelCatalogRefresh) : IReceiverWorkspaceService
 {
-    public async IAsyncEnumerable<ReceiverWorkspaceEvent> ReadAsync(Guid receiverInstanceId, bool includeInboxWake,
+    public IAsyncEnumerable<ReceiverWorkspaceEvent> ReadAsync(Guid receiverInstanceId, bool includeInboxWake,
+        CancellationToken cancellationToken = default) => ReadAsync(receiverInstanceId, includeInboxWake, false, cancellationToken);
+
+    public async IAsyncEnumerable<ReceiverWorkspaceEvent> ReadAsync(Guid receiverInstanceId, bool includeInboxWake, bool includeNativePrewarm,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         // Subscribe before the first read: a commit during that read remains queued for the next pass.
         using var subscription = notifier.Subscribe(EventNotifier.ReceiverWorkspaceChannel);
-        var principal = includeInboxWake ? await RequireReceiverAsync(receiverInstanceId, cancellationToken) : null;
-        using var inbox = principal?.ConnectorId is { } connectorId ? inboxNotifier.Subscribe(connectorId) : null;
+        var principal = includeInboxWake || includeNativePrewarm ? await RequireReceiverAsync(receiverInstanceId, cancellationToken) : null;
+        using var inbox = principal?.ConnectorId is { } connectorId ? inboxNotifier.Subscribe(connectorId, includeInboxWake, includeNativePrewarm) : null;
         var current = await GetAsync(receiverInstanceId, cancellationToken);
         var previous = JsonSerializer.Serialize(current, HarnessJson.Options);
         yield return new ReceiverWorkspaceEvent.Intents(current);
@@ -60,8 +63,13 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
             {
                 if (!await inboxReady) yield break;
                 inboxReady = null;
-                foreach (var projectId in await ReadInboxWakeProjectsAsync(receiverInstanceId, inbox!.Drain(), cancellationToken))
-                    yield return new ReceiverWorkspaceEvent.InboxWake(projectId);
+                var (projects, hints) = inbox!.Drain();
+                if (projects.Length != 0)
+                    foreach (var projectId in await ReadInboxWakeProjectsAsync(receiverInstanceId, projects, cancellationToken))
+                        yield return new ReceiverWorkspaceEvent.InboxWake(projectId);
+                if (hints.Length != 0)
+                    foreach (var hint in await ReadPrewarmAsync(receiverInstanceId, hints, cancellationToken))
+                        yield return hint;
             }
 
             if (ready == heartbeat)
@@ -72,6 +80,60 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
                 RequireLease(session, principal.ConnectorId!.Value, receiverInstanceId);
             }
         }
+    }
+
+    // Hints are advisory, including for closed or never-opened branches. Never reconcile or activate a route here.
+    private async Task<List<ReceiverWorkspaceEvent.NativePrewarm>> ReadPrewarmAsync(Guid instanceId,
+        ReceiverInboxNotifier.Prewarm[] hints, CancellationToken cancellationToken)
+    {
+        var principal = await RequireReceiverAsync(instanceId, cancellationToken);
+        var connectorId = principal.ConnectorId!.Value;
+        await using var session = await sessions.BeginReadAsync(cancellationToken);
+        RequireLease(session, connectorId, instanceId);
+        var result = new List<ReceiverWorkspaceEvent.NativePrewarm>();
+        foreach (var group in hints.Where(h => principal.CanAccess(h.ProjectId)).GroupBy(h => h.ProjectId))
+        {
+            var projectId = group.Key;
+            var project = session.QueryNoTracking<Project>().SingleOrDefault(p => p.Id == projectId && p.ArchivedAt == null);
+            if (project is null || project.TaskArchivedAt != null) continue;
+            if (project.GroupProjectId is { } parent && (!principal.CanAccess(parent) ||
+                !session.QueryNoTracking<Project>().Any(p => p.Id == parent && p.ArchivedAt == null) ||
+                !session.QueryNoTracking<ProjectMember>().Any(m => m.ProjectId == parent && m.AgentId == principal.AgentId)))
+                continue;
+
+            var members = session.QueryNoTracking<ProjectMember>()
+                .Where(m => m.ProjectId == projectId && m.ScopeBranchId == null && m.ParticipationConnectorId != null).ToList();
+            var member = members.SingleOrDefault(m => m.AgentId == principal.AgentId && m.ParticipationConnectorId == connectorId);
+            if (member is null) continue;
+            var ids = group.Where(h => h.MembershipId == member.MembershipId && h.Revision == member.ReceiverRoutingRevision)
+                .Select(h => h.BranchId).ToArray();
+            var branches = session.QueryNoTracking<ConversationBranch>()
+                .Where(b => b.ProjectId == projectId && b.DeletedAt == null && ids.Contains(b.BranchId)).ToList();
+            foreach (var branch in branches)
+            {
+                // Avoid starting every receiver when a group has no unambiguous target.
+                var target = project.IsDirect ? project.DirectAgentId :
+                    branch.IsSideQuestion ? branch.SideQuestionRecipientAgentId :
+                    project.IsTaskConversation ? session.QueryNoTracking<TaskItem>().Where(t => t.Id == project.RootTaskId)
+                        .Select(t => t.OwnerAgentId).SingleOrDefault() :
+                    members.Count == 1 ? member.AgentId : (Guid?)null;
+                if (target != member.AgentId || !BranchPresence.IsForeground(projectId, branch.BranchId)) continue;
+                if (branch.BranchId != BranchSessions.BaseBranch(member, project) &&
+                    (!session.QueryNoTracking<ReceiverReport>().Any(r => r.ProjectId == projectId && r.MembershipId == member.MembershipId &&
+                        r.ConnectorId == connectorId && r.ReceiverInstanceId == instanceId && r.StoppedAt == null) ||
+                     !BranchSessions.Supports(session, member))) continue;
+
+                if (member.ReceiverRoutingAutomatic)
+                {
+                    var candidates = ConversationReceivers.Candidates(session, member.AgentId);
+                    var online = ConversationReceivers.OnlineConnectors(session, candidates.Select(c => c.Id).ToArray(), clock.UtcNow);
+                    if (ConversationReceivers.Resolve(project, branch, candidates, online).Connector?.Id != connectorId) continue;
+                }
+                else if (!MemberConnectorWorkspaces.IsBranchWorkspaceReady(session, project, member, branch)) continue;
+                result.Add(new(projectId, member.MembershipId, branch.BranchId));
+            }
+        }
+        return result;
     }
 
     private async Task<Guid[]> ReadInboxWakeProjectsAsync(Guid receiverInstanceId, Guid[] projects, CancellationToken cancellationToken)

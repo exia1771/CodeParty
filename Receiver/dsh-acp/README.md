@@ -9,7 +9,7 @@
 
 ## 环境要求与平台支持
 
-- **运行环境**：[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download)（请核对具体 DSH 包要求的 Node.js 小版本，例如 DSH `0.2.2-rc.5` 要求 `Node.js >= 24.9.0`），并安装 [`@deepseek-ai/dsh`](https://github.com/deepseek-ai/deepseek-harness)（配置中记录 `dsh` 可执行文件的绝对路径，避免与 `PATH` 中的旧版本混淆）。
+- **运行环境**：[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download)（请核对具体 DSH 包要求的 Node.js 小版本，例如 DSH `0.3.0-rc.4` 声明的版本范围是 `^24.22.3 || >=26.13.1`），并安装 [`@deepseek-ai/dsh`](https://github.com/deepseek-ai/deepseek-harness)（配置中记录 `dsh` 可执行文件的绝对路径，避免与 `PATH` 中的旧版本混淆）。
 - **支持平台**：
   - **原生 Windows**：通过 `node .\scripts\windows-service.mjs` 注册为 Windows 系统服务（默认服务名 `harnesshub-dsh-connector`）。
   - **Linux / WSL2**：通过 `bash scripts/service.sh` 注册为 `systemd` 系统服务（默认单元 `harnesshub-dsh-connector.service`）。
@@ -73,6 +73,16 @@ DSH 的 ACP 接口不提供交互式账号登录（`authMethods` 为空），需
   ```
 
 如需在同一台机器上运行多个 DSH 好友，可使用命名实例（例如 `bash scripts/service.sh dsh-acp@work install --accept-experimental` 或 `node .\scripts\windows-service.mjs dsh-acp@work install --accept-experimental`）。
+
+## 启动与空闲回收
+
+在支持分支会话的 Hub 上，接收端收到分支开启意图后才创建或恢复项目会话。Windows 上的共享 ACP 进程可以先完成握手。Linux / WSL2 的受控工作区需要独立的目录、配置和工具验证，因此在确定项目身份后才启动专属进程。
+
+**Windows 常驻模式**在 DSH `0.3.0-rc.4` 上启用，要求普通接收端实例、共享进程和 ACP 的 `session/close`、`session/resume` 能力。每个实例保留一个 DSH 主进程。各分支独立持有会话、工具和权限，主进程仍按原顺序处理提示。Hub 挂起分支后，该会话保留 5 分钟。期间切回可直接复用，超时后只关闭该会话并释放它的工具进程。再次打开时按已保存的会话 ID 恢复，重新绑定工作区和工具并校验权限。关闭状态不明确时，等待其他使用者退出再回收主进程。停止接收端会退出主进程，更新程序或跟随配置后需重启实例。
+
+支持 `receiver_native_prewarm` 的 Hub 在打开聊天或切换到目标明确的分支时发送提示。共享进程已就绪时无需再次启动，提示本身不会创建项目会话或调用模型。Linux / WSL2 受控分支仅可延长已有匹配进程的空闲时间。
+
+其他版本、专属克隆、缺少关闭或恢复能力的进程以及受控工作区沿用进程级回收。最后一个会话释放后或预热后无人使用时，保留 5 分钟再退出。所有模式均以 Hub 的分支挂起为准，已打开的项目不会仅因一段时间没有消息就被本地计时器终止。
 
 ## 权限模式与主要能力
 

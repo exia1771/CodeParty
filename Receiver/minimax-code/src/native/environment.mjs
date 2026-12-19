@@ -1,6 +1,7 @@
 // Isolated environment construction for MiniMax Code (mcode) child processes.
 import { mkdir, chmod, link, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { configureNodeCompileCache } from '../../../common/native-command.mjs';
 import { envGet, resolveRealPath, validateMinimaxHome } from '../config.mjs';
 
 const SELF_ISOLATED_KEYS = new Set([
@@ -110,6 +111,8 @@ export async function ensureIsolatedHome(home, environment = process.env) {
 export function buildMcodeEnv({
   home,
   baseEnv = process.env,
+  executable = null,
+  stateDir = null,
   region = null,
   apiKeyEnv = 'MINIMAX_API_KEY',
   includeApiKey = true,
@@ -161,5 +164,6 @@ export function buildMcodeEnv({
     DO_NOT_TRACK: '1',
   }, extraEnv);
 
+  configureNodeCompileCache(env, executable, stateDir);
   return env;
 }

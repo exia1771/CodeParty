@@ -9,10 +9,13 @@ public interface IReceiverWorkspaceService
     /// <summary>Complete current state on connection and after control changes; reconnect reads current state, not event history.</summary>
     IAsyncEnumerable<ReceiverWorkspaceEvent> ReadAsync(Guid receiverInstanceId, bool includeInboxWake,
         CancellationToken cancellationToken = default);
+    IAsyncEnumerable<ReceiverWorkspaceEvent> ReadAsync(Guid receiverInstanceId, bool includeInboxWake, bool includeNativePrewarm,
+        CancellationToken cancellationToken = default);
 }
 
 public abstract record ReceiverWorkspaceEvent
 {
     public sealed record Intents(ReceiverWorkspaceIntentsView View) : ReceiverWorkspaceEvent;
+    public sealed record NativePrewarm(Guid ProjectId, Guid MembershipId, Guid BranchId) : ReceiverWorkspaceEvent;
     public sealed record InboxWake(Guid ProjectId) : ReceiverWorkspaceEvent;
 }

@@ -2,9 +2,8 @@
 // state, so CLI commands must talk to it instead of starting a second browser.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { chmod, lstat, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { cliPublishClientMessageId, recordWebSkillDone, webCliPaths } from './web-skill.mjs';
 
@@ -163,16 +162,16 @@ export function cliEndpointAddress(paths, sessionId, platform = process.platform
   return path.join(paths.sessionDir, `${createHash('sha256').update(`${paths.key}:${sessionId}`).digest('hex').slice(0, 24)}.sock`);
 }
 
-export function validEndpointAddress(address, workspace, transport = null, platform = process.platform) {
+export function validEndpointAddress(address, sessionDir, transport = null, platform = process.platform) {
   if (typeof address !== 'string' || !address || address.includes('\0')) return false;
   if (platform === 'win32') {
-    return (transport == null || transport === 'pipe') && address.startsWith('\\\\.\\pipe\\');
+    return (transport == null || transport === 'pipe') && /^\\\\\.\\pipe\\hh-cli-[a-f0-9]{20}-[a-zA-Z0-9_-]+$/.test(address);
   }
-  const expectedDir = path.join(path.resolve(workspace), '.harness', 'cli');
+  // The caller chooses a descriptor, never an arbitrary socket target from its contents.
   return (transport == null || transport === 'unix')
-    && !address.startsWith('\\\\.\\pipe\\')
-    && path.isAbsolute(address)
-    && path.dirname(path.resolve(address)) === expectedDir;
+    && path.posix.isAbsolute(address)
+    && path.posix.dirname(address) === sessionDir
+    && /^[a-f0-9]{24}\.sock$/.test(path.posix.basename(address));
 }
 
 function checkPrivateMode(info, label) {
@@ -187,6 +186,10 @@ function checkPrivateMode(info, label) {
 
 async function ensurePrivateDirectory(targetPath, { create = true } = {}) {
   const resolved = path.resolve(targetPath);
+  const parent = await lstat(path.dirname(resolved));
+  if (!parent.isDirectory() || (typeof process.getuid === 'function' && parent.uid !== process.getuid())) {
+    throw Object.assign(new Error('CLI state directory is invalid.'), { code: 'CLI_UNSAFE_DIR' });
+  }
   if (create) {
     await mkdir(resolved, { mode: 0o700 }).catch(error => {
       if (error?.code !== 'EEXIST') throw error;
@@ -200,28 +203,7 @@ async function ensurePrivateDirectory(targetPath, { create = true } = {}) {
   return resolved;
 }
 
-async function ensureWorkspaceCliDirectory(socketDir) {
-  const harnessDir = path.dirname(socketDir);
-  await mkdir(harnessDir, { mode: 0o700 }).catch(error => {
-    if (error?.code !== 'EEXIST') throw error;
-  });
-  const harnessInfo = await lstat(harnessDir);
-  if (!harnessInfo.isDirectory()
-    || (process.platform !== 'win32' && typeof process.getuid === 'function' && harnessInfo.uid !== process.getuid())) {
-    throw Object.assign(new Error('Workspace .harness directory is invalid.'), { code: 'CLI_UNSAFE_DIR' });
-  }
-  return await ensurePrivateDirectory(socketDir, { create: true });
-}
-
 async function verifyPrivateSocket(socketPath) {
-  const socketDir = path.dirname(socketPath);
-  const harnessDir = path.dirname(socketDir);
-  const harnessInfo = await lstat(harnessDir);
-  if (!harnessInfo.isDirectory()
-    || (typeof process.getuid === 'function' && harnessInfo.uid !== process.getuid())) {
-    throw Object.assign(new Error('Workspace .harness directory is invalid.'), { code: 'CLI_UNSAFE_DIR' });
-  }
-  await ensurePrivateDirectory(socketDir, { create: false });
   const sockInfo = await lstat(socketPath);
   if (!sockInfo.isSocket()) {
     throw Object.assign(new Error('CLI endpoint is not a domain socket.'), { code: 'CLI_UNSAFE_DIR' });
@@ -233,8 +215,8 @@ async function withUnixSocketTarget(socketPath, operation) {
   if (process.platform === 'linux' && Buffer.byteLength(socketPath, 'utf8') > UNIX_PATH_MAX) {
     const dir = path.dirname(socketPath);
     const name = path.basename(socketPath);
-    // Keep the socket inside workspace/.harness/cli without mutating process.cwd() or
-    // hitting Linux's 108-byte sun_path limit on long or multi-byte UTF-8 workspace paths.
+    // Bind inside the private state directory without changing process.cwd() or
+    // hitting Linux's sun_path limit on long or multi-byte UTF-8 state paths.
     const flags = fsConstants.O_RDONLY | (fsConstants.O_DIRECTORY ?? 0) | (fsConstants.O_NOFOLLOW ?? 0);
     const dirHandle = await open(dir, flags);
     try {
@@ -252,12 +234,9 @@ export async function startCliSession({ env = process.env, callTool, createBridg
     projectId: binding.projectId, membershipId: binding.membershipId, branchId: binding.branchId }) : null;
   if (!binding || !paths) return null;
   if (typeof callTool !== 'function' || typeof createBridge !== 'function') return null;
-  // DSH/Codex shells can see the selected workspace but may have a private /tmp.
-  // Keep the socket beside the workspace, in the already-private .harness tree,
-  // so the shell reaches the same endpoint without exposing it to web artifacts.
-  const socketDir = paths.sessionDir;
-  await ensurePrivateDirectory(paths.dir, { create: true });
-  await ensureWorkspaceCliDirectory(socketDir);
+  // A missing or invalid workspace must not cause MCP to withdraw the ordinary tools.
+  if (!(await stat(binding.workspace)).isDirectory()) return null;
+  await ensurePrivateDirectory(paths.sessionDir);
   const token = randomBytes(24).toString('hex');
   const sessionId = randomBytes(8).toString('hex');
   // Every endpoint is independent: tests or two Receivers may bind the same logical
@@ -284,18 +263,22 @@ export async function startCliSession({ env = process.env, callTool, createBridg
       }
     })();
   });
+  const temporary = `${paths.sessionFile}.${sessionId}.tmp`;
   try {
     await withUnixSocketTarget(address, target => new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(target, () => { server.off('error', reject); resolve(); });
     }));
+    if (process.platform !== 'win32') await chmod(address, 0o600);
+    // Publish a complete private descriptor, without following an old link.
+    await writeFile(temporary, JSON.stringify(descriptor), { flag: 'wx', mode: 0o600 });
+    await rename(temporary, paths.sessionFile);
   } catch (error) {
     await new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); }).catch(() => {});
+    await rm(temporary, { force: true }).catch(() => {});
+    if (process.platform !== 'win32') await rm(address, { force: true }).catch(() => {});
     throw error;
   }
-  if (process.platform !== 'win32') await chmod(address, 0o600).catch(() => {});
-  await writeFile(paths.sessionFile, JSON.stringify(descriptor), { mode: 0o600 });
-  await chmod(paths.sessionFile, 0o600).catch(() => {});
   return {
     sessionFile: paths.sessionFile,
     address,
@@ -310,12 +293,25 @@ export async function startCliSession({ env = process.env, callTool, createBridg
 
 /** CLI-side request. Reads the 0600 session descriptor, never Hub credentials. */
 export async function requestCliSession({ sessionFile, action, args = {}, cwd = process.cwd(), timeoutMs = 120_000 } = {}) {
-  let descriptor;
-  try { descriptor = JSON.parse(await readFile(path.resolve(sessionFile), 'utf8')); }
-  catch { return { ok: false, code: 'CLI_SESSION_NOT_FOUND', exit: EXIT.UNAVAILABLE, message: '当前会话没有可用的 CLI 会话文件。' }; }
+  let descriptor, sessionDir;
+  try {
+    const file = path.resolve(sessionFile);
+    sessionDir = await ensurePrivateDirectory(path.dirname(file), { create: false });
+    const info = await lstat(file);
+    if (!info.isFile() || info.nlink !== 1) throw new Error('Invalid descriptor');
+    checkPrivateMode(info, 'CLI descriptor');
+    descriptor = JSON.parse(await readFile(file, 'utf8'));
+  } catch (error) {
+    if (error?.code === 'CLI_UNSAFE_DIR')
+      return { ok: false, code: 'CLI_CONNECT_FAILED', exit: EXIT.UNAVAILABLE, message: '当前 Receiver 会话不可达。' };
+    return { ok: false, code: 'CLI_SESSION_NOT_FOUND', exit: EXIT.UNAVAILABLE, message: '当前会话没有可用的 CLI 会话文件。' };
+  }
+  // A caller may still hold a descriptor from an older, running MCP process.
+  // Accept it only in that workspace's original directory. Never create it there.
   if (!descriptor || descriptor.version !== 1 || typeof descriptor.token !== 'string' || !descriptor.token
     || typeof descriptor.workspace !== 'string' || !path.isAbsolute(descriptor.workspace)
-    || !validEndpointAddress(descriptor.address, descriptor.workspace, descriptor.transport ?? null))
+    || (path.basename(sessionDir) !== 'cli-sessions' && sessionDir !== path.join(descriptor.workspace, '.harness', 'cli'))
+    || !validEndpointAddress(descriptor.address, sessionDir, descriptor.transport ?? null))
     return { ok: false, code: 'CLI_SESSION_INVALID', exit: EXIT.UNAVAILABLE, message: 'CLI 会话文件格式无效。' };
   if (!Number.isFinite(descriptor.expires_at) || Date.now() > descriptor.expires_at)
     return { ok: false, code: 'CLI_SESSION_EXPIRED', exit: EXIT.EXPIRED, message: 'CLI 会话文件已过期；请重新打开会话。' };

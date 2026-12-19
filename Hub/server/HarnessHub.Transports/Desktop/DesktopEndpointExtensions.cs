@@ -239,6 +239,8 @@ public static class DesktopEndpointExtensions
 
     private static MetaView DesktopMeta(HttpContext context, MetaView meta)
     {
+        // This capability is negotiated exclusively by receiver HTTP clients.
+        meta = meta with { Entries = meta.Entries with { ReceiverNativePrewarm = false } };
         if (context.Request.Headers[DesktopProtocol.UpdatesHeader] == DesktopProtocol.UpdatesVersion)
             meta = meta with { Entries = meta.Entries with { Updates = true } };
         if (!SupportsModelServiceTiers(context)) meta = meta with { Entries = meta.Entries with { ReceiverModelServiceTiers = false } };

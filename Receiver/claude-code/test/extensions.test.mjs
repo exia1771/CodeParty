@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, access } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { ClaudeExtensions } from '../src/native/extensions.mjs';
 import { NativeRuntime } from '../src/native/runtime.mjs';
 import { loadExtensionDefinitions, nativeExtensionName } from '../../common/extensions.mjs';
 import { DEFAULT_INIT, defaultContextUsage, defaultMcpStatus, fakeSdk, result } from './fake-sdk.mjs';
@@ -42,6 +43,33 @@ async function runtimeWith(definitions, sdkOptions = {}) {
 
 const intentOf = (runtime, ids) => ({ catalog_version: runtime.extensions.catalog.version, extension_ids: ids });
 const deny = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'HarnessHub 没有为这个会话导入这个 Skill。' } };
+
+test('pending MCP startup is rechecked early without skipping live verification or extending the timeout', async () => {
+  const extensions = new ClaudeExtensions();
+  const state = { intent: { catalog_version: extensions.catalog.version, extension_ids: [] },
+    names: ['harnesshub'], directories: [], allowed: new Set() };
+  let elapsed = 0, checks = 0, usage = 0;
+  const waits = [];
+  const clock = { now: () => elapsed, sleep: async ms => { elapsed += ms; waits.push(ms); } };
+  const query = {
+    async mcpServerStatus() {
+      checks++;
+      return [{ name: 'harnesshub', status: checks === 2 ? 'connected' : 'pending', tools: [{ name: 'tool_help' }] }];
+    },
+    async getContextUsage() { usage++; return {}; },
+  };
+  assert.equal((await extensions.verify(query, {}, state, clock)).state, 'applied');
+  assert.deepEqual(waits, [25]);
+  assert.equal(usage, 1);
+  elapsed = 0;
+  waits.length = 0;
+  await assert.rejects(extensions.verify(query, {}, state, clock),
+    { code: 'EXTENSIONS_UNCONFIRMED', nativeStage: 'mcp_inventory' });
+  assert.deepEqual(waits.slice(0, 5), [25, 50, 100, 200, 250]);
+  assert.ok(waits.every(ms => ms > 0 && ms <= 250));
+  assert.equal(elapsed, 15000);
+  assert.equal(usage, 1, 'no skill verification or admission while a server is pending');
+});
 
 test('a selection loads only the Hub, the selected MCP servers and a private snapshot of the selected skills', async () => {
   process.env.PROBE_SEARCH_TOKEN = SECRET; process.env.PROBE_TEAM = 'team-a'; process.env.PROBE_FILES_KEY = SECRET;

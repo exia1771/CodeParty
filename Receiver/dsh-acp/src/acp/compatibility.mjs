@@ -7,7 +7,7 @@ import { DshExtensions } from './extensions.mjs';
 
 // Exercise the real controlled profile in an isolated home before any managed
 // route is opened. All native requests here are local and no prompt is sent.
-export async function verifyDshNativeCompatibility(executable, version) {
+export async function verifyDshNativeCompatibility(executable, version, { readModes = false, stateDir = null } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'hh-dsh-compatibility-'));
   let native;
   let stage = 'profile';
@@ -31,7 +31,7 @@ globalThis.fetch = async () => { throw new Error('DSH_COMPATIBILITY_OFFLINE'); }
     // opens fd 3 while keeping the probe's explicit offline preload.
     const permissionPatch = path.join(root, 'private-channel.json');
     await writeFile(permissionPatch, '[]');
-    native = new AcpProcess({ executable, home: prepared.home, workspace: cwd, profile: prepared.profile,
+    native = new AcpProcess({ executable, stateDir, home: prepared.home, workspace: cwd, profile: prepared.profile,
       permissionPatch, apiKeyEnv: 'DEEPSEEK_API_KEY', apiKey: 'SYNTHETIC_DSH_COMPATIBILITY_KEY', guard: 'tagged', guardTags: [],
       extraEnv: { DSH_TELEMETRY_DISABLED: '1', DSH_BUNDLED_SKILL_DIR: '', NODE_PATH: '',
         NODE_OPTIONS: `--require ${JSON.stringify(offline)}` } });
@@ -51,6 +51,9 @@ globalThis.fetch = async () => { throw new Error('DSH_COMPATIBILITY_OFFLINE'); }
       await native.applyPermissionMode(sessionId, cwd, mode);
       if (await native.readPermissionMode(sessionId, cwd) !== mode) throw new Error();
     }
+    // Return only handshake facts, never the probe peer, credentials or session.
+    const modes = readModes ? await native.permissionCapabilities().catch(() => null) : null;
+    return { initialized, modes };
   } catch {
     const code = 'DSH_NATIVE_COMPATIBILITY_UNCONFIRMED';
     throw Object.assign(new Error(`DSH ${version} did not pass the controlled ACP check (${stage}).`), { code });

@@ -9,7 +9,7 @@ Connects your local [DeepSeek Harness (`@deepseek-ai/dsh`)](https://github.com/d
 
 ## Requirements & Platform Support
 
-- **Runtime**: [Node.js 24 LTS or later](https://nodejs.org/en/download) (check the exact Node.js version required by your DSH build, e.g., DSH `0.2.2-rc.5` requires `Node.js >= 24.9.0`) and [`@deepseek-ai/dsh`](https://github.com/deepseek-ai/deepseek-harness) (configured with an absolute path to `dsh` so it never collides with older binaries on `PATH`).
+- **Runtime**: [Node.js 24 LTS or later](https://nodejs.org/en/download) (check the exact Node.js version required by your DSH build, e.g., DSH `0.3.0-rc.4` declares `^24.22.3 || >=26.13.1`) and [`@deepseek-ai/dsh`](https://github.com/deepseek-ai/deepseek-harness) (configured with an absolute path to `dsh` so it never collides with older binaries on `PATH`).
 - **Supported Platforms**:
   - **Native Windows**: Managed via `node .\scripts\windows-service.mjs` as a Windows system service (default service name `harnesshub-dsh-connector`).
   - **Linux / WSL2**: Managed via `bash scripts/service.sh` as a `systemd` service (default unit `harnesshub-dsh-connector.service`).
@@ -73,6 +73,16 @@ Run from `Receiver/`:
   ```
 
 To run multiple DSH friends on the same machine, use named instances (e.g., `bash scripts/service.sh dsh-acp@work install --accept-experimental` or `node .\scripts\windows-service.mjs dsh-acp@work install --accept-experimental`).
+
+## Startup and idle cleanup
+
+On Hubs with branch sessions, the receiver creates or resumes a project session when the Hub opens the branch. The shared Windows ACP process can initialize in advance. Controlled Linux and WSL2 workspaces require separate homes, profiles and tool checks, so their processes start once the project identity is known.
+
+**Resident mode on Windows** applies to regular instances of DSH `0.3.0-rc.4` with a shared ACP peer advertising both `session/close` and `session/resume`. One process stays ready per receiver instance. Branches have separate sessions, tools and permissions. Prompts still run in order on the shared peer. After the Hub suspends a branch, its session can be reattached for five minutes. Expiry closes only that session and releases its tools. Reopening resumes the saved ID, binds the workspace and tools again and rechecks permissions. An unconfirmed close defers process retirement until other users release the peer. Stopping the receiver stops the process. Restart the instance after updating the program or followed profile.
+
+Hubs advertising `receiver_native_prewarm` can signal a newly visible chat or branch with a known recipient. A ready shared process needs no restart. Hints do not start project sessions or model requests. Controlled Linux and WSL2 branches can only extend the idle window of a matching process.
+
+Other versions, managed clones, peers without close or resume support, and controlled workspaces retain process-level cleanup. An unused warm process or one whose last session was released stays available for five minutes. In all modes the Hub controls branch suspension. No local timer interrupts an open project just because it has received no new messages.
 
 ## Permission Modes & Capabilities
 

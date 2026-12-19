@@ -204,6 +204,7 @@ export class HubClient {
         'X-HarnessHub-Chat-Activity-Snapshots': '1',
         'X-HarnessHub-Request-Usage': '1',
         'X-HarnessHub-Memory-Settings': '1',
+        'X-HarnessHub-Native-Prewarm': '1',
       },
     }, { signal });
     const body = await response.json();

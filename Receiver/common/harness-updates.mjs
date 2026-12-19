@@ -848,7 +848,7 @@ export class HarnessUpdateManager {
     };
   }
 
-  async #inspect(options = {}, verifyActive = false) {
+  async #inspect(options = {}, { verifyActive = false, registrationOnly = false } = {}) {
     const harness = normalizeHarness(options.harness);
     if (this.#options.enforcePlatform === true && !programProviderForHarness(harness).platforms.includes(this.#options.platform ?? process.platform))
       throw fault('UNSUPPORTED_INTEGRATION', msg('当前平台没有这个已实现的 Receiver。', 'No implemented Receiver for this platform.'), { harness }, 400);
@@ -918,6 +918,9 @@ export class HarnessUpdateManager {
     const record = await this.#ensureRecord({ harness, entry, launchEntry, classified });
     const active = !verifyActive ? await this.#activeJobForInstall(record.install_id) : null;
     if (active) return this.#activeInstallView(record, active, running, launchEntry);
+    // Startup needs only the locked install identity. Running version comes from
+    // the native handshake. Public inventory and update verification still probe.
+    if (registrationOnly) return { install_id: record.install_id };
     const restoring = !verifyActive ? await this.#restoringJobForInstall(record.install_id) : null;
     const probed = await this.#probe(launchEntry, options.freshProbe === true);
     const versionVerified = classified.source !== HARNESS_SOURCES.npmGlobal || Boolean(probed && classified.packageVersion && probed === classified.packageVersion);
@@ -1092,9 +1095,11 @@ export class HarnessUpdateManager {
   }
 
   async #recordByEntry(executable) {
-    const registry = await readJson(this.#registryFile(), { version: 1, installs: {} });
+    const [registry, entry] = await Promise.all([
+      readJson(this.#registryFile(), { version: 1, installs: {} }),
+      realpath(executable).catch(() => null),
+    ]);
     const records = Object.values(registry.installs ?? {});
-    const entry = await realpath(executable).catch(() => null);
     const resolved = entry && records.find(item =>
       item?.entry_point && samePath(item.entry_point, entry)
       || Array.isArray(item?.entry_points) && item.entry_points.some(point => samePath(point, entry)));
@@ -1183,7 +1188,7 @@ export class HarnessUpdateManager {
     }
     let record = await this.#recordByEntry(options.executable);
     if (!record) {
-      const install = await this.inspect({ harness, executable: options.executable, running: { instances: 0, busy: false } });
+      const install = await this.#inspect({ harness, executable: options.executable }, { registrationOnly: true });
       if (!install.install_id) throw fault(install.error_code ?? 'UNKNOWN_INSTALL', msg('无法识别这个安装入口。', 'Unrecognized installation entry point.'), null, 404);
       record = await this.#recordByInstallId(install.install_id);
     }
@@ -1906,7 +1911,7 @@ export class HarnessUpdateManager {
       candidateVersion: job.to_version,
       npmPrefix: record.npm_prefix,
       freshProbe: true,
-    }, true);
+    }, { verifyActive: true });
     this.#assertSameInstall(record, fresh);
     if (job.from_version != null && String(fresh.probed_version ?? '') !== String(job.from_version)) {
       throw fault('VERSION_CONFLICT', msg('执行前复核发现已安装版本已经变化，请重新检查。', 'Pre-update check detected the installed version changed; check again.'), {
@@ -1928,7 +1933,7 @@ export class HarnessUpdateManager {
       actual = await this.#inspect({
         harness: record.harness, executable: launchEntry, npmPrefix: record.npm_prefix,
         freshProbe: true, running: { instances: 0, busy: false },
-      }, true);
+      }, { verifyActive: true });
       this.#assertSameInstall(record, actual);
       const verified = await this.#verifyNpmVersion(actual, record.npm_prefix, launchEntry);
       const safe = [job.from_version, job.to_version].includes(verified.installed_version);
@@ -2059,7 +2064,7 @@ export class HarnessUpdateManager {
       const after = await this.#inspect({
         harness: record.harness, executable: job.launch_entry ?? job.entry_point, running: { instances: 0, busy: false },
         candidateVersion: job.to_version, npmPrefix: record.npm_prefix, freshProbe: true,
-      }, true);
+      }, { verifyActive: true });
       this.#assertSameInstall(record, after);
       const verified = await this.#verifyNpmVersion(after, record.npm_prefix, job.launch_entry ?? job.entry_point, [job.to_version]);
 

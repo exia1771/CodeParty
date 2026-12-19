@@ -913,6 +913,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                 if (wasFriends != IsFriendsSection)
                 {
                     OnPropertyChanged(nameof(IsFriendsSection));
+                    ScheduleForegroundReport();
                 }
 
                 if (IsFriendsSection)

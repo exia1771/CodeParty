@@ -40,6 +40,40 @@ function extensionRpc(method) {
   throw new Error(`unexpected method ${method}`);
 }
 
+test('a named startup read serves tool_help only for this server until native invalidation', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'hh-codex-open-named-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const calls = [];
+  const threadId = 'named';
+  const runtime = createStubRuntime(dir, async (method, params) => {
+    if (method === 'thread/start') {
+      setImmediate(() => runtime._notification('mcpServer/startupStatus/updated',
+        { threadId, name: 'harnesshub', status: 'ready' }));
+      return { thread: { id: threadId, turns: [] } };
+    }
+    if (method === 'mcpServerStatus/list') {
+      calls.push(params);
+      return { data: structuredClone(params.serverName ? EXTENSION_STATUS.slice(0, 1) : EXTENSION_STATUS), nextCursor: null };
+    }
+    throw new Error(`unexpected method ${method}`);
+  });
+  runtime.supportsNamedMcpStatus = true;
+  runtime.setEntries({ model_mcp_surface: true });
+  await runtime.open({ cwd: dir });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(runtime.prepareToolHelp(threadId, 'first', 1), null);
+  assert.equal(await runtime.hasTool(threadId, 'harnesshub', 'tool_help'), true);
+  assert.deepEqual(calls, [{ threadId, limit: 100, serverName: 'harnesshub', detail: 'toolsAndAuthOnly' }]);
+  assert.equal(await runtime.hasTool(threadId, 'harnesshub_local', 'attachments_send'), true);
+  assert.deepEqual(calls[1], { threadId, limit: 100 });
+  runtime._notification('mcpServer/event/stream/notification', {
+    notification: { method: 'notifications/tools/list_changed' },
+  });
+  assert.equal(await runtime.hasTool(threadId, 'harnesshub', 'tool_help'), true);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[2], calls[0]);
+});
+
 test('an open model-surface thread reuses its native status catalog until reopen or extension change', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'hh-codex-open-status-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -246,15 +280,17 @@ test('model and legacy extension opens reuse the open catalog for verifyExtensio
     const dir = await mkdtemp(path.join(tmpdir(), 'hh-codex-open-ext-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     let statusCalls = 0;
-    const runtime = createStubRuntime(dir, async method => {
+    const runtime = createStubRuntime(dir, async (method, params) => {
       if (method === 'thread/start') return { thread: { id: `ext-${modelSurface ? 'model' : 'legacy'}`, turns: [] } };
       if (method === 'thread/unsubscribe') return { status: 'unsubscribed' };
       if (method === 'mcpServerStatus/list') {
+        assert.equal(params.serverName, undefined, 'extension checks always get the full inventory');
         statusCalls++;
         return { data: structuredClone(EXTENSION_STATUS), nextCursor: null };
       }
       return extensionRpc(method);
     });
+    runtime.supportsNamedMcpStatus = true;
     runtime.setEntries(modelSurface ? { model_mcp_surface: true } : {});
     const intent = { catalog_version: runtime.extensions.catalog.version, extension_ids: [] };
     const id = await runtime.open({ cwd: dir, extensions: intent });

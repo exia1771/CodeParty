@@ -261,7 +261,7 @@ public sealed partial class MainWindowViewModel
             set.Add(branch);
         }
 
-        if (!isInBackground) Add(connectedGroup);
+        if (!isInBackground && IsChatSection) Add(connectedGroup);
         foreach (var window in popOutWindows.Where(window => window.IsOnScreen)) Add(window.SelectedGroup);
         return visible;
     }

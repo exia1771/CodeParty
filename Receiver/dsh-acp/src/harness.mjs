@@ -48,10 +48,12 @@ export const DSH_HARNESS = Object.freeze({
   interruptedTurnState: 'failed',
   settleSubmittedOutputs: true,
   revokedLogEvent: 'project-revoked',
-  // DSH opens each controlled route's native session during startup, before its first input.
+  // On pre-workspace Hubs membership is the only signal to report a ready session.
   preopenSession: true,
   goneLogEvent: 'project-gone',
   midTurnReport: true,
+  // No project MCPs are bound by the process handshake or its private probe.
+  sessionScopedExtensions: true,
   permissionModesSupported: runtime => runtime?.sessionPermissionModes === true,
   expandModel(model) {
     if (typeof model?.model_id !== 'string' || model.provider !== undefined) return model;

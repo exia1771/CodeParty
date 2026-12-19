@@ -162,14 +162,9 @@ async function locateFile(root, parts, name, create = false, sharedRoot = false)
   return { folder, file, lock: `${file}.lock` };
 }
 
-function locateLegacyConversation(root, ownerParts, create = false) {
-  return locateFile(root, ownerParts, 'conversation.json', create);
-}
-
-// Match workspace.mjs's private metadata policy without touching session.json.
 // Do not leak notes into a tracked/unignored directory or overwrite a user's ignore file.
-async function protectMetadata(root, file, sharedRoot = false) {
-  const ignoreFile = sharedRoot ? path.join(root, '.gitignore') : path.join(root, '.harness', '.gitignore');
+async function protectMetadata(root, file) {
+  const ignoreFile = path.join(root, '.gitignore');
   if (!await secureFile(ignoreFile)) {
     await retryTransient(() => writeFile(ignoreFile, '*\n', { flag: 'wx', mode: 0o600 })).catch(error => { if (error.code !== 'EEXIST') throw error; });
     if (!await secureFile(ignoreFile)) throw unavailable();
@@ -207,9 +202,8 @@ async function protectMetadata(root, file, sharedRoot = false) {
   const relativeRoot = path.relative(repository, root);
   if (relativeRoot.startsWith('..') || path.isAbsolute(relativeRoot)) throw unavailable();
   const relativeFile = path.relative(repository, file);
-  const harness = sharedRoot ? relativeRoot || '.' : path.posix.join(relativeRoot.split(path.sep).join('/'), '.harness');
   const options = { cwd: repository, env, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024 };
-  const tracked = await exec('git', ['ls-files', '--', harness], options).catch(() => { throw unavailable(); });
+  const tracked = await exec('git', ['ls-files', '--', relativeRoot || '.'], options).catch(() => { throw unavailable(); });
   if (tracked.stdout.trim()) throw conflict();
   await exec('git', ['check-ignore', '--quiet', '--', relativeFile], options).catch(() => { throw unavailable(); });
 }
@@ -399,7 +393,7 @@ export function createMemoryStore(binding, { now = () => Date.now(), secretValue
     legacyOwner.project_id, legacyOwner.membership_id, 'memory'];
   // An old native/MCP binding has no authenticated stable friend identity.
   // Keep its v1 conversation behavior rather than granting broader scopes.
-  const modern = binding.agentId != null || binding.memoryRoot != null;
+  const modern = own(binding, 'agentId') || own(binding, 'memoryRoot');
   if (modern && (binding.agentId == null || binding.memoryRoot == null)) throw invalid();
   const configuredScopes = modern ? MEMORY_SCOPES : LEGACY_SCOPES;
   if (allowedScopes != null && !Array.isArray(allowedScopes)) throw invalid();
@@ -410,8 +404,15 @@ export function createMemoryStore(binding, { now = () => Date.now(), secretValue
   // A legacy binding never had friend/global, so naming one stays a validation
   // error. A modern scope disabled by the user's switch is a permission state.
   const disabledCode = scope => modern || scope === 'conversation' ? 'MEMORY_DISABLED' : 'MEMORY_INVALID';
-  const sharedRoot = modern ? absoluteDirectory(binding.memoryRoot) : null;
-  if (modern && (samePath(sharedRoot, root) || samePath(sharedRoot, path.parse(sharedRoot).root))) throw invalid();
+  // Use the same per-workspace, per-owner fingerprint as v2 migration. A v1
+  // binding cannot choose a root via tool arguments or access friend/global.
+  const legacyRoot = binding.stateDir == null ? null : path.join(absoluteDirectory(binding.stateDir), 'legacy-memory');
+  const sharedRoot = modern ? absoluteDirectory(binding.memoryRoot) : legacyRoot;
+  if (!sharedRoot || samePath(sharedRoot, root) || samePath(sharedRoot, path.parse(sharedRoot).root)) throw invalid();
+  const oldPath = path.join(root, ...ownerParts, 'conversation.json');
+  const sourceId = createHash('sha256').update(JSON.stringify([
+    process.platform === 'win32' ? oldPath.toLowerCase() : oldPath, legacyOwner,
+  ])).digest('hex');
   const hubOwner = { hub_instance_id: legacyOwner.hub_instance_id };
   const friendOwner = modern ? { ...hubOwner, agent_id: segment(binding.agentId) } : null;
   const memberOwner = modern ? { ...friendOwner, project_id: legacyOwner.project_id, membership_id: legacyOwner.membership_id } : null;
@@ -430,8 +431,9 @@ export function createMemoryStore(binding, { now = () => Date.now(), secretValue
       throw fault('MEMORY_SENSITIVE_CONTENT');
   }
   const state = scope => stateOf(scope, modern ? scopedOwner(scope) : legacyOwner, modern ? 2 : 1);
+  const locatePrivate = create => locateFile(legacyRoot, [sourceId], 'conversation.json', create, true);
   function locate(scope, create) {
-    if (!modern) return locateLegacyConversation(root, ownerParts, create);
+    if (!modern) return locatePrivate(create);
     if (scope === 'global') return locateFile(sharedRoot, hubParts, 'global.json', create, true);
     if (scope === 'friend') return locateFile(sharedRoot, friendParts, 'friend.json', create, true);
     return locateFile(sharedRoot, memberParts, 'conversation.json', create, true);
@@ -443,22 +445,30 @@ export function createMemoryStore(binding, { now = () => Date.now(), secretValue
       throw unavailable();
     }
   };
-  const protect = location => protectMetadata(modern ? sharedRoot : root, location.file, modern);
+  const protect = location => protectMetadata(sharedRoot, location.file);
   const recheckScope = scope => async () => { if (!await locate(scope, false)) throw unavailable(); };
+
+  // Existing workspace files are import sources only. A private v1 copy,
+  // including one emptied by deletion, supersedes its original permanently.
+  async function readLegacySource() {
+    if (modern && legacyRoot) {
+      const stored = await locatePrivate(false);
+      const raw = stored && await readBounded(stored.file);
+      if (raw !== null) return raw;
+    }
+    const original = await locateFile(root, ownerParts, 'conversation.json');
+    return original && await readBounded(original.file);
+  }
 
   // Import only the same legacy member conversation. Never scan other
   // workspaces, agents, or move a legacy note into friend/global. The retired
   // branch scope is deliberately not imported or injected; all old files stay intact.
   async function migratePrivate(scope, current, legacyWarnings) {
     if (!modern || scope !== 'conversation' || current.migration.sealed) return current;
-    let oldPath = path.join(root, ...ownerParts, 'conversation.json');
-    if (process.platform === 'win32') oldPath = oldPath.toLowerCase();
-    const sourceId = createHash('sha256').update(JSON.stringify([oldPath, legacyOwner])).digest('hex');
     if (current.migration.sources.includes(sourceId)) return current;
     let legacy;
     try {
-      const legacyLocation = await locateLegacyConversation(root, ownerParts, false);
-      const raw = legacyLocation ? await readBounded(legacyLocation.file) : null;
+      const raw = await readLegacySource();
       if (raw === null) return current;
       legacy = parseState(raw, stateOf(scope, legacyOwner), secretCheck);
     }
@@ -522,11 +532,23 @@ export function createMemoryStore(binding, { now = () => Date.now(), secretValue
     });
   }
   async function readScope(scope, legacyWarnings = new Set()) {
-    const current = await currentState(scope, await locate(scope, false));
-    return migratePrivate(scope, current, legacyWarnings);
+    const location = await locate(scope, false);
+    if (modern) return migratePrivate(scope, await currentState(scope, location), legacyWarnings);
+    const current = location && await readBounded(location.file);
+    if (current !== null) return parseState(current, state(scope), secretCheck);
+    const original = await readLegacySource();
+    if (original === null) return state(scope);
+    const imported = parseState(original, state(scope), secretCheck);
+    const target = await locate(scope, true), recheck = recheckScope(scope);
+    return withLock(target, recheck, async () => {
+      if (await secureFile(target.file)) return currentState(scope, target);
+      await protect(target);
+      await writeAtomic(target, imported, recheck);
+      return imported;
+    });
   }
   async function modify(scope, create, action) {
-    if (modern && scope === 'conversation') await readScope(scope);
+    if (scope === 'conversation') await readScope(scope);
     const location = await locate(scope, create);
     if (!location || !create && !await secureFile(location.file)) return action(state(scope), null);
     const recheck = recheckScope(scope);

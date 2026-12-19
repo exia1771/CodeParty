@@ -34,6 +34,26 @@ test('runtime validates initialize protocolVersion and HTTP MCP support', async 
   );
 });
 
+test('missing authorization closes an initializing peer without sending session/new', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'mcode-auth-race-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const peer = new FakeMinimaxPeer();
+  const handshake = Promise.withResolvers();
+  const request = peer.request.bind(peer);
+  peer.request = async (method, params) => {
+    const reply = await request(method, params);
+    if (method === 'initialize') await handshake.promise;
+    return reply;
+  };
+  const runtime = new NativeRuntime({ home, peer, verifyAuth: true, apiKeyEnv: null, probeProviders: null });
+  t.after(() => runtime.stop());
+  try {
+    await assert.rejects(runtime.start(), { code: 'MINIMAX_AUTH_REQUIRED' });
+    assert.equal(peer.closed, true);
+    assert.deepEqual(peer.requests.map(r => r.method), ['initialize']);
+  } finally { handshake.resolve(); }
+});
+
 test('runtime classifies session/new authentication as MiniMax auth and pins native permissionMode to default', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-pin-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -237,6 +257,11 @@ test('model catalog normalizes custom providers and applies model/thinkingEffort
     settings: { model: 'custom/MiniMax-M2.7', reasoning_effort: 'xhigh' },
   });
   assert.deepEqual(runtime.getMetadata(s1), { model: 'custom/MiniMax-M2.7', modelProvider: 'custom', reasoningEffort: 'xhigh' });
+  // A first-turn intent confirmation must not reopen or reselect the model already applied on open.
+  await runtime.reconfigure(s1, { model: 'custom/MiniMax-M2.7', reasoning_effort: 'xhigh' });
+  assert.deepEqual(peer2.requests.filter(r => r.method === 'session/set_config_option' && r.params.sessionId === s1)
+    .map(r => r.params.configId), ['permissionMode', 'model', 'thinkingEffort']);
+  assert.equal(peer2.requests.filter(r => r.method === 'initialize').length, 1);
 
   await assert.rejects(
     runtime.reconfigure(s1, { model: 'MiniMax-M2.7', reasoning_effort: 'bogus_effort' }),
@@ -660,4 +685,118 @@ test('runtime rejects missing or unconfirmed native default permission mode with
   const rtDeferred = new NativeRuntime({ home: path.join(dir, 'h2'), workspace: dir, peer: deferredPeer });
   t.after(() => rtDeferred.stop());
   await assert.rejects(() => rtDeferred.start(), err => err.code === 'WORKSPACE_UNSUPPORTED');
+});
+
+test('MiniMax expires a single standby, restores history on demand and never lends a project peer', async t => {
+  const sessions = new Map();
+  const peers = [];
+  const runtime = new NativeRuntime({ verifyAuth: false, writeMcpConfig: false,
+    peerFactory: () => {
+      const peer = new FakeMinimaxPeer({ sessions });
+      peers.push(peer);
+      return peer;
+    } });
+  t.after(() => runtime.stop());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let closed = 0;
+  runtime.on('closed', () => closed++);
+  await runtime.start();
+  assert.equal(sessions.size, 0, 'only the no-MCP probe ran');
+  assert.deepEqual(peers[0].requests.find(r => r.method === 'session/new').params.mcpServers, []);
+  const id = await runtime.open({ permissionMode: 'full_access' });
+  await runtime.prewarm();
+  t.mock.timers.tick(300_000);
+  assert.equal(peers.length, 1);
+  assert.equal(peers[0].closed, false);
+  assert.equal(peers[0].processMode, 'bypassPermissions');
+  await runtime.close(id, { keepNative: true });
+  assert.equal(peers[0].closed, true);
+  await Promise.all([runtime.prewarm(), runtime.prewarm()]);
+  assert.equal(peers.length, 2);
+  assert.equal(peers[1].processMode, 'default');
+  assert.equal(sessions.size, 1);
+  t.mock.timers.tick(299_999);
+  assert.equal(peers[1].closed, false);
+  t.mock.timers.tick(1);
+  assert.equal(peers[1].closed, true);
+  t.mock.timers.tick(600_000);
+  assert.equal(peers.length, 2);
+  assert.equal(await runtime.open({ savedThreadId: id, permissionMode: 'workspace_write' }), id);
+  assert.equal(peers.length, 3);
+  assert.equal(runtime.wasResumed(id), true);
+  assert.equal(peers[2].processMode, 'default');
+  assert.equal(closed, 0);
+});
+
+test('MiniMax foreground can hold one clean spare alongside a project, with a fresh idle window', async t => {
+  const peers = [];
+  const runtime = new NativeRuntime({ verifyAuth: false, writeMcpConfig: false, peerFactory: () => {
+    const peer = new FakeMinimaxPeer();
+    peers.push(peer);
+    return peer;
+  } });
+  t.after(() => runtime.stop());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await runtime.start();
+  await runtime.open({ permissionMode: 'full_access' });
+  const warm = () => runtime.prewarm({ foreground: true });
+  await Promise.all([warm(), warm()]);
+  assert.equal(peers.length, 2);
+  assert.equal(peers[1].sessions.size, 0);
+  assert.equal(peers[1].processMode, 'default');
+  t.mock.timers.tick(299_999);
+  await warm();
+  t.mock.timers.tick(299_999);
+  assert.equal(peers.length, 2);
+  assert.equal(peers[1].closed, false);
+  t.mock.timers.tick(1);
+  assert.equal(peers[1].closed, true);
+  assert.equal(peers[0].closed, false);
+  await warm();
+  assert.equal(peers.length, 3);
+  await runtime.open({ permissionMode: 'workspace_write' });
+  assert.equal(peers.length, 3);
+  assert.equal(peers[0].processMode, 'bypassPermissions');
+});
+
+test('MiniMax waits for an in-flight standby and falls back after a failed speculative probe', async t => {
+  const gate = Promise.withResolvers();
+  const peers = [];
+  const runtime = new NativeRuntime({ verifyAuth: false, writeMcpConfig: false,
+    peerFactory: () => {
+      const peer = new FakeMinimaxPeer(peers.length === 1 ? {
+        onNew: async () => { await gate.promise; throw new Error('probe failed'); },
+      } : {});
+      peers.push(peer);
+      return peer;
+    } });
+  t.after(async () => { gate.resolve(); await runtime.stop(); });
+  await runtime.start();
+  await peers[0].shutdown();
+  const warming = runtime.prewarm();
+  const opening = runtime.open({ permissionMode: 'workspace_write' });
+  await Promise.resolve();
+  assert.equal(peers.length, 2);
+  gate.resolve();
+  await assert.rejects(warming, /probe failed/);
+  const id = await opening;
+  assert.ok(id);
+  assert.equal(peers.length, 3);
+  assert.equal(peers[1].closed, true);
+});
+
+test('MiniMax releases a peer that cannot close its probe and opens on a clean peer', async t => {
+  const probe = new FakeMinimaxPeer(), next = new FakeMinimaxPeer();
+  const request = probe.request.bind(probe);
+  probe.request = async (method, params) => {
+    if (method === 'session/close') throw new Error('close unsupported');
+    return request(method, params);
+  };
+  const runtime = new NativeRuntime({ peer: probe, peerFactory: () => next, writeMcpConfig: false });
+  t.after(() => runtime.stop());
+  await runtime.start();
+  assert.equal(probe.closed, true);
+  assert.ok(runtime.modelCatalog().length);
+  const id = await runtime.open({ permissionMode: 'workspace_write' });
+  assert.ok(next.sessions.has(id));
 });

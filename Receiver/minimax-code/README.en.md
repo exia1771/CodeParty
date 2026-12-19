@@ -69,6 +69,14 @@ Signing out clears the isolated home's OAuth state and the API-key reference in 
 - API keys are injected through the instance environment only. ACP `authenticate` writes the plaintext key into the native `config.yaml`, so this receiver does not call it; it writes an environment reference instead.
 - Windows file permissions cannot be judged by POSIX `0600` alone; private directory and log permissions on a real Windows host are unverified.
 
+## Startup and idle cleanup
+
+The receiver warms one ACP process at startup. A temporary session without project MCPs loads dependencies, reads the model catalog and verifies permissions. The project workspace and tools are bound when the Hub opens a branch. Each open session has a dedicated process because permission modes apply to the whole process.
+
+On Hubs advertising `receiver_native_prewarm`, opening a chat or switching to a branch with a known recipient can warm an unopened target. A regular instance keeps at most one clean spare alongside active sessions. A real open can join an in-progress start. Only older Hubs with branch sessions trigger a refill after the last suspension.
+
+Maintenance and managed clones skip speculative starts. A spare expires after five minutes. Returning to an unopened target refreshes this window. Heartbeats and repeated snapshots do not refresh or restart a spare. The Hub controls project sessions and the timer never interrupts an open session.
+
 ## Capabilities & Boundaries
 
 | Capability | Status | Notes |

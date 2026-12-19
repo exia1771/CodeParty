@@ -1,16 +1,16 @@
 # Harness 工作区约定
 
-> 2026-10-30增量：支持 `receiver_workspaces` 的Hub/Receiver按[工作区与会话代次契约](contracts/receiver-workspaces.md)实现实际绑定、切目录重开与私聊实际目录。该能力的状态目录采用`.harness/<kind>/<installation>/<hub>/<project>/<membership>/`，覆盖下文旧默认布局；原生home/凭据不迁入项目。旧接入方仍按本文件的绑定核对原则执行。
+> 支持 `receiver_workspaces` 的 Hub 和 Receiver 按[工作区与会话代次契约](contracts/receiver-workspaces.md)核对实际绑定、切换目录与恢复会话。接收端在实例私有目录维护会话映射，原生 home 与凭据留在各自的用户目录。
 
-- 状态：已确认（仅约定；路径绑定、客户端引导与自动参与尚未实施）
-- 修订日期：2026-10-22
+- 状态：工作区绑定以现行契约为准，其他规划按各节说明。
+- 修订日期：2026-12-19
 - 适用：通过已认证 Connector 接入 HarnessHub 的本机、WSL 或远端 Harness；仅聊天 / 规划 / 评审的 API 模型参与方按 §1.1 处理
 
 ## 1. 目标与边界
 
-需要访问项目文件的执行型 Harness 在项目目录下保留稳定的工作区，复用自己的记忆、缓存与状态。Hub 维护协作事实与权限，不管理 Harness 文件系统、进程、会话、worktree 或代码同步。仅处理已提供文本的参与方不强制拥有项目目录。
+需要访问项目文件的 Harness 将项目目录用于执行任务，将会话状态与记忆保存在独立的本机位置。Hub 维护协作事实与权限，不管理 Harness 文件系统、进程、会话、worktree 或代码同步。仅处理已提供文本的参与方不强制拥有项目目录。
 
-工作区布局保留 `<project-root>/.harness/<connector_id>/` 作为默认路径，本次文档修订不实际修改 API、数据库或代码，也不改变 `Project.Repository` / `Project.DefaultBranch` 的现有语义。§1.2 的自动入群需求需另实施最小通用发现 / 交接契约，不能用布局约定代替。下文“必须”约束后续实现，不表示 Hub 已实现相应检查。
+此布局不改变 API、数据库或 `Project.Repository` / `Project.DefaultBranch` 的现有语义。§1.2 的自动入群需求由通用发现和交接契约约束。
 
 业务状态与权限以现行服务和相关契约为准。
 
@@ -67,7 +67,7 @@ C2 字段 / 状态 / 错误见 [automatic-participation.md](contracts/automatic-
 | `Repository` 一定是当前 Harness 可用的本地路径 | Windows、WSL、远端的命名空间不同；字段也可能是仓库地址 | 保留字段为项目位置描述，接入端显式绑定本地根（§4） |
 | Connector ID 足以唯一确定所有工作区上下文 | 同一 Connector 可访问多个项目；同一路径可被多个群或 Hub 使用 | 复用前校验本地绑定，冲突时停止复用（§5） |
 | 不按 Run 建 workspace 等于不能按 Run 建临时目录 | 阻止必要的并行执行与干净测试 | 持久根稳定，执行副本可以按 Run 隔离（§3） |
-| `.gitignore` 和 `sandbox/` 能保护敏感数据 | 已跟踪文件仍可能提交；普通目录没有执行隔离能力 | 排除验证、禁止明文凭据、明确 OS 隔离边界（§8） |
+| 忽略规则可以保护敏感数据 | 已跟踪文件仍可能提交 | 将私有状态移出项目，按需使用 OS 隔离（§8） |
 | 项目换路径后立即跟随 | 旧 Run 仍可能在旧目录写入，新目录也可能属于另一仓库 | 在 Run 边界切换，先核对旧执行和绑定（§9） |
 | Harness 随时能从 MCP 重读项目根 | 当前固定 MCP 工具面没有项目元数据查询 | 现状用 HTTP / 显式配置；§1.2 已要求 NE-C2 实施自动项目发现和上下文，不把手工配置当新主流程（§6） |
 
@@ -76,22 +76,21 @@ C2 字段 / 状态 / 错误见 [automatic-participation.md](contracts/automatic-
 | 概念 | 含义 | 生命周期 |
 | --- | --- | --- |
 | 项目根 `project-root` | 接入端为该逻辑 Project 选定的本机目录；可以是已有项目、clone 或已准备的 worktree | 绑定保持稳定，路径变更需重新核对 |
-| 持久工作区 `workspace-root` | `<project-root>/.harness/<connector_id>/`；承载接入端私有记忆与状态 | 跨 Task / Run 复用，不因重连、Token 轮换而重建 |
+| 接收端持久根 `workspace-root` | 实例私有状态目录，与项目根分开 | 跨 Task / Run 复用，不因重连、Token 轮换而重建 |
 | 执行副本 `execution-root` | 某个 Run 实际读写、构建和测试的代码目录 | 可复用项目根，也可为 Run 单独准备 clone / worktree / 临时副本 |
 
-默认布局：
+Receiver 的本机布局示例
 
 ```text
-D:\Work\MyProject\                 # project-root
-  .harness\
-    77c8b8c0-2ec1-436a-836c-95545bfe3e86\  # workspace-root
-      memory\                     # 可选：长期记忆
-      sandbox\                    # 可选：临时文件；目录名不提供安全隔离
-      state.json                  # 可选：接入端自己的状态
-  ...项目文件...
+<项目根>/                  # 用户文件及执行副本
+<接收端实例状态目录>/
+  state.json              # 主会话与分支绑定
+  cli-sessions/           # 按需创建的本地 CLI 文件
+  legacy-memory/          # 仅用于旧版会话记忆写入
+<用户记忆根>/              # 共享记忆，按已验证身份隔离
 ```
 
-只约定 `.harness/<connector_id>/` 这一层；其内部目录名、布局、文件格式、锁与版本升级由 Harness 决定。上图内部项均为示意，Hub 不读取、解析或规定其 Schema。
+Hub 不解析这些本机文件。选择项目目录不要求创建私有子目录。
 
 “复用 workspace”只要求持久根稳定，不禁止为每个 Run 建临时执行目录。若执行副本会删除，不得把唯一的长期记忆放在该副本中。接入端自行将稳定记忆与执行副本关联，不要求通过符号链接实现。不能分开两者的 Harness 应明确限制并发或使用独立持久副本。
 
@@ -118,10 +117,10 @@ D:\Work\MyProject\                 # project-root
 
 ## 5. 稳定 ID、复用与多项目
 
-1. 目录名使用已认证 Connector 的 UUID，小写、带连字符；不使用项目名、好友名、角色、Token、会话 ID 或每次连接随机值。
-2. 同一 Connector 的重连、Token 轮换或兼容的入口切换复用已有目录。Connector 撤销后重建会得到新 ID；新 Connector 不自动认领旧目录，也不继承旧 Run 上报权。UUID 目录名不是访问控制。
-3. 同一 `workspace-root` 默认只绑定一个可信 Hub 上的一个逻辑 Project。若同一 Connector 被授权给多个群，而这些群指向同一物理根，必须停止混用，显式选择独立项目副本或接入端内部的项目子作用域。不能因为仓库一样就共享任务上下文、记忆或会话。
-4. 多个 Hub / 数据库恢复副本不能仅凭 `127.0.0.1:5617`、URL 或磁盘目录名认作同一身份。当前无已发布的 Hub 实例 ID；接入端用自己的可信配置区分，无法核对时停止复用。换端口不强制丢记忆，恢复数据库也不证明旧执行已经停止。
+1. 按已认证 Connector 的稳定 ID 识别接入端，不使用项目名、好友名、角色、Token 或每次连接随机值作为身份。
+2. 同一 Connector 的重连、Token 轮换或兼容的入口切换可复用已有绑定。Connector 撤销后重建会得到新 ID，新 Connector 不自动认领旧会话或继承旧 Run 上报权。
+3. 同一实例可以服务多个群。按项目、成员与分支隔离原生会话，指向相同的物理目录不意味着可以共享任务上下文。
+4. 按 Hub 实例 ID 和可信配置核对归属，无法核对时停止复用。端口或 URL 相同不证明是同一实例，恢复数据库也不证明旧执行已经停止。
 5. 同一 Connector 在多台机器拥有各自的本地状态，不自动同步或合并；多进程碰到同一物理目录仍须协调锁。Windows 和 WSL 若指向同一物理根，应视为同一份状态与源码，不能因路径字符串不同而并行改写。
 6. 使用前核对已有目录的归属和格式。预先存在但无法核对绑定、格式不兼容或来源不明的目录，不能直接加载 / 覆盖；应报告问题并由用户或接入端既定恢复策略处理。旧版本迁移须可恢复，不默认清空重新来。
 
@@ -148,7 +147,7 @@ Hub 不提供文件锁、OS 沙箱或 workspace 租约；**既有业务资源占
 - 同一项目内写同一物理副本的成员，约定使用同一个稳定 `resource_id`；Windows / WSL 别名必须映射一致。标识不按 Connector / Run 随机生成，不直接提交含用户名的绝对路径；遵守现有可见 ASCII、最长 128 字符约束。Hub 不自行解析标识或验证物理等价性。
 - 接入端若不能确定资源映射或实际隔离，不开始文件写执行；不能省略 `resource_id` 后声称已获得平台互斥。这是接入端约束，不把现有 API 的可选字段改成必填。
 - 不同项目、不同 Hub、外部编辑器和未接入进程可能绕开该业务占用。无法建立共同本地锁与协调策略时，使用独立副本，不能声称平台已防止冲突。
-- 两个 Connector 的 `.harness` 分开只隔开私有状态。并行改代码须事先分配独立执行副本；worktree 仍可能共享 Git 元数据，仓库级操作另行串行协调。构建输出、测试数据库、端口等共享副作用也须分别处理。
+- 两个 Connector 的私有状态分开仍可能操作同一份代码。并行改代码须事先分配独立执行副本。worktree 可能共享 Git 元数据，仓库级操作另行串行协调。构建输出、测试数据库、端口等共享副作用也须分别处理。
 - 当前一个 Run 只关联一个 `resource_id`，没有原子领取多个资源的契约。准备 / 运行需要多个共享资源时，应约定能覆盖这些操作的较大互斥范围、保守串行，或改用独立 clone；不能假定 Hub 已提供多资源调度。
 - 同一持久工作区的记忆 / 状态写入由接入端串行化或使用支持并发的存储机制；锁须覆盖实际进程和 OS，不能只建一个长期残留的 `lock` 文件就认定安全。
 - 执行前核对基线、脏文件与已有用户改动，不自动 reset / stash / clean。只读 Review 也须针对固定成果版本；会生成文件的测试按写执行处理。
@@ -159,7 +158,7 @@ Hub 不提供文件锁、OS 沙箱或 workspace 租约；**既有业务资源占
 
 ### 8.1 目录不是安全沙箱
 
-`.harness` 是接入端约定的私有存储位置，不保证同一 OS 用户下的其他 Connector / 工具读不到它。`sandbox/` 这个名字不限制进程、网络、路径或子进程；需要强隔离时由 Harness 自身和 OS 的权限 / 沙箱实现，能力不足时明确说明。
+接收端的私有目录不保证同一 OS 用户下的其他 Connector 或工具读不到它。需要强隔离时由 Harness 和 OS 的权限或沙箱实现，能力不足时明确说明。
 
 写入前检查授权根与最终目标：绝对路径、路径段边界、实际大小写规则、符号链接、junction / reparse point、重定向和已有文件类型。只消除 `..` 或比较字符串前缀不足以防逃逸；例如 `D:\Work\App2` 不是 `D:\Work\App` 的子目录。不能可靠控制链接替换竞态的接入端不得声称获得强隔离；清理时不跟随未知链接。
 
@@ -173,13 +172,11 @@ Hub 不提供文件锁、OS 沙箱或 workspace 租约；**既有业务资源占
 - 搜索、上下文采集、备份、发布和成果打包各自排除 `.harness`，不能假设它们都遵守 Git ignore。运行目录可能含代码、提示或用户数据，默认不上传；确需共享时筛选公开成果，禁止打包整个私有目录。
 - Hub 数据库仍在本机非同步用户数据目录，默认 `%LOCALAPPDATA%\HarnessHub`；不放进项目根或 `.harness`。
 
-### 8.3 Git 排除与检查
+### 8.3 Git 与历史目录
 
-在写入私有内容之前配置并验证忽略规则。可在项目 `.gitignore` 加 `.harness/`，或使用 Git 实际解析的仓库本地 exclude 文件；后者不自动随 clone 分发。`.git` 在 linked worktree 中可能是文件，不得硬编码创建 `.git/info/exclude`。修改已跟踪的 `.gitignore` 属于项目改动，须遵守目录所有权和写入协调。
+会话绑定无需在项目内落盘。接收端不为它创建 `.harness`、修改 `.gitignore` 或调用 `git check-ignore`、`git ls-files`。目录访问与真实路径校验仍然生效。识别 worktree 等涉及代码的功能可独立使用 Git。
 
-至少检查两件事：忽略规则确实覆盖目标；目标下没有已跟踪文件。`git check-ignore` 可检查前者，`git ls-files` 可检查后者，参数按实际仓库根与相对路径传递。仅“加了一行”不算验证成功。Git ignore 不影响已跟踪文件，也不阻止显式强制加入。[Git 官方说明](https://git-scm.com/docs/gitignore)
-
-如果 `.harness` 已被跟踪或出现敏感内容，不自动删除、取消跟踪、改写历史或强推；停止继续写入敏感状态，报告给用户按仓库维护流程处理。非 Git 项目同样需要配置各自的同步 / 打包排除规则。
+已有 `.harness` 保持原样，不自动删除、取消跟踪或改写历史。旧版记忆仅作为兼容导入来源，公开文件投影继续排除该目录。用户自行指定的私有记忆存储仍需满足对应的写入保护。
 
 ## 9. 路径变更、迁移与清理
 
@@ -217,19 +214,19 @@ Hub 不提供读取、写入、列出 `.harness` 或执行任意文件操作的 
   Project.Repository = D:\Work\MyProject
   connector_id       = 77c8b8c0-2ec1-436a-836c-95545bfe3e86
   已核对 project-root = D:\Work\MyProject
-  workspace-root     = D:\Work\MyProject\.harness\77c8b8c0-2ec1-436a-836c-95545bfe3e86
+  workspace-root     = <Windows 接收端实例状态目录>
   execution-root     = D:\Work\MyProject（串行写时使用相同 resource_id）
 
 WSL，已明确核对为同一物理目录：
   Project.Repository = D:\Work\MyProject
   本地绑定 project-root = /mnt/d/Work/MyProject
-  workspace-root     = /mnt/d/Work/MyProject/.harness/77c8b8c0-2ec1-436a-836c-95545bfe3e86
+  workspace-root     = <WSL 接收端实例状态目录>
   共享状态 / 源码仍须协调；这不是自动路径转换规则。
 
 远端独立副本：
   Project.Repository = https://github.com/example/my-project.git
   本地绑定 project-root = /srv/checkouts/project-a（接入端显式配置，不由 URL 猜名）
-  workspace-root     = /srv/checkouts/project-a/.harness/77c8b8c0-2ec1-436a-836c-95545bfe3e86
+  workspace-root     = <Linux 接收端实例状态目录>
   execution-root     = 接入端另行准备的 Run 工作副本；成果按提交 / 补丁交接，不只给本机路径。
 
 同一 Connector、同一物理根、另一个 project_id：
@@ -255,7 +252,7 @@ Project.Repository = null 且无已核对绑定：
 | W6 | 取消、unknown、网络断开、重启 | 不按超时认定停止或释放资源；核对原 Run，避免重复副作用 |
 | W7 | 活跃 Run 中改路径、断网读不到新元数据 | 不静默切目录，新工作等待重新核对，旧工作按既有绑定收尾 |
 | W8 | 路径穿越、前缀相似路径、junction / 符号链接、无权写入 | 不越过授权根，不覆盖他人状态；能力不足时报告并停止相关写入 |
-| W9 | `.harness` 已跟踪、忽略规则被覆盖、linked worktree | 写私有内容前发现问题；使用实际 Git 路径，不误报已安全排除 |
+| W9 | 旧 `.harness` 已跟踪、缺少忽略规则、linked worktree | 会话绑定不写入项目、不依赖忽略规则，已有文件保持原样 |
 | W10 | 不存在 / 只读根、缺项目位置、纯 MCP 且无显式绑定 | 明确说明缺少绑定 / 能力，不猜根、不自动创建或虚构执行成功 |
 | W11 | 记忆格式升级失败、崩溃恢复、清理临时副本 | 保留可恢复状态、未交付成果和长期记忆，不误删其他 Connector |
 | W12 | 分支变化、脏文件、旧记忆、Review 期间源码变化 | 不强制清理；记忆重新核对，Review / 测试仍对应固定成果版本 |

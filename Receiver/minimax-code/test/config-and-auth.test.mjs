@@ -153,6 +153,34 @@ test('buildMcodeEnv isolates directories, clears MAVIS vars, disables telemetry,
   assert.equal(env.MINIMAX_API_KEY, 'instance-key-123');
 });
 
+test('mcode uses the receiver-private Node compile cache only for JS launchers with no user setting', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-compile-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'home');
+  const stateDir = path.join(dir, 'state');
+  const executable = path.join(dir, 'cli.js');
+  const baseEnv = { HOME: path.join(dir, 'profile') };
+  const build = overrides => buildMcodeEnv({ home, stateDir, executable, baseEnv, ...overrides }).NODE_COMPILE_CACHE;
+  assert.equal(build(), path.join(stateDir, 'node-compile-cache'));
+  assert.equal(baseEnv.NODE_COMPILE_CACHE, undefined);
+  assert.equal(build({ baseEnv: { ...baseEnv, NODE_COMPILE_CACHE: 'custom' } }), 'custom');
+  assert.equal(build({ baseEnv: { ...baseEnv, NODE_DISABLE_COMPILE_CACHE: '1' } }), undefined);
+  assert.equal(build({ stateDir: null }), undefined);
+  assert.equal(build({ executable: path.join(dir, 'mcode.exe') }), undefined);
+  if (process.platform !== 'win32') {
+    const link = path.join(dir, 'mcode');
+    await writeFile(executable, '', { mode: 0o700 });
+    await symlink(executable, link);
+    assert.equal(build({ executable: link }), path.join(stateDir, 'node-compile-cache'));
+    const lookup = PATH => build({ executable: 'mcode', baseEnv: { ...baseEnv, PATH } });
+    assert.equal(lookup(dir), path.join(stateDir, 'node-compile-cache'));
+    const native = path.join(dir, 'native');
+    await mkdir(native);
+    await writeFile(path.join(native, 'mcode'), '', { mode: 0o700 });
+    assert.equal(lookup([native, dir].join(path.delimiter)), undefined);
+  }
+});
+
 test('sign-in writes env-ref config.yaml without plaintext secret and accurately gates readiness', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-signin-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

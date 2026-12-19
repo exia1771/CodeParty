@@ -44,6 +44,7 @@ public sealed class MetaQuery : IMetaQuery
                 ConversationReceiverWorkspaces = true,
                 ReceiverWorkspaceIntents = true,
                 ReceiverWorkspaceEvents = true,
+                ReceiverNativePrewarm = true,
                 ReceiverWorkspaceResources = true,
                 ReceiverBrowserPreviews = true,
                 ReceiverBrowserPreviewStream = true,

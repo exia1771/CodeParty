@@ -61,10 +61,10 @@ export function workspaceIntentChanges(response, instanceId, bindings, { branchS
  */
 export class WorkspaceIntentSubscription {
   constructor({ hub, instanceId, onSnapshot, onSnapshotQueued, onSnapshotSettled, onSnapshotConnected, onModelSettingsChange,
-    onInboxWake, onError, applyBrowserSites = applyBrowserSitesSnapshot,
+    onInboxWake, onNativePrewarm, onError, applyBrowserSites = applyBrowserSitesSnapshot,
     backoffMs = [1000, 2000, 5000, 10000, 30000] }) {
     Object.assign(this, { hub, instanceId, onSnapshot, onSnapshotQueued, onSnapshotSettled, onSnapshotConnected,
-      onModelSettingsChange, onInboxWake, onError, applyBrowserSites, backoffMs });
+      onModelSettingsChange, onInboxWake, onNativePrewarm, onError, applyBrowserSites, backoffMs });
     // Snapshot application is serialized independently from frame reads so a slow
     // native/browser apply cannot hold back a following inbox_wake frame.
     this.snapshotChain = Promise.resolve();
@@ -120,8 +120,19 @@ export class WorkspaceIntentSubscription {
         let previousModelVersion;
         let previousCatalogRefresh;
         const query = { receiver_instance_id: this.instanceId, ...(this.onInboxWake ? { inbox_wake: 'true' } : {}) };
+        if (this.onNativePrewarm) query.native_prewarm = 'true';
+        let snapshotConnector;
         for await (const frame of this.hub.events('/api/v1/receiver-workspaces/events', query, { signal: connection.signal })) {
           if (signal.aborted) return;
+          if (frame.event === 'native_prewarm') {
+            // Optional, lossy hint. It cannot replace a snapshot or block inbox reads.
+            if (!query.native_prewarm || !announcedSnapshot || token.stale) continue;
+            let hint;
+            try { hint = JSON.parse(frame.data); } catch { continue; }
+            if (uuid(hint?.project_id) && uuid(hint.membership_id) && uuid(hint.branch_id))
+              this.onNativePrewarm?.(hint, snapshotConnector);
+            continue;
+          }
           if (frame.event === 'inbox_wake') {
             let wake;
             try { wake = JSON.parse(frame.data); } catch { invalid(); }
@@ -135,6 +146,7 @@ export class WorkspaceIntentSubscription {
           try { snapshot = JSON.parse(frame.data); } catch { invalid(); }
           if (snapshot?.receiver_instance_id !== this.instanceId || !uuid(snapshot.connector_id) || !Array.isArray(snapshot.workspaces)) invalid();
           noteFrame();
+          snapshotConnector = snapshot.connector_id;
           const workspace = JSON.stringify([snapshot.connector_id, snapshot.workspaces]);
           const applySnapshot = workspace !== previousWorkspace;
           let sequence = null;

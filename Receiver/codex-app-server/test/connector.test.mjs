@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { CODEX_HARNESS, createConnector } from '../src/connector.mjs';
@@ -1281,7 +1281,7 @@ test('a long active turn publishes fresh heartbeats and manual stop targets exac
   await until(() => f.store.event(ids[7])?.state === 'completed');
 });
 
-test('workspace binding opens a native session before ready, persists isolated metadata and never preloads history', async t => {
+test('workspace binding opens a native session before ready, persists only in Receiver state and never preloads history', async t => {
   const f = await workspaceSetup(t);
   assert.equal(f.runtime.prompts.length, 0);
   assert.equal(f.runtime.opened[0].cwd, path.join(f.dir, 'work'));
@@ -1290,12 +1290,53 @@ test('workspace binding opens a native session before ready, persists isolated m
   assert.equal(receipt.generation, 0);
   assert.equal(receipt.actual_path, path.join(f.dir, 'work'));
   assert.equal(f.hub.reports.at(-1).capabilities.workspace_sessions.state, 'supported');
-  const metadata = path.join(f.dir, 'work', '.harness', 'codex', f.store.installationId, ids[15], projectId, membershipId, connectorId, 'session.json');
-  const saved = JSON.parse(await readFile(metadata, 'utf8'));
-  assert.equal(saved.native_session_id, 'thread-1');
-  assert.equal(saved.connector_id, connectorId);
-  assert.equal((await readFile(metadata, 'utf8')).includes('SYNTHETIC_TOKEN'), false);
-  assert.equal(await readFile(path.join(f.dir, 'work', '.harness', '.gitignore'), 'utf8'), '*\n');
+  const saved = (await Store.open(f.store.dir)).binding(projectId);
+  assert.equal(saved.sessionId, 'thread-1');
+  assert.equal(saved.connectorId, connectorId);
+  assert.equal(saved.workspaceReceipt.actual_path, receipt.actual_path);
+  assert.equal((await readFile(f.store.file, 'utf8')).includes('SYNTHETIC_TOKEN'), false);
+  assert.deepEqual(await readdir(receipt.actual_path), []);
+});
+
+test('a stale workspace request cannot open a thread or roll back a newer private binding', async t => {
+  const f = await workspaceSetup(t, { before: store => store.setBinding(projectId, {
+    membershipId, agentId, connectorId, sessionId: 'newer', workspaceGeneration: 3, workspaceRequestId: ids[10],
+    workspaceRequestedPath: null,
+  }) });
+  assert.equal(f.runtime.opened.length, 0);
+  assert.equal(f.hub.reports.at(-1).workspace.error_code, 'state_conflict');
+  const saved = (await Store.open(f.store.dir)).binding(projectId);
+  assert.equal(saved.workspaceGeneration, 3);
+  assert.equal(saved.sessionId, 'newer');
+  assert.equal(f.runtime.prompts.length, 0);
+});
+
+test('a saved default session does not follow a changed actual directory without branches', async t => {
+  const f = await workspaceSetup(t, { before: store => store.setBinding(projectId, {
+    membershipId, agentId, connectorId, sessionId: 'old-directory', workspaceGeneration: 0,
+    workspaceRequestId: null, workspaceRequestedPath: null,
+    workspaceReceipt: { state: 'ready', generation: 0, actual_path: path.join(store.dir, 'different') },
+  }) });
+  assert.equal(f.runtime.opened[0].savedThreadId, null);
+  assert.equal(f.store.binding(projectId).sessionId, 'thread-1');
+});
+
+test('restart trusts only private state and leaves legacy project metadata untouched', async t => {
+  let marker;
+  const f = await workspaceSetup(t, { before: async store => {
+    const work = path.join(path.dirname(store.dir), 'work');
+    const install = ids[9];
+    await store.ensureInstallationId(() => install);
+    marker = path.join(work, '.harness', 'codex', install, ids[15], projectId, membershipId, connectorId, 'session.json');
+    await mkdir(path.dirname(marker), { recursive: true });
+    await writeFile(marker, 'invalid legacy metadata');
+    await store.setBinding(projectId, { membershipId, agentId, connectorId, sessionId: 'private-thread',
+      workspaceGeneration: 0, workspaceRequestId: null, workspaceRequestedPath: null,
+      workspaceReceipt: { state: 'ready', generation: 0, actual_path: work } });
+  } });
+  assert.equal(f.runtime.opened[0].savedThreadId, 'private-thread');
+  assert.equal(await readFile(marker, 'utf8'), 'invalid legacy metadata');
+  assert.deepEqual(await readdir(path.join(f.dir, 'work', '.harness')), ['codex']);
 });
 
 test('directory switch and manual restart create new sessions once and skip old queued inbox history', async t => {
@@ -1397,15 +1438,16 @@ test('restarting the receiver resumes the matching generation, while a new reque
   await f.instance.stop();
   const runtime = new Native();
   const resumed = await createConnector({ config: f.instance.config, hub: f.hub, runtime, store: await Store.open(f.store.dir), log });
-  t.after(() => resumed.stop());
-  assert.equal(runtime.opened[0].savedThreadId, 'thread-1');
-  assert.equal(runtime.prompts.length, 0);
-  await resumed.stop();
+  try {
+    assert.equal(runtime.opened[0].savedThreadId, 'thread-1');
+    assert.equal(runtime.prompts.length, 0);
+  } finally { await resumed.stop(); }
   f.hub.workspace = { generation: 1, request_id: ids[10], requested_path: null, history_after_event_seq: 0, state: 'pending' };
   const runtime2 = new Native();
   const restarted = await createConnector({ config: f.instance.config, hub: f.hub, runtime: runtime2, store: await Store.open(f.store.dir), log });
-  t.after(() => restarted.stop());
-  assert.equal(runtime2.opened[0].savedThreadId, null);
+  try {
+    assert.equal(runtime2.opened[0].savedThreadId, null);
+  } finally { await restarted.stop(); }
 });
 
 test('a receiver restart at generation two renews before reporting and preserves queued work and native mapping', async t => {
@@ -1758,10 +1800,11 @@ test('scoped approval binds the current nonzero session, persists its reset mark
   const runtime = new Native();
   const restarted = await createConnector({ config: f.instance.config, hub: f.hub,
     runtime, store: await Store.open(f.store.dir), log });
-  t.after(() => restarted.stop());
-  assert.equal(runtime.opened[0].savedThreadId, null, 'an approved session is never resumed by a new receiver instance');
-  assert.equal(restarted.store.binding(projectId).sessionApproval, undefined, 'new context has no persistent grant marker');
-  assert.notEqual(restarted.instanceId, f.instance.instanceId);
+  try {
+    assert.equal(runtime.opened[0].savedThreadId, null, 'an approved session is never resumed by a new receiver instance');
+    assert.equal(restarted.store.binding(projectId).sessionApproval, undefined, 'new context has no persistent grant marker');
+    assert.notEqual(restarted.instanceId, f.instance.instanceId);
+  } finally { await restarted.stop(); }
 });
 
 test('unknown scope choices never downgrade into one-time approval, even with an old Hub', async t => {
@@ -3762,15 +3805,13 @@ test('switching receivers in the same workspace isolates C2 and cleanly resets C
   assert.equal(hub.reports.at(-1).workspace.state, 'ready');
   await f.store.setBinding(projectId, { ...f.store.binding(projectId), sessionApproval: true });
 
-  // Hub switches membership to C2 on the same directory; C1 drops its route and C2 writes isolated metadata.
+  // Hub switches membership to C2 on the same directory; C1 drops its route and C2 uses independent Receiver state.
   hub.visible = false;
   await f.instance.discover();
   assert.equal(f.store.wasRebound(projectId), true);
-  const c2Ids = { kind: 'codex', installationId: f.store.installationId, hubInstanceId: ids[15], projectId, membershipId, connectorId: otherConnector };
-  const c2File = path.join(workDir, '.harness', 'codex', f.store.installationId, ids[15], projectId, membershipId, otherConnector, 'session.json');
-  const { writeWorkspaceSession } = await import('../../common/workspace.mjs');
-  await writeWorkspaceSession(workDir, { ...c2Ids, generation: 1, sessionId: 'c2-native-1' });
-  assert.equal(JSON.parse(await readFile(c2File, 'utf8')).native_session_id, 'c2-native-1');
+  const second = await Store.open(path.join(f.dir, 'state-c2'));
+  await second.setBinding(projectId, { membershipId, agentId, connectorId: otherConnector,
+    sessionId: 'c2-native-1', workspaceGeneration: 1, workspaceReceipt: { state: 'ready', actual_path: workDir } });
 
   // Switch back to C1 with a fresh Hub session generation (0 < C1's prior generation 1).
   hub.visible = true;
@@ -3781,9 +3822,9 @@ test('switching receivers in the same workspace isolates C2 and cleanly resets C
   assert.equal(hub.reports.at(-1).workspace.error_code ?? null, null);
   assert.equal(f.runtime.opened.at(-1).savedThreadId, null);
   assert.equal(f.store.wasRebound(projectId), false);
-  const c1File = path.join(workDir, '.harness', 'codex', f.store.installationId, ids[15], projectId, membershipId, connectorId, 'session.json');
-  assert.equal(JSON.parse(await readFile(c1File, 'utf8')).generation, 0);
-  assert.equal(JSON.parse(await readFile(c2File, 'utf8')).native_session_id, 'c2-native-1');
+  assert.equal(f.store.binding(projectId).workspaceGeneration, 0);
+  assert.equal((await Store.open(second.dir)).binding(projectId).sessionId, 'c2-native-1');
+  await assert.rejects(lstat(path.join(workDir, '.harness')), { code: 'ENOENT' });
 
   // Even without dropRoute (offline C1 -> C2 -> C1), an advancing Hub context_version with reset generation avoids conflict.
   hub.workspace = { generation: 2, request_id: ids[12], requested_path: null, history_after_event_seq: 0, state: 'pending', applied: null };

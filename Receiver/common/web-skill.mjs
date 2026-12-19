@@ -1,5 +1,6 @@
 // Explicit web-artifact skill for the current user message only. This module is pure
 // classification plus the per-request grant marker; it never loads a skill or calls a tool.
+import { createHash } from 'node:crypto';
 import { appendFile, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,10 +36,11 @@ export function webCliPaths({ stateDir, workspace = null, projectId, membershipI
   if (!stateDir || !projectId || !membershipId) return null;
   const key = `${safePart(projectId)}_${safePart(membershipId)}_${safePart(branchId)}`;
   const dir = path.join(stateDir, 'cli-sessions');
-  // The shell may not share the Receiver's private state dir (/tmp or home). Keep the
-  // capability descriptor beside the workspace; the grant/done ledger stays in state.
-  const sessionDir = workspace ? path.join(workspace, '.harness', 'cli') : dir;
-  return { key, dir, sessionDir, sessionFile: path.join(sessionDir, `${key}.json`),
+  // A retargeted route can briefly have two live endpoints. Give each workspace its
+  // own descriptor, but keep one current grant and replay ledger per route.
+  const identity = JSON.stringify([key, workspace ? path.normalize(workspace) : null]);
+  const sessionName = createHash('sha256').update(identity).digest('hex');
+  return { key, dir, sessionDir: dir, sessionFile: path.join(dir, `${sessionName}.json`),
     grantFile: path.join(dir, `${key}.grant.json`), doneFile: path.join(dir, `${key}.done.jsonl`) };
 }
 

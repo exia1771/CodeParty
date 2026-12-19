@@ -17,7 +17,15 @@ public sealed partial class AdminService
             throw Fail.Validation($"At most {BranchSessionLimits.MaxForegroundBranches} foreground branches.", "branch_ids");
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         LoadLiveProject(session, projectId);
-        BranchPresence.Set(projectId, branchIds.Distinct(), clock.UtcNow);
+        var entered = BranchPresence.Set(projectId, branchIds, clock.UtcNow);
+        if (entered.Length == 0 || !inboxNotifier.HasPrewarmSubscribers) return;
+
+        // The stream rechecks the route and visibility before sending. Do no workspace or session work here.
+        var routes = session.QueryNoTracking<ProjectMember>()
+            .Where(member => member.ProjectId == projectId && member.ScopeBranchId == null && member.ParticipationConnectorId != null)
+            .Select(member => new { member.ParticipationConnectorId, member.MembershipId, member.ReceiverRoutingRevision }).ToArray();
+        foreach (var route in routes)
+            inboxNotifier.NotifyPrewarm(route.ParticipationConnectorId!.Value, projectId, route.MembershipId, route.ReceiverRoutingRevision, entered);
     }
 
     public async Task<BranchSessionListView> GetBranchSessionsAsync(Guid projectId, CancellationToken cancellationToken = default)

@@ -17,7 +17,7 @@ function harness() {
       buffer = buffer.slice(newline + 1);
     }
   });
-  return { peer, inbound, lines };
+  return { peer, inbound, outbound, lines };
 }
 
 const frame = value => `${JSON.stringify(value)}\n`;
@@ -28,6 +28,14 @@ test('resolves a request by id', async () => {
   await new Promise(resolve => setImmediate(resolve));
   inbound.write(frame({ jsonrpc: '2.0', id: lines.at(-1).id, result: { sessionId: 's1' } }));
   assert.deepEqual(await pending, { sessionId: 's1' });
+});
+
+test('a broken child stdin rejects initialization through the normal ACP shutdown path', async () => {
+  const { peer, outbound } = harness();
+  const pending = peer.request('initialize', {}, 1000);
+  outbound.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+  await assert.rejects(pending, { code: 'PROCESS_IO_FAILED' });
+  assert.equal(peer.closed, true);
 });
 
 test('noise never carries raw line content', () => {
@@ -130,6 +138,31 @@ test('prompt completion invalidates permission RPC synchronously before the next
   assert.equal(reply({ outcome: { outcome: 'selected', optionId: 'allow-once' } }), false);
   assert.equal(lines.filter(item => item.id === 'old').length, 1);
   assert.equal(lines.find(item => item.id === 'old').result.outcome.outcome, 'cancelled');
+  await prompt;
+  peer.close();
+});
+
+test('a resumed session can approve a new prompt but cannot revive pre-close callbacks', async () => {
+  const { peer, inbound, lines } = harness();
+  const requests = [];
+  peer.on('request', (_, respond, current) => requests.push({ respond, current }));
+  const request = id => frame({ jsonrpc: '2.0', id, method: 'session/request_permission', params: { sessionId: 's1' } });
+  const result = () => frame({ jsonrpc: '2.0', id: lines.at(-1).id, result: {} });
+  inbound.write(request('old'));
+  const close = peer.request('session/close', { sessionId: 's1' }, 1000);
+  inbound.write(result());
+  await close;
+  assert.equal(requests[0].current.isPending(), false);
+  const resume = peer.request('session/resume', { sessionId: 's1' }, 1000);
+  inbound.write(result());
+  await resume;
+  const prompt = peer.request('session/prompt', { sessionId: 's1' }, 1000);
+  const complete = result();
+  inbound.write(request('new'));
+  assert.equal(requests[0].respond({ outcome: { outcome: 'cancelled' } }), false);
+  assert.equal(requests[1].respond({ outcome: { outcome: 'selected', optionId: 'allow-once' } }), true);
+  assert.equal(lines.at(-1).id, 'new');
+  inbound.write(complete);
   await prompt;
   peer.close();
 });

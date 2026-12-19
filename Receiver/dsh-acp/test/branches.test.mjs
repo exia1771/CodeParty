@@ -2,7 +2,7 @@
 // (receiver-route-model-settings.md) against a synthetic ACP agent. Fixed fake text only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createConnector } from '../src/connector.mjs';
@@ -28,6 +28,8 @@ const source = `#!${process.execPath}
 import { createInterface } from 'node:readline';
 import { appendFileSync, existsSync, readFileSync, writeFileSync, openSync, closeSync, unlinkSync, renameSync } from 'node:fs';
 import { Socket } from 'node:net';
+// A version probe has no ACP input stream. Report no version immediately.
+if (process.argv.includes('--version')) process.exit(0);
 const closed = new Set();
 const active = new Set();
 const sessions = () => existsSync(process.env.SYNTHETIC_SESSIONS) ? JSON.parse(readFileSync(process.env.SYNTHETIC_SESSIONS, 'utf8')) : { next: 0, known: [] };
@@ -259,6 +261,8 @@ async function setup(t, { branches = true, routeOverrides = false, models = fals
   imageInput = false, turnControls = false, isolated = false, operations = false, discoveryMs = null, confirmedHistory = false,
   scopeBranchId = null } = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-dsh-branches-'));
+  // Register this synthetic executable only in the disposable fixture, including restarts.
+  t.mock.property(process, 'env', { ...process.env, HARNESSHUB_UPDATE_STATE_DIR: path.join(dir, 'updates') });
   const work = path.join(dir, 'work'), second = path.join(dir, 'second'), trace = path.join(dir, 'trace.jsonl');
   const controlFile = path.join(dir, 'control.json'), sessionsFile = path.join(dir, 'sessions.json');
   await mkdir(work); await mkdir(second);
@@ -521,12 +525,8 @@ test('DSH keeps one native session per branch, resumes it on switch-back and nev
   const map = f.store.branchSessions(projectId, { membershipId, connectorId });
   assert.deepEqual(Object.fromEntries(Object.entries(map).map(([key, value]) => [key, value.sessionId])), { [A]: 'native-1', [B]: 'native-2', [C]: 'native-3' });
   assert.equal(map[A].actualPath, f.work);
-  // The workspace metadata keeps exactly its eight keys and the current session only.
-  const metadata = path.join(f.work, '.harness', 'deepseek', f.store.installationId, ids[15], projectId, membershipId, connectorId, 'session.json');
-  const saved = JSON.parse(await readFile(metadata, 'utf8'));
-  assert.deepEqual(Object.keys(saved).sort(), ['connector_id', 'generation', 'hub_instance_id', 'installation_id', 'membership_id',
-    'native_session_id', 'project_id', 'version']);
-  assert.equal(saved.native_session_id, 'native-3');
+  assert.equal(f.store.binding(projectId).sessionId, 'native-3');
+  await assert.rejects(lstat(path.join(f.work, '.harness')), { code: 'ENOENT' });
 });
 
 test('DSH subscribes to ready and failed intents, reconnects from a snapshot, and never polls idle workspaces', options, async t => {
@@ -637,14 +637,12 @@ test('DSH changes running permissions in place and an old approval cannot grant 
   await until(() => ['completed', 'failed'].includes(f.store.event(ids[4])?.state));
 });
 
-for (const branchSessions of [false, true]) test(`permission SSE preserves the running native session and metadata (branch sessions ${branchSessions})`, permissionOptions, async t => {
+for (const branchSessions of [false, true]) test(`permission SSE preserves the running native session without project files (branch sessions ${branchSessions})`, permissionOptions, async t => {
   const f = await setup(t, { permissionModes: true, livePermissionModes: true, branchSessions, fastIntents: true,
     workspace: { permission_mode: 'workspace_write' } });
   await f.report(0);
   assert.equal(f.hub.reports.at(-1).capabilities.live_permission_modes.state, 'supported');
   const thread = f.store.binding(projectId).sessionId;
-  const metadata = path.join(f.work, '.harness', 'deepseek', f.store.installationId, ids[15], projectId, membershipId, connectorId, 'session.json');
-  const originalMetadata = await readFile(metadata, 'utf8');
   await f.control({ holdFirstPrompt: true });
   f.hub.send(1);
   await until(async () => (await f.frames()).some(frame => frame.method === 'session/prompt'));
@@ -656,7 +654,7 @@ for (const branchSessions of [false, true]) test(`permission SSE preserves the r
     assert.equal(f.hub.reports.at(-1).workspace.permission_mode, mode);
     assert.equal(f.store.binding(projectId).sessionId, thread);
     assert.equal(f.store.event(ids[4]).state, 'in_flight');
-    assert.equal(await readFile(metadata, 'utf8'), originalMetadata);
+    await assert.rejects(lstat(path.join(f.work, '.harness')), { code: 'ENOENT' });
   }
   // A delayed snapshot of the previous selection must not suspend a present branch.
   f.hub.request(0, { request_id: null, state: 'ready', permission_revision: 2, permission_mode: 'workspace_write' });
@@ -1363,9 +1361,8 @@ test('CB2 isolates simultaneous branch intents, stages unopened inputs and keeps
   assert.equal(prompts.every(frame => frame.prompt.includes(projectId) && !frame.prompt.includes(`${projectId}:${B}`)), true);
   const key = `${projectId}:${B}`;
   assert.equal(f.store.binding(key).sessionId, 'native-2');
-  const metadata = JSON.parse(await readFile(path.join(f.work, '.harness', 'deepseek', f.store.installationId,
-    f.store.hubInstanceId, projectId, membershipId, connectorId, 'session.json'), 'utf8'));
-  assert.equal(metadata.native_session_id, 'native-1');
+  assert.equal(f.store.binding(projectId).sessionId, 'native-1');
+  await assert.rejects(lstat(path.join(f.work, '.harness')), { code: 'ENOENT' });
   f.hub.additional = [];
   await until(() => !f.hub.reports.at(-1).branch_sessions?.length);
   assert.equal((await f.frames()).some(frame => frame.method === 'session/close' && frame.sessionId === 'native-2'), false);

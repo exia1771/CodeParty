@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text.Json;
 using HarnessHub.Application.Abstractions;
+using HarnessHub.Application.Security;
+using HarnessHub.Application.Services;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Branches;
@@ -22,6 +24,36 @@ public sealed partial class BranchSessionTests(ServerTestFixture fixture) : ICla
     private IAdminService Admin => fixture.GetService<IAdminService>();
     private IQueryService Queries => fixture.GetService<IQueryService>();
     private ICommandService Commands => fixture.GetService<ICommandService>();
+
+    [Fact]
+    public async Task Switching_to_an_unopened_branch_hints_without_creating_a_session_and_drops_hidden_branches()
+    {
+        var route = await RouteAsync(branchSessions: true);
+        Assert.True(fixture.GetService<IMetaQuery>().GetMeta().Entries.ReceiverNativePrewarm);
+        var hidden = await CreateBranchAsync(route.ProjectId);
+        var shown = await CreateBranchAsync(route.ProjectId);
+        var principal = await fixture.GetService<IConnectorAuthenticator>()
+            .AuthenticateAsync(route.World.Developer.Token, CancellationToken.None);
+        var accessor = fixture.GetService<IPrincipalAccessor>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var events = fixture.GetService<IReceiverWorkspaceService>()
+            .ReadAsync(route.InstanceId, false, true, timeout.Token).GetAsyncEnumerator(timeout.Token);
+        using (accessor.Push(principal))
+        {
+            Assert.True(await events.MoveNextAsync());
+            Assert.Single(Assert.IsType<ReceiverWorkspaceEvent.Intents>(events.Current).View.Workspaces);
+        }
+
+        await Admin.SetForegroundBranchesAsync(route.ProjectId, [hidden]);
+        await Admin.SetForegroundBranchesAsync(route.ProjectId, [shown]);
+        using (accessor.Push(principal))
+        {
+            Assert.True(await events.MoveNextAsync());
+            Assert.Equal(new ReceiverWorkspaceEvent.NativePrewarm(route.ProjectId, route.MembershipId, shown), events.Current);
+        }
+        Assert.Empty(await RowsAsync(route));
+        Assert.Single(await IntentsAsync(route));
+    }
 
     [Fact]
     public async Task Permission_mode_requires_current_capable_receiver_and_matching_branch_receipt()

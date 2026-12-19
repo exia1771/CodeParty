@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createConnector } from '../src/connector.mjs';
@@ -1148,10 +1148,9 @@ test('CB2 routes concurrent branch turns independently and ACK waits for an unop
   const context = f.instance.approvalContext(other, other.threadId);
   assert.equal(context.branch_id, B);
   assert.equal(f.instance.approvalContext(base, base.threadId).branch_id, undefined);
-  const metadata = JSON.parse(await readFile(path.join(f.dir, 'work', '.harness', 'codex', f.store.installationId, f.store.hubInstanceId,
-    projectId, membershipId, connectorId, 'session.json'), 'utf8'));
-  assert.equal(metadata.native_session_id, base.threadId);
-  assert.equal(Object.keys(metadata).length, 8);
+  assert.equal(f.store.binding(projectId).sessionId, base.threadId);
+  assert.equal(f.store.binding(`${projectId}:${B}`).sessionId, other.threadId);
+  await assert.rejects(lstat(path.join(f.dir, 'work', '.harness')), { code: 'ENOENT' });
   f.runtime.emit('work', { threadId: other.threadId, type: 'plan', plan: [{ text: 'SYNTHETIC_B_STEP', status: 'in_progress' }] });
   f.instance.syncWork();
   await until(() => hub.workPosts.some(post => post.branch_id === B && post.snapshot.plan?.length));

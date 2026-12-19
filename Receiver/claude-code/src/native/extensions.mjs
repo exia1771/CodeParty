@@ -191,13 +191,18 @@ export class ClaudeExtensions {
     }
     if (typeof query?.mcpServerStatus !== 'function' || typeof query.getContextUsage !== 'function') throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');
     const deadline = now() + STATUS_TIMEOUT;
+    // Local MCP servers often connect just after the first inventory read.
+    // Recheck early, then use the normal cadence for slower servers.
+    let pollMs = 25;
     let servers;
     for (;;) {
       try { servers = await query.mcpServerStatus(); } catch { throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory'); }
       if (!Array.isArray(servers)) throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');
       if (!servers.some(server => server?.status === 'pending')) break;
-      if (now() >= deadline) throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');
-      await sleep(250);
+      const remaining = deadline - now();
+      if (remaining <= 0) throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');
+      await sleep(Math.min(pollMs, remaining));
+      pollMs = Math.min(pollMs * 2, 250);
     }
     const seen = new Set();
     for (const server of servers) {

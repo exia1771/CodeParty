@@ -301,7 +301,7 @@ export async function callMemoryTool(config, name, args) {
     if (!hasAgent && !hasRoot) throw Object.assign(new Error('MEMORY_INVALID'), { code: 'MEMORY_INVALID' });
     throw disabled();
   }
-  const store = createMemoryStore({ ...config.localContext, workspace: config.workspace },
+  const store = createMemoryStore({ ...config.localContext, workspace: config.workspace, stateDir: config.stateDir },
     { scopes, secretValues: [config.token] });
   switch (name) {
     case 'memory_save': return await store.save(args);

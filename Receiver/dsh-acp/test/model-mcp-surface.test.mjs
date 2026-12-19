@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { MODEL_MCP_ALLOWLIST } from '../../common/hub-mcp.mjs';
 import { extensionCatalog } from '../../common/extensions.mjs';
+import { AcpProcess } from '../src/acp/process.mjs';
 import { DshExtensions } from '../src/acp/extensions.mjs';
 import { DshNativeRuntime } from '../src/native/runtime.mjs';
 
@@ -112,6 +114,8 @@ test('DSH opens new sessions on /mcp/model when verifiable, keeps old Hub and no
   const idNoFd3 = await runtime.open({ cwd: dir, route });
   assert.equal(opened[2].hubUrl, 'http://127.0.0.1:5617/mcp');
   assert.equal(runtime.sessions.get(idNoFd3).hubMcpSurface, 'legacy');
+  proc.inventory = () => assert.fail('no inventory request without the private channel');
+  assert.equal(await runtime.hasTool(idNoFd3, 'harnesshub', 'tool_help'), false);
 });
 
 test('DSH falls back once on inventory mismatch without blacklisting, and preserves explicit failure on unattributed RPC errors', async t => {
@@ -476,4 +480,211 @@ test('DSH does not swallow user-extension verification failures into MCP fallbac
   } finally {
     DshExtensions.prototype.prepare = origPrepare;
   }
+});
+
+test('controlled startup reuses only the compatibility handshake and starts a shared peer on demand',
+  { skip: process.platform !== 'linux' }, async t => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'hh-dsh-controlled-start-'));
+    const executable = path.join(dir, 'dsh');
+    await writeFile(executable, '');
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0-rc.2' }));
+    const runtime = makeRuntime(dir, { peer: null, proc: null });
+    runtime.config.executable = executable;
+    runtime.setEntries({ receiver_extensions: true, receiver_workspaces: true, session_permission_modes: true,
+      turn_steering: true, model_mcp_surface: true, tool_help: true });
+    t.after(async () => { await runtime.stop(); await rm(dir, { recursive: true, force: true }); });
+    const started = [], stopped = [], modes = [], inventory = [], changed = [];
+    const configOptions = currentValue => [{ id: 'model', type: 'select', currentValue,
+      options: [{ value: 'local-a' }, { value: 'local-b' }] }];
+    let seq = 0;
+    t.mock.method(AcpProcess.prototype, 'start', async function () {
+      started.push(this);
+      const peer = new EventEmitter();
+      peer.request = async (method, params) => {
+        if (method === 'session/new') return { sessionId: `session-${++seq}`, configOptions: configOptions('local-a') };
+        if (method === 'session/set_config_option') {
+          changed.push([this, params.value]);
+          return { configOptions: configOptions(params.value) };
+        }
+        throw new Error(`unexpected method ${method}`);
+      };
+      return { peer };
+    });
+    t.mock.method(AcpProcess.prototype, 'stop', async function () { stopped.push(this); });
+    t.mock.method(AcpProcess.prototype, 'initialize', async () => ({
+      protocolVersion: 1, agentInfo: { name: 'deepseek-harness-acp', version: '0.0.1' },
+      agentCapabilities: { mcpCapabilities: { http: true }, promptCapabilities: { image: {} } },
+    }));
+    t.mock.method(AcpProcess.prototype, 'permissionCapabilities', async () =>
+      ({ permission_modes: ['workspace_write', 'full_access'], turn_steering: true }));
+    t.mock.method(AcpProcess.prototype, 'applyPermissionMode', async function (_id, _cwd, mode) { modes.push([this, mode]); });
+    t.mock.method(AcpProcess.prototype, 'readPermissionMode', async () => modes.at(-1)[1]);
+    t.mock.method(AcpProcess.prototype, 'inventory', async function () {
+      inventory.push(this);
+      return this === started[0] ? { complete: true, servers: [], tools: [], skills: [] }
+        : { complete: true, servers: ['HarnessHub', 'harnesshub_local'], tools: MODEL_HUB_TOOLS, skills: [] };
+    });
+
+    assert.deepEqual(await runtime.start(), { name: 'deepseek-harness-acp', version: '0.0.1' });
+    assert.equal(started.length, 1);
+    assert.deepEqual(stopped, [started[0]]);
+    assert.equal(runtime.globalPeer, null);
+    assert.equal(runtime.acceptsImages && runtime.sessionPermissionModes && runtime.nativeTurnSteering, true);
+    assert.deepEqual(modes, [[started[0], 'workspace_write'], [started[0], 'full_access']]);
+    const extensions = { catalog_version: extensionCatalog([], true).version, extension_ids: [], definition_versions: {} };
+    const id = await runtime.open({ cwd: dir, route, extensions, settings: { model: 'local-b' }, permissionMode: 'workspace_write' });
+    assert.equal(started.length, 2);
+    assert.equal(runtime.sessions.get(id).process, started[1]);
+    assert.equal(runtime.getMetadata(id).model, 'local-b');
+    assert.deepEqual(changed, [[started[1], 'local-b']]);
+    assert.deepEqual(modes.at(-1), [started[1], 'workspace_write']);
+    assert.ok(inventory.includes(started[1]), 'real session has its own inventory verification');
+    assert.equal(runtime.globalPeer, null);
+
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    await runtime.close(id, { keepNative: true });
+    t.mock.timers.tick(300_000);
+    assert.equal(runtime.scoped.size, 0);
+    assert.deepEqual(stopped, [started[0], started[1]]);
+
+    // A restart can still encounter an old session without controlled extensions.
+    const legacy = await Promise.all(['left', 'right'].map(projectId =>
+      runtime.open({ cwd: dir, route: { ...route, projectId } })));
+    assert.equal(started.length, 3);
+    for (const threadId of legacy) assert.equal(runtime.sessions.get(threadId).process, started[2]);
+    await runtime.stop();
+    assert.equal(stopped.length, 3);
+  });
+
+test('resident DSH retires only parked sessions and joins a racing close before resuming', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'hh-dsh-resident-'));
+  const gate = Promise.withResolvers();
+  const calls = [];
+  let seq = 0, stops = 0, failClose = false;
+  const peer = { request: async (method, params) => {
+    calls.push([method, params.sessionId]);
+    if (method === 'session/new') return { sessionId: 'id-' + ++seq, configOptions: [] };
+    if (method === 'session/resume') return { configOptions: [] };
+    if (method === 'session/close') {
+      if (failClose) throw Object.assign(new Error('timeout'), { code: 'TIMEOUT' });
+      await gate.promise;
+      return {};
+    }
+    assert.fail('unexpected method ' + method);
+  } };
+  const proc = { stop: async () => { stops++; } };
+  const runtime = makeRuntime(dir, { peer, proc, extensionsCompatible: false });
+  runtime.keepSharedProcess = true;
+  t.after(async () => { gate.resolve(); await runtime.stop(); await rm(dir, { recursive: true, force: true }); });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const a = await runtime.open({ cwd: dir, route });
+  const b = await runtime.open({ cwd: dir, route: { ...route, projectId: 'other' } });
+  const restore = () => runtime.open({ cwd: dir, route, savedThreadId: a });
+  await runtime.close(a, { keepNative: true });
+  t.mock.timers.tick(299_999);
+  assert.equal(await restore(), a);
+  t.mock.timers.tick(1);
+  assert.equal(calls.length, 2, 'a quick switch reattaches and cancels the idle timer');
+  await runtime.close(a, { keepNative: true });
+  t.mock.timers.tick(300_000);
+  assert.deepEqual(calls.at(-1), ['session/close', a]);
+  const restored = restore();
+  await Promise.resolve();
+  assert.equal(calls.length, 3, 'a pending close cannot race a new session');
+  assert.equal(runtime.sessions.get(b).peer, peer);
+  gate.resolve();
+  assert.equal(await restored, a);
+  assert.deepEqual(calls.at(-1), ['session/resume', a]);
+  assert.equal(runtime.wasResumed(a), true);
+  await runtime.close(a, { keepNative: true });
+  await runtime.close(b, { keepNative: true });
+  t.mock.timers.tick(300_000);
+  await Promise.all([...runtime.idle.values()].map(s => s.closing));
+  assert.equal(runtime.idle.size, 0);
+  assert.equal(runtime.sessions.size, 0);
+  assert.equal(runtime.globalPeer, peer);
+  assert.equal(stops, 0);
+  assert.equal(await restore(), a);
+
+  // An ambiguous close must never kill a sibling or silently reattach the old handle.
+  const other = await runtime.open({ cwd: dir, route: { ...route, projectId: 'second' } });
+  failClose = true;
+  await runtime.close(a, { keepNative: true });
+  t.mock.timers.tick(300_000);
+  await assert.rejects(restore(), { code: 'ACP_SESSION_CLOSE_UNCONFIRMED' });
+  assert.equal(runtime.sessions.get(other).peer, peer);
+  assert.equal(stops, 0);
+  await runtime.close(other, { keepNative: true });
+  assert.equal(stops, 1, 'recycle only once safe after an ambiguous close');
+  assert.equal(runtime.globalPeer, null);
+});
+
+test('DSH shares one warm process, releases it only without leases and waits for exit before resume', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'hh-dsh-standby-'));
+  const runtime = makeRuntime(dir, { peer: null, proc: null });
+  const started = [], stopped = [], calls = [];
+  const barrier = Promise.withResolvers();
+  let recoveries = 0, seq = 0;
+  runtime.on('recovering', () => recoveries++);
+  t.after(async () => { barrier.resolve(); await runtime.stop(); await rm(dir, { recursive: true, force: true }); });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(AcpProcess.prototype, 'start', async function () {
+    started.push(this);
+    const peer = new EventEmitter();
+    peer.request = async (method, params) => {
+      calls.push(method);
+      if (method === 'session/new') return { sessionId: 'id-' + ++seq, configOptions: [] };
+      if (method === 'session/resume') return { sessionId: params.sessionId, configOptions: [] };
+      assert.fail('unexpected RPC ' + method);
+    };
+    this.testPeer = peer;
+    return { peer };
+  });
+  t.mock.method(AcpProcess.prototype, 'initialize', async () => ({
+    protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } },
+  }));
+  t.mock.method(AcpProcess.prototype, 'stop', async function () {
+    stopped.push(this);
+    this.testPeer.emit('closed');
+    await barrier.promise;
+  });
+  await runtime.start();
+  assert.equal(started.length, 1);
+  assert.deepEqual(calls, []);
+  const a = await runtime.open({ cwd: dir, route });
+  const b = await runtime.open({ cwd: dir, route: { ...route, projectId: 'other' } });
+  await runtime.close(a, { keepNative: true });
+  t.mock.timers.tick(300_001);
+  assert.equal(stopped.length, 0, 'a different project still owns the process');
+  await runtime.close(b, { keepNative: true });
+  t.mock.timers.tick(299_999);
+  assert.equal(stopped.length, 0);
+  t.mock.timers.tick(1);
+  assert.deepEqual(stopped, [started[0]]);
+  assert.equal(recoveries, 0);
+  assert.equal(runtime.globalPeer, null);
+  const warm = () => runtime.prewarm({ foreground: true, ...route });
+  const warming = warm();
+  await Promise.resolve();
+  assert.equal(started.length, 1, 'foreground also waits for home retirement');
+  barrier.resolve();
+  await warming;
+  assert.equal(started.length, 2);
+  assert.deepEqual(calls, ['session/new', 'session/new'], 'no project RPC on foreground');
+  t.mock.timers.tick(299_999);
+  await warm();
+  t.mock.timers.tick(299_999);
+  assert.equal(stopped.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(stopped.length, 2);
+  const pending = [warm(), warm()];
+  const resume = runtime.open({ cwd: dir, savedThreadId: a, route });
+  await Promise.all(pending);
+  assert.equal(await resume, a);
+  assert.equal(runtime.wasResumed(a), true);
+  assert.deepEqual(calls, ['session/new', 'session/new', 'session/resume']);
+  t.mock.timers.tick(600_000);
+  assert.equal(started.length, 3, 'concurrent foreground and resume share one start');
+  assert.equal(stopped.length, 2);
+  assert.equal(recoveries, 0);
 });

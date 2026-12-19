@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { link, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
@@ -8,12 +10,21 @@ import path from 'node:path';
 import { createMemoryStore, defaultMemoryRoot, MEMORY_MAX_CONTENT_CHARS, MEMORY_MAX_FILE_BYTES } from '../memory-store.mjs';
 
 const exec = promisify(execFile);
-const testDirectory = path.dirname(fileURLToPath(import.meta.url));
-const bindingOf = workspace => ({ workspace, kind: 'codex-app-server', installationId: 'installation', hubInstanceId: 'hub',
+// A WSL checkout can be on a Windows drive that cannot enforce a private 0700 root.
+const testDirectory = process.platform === 'win32' ? path.dirname(fileURLToPath(import.meta.url)) : path.resolve(tmpdir());
+const bindingOf = workspace => ({ workspace, stateDir: path.join(path.dirname(workspace), 'state'),
+  kind: 'codex-app-server', installationId: 'installation', hubInstanceId: 'hub',
   projectId: 'project', membershipId: 'member', connectorId: 'connector', branchId: 'branch-a', generation: 2 });
 const memoryPath = binding => path.join(binding.workspace, '.harness', binding.kind, binding.installationId,
   binding.hubInstanceId, binding.projectId, binding.membershipId, 'memory');
-const conversationFile = binding => path.join(memoryPath(binding), 'conversation.json');
+const originalFile = binding => path.join(memoryPath(binding), 'conversation.json');
+const conversationFile = binding => {
+  const owner = { kind: binding.kind, installation_id: binding.installationId, hub_instance_id: binding.hubInstanceId,
+    project_id: binding.projectId, membership_id: binding.membershipId, connector_id: binding.connectorId };
+  const oldPath = originalFile(binding);
+  const id = createHash('sha256').update(JSON.stringify([process.platform === 'win32' ? oldPath.toLowerCase() : oldPath, owner])).digest('hex');
+  return path.join(binding.stateDir, 'legacy-memory', id, 'conversation.json');
+};
 const sessionFile = binding => path.join(memoryPath(binding), 'sessions', `branch-${binding.branchId}.json`);
 const errorCode = code => error => error?.code === code;
 const modernBinding = binding => ({ ...binding, agentId: 'agent-a', memoryRoot: path.join(path.dirname(binding.workspace), 'shared-memory') });
@@ -34,7 +45,6 @@ async function seedRetiredBranch(binding, key = 'checkpoint', content = 'archive
 }
 
 async function fixture(t) {
-  // Workspace-contained temporary paths also work under the managed Windows sandbox.
   const base = await mkdtemp(path.join(testDirectory, '.memory-store-test-'));
   assert.equal(path.dirname(base), testDirectory);
   t.after(() => rm(base, { recursive: true, force: true }));
@@ -43,26 +53,30 @@ async function fixture(t) {
   return { base, binding: bindingOf(await realpath(workspace)) };
 }
 
-test('no-note reads are side-effect-free, and memory does not touch the eight-key session mapping', async t => {
+test('no-note reads are side-effect-free, and legacy writes stay in Receiver state', async t => {
   const { binding } = await fixture(t);
   const store = createMemoryStore(binding);
   assert.equal(await store.buildMemoryContext(), '');
   assert.deepEqual(await store.list(), { entries: [], next_cursor: null });
   assert.deepEqual(await store.delete({ scope: 'conversation', key: 'absent' }), { deleted: false, revision: null });
   await assert.rejects(lstat(path.join(binding.workspace, '.harness')), errorCode('ENOENT'));
+  await assert.rejects(lstat(binding.stateDir), errorCode('ENOENT'));
   const first = await store.save({ scope: 'conversation', key: 'theme', content: 'Prefer slate green', source: 'user preference', pinned: true });
   assert.equal(first.changed, true);
   assert.equal(first.entry.trust, 'agent_note');
   assert.equal(first.entry.revision, 1);
   assert.deepEqual(first.entry.origin, { branch_id: 'branch-a', generation: 2 });
-  assert.equal(await readFile(path.join(binding.workspace, '.harness', '.gitignore'), 'utf8'), '*\n');
+  assert.equal(await readFile(path.join(binding.stateDir, 'legacy-memory', '.gitignore'), 'utf8'), '*\n');
+  await assert.rejects(lstat(path.join(binding.workspace, '.harness')), errorCode('ENOENT'));
   const mapping = path.join(path.dirname(memoryPath(binding)), 'session.json');
+  await mkdir(path.dirname(mapping), { recursive: true });
   const previous = JSON.stringify({ version: 1, installation_id: binding.installationId, hub_instance_id: binding.hubInstanceId,
     project_id: binding.projectId, membership_id: binding.membershipId, connector_id: binding.connectorId,
     generation: binding.generation, native_session_id: 'native-session' });
   await writeFile(mapping, previous);
   await store.save({ scope: 'conversation', key: 'checkpoint', content: 'first task' });
   assert.equal(await readFile(mapping, 'utf8'), previous);
+  await assert.rejects(lstat(originalFile(binding)), errorCode('ENOENT'));
   assert.equal((await store.read({ scope: 'conversation', key: 'checkpoint' })).content, 'first task');
   await assert.rejects(lstat(sessionFile(binding)), errorCode('ENOENT'));
 });
@@ -84,8 +98,32 @@ test('legacy conversation stays private to its membership; retired branch files 
   await assert.rejects(first.delete({ scope: 'session', key: 'private-branch' }), errorCode('MEMORY_INVALID'));
   assert.doesNotMatch(await first.buildMemoryContext(), /branch a fact|private-branch/);
   assert.equal(await readFile(sessionFile(binding), 'utf8'), archived);
-  await assert.rejects(createMemoryStore({ ...binding, connectorId: 'wrong' }).list(), errorCode('MEMORY_CONFLICT'));
+  assert.deepEqual(await visibleScopes(createMemoryStore({ ...binding, connectorId: 'other' })), []);
   assert.equal((await createMemoryStore({ ...binding, branchId: null, generation: 1 }).read({ scope: 'conversation', key: 'shared' })).content, 'conversation fact');
+});
+
+test('a verified workspace note imports once without granting access to a different connector or resurrecting deleted notes', async t => {
+  const { base, binding } = await fixture(t);
+  const old = createMemoryStore({ ...binding, stateDir: path.join(base, 'old-state') });
+  const note = { scope: 'conversation', key: 'decision', content: 'workspace fixture' };
+  const original = await old.save(note);
+  const raw = await readFile(conversationFile({ ...binding, stateDir: path.join(base, 'old-state') }), 'utf8');
+  await mkdir(memoryPath(binding), { recursive: true });
+  await writeFile(originalFile(binding), raw);
+  const wrong = createMemoryStore({ ...binding, connectorId: 'wrong' });
+  await assert.rejects(wrong.list(), errorCode('MEMORY_CONFLICT'));
+  await assert.rejects(wrong.save(note), errorCode('MEMORY_CONFLICT'));
+  await assert.rejects(lstat(binding.stateDir), errorCode('ENOENT'));
+  const key = { scope: note.scope, key: note.key };
+  const first = createMemoryStore(binding), second = createMemoryStore(binding);
+  const reads = await Promise.all([first.read(key), second.read(key)]);
+  assert.deepEqual(reads, [original.entry, original.entry]);
+  assert.equal(await readFile(conversationFile(binding), 'utf8'), raw);
+  await first.delete({ ...key, expected_revision: original.entry.revision });
+  assert.equal(await createMemoryStore(binding).read(key), null);
+  assert.equal(await createMemoryStore(modernBinding(binding)).read(key), null);
+  assert.equal(await readFile(originalFile(binding), 'utf8'), raw);
+  await assert.rejects(lstat(path.join(binding.workspace, '.harness', '.gitignore')), errorCode('ENOENT'));
 });
 
 test('three scopes use stable friend and Hub identities, independent of branch, workspace and Receiver installation', async t => {
@@ -247,6 +285,8 @@ test('new roots remain explicitly bound and conversation does not depend on nati
   assert.throws(() => createMemoryStore({ ...binding, agentId: 'invalid/agent' }), errorCode('MEMORY_INVALID'));
   assert.throws(() => createMemoryStore({ ...old, memoryRoot: binding.memoryRoot }), errorCode('MEMORY_INVALID'));
   assert.throws(() => createMemoryStore({ ...old, agentId: binding.agentId }), errorCode('MEMORY_INVALID'));
+  assert.throws(() => createMemoryStore({ ...old, agentId: null, memoryRoot: null }), errorCode('MEMORY_INVALID'));
+  assert.throws(() => createMemoryStore({ ...old, stateDir: null }), errorCode('MEMORY_INVALID'));
   const generationZero = createMemoryStore({ ...binding, branchId: null, generation: 0 });
   await generationZero.save({ scope: 'conversation', key: 'generation-zero', content: 'conversation across generations' });
   assert.equal((await createMemoryStore({ ...binding, branchId: null, generation: 1 }).read({ scope: 'conversation', key: 'generation-zero' })).content, 'conversation across generations');
@@ -261,7 +301,7 @@ test('an invalid legacy source is preserved and reported without hiding canonica
   await mkdir(workspace);
   const oldB = { ...old, workspace: await realpath(workspace) };
   await mkdir(memoryPath(oldB), { recursive: true });
-  await writeFile(conversationFile(oldB), '{invalid legacy fixture');
+  await writeFile(originalFile(oldB), '{invalid legacy fixture');
   const other = createMemoryStore({ ...binding, workspace: oldB.workspace });
   const list = await other.list();
   assert.deepEqual(list.entries.map(entry => entry.scope).sort(), ['conversation', 'friend', 'global']);
@@ -271,7 +311,7 @@ test('an invalid legacy source is preserved and reported without hiding canonica
   assert.equal(friend.legacy_warnings, undefined, 'concurrent calls on one store do not share migration warnings');
   assert.equal((await other.read({ scope: 'conversation', key: 'conversation' })).content, 'conversation canonical');
   assert.match(await other.buildMemoryContext({ maxChars: 4096, maxPinnedChars: 1800 }), /conversation canonical/);
-  assert.equal(await readFile(conversationFile(oldB), 'utf8'), '{invalid legacy fixture');
+  assert.equal(await readFile(originalFile(oldB), 'utf8'), '{invalid legacy fixture');
   // In contrast, corrupt canonical state must never be ignored or overwritten.
   await writeFile(sharedPrivateFile(binding), '{invalid canonical fixture');
   await assert.rejects(other.read({ scope: 'conversation', key: 'conversation' }), errorCode('MEMORY_CORRUPT'));
@@ -303,7 +343,7 @@ test('large old conversation imports a bounded prefix, keeps source, and can imp
   assert.ok(Buffer.byteLength(oldBytes) <= MEMORY_MAX_FILE_BYTES);
   assert.ok(Buffer.byteLength(oldBytes) > MEMORY_MAX_FILE_BYTES - 5000);
   await mkdir(memoryPath(old), { recursive: true });
-  await writeFile(conversationFile(old), oldBytes);
+  await writeFile(originalFile(old), oldBytes);
   const binding = modernBinding(old), store = createMemoryStore(binding);
   const list = await store.list({ scope: 'conversation', limit: 50 });
   assert.deepEqual(list.legacy_warnings, [{ scope: 'conversation', code: 'MEMORY_LIMIT' }]);
@@ -317,7 +357,7 @@ test('large old conversation imports a bounded prefix, keeps source, and can imp
   const after = await store.read({ scope: 'conversation', key: omitted.key });
   assert.ok(after, 'freeing the first large note permits a pending legacy note to import');
   assert.equal(await store.read({ scope: 'conversation', key: first.entries[0].key }), null);
-  assert.equal(await readFile(conversationFile(old), 'utf8'), oldBytes);
+  assert.equal(await readFile(originalFile(old), 'utf8'), oldBytes);
   assert.ok((await lstat(file)).size <= MEMORY_MAX_FILE_BYTES);
 });
 
@@ -514,14 +554,17 @@ test('refuses directory links, file hardlinks and tracked private metadata', asy
   assert.equal(await readFile(outsideFile, 'utf8'), 'external data');
   await rm(harness); // Remove only the link, not its target.
   await mkdir(memoryPath(binding), { recursive: true });
-  await link(outsideFile, conversationFile(binding));
+  await link(outsideFile, originalFile(binding));
   await assert.rejects(store.read({ scope: 'conversation', key: 'note' }), errorCode('MEMORY_UNAVAILABLE'));
   await assert.rejects(store.save(input), errorCode('MEMORY_UNAVAILABLE'));
-  await rm(conversationFile(binding));
-  await exec('git', ['init', '--quiet'], { cwd: binding.workspace, windowsHide: true });
-  const tracked = path.join(harness, 'already-tracked.txt');
+  await rm(originalFile(binding));
+  const privateRoot = path.join(binding.stateDir, 'legacy-memory');
+  await mkdir(privateRoot, { recursive: true, mode: 0o700 });
+  await exec('git', ['init', '--quiet'], { cwd: binding.stateDir, windowsHide: true });
+  const tracked = path.join(privateRoot, 'already-tracked.txt');
   await writeFile(tracked, 'tracked by user');
-  await exec('git', ['add', '--force', '--', '.harness/already-tracked.txt'], { cwd: binding.workspace, windowsHide: true });
+  await exec('git', ['add', '--force', '--', 'legacy-memory/already-tracked.txt'], { cwd: binding.stateDir, windowsHide: true });
   await assert.rejects(store.save(input), errorCode('MEMORY_CONFLICT'));
   await assert.rejects(lstat(conversationFile(binding)), errorCode('ENOENT'));
+  await assert.rejects(lstat(path.join(harness, '.gitignore')), errorCode('ENOENT'));
 });
