@@ -27,7 +27,6 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
     private double bandWidth = double.NaN;
     private int capacity = ActivityBarViewModel.MaxRows;
     private int columns = 1;
-    private bool pillsShown = true;
     private bool hasOverflow;
     private string? overflowText;
     private string? overflowTip;
@@ -108,14 +107,6 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
         if (disposed || double.IsNaN(width) || width <= 0) return;
         if (Math.Abs(width - availableWidth) < 0.5) return;
         availableWidth = width;
-        Sync();
-    }
-
-    /// <summary>Whether activity pills are visible in the chat view (when hidden, all workspace failures fall back to the notice strip).</summary>
-    internal void SetPillsShown(bool value)
-    {
-        if (disposed || pillsShown == value) return;
-        pillsShown = value;
         Sync();
     }
 
@@ -221,13 +212,11 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
         SetProperty(ref overflowTip, OverflowTip, nameof(OverflowTip));
         SetProperty(ref overflowHeading, OverflowHeading, nameof(OverflowHeading));
 
-        var shownMemberIds = pillsShown
-            ? visible
-                .Select(row => row.Member?.MembershipId)
-                .Where(id => id is { } mid && mid != Guid.Empty)
-                .Select(id => id!.Value)
-                .ToHashSet()
-            : [];
+        var shownMemberIds = visible
+            .Select(row => row.Member?.MembershipId)
+            .Where(id => id is { } mid && mid != Guid.Empty)
+            .Select(id => id!.Value)
+            .ToHashSet();
         IReadOnlyList<WorkspaceFailureRow> hiddenFailures = group is null
             ? []
             : group.WorkspaceFailures.Where(item => !shownMemberIds.Contains(item.MembershipId)).ToArray();

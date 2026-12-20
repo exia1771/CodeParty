@@ -14,7 +14,6 @@ public sealed class SettingsViewModel : ObservableObject
     private bool isReducedMotion;
     private bool isAmbientMotion;
     private bool closeToTray = true;
-    private bool showFriendActivity = true;
     private bool enterSends = true;
     private bool attachLongPastes = true;
     private int pasteCharacterLimit = 1000;
@@ -224,16 +223,6 @@ public sealed class SettingsViewModel : ObservableObject
     {
         get => isAmbientMotion;
         set => SetProperty(ref isAmbientMotion, value);
-    }
-
-    /// <summary>
-    /// The friend pills above the composer (2026-11-24). On by default; off removes the whole band,
-    /// including its reserved backdrop, so the chat behind it is fully visible. Applies to every chat.
-    /// </summary>
-    public bool ShowFriendActivity
-    {
-        get => showFriendActivity;
-        set => SetProperty(ref showFriendActivity, value);
     }
 
     /// <summary>True: Enter sends and Shift+Enter breaks a line. False: Ctrl+Enter sends.</summary>

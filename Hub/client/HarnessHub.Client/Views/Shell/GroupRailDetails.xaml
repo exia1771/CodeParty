@@ -129,8 +129,9 @@
                                 <Ellipse x:Name="StatusRing" StrokeThickness="1.5" Stroke="Transparent" />
                                 <Ellipse x:Name="StatusCore" Margin="2" Fill="Transparent" />
                             </Grid>
-                            <TextBlock x:Name="BranchTitle" Text="{Binding Title}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}"
-                                       FontWeight="Normal" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                            <TextBlock x:Name="BranchTitle" Text="{Binding Title}" FontFamily="{DynamicResource Font.Menu}"
+                                       FontSize="{Binding FontSize, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource Scale}, ConverterParameter=1.12}"
+                                       FontWeight="Bold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                        Foreground="{DynamicResource Brush.Text}" />
                         </DockPanel>
                         <TextBlock x:Name="BranchSummary" Margin="0,3,0,0" Text="{Binding LatestTraceSummary}" FontSize="11.5"
@@ -165,7 +166,6 @@
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding HasUnread}" Value="True">
                     <Setter TargetName="BranchTime" Property="Visibility" Value="Collapsed" />
-                    <Setter TargetName="BranchTitle" Property="FontWeight" Value="Medium" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding SessionTone}" Value="run">
                     <Setter TargetName="StatusIndicator" Property="Visibility" Value="Visible" />
@@ -220,9 +220,6 @@
                 </DataTrigger>
                 <DataTrigger Binding="{Binding RenameError, Converter={StaticResource VisibleWhen}}" Value="Visible">
                     <Setter TargetName="RenameBox" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding IsViewed}" Value="True">
-                    <Setter TargetName="BranchTitle" Property="FontWeight" Value="Medium" />
                 </DataTrigger>
                 <Trigger SourceName="BranchRow" Property="IsMouseOver" Value="True">
                     <Setter TargetName="BranchActions" Property="Opacity" Value="1" />

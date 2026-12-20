@@ -1024,13 +1024,13 @@ public partial class MainWindow : Window
         viewModel.Settings.IsAmbientMotion && IsActive && WindowState != WindowState.Minimized
         && appearance.SeeThroughActive && !Motion.IsReduced);
 
-    /// <summary>
-    /// 搜索聊天记录 (2026-11-10): Ctrl+F anywhere in the window — rail, chat or right panel — opens the chat's search palette.
-    /// Dialog forms keep the keystroke; transient panels that would cover the chat close first.
-    /// </summary>
-    private async Task NavigateSearchResultAsync(GroupViewModel group, Guid? branchId, Guid messageId)
+    private Task NavigateSearchResultAsync(GroupViewModel group, Guid? branchId, Guid messageId) =>
+        NavigateToConversationMessageAsync(group, branchId, messageId);
+
+    internal async Task NavigateToConversationMessageAsync(GroupViewModel group, Guid? branchId, Guid? messageId,
+        CancellationToken cancellationToken = default)
     {
-        if (isClosed) return;
+        if (isClosed || cancellationToken.IsCancellationRequested) return;
         BringToFront();
         ChatView.SearchPalette.Close(restoreFocus: false);
         viewModel.IsFriendsSection = false;
@@ -1041,22 +1041,24 @@ public partial class MainWindow : Window
         var chat = ChatView;
         try
         {
-            var destination = await viewModel.SelectSearchTargetAsync(group, branchId);
+            var destination = await viewModel.SelectSearchTargetAsync(group, branchId, cancellationToken);
             if (destination.IsBranchView)
             {
                 if (FindOpenChatWindow(destination) is not { } window) return;
                 chat = window.Chat;
                 chat.SearchPalette.Close(restoreFocus: false);
             }
-            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            if (messageId is not { } idToLocate) return;
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, cancellationToken);
             if (isClosed || !chat.IsLoaded || viewModel.SelectedGroup != group ||
                 branchId is { } id && id != Guid.Empty && destination.Branches?.ViewedBranchId != id) return;
-            await chat.JumpToMessageAsync(destination, messageId);
+            await chat.JumpToMessageAsync(destination, idToLocate, cancellationToken);
         }
         catch (OperationCanceledException) { }
         catch (Exception)
         {
-            if (!isClosed && viewModel.SelectedGroup == group) chat.ShowLocateFeedback(Loc.T("Chat.0783"));
+            if (!isClosed && !cancellationToken.IsCancellationRequested && viewModel.SelectedGroup == group)
+                chat.ShowLocateFeedback(Loc.T("Chat.0783"));
         }
     }
 

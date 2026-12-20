@@ -182,8 +182,10 @@ public sealed partial class MainWindowViewModel
 
     // Search uses the same selection as a rail click. Wait for cold start / resume before browsing,
     // and yield to a newer rail selection even if its connection completed first.
-    internal async Task<GroupViewModel> SelectSearchTargetAsync(GroupViewModel group, Guid? branchId)
+    internal async Task<GroupViewModel> SelectSearchTargetAsync(GroupViewModel group, Guid? branchId,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (group.ProjectId is not { } projectId || !serviceGroups.Contains(group) || !group.IsListed) throw new InvalidOperationException();
         OpenConversation(group);
         var serial = railBranchNavigationSerial;
@@ -191,7 +193,8 @@ public sealed partial class MainWindowViewModel
         async Task WaitForChatAsync(GroupViewModel target)
         {
             if (!live.TryGetValue(target, out var entry)) throw new InvalidOperationException();
-            await entry.Ready;
+            await entry.Ready.WaitAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (isShuttingDown || serial != railBranchNavigationSerial || generation != gateway.Generation ||
                 !ReferenceEquals(SelectedGroup, group) || live.GetValueOrDefault(target) != entry)
                 throw new OperationCanceledException();
@@ -205,6 +208,7 @@ public sealed partial class MainWindowViewModel
             await branches.RefreshAsync();
         else
             await branches.EnsureListAsync();
+        cancellationToken.ThrowIfCancellationRequested();
         if (branches.ViewSelectionSerial != choice || !IsRailBranchActionCurrent(group, branches, serial, generation, null))
             throw new OperationCanceledException();
         var hit = branches.Branches.FirstOrDefault(row => row.BranchId == branchId) ?? throw new InvalidOperationException();

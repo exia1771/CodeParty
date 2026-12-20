@@ -1324,10 +1324,6 @@
                                             <TextBlock x:Name="AmbientMotionHint" Text="{loc:T Settings.Appearance.AmbientMotionHint}" Style="{StaticResource RowSub}" Margin="0,4,54,0" />
                                         </StackPanel>
                                     </Border>
-                                    <Border Style="{StaticResource CardRow}">
-                                        <CheckBox x:Name="FriendActivityToggle" Style="{StaticResource SettingSwitch}" Content="{loc:T Settings.0431}" IsChecked="{Binding ShowFriendActivity}"
-                                                  AutomationProperties.Name="{loc:T Settings.0431}" />
-                                    </Border>
                                 </StackPanel>
                             </Border>
                         </StackPanel>

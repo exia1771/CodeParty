@@ -139,8 +139,6 @@ public partial class App : System.Windows.Application
         if (WindowPreferencesStore.Load(directory) is { } saved)
         {
             settings.CloseToTray = saved.CloseToTray;
-            // A file from before this switch existed has no field; keep the documented default on.
-            settings.ShowFriendActivity = saved.ShowFriendActivity ?? true;
             settings.AttachLongPastes = saved.AttachLongPastes ?? true;
             settings.PasteCharacterLimit = saved.PasteCharacterLimit ?? 1000;
             settings.PasteLineLimit = saved.PasteLineLimit ?? 50;
@@ -152,12 +150,12 @@ public partial class App : System.Windows.Application
 
         settings.PropertyChanged += (_, changed) =>
         {
-            if (changed.PropertyName is nameof(SettingsViewModel.CloseToTray) or nameof(SettingsViewModel.ShowFriendActivity)
+            if (changed.PropertyName is nameof(SettingsViewModel.CloseToTray)
                 or nameof(SettingsViewModel.TextFonts) or nameof(SettingsViewModel.TimelineRenderCount)
                 or nameof(SettingsViewModel.AttachLongPastes) or nameof(SettingsViewModel.PasteCharacterLimit) or nameof(SettingsViewModel.PasteLineLimit))
             {
                 WindowPreferencesStore.Save(directory,
-                    new WindowPreferencesStore.Preferences(settings.CloseToTray, settings.ShowFriendActivity,
+                    new WindowPreferencesStore.Preferences(settings.CloseToTray,
                         settings.AttachLongPastes, settings.PasteCharacterLimit, settings.PasteLineLimit,
                         settings.MenuFont.Family, settings.MenuFont.Size, settings.ChatFont.Family, settings.ChatFont.Size,
                         settings.TimelineFont.Family, settings.TimelineFont.Size,

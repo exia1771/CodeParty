@@ -19,7 +19,6 @@ internal static class SettingsStabilityChecks
         var originalTheme = model.Settings.Theme;
         var originalMotion = model.Settings.IsReducedMotion;
         var originalCloseToTray = model.Settings.CloseToTray;
-        var originalShowFriendActivity = model.Settings.ShowFriendActivity;
         var timings = new List<double>();
         var resources = Application.Current.Resources.MergedDictionaries;
         var resourceCount = resources.Count;
@@ -76,39 +75,13 @@ internal static class SettingsStabilityChecks
 
                 if (cycle == 0)
                 {
-                    // 2026-11-24 Exia: quick settings replaces 透视玻璃 with 显示输入框上方的好友状态, synced with AllSettingsWindow; 透视玻璃 stays in AllSettingsWindow.
                     var quickChecks = Descendants<CheckBox>(quickSettings).ToArray();
-                    var quickFriendActivity = quickChecks.SingleOrDefault(toggle => Equals(toggle.Content, "显示输入框上方的好友状态"));
-                    Assert(quickFriendActivity is not null && !quickChecks.Any(toggle => Equals(toggle.Content, "透视玻璃")),
-                        "quick settings did not replace 透视玻璃 with 显示输入框上方的好友状态");
                     var fullChecks = Descendants<CheckBox>(settings).ToArray();
-                    var fullFriendActivity = fullChecks.SingleOrDefault(toggle => Equals(toggle.Content, "显示输入框上方的好友状态"));
-                    var fullSeeThrough = fullChecks.SingleOrDefault(toggle => Equals(toggle.Content, "透视玻璃"));
-                    Assert(fullFriendActivity is not null && fullSeeThrough is not null,
-                        "all settings lost 显示输入框上方的好友状态 or 透视玻璃");
-                    Assert(quickFriendActivity!.IsChecked == model.Settings.ShowFriendActivity
-                        && fullFriendActivity!.IsChecked == model.Settings.ShowFriendActivity,
-                        "quick and all settings ShowFriendActivity toggles started out of sync");
-
-                    model.IsSettingsOpen = true;
-                    Drain();
-                    var beforeToggle = model.Settings.ShowFriendActivity;
-                    ((IToggleProvider)new CheckBoxAutomationPeer(quickFriendActivity!)
-                        .GetPattern(PatternInterface.Toggle)!).Toggle();
-                    Drain();
-                    Assert(model.Settings.ShowFriendActivity == !beforeToggle
-                        && quickFriendActivity!.IsChecked == !beforeToggle
-                        && fullFriendActivity!.IsChecked == !beforeToggle,
-                        "toggling 显示输入框上方的好友状态 in quick settings did not sync with SettingsViewModel and all settings");
-                    ((IToggleProvider)new CheckBoxAutomationPeer(fullFriendActivity!)
-                        .GetPattern(PatternInterface.Toggle)!).Toggle();
-                    Drain();
-                    Assert(model.Settings.ShowFriendActivity == beforeToggle
-                        && quickFriendActivity!.IsChecked == beforeToggle
-                        && fullFriendActivity!.IsChecked == beforeToggle,
-                        "toggling 显示输入框上方的好友状态 in all settings did not sync back to quick settings");
-                    model.IsSettingsOpen = false;
-                    Drain();
+                    Assert(!quickChecks.Concat(fullChecks).Any(toggle => Equals(toggle.Content, "显示输入框上方的好友状态")),
+                        "removed friend activity switch is still visible in settings");
+                    Assert(!quickChecks.Any(toggle => Equals(toggle.Content, "透视玻璃"))
+                        && fullChecks.Any(toggle => Equals(toggle.Content, "透视玻璃")),
+                        "see-through glass should only appear in all settings");
                 }
 
                 // Repeated requests before a dispatcher idle must activate the same instance.
@@ -196,7 +169,6 @@ internal static class SettingsStabilityChecks
             model.Settings.Theme = originalTheme;
             model.Settings.IsReducedMotion = originalMotion;
             model.Settings.CloseToTray = originalCloseToTray;
-            model.Settings.ShowFriendActivity = originalShowFriendActivity;
             model.IsSettingsOpen = false;
             Drain();
         }

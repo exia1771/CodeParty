@@ -49,12 +49,11 @@ internal static class UiPhase1Checks
         CheckDangerousCommand();
         CheckContextRing();
         CheckRailBranchTree(screenshots);
-        CheckPillRing(screenshots);
         CheckAttachmentGallery(screenshots);
         CheckDangerApproval(screenshots);
         CheckNavigator(screenshots);
         CheckMergedOverview(screenshots);
-        Console.WriteLine("PASS: 一期 UI — dangerous-command hints, context ring NaN/value, rail branch tree, pill ring, 5-tile gallery pager + files, danger approval banner, chat navigator markers without floating reply cues, merged overview with worktree groups and collapse (synthetic data)");
+        Console.WriteLine("PASS: 一期 UI — dangerous-command hints, context ring NaN/value, rail branch tree, 5-tile gallery pager + files, danger approval banner, chat navigator markers without floating reply cues, merged overview with worktree groups and collapse (synthetic data)");
     }
 
     private static void CheckDangerousCommand()
@@ -319,48 +318,6 @@ internal static class UiPhase1Checks
             "a task conversation was promoted to an avatar or lost its compatibility entry");
 
         Console.WriteLine("PASS: dual rail (72 avatar rail, one identity per friend, stable 30 s refresh, pin/hide re-order, details branches, friend direct switch, task compatibility)");
-    }
-
-    private static ReceiverRuntime RuntimeWithContext(long used, long window) => new()
-    {
-        ObservedAt = DateTimeOffset.UtcNow,
-        Context = new ReceiverRuntimeContext
-        {
-            UsedTokens = new() { Value = used, Quality = MetricQuality.Reported, Source = "fixed.test" },
-            WindowTokens = new() { Value = window, Quality = MetricQuality.Reported, Source = "fixed.test" }, Basis = ContextBasis.ExactWindow
-        }
-    };
-
-    private static void Responding(MemberViewModel member, ReceiverRuntime? runtime) => member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
-    {
-        Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
-        ActivitySince = DateTimeOffset.UtcNow.AddSeconds(-30), ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5), Runtime = runtime
-    }, true, DateTimeOffset.UtcNow));
-
-    private static void CheckPillRing(string? screenshots)
-    {
-        var a = WorkPanelChecks.Friend("合成甲", Colors.CadetBlue, Colors.SteelBlue);
-        var b = WorkPanelChecks.Friend("合成乙", Colors.Coral, Colors.Goldenrod);
-        var group = new GroupViewModel("合成药丸群", "", Palette, [a, b], new Channel()) { ProjectId = Guid.NewGuid() };
-        Responding(a, RuntimeWithContext(82_000, 100_000));
-        Responding(b, null);
-        group.Thinking.Update([a, b]);
-        var chat = new ChatView { DataContext = new ChatFixture(group) };
-        var window = Show(chat, 1980, 520, "HarnessHub synthetic pill context ring");
-        try
-        {
-            Pause(900);
-            var bar = (FrameworkElement)chat.FindName("ActivityBar");
-            var rings = Descendants<ContextRing>(bar).Where(ring => ring.Name == "ContextRing").ToArray();
-            var ringA = rings.Single(ring => ring.DataContext is ActivityRowViewModel { Name: "合成甲" });
-            var ringB = rings.Single(ring => ring.DataContext is ActivityRowViewModel { Name: "合成乙" });
-            Assert(Math.Abs(ringA.Value - 0.82) < 1e-6 && double.IsNaN(ringB.Value), $"pill rings did not follow the context ({ringA.Value}, {ringB.Value})");
-            Assert(Painted(ringA) > Painted(ringB) && ringA.IsVisible && ringB.IsVisible, "the reported ring drew no more than the unreported track");
-            Assert(chat.FindName("PillCardPopup") is System.Windows.Controls.Primitives.Popup, "pill card popup missing");
-            Save(bar, screenshots, "pill-context-ring.png");
-        }
-        finally { group.Thinking.Reset(); window.Close(); }
-        Console.WriteLine("PASS: pill avatars carry a context ring (82% drawn, unreported NaN track only)");
     }
 
     private static void CheckAttachmentGallery(string? screenshots)

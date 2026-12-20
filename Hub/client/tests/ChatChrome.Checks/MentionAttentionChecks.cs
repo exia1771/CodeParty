@@ -3,9 +3,11 @@ using System.IO;
 using System.Text.Json;
 using System.Runtime.CompilerServices;
 using System.Windows;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
@@ -25,12 +27,87 @@ internal static class MentionAttentionChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckMainWindowFocusAndLifecycle();
         CheckPopOutAndBranchWindows();
+        CheckNotificationMessageNavigation();
         CheckSharedBranchArrivalOrderRace();
         CheckWatcherEventDelivery();
         ConversationBranchChecks.CheckMentionEventDelivery();
         CheckWin32FlasherNativeFalseReturn();
         CheckNoTrayAndWin32Smoke();
         Console.WriteLine("PASS: mention taskbar attention (actual watcher/live message events, hidden branch and thread replies, watcher handoff, focus per conversation, FLASHW_TRAY 3x flash, shared-branch dedup & cross-window suppression, minimized/tray-hidden, replay/history guard, window close cleanup)");
+    }
+
+    private static void CheckNotificationMessageNavigation()
+    {
+        var dataDir = TempDir();
+        using var hub = new ConversationBranchChecks.BranchHub();
+        var vm = new MainWindowViewModel(new Info(), hub.Queries, hub.Commands, hub.Admin, hub.Events, new AvatarStore(dataDir));
+        var main = new MainWindow(vm) { ShowActivated = false, ShowInTaskbar = false };
+        try
+        {
+            main.Show();
+            Drain();
+            var group = new GroupViewModel("合成通知群", "", [], [], new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
+            {
+                ProjectId = hub.ProjectId,
+                PreferredBranchId = hub.B1
+            };
+            vm.Groups.Add(group);
+            vm.OpenConversation(group);
+            WaitFor(() => group.Items.OfType<MessageItemViewModel>().Any(item => item.MessageId == hub.Messages[hub.B1][0].MessageId),
+                "main window did not load the starting branch");
+            Action? click = null;
+            using var coordinator = new MentionAttentionCoordinator(main, vm, (_, _, callback) => click = callback,
+                flasher: new RecordingFlasher(), isWindowActive: _ => false);
+
+            void QueueReply(Guid branch)
+            {
+                hub.EmitFriendMessage("小岚", branch, "@Exia 合成通知回复", reply: true);
+                var message = hub.Messages[branch].Last();
+                coordinator.HandleMention(group, new MessageItemViewModel(null, message.Body, message.CreatedAt)
+                {
+                    MessageId = message.MessageId,
+                    ParentMessageId = message.ParentMessageId,
+                    HasAttentionBranch = true,
+                    AttentionBranchId = branch
+                });
+                Assert(click is not null, "notification did not capture a click callback");
+            }
+
+            bool HasLocationMarker(ChatView chat)
+            {
+                var list = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList;
+                return list is not null && (AdornerLayer.GetAdornerLayer(list)?.GetAdorners(list) ?? [])
+                    .Any(adorner => adorner.GetType().Name == "LocationAdorner");
+            }
+
+            var mainChat = (ChatView)main.FindName("ChatView");
+            main.Hide();
+            QueueReply(hub.B2);
+            click!();
+            WaitFor(() => main.IsVisible && group.Branches?.ViewedBranchId == hub.B2
+                && group.Thread?.Replies.OfType<MessageItemViewModel>().Any(item => item.MessageId == hub.Messages[hub.B2].Last().MessageId) == true
+                && HasLocationMarker(mainChat), "notification did not reopen the main window and highlight the reply in its branch");
+
+            ConversationLocationHighlight.Clear(mainChat);
+            vm.OpenBranchWindow(group, hub.B1);
+            var popOut = main.FindOpenBranchWindow(hub.ProjectId, hub.B1)!;
+            popOut.WindowState = WindowState.Minimized;
+            click = null;
+            QueueReply(hub.B1);
+            click!();
+            WaitFor(() => popOut.WindowState == WindowState.Normal
+                && popOut.ViewModel.SelectedGroup.Thread?.Replies.OfType<MessageItemViewModel>()
+                    .Any(item => item.MessageId == hub.Messages[hub.B1].Last().MessageId) == true
+                && HasLocationMarker(popOut.Chat), "notification did not restore the branch window and highlight its reply");
+            Assert(group.Branches?.ViewedBranchId == hub.B2 && !HasLocationMarker(mainChat),
+                "branch window notification changed the main window's location");
+        }
+        finally
+        {
+            main.Close();
+            Drain();
+            CleanupDir(dataDir);
+        }
     }
 
     private static void CheckWatcherEventDelivery()
@@ -561,6 +638,8 @@ internal static class MentionAttentionChecks
         var window = new MainWindow(vm) { ShowActivated = false, ShowInTaskbar = true };
         window.Show();
         Drain();
+        vm.Groups.Add(groupA);
+        vm.Groups.Add(groupB);
         return (window, vm, groupA, groupB);
     }
 

@@ -155,12 +155,14 @@ internal static class DualRailChecks
             var title = Descendants<TextBlock>(branchRow).Single(text => text.Name == "BranchTitle");
             var taskButton = Descendants<Button>(details).Single(button => button.DataContext == task);
             var taskTitle = Descendants<TextBlock>(taskButton).Single(text => text.Text == task.Name);
+            Assert(Math.Abs(title.FontSize - size * 1.12) < .01 && title.FontWeight == FontWeights.Bold
+                && taskTitle.FontSize == size, "branch title did not scale and use bold weight");
             Console.WriteLine($"Menu {size}px: branch {branchRow.ActualHeight}, task {taskButton.ActualHeight}, shown {shown}");
             foreach (var (text, row) in new[] { (title, (FrameworkElement)branchRow), (taskTitle, taskButton) })
             {
-                var natural = new TextBlock { Text = text.Text, FontFamily = text.FontFamily, FontSize = size, FontWeight = text.FontWeight };
+                var natural = new TextBlock { Text = text.Text, FontFamily = text.FontFamily, FontSize = text.FontSize, FontWeight = text.FontWeight };
                 natural.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                Assert(text.FontSize == size && text.ActualHeight + 1 >= natural.DesiredSize.Height
+                Assert(text.ActualHeight + 1 >= natural.DesiredSize.Height
                     && row.ActualHeight + 1 >= natural.DesiredSize.Height && text.ActualWidth <= row.ActualWidth,
                     $"menu text clipped at {size}px: natural={natural.DesiredSize}, text={text.RenderSize}, row={row.RenderSize}");
             }

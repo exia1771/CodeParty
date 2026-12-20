@@ -465,6 +465,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         cancellationToken.ThrowIfCancellationRequested();
         if (isShuttingDown || !live.TryGetValue(group, out var entry))
             throw new InvalidOperationException(Loc.T("Shell.0071"));
+        await entry.Ready.WaitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (isShuttingDown || live.GetValueOrDefault(group) != entry)
+            throw new OperationCanceledException(cancellationToken);
         var active = entry.Connection;
         var result = await active.EnsureMessageVisibleAsync(messageId, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();

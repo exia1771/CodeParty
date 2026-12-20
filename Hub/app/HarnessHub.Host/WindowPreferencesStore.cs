@@ -5,17 +5,14 @@ using System.Text.Json.Serialization;
 namespace HarnessHub.Host;
 
 /// <summary>
-/// Local desktop preferences kept beside the window placement: the close-button choice and whether
-/// the friend activity pills show above the composer. Not part of the shared contract or database.
+/// Local desktop preferences kept beside the window placement.
 /// </summary>
 internal static class WindowPreferencesStore
 {
     private const string FileName = "window-preferences.json";
 
-    // ShowFriendActivity is nullable so a file written before 2026-11-24 (no field) keeps the default true.
     internal sealed record Preferences(
         [property: JsonPropertyName("close_to_tray")] bool CloseToTray,
-        [property: JsonPropertyName("show_friend_activity")] bool? ShowFriendActivity = null,
         [property: JsonPropertyName("attach_long_pastes")] bool? AttachLongPastes = null,
         [property: JsonPropertyName("paste_character_limit")] int? PasteCharacterLimit = null,
         [property: JsonPropertyName("paste_line_limit")] int? PasteLineLimit = null,

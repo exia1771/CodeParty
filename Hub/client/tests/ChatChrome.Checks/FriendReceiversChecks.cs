@@ -2665,17 +2665,13 @@ internal static class FriendReceiversChecks
             carol.UpdateReceiver(ReceiverStatusViewModel.NoInformation);
             Drain();
 
-            // 3. Recovery remains available on narrow screens and while friend activity is hidden.
+            // 3. Recovery remains available when the affected friends are outside the visible pill band.
             window.Width = 700;
             Drain();
             Assert(notices.IsVisible && recovery.Items.Count == 2
                 && FindVisualChildren<Button>(recovery, b => b.Name == "FallbackRecoverButton" && b.IsVisible).Count() == 2,
                 "narrow chat did not expose both recovery actions");
             window.Width = 1360;
-            shell.Settings.ShowFriendActivity = false;
-            Drain();
-            Assert(notices.IsVisible && recovery.Items.Count == 2, "hiding activity also hid workspace recovery");
-            shell.Settings.ShowFriendActivity = true;
             group.Thinking.Reset();
             Drain();
 

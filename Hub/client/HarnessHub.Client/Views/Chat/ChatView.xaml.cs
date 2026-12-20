@@ -378,7 +378,6 @@ public partial class ChatView : UserControl
     }
 
     private INotifyPropertyChanged? observedOwner;
-    private SettingsViewModel? observedSettings;
     private MainWindowViewModel? earlyOwner;
     private ConversationSearchViewModel? observedSearch;
     private CancellationTokenSource? navigation;
@@ -421,7 +420,6 @@ public partial class ChatView : UserControl
         };
         InitializeTraceShade();
         SetBinding(ObservedGroupProperty, new Binding(nameof(IChatHost.SelectedGroup)));
-        SetBinding(HostShowsFriendActivityProperty, new Binding("Settings.ShowFriendActivity") { FallbackValue = true });
         MessageHistory.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => UpdateStickyRoot()));
         CommandBindings.Add(new CommandBinding(ApplicationCommands.Find,
             (_, args) =>
@@ -1284,7 +1282,6 @@ public partial class ChatView : UserControl
     private void BindHistoryInventory()
     {
         StopObservingOwner();
-        ObserveSettings();
         Search = (DataContext as IChatHost)?.Search;
         observedSearch = Search;
         if (observedSearch is not null) observedSearch.JumpRequested += OnJumpRequestedAsync;
@@ -1347,34 +1344,6 @@ public partial class ChatView : UserControl
         if (observedOwner is not null)
             PropertyChangedEventManager.RemoveHandler(observedOwner, OnOwnerSelectionChanged, nameof(IChatHost.SelectedGroup));
         observedOwner = null;
-        if (observedSettings is not null) observedSettings.PropertyChanged -= OnSettingsChanged;
-        observedSettings = null;
-    }
-
-    private static readonly DependencyProperty HostShowsFriendActivityProperty = DependencyProperty.Register(
-        nameof(HostShowsFriendActivity), typeof(bool), typeof(ChatView),
-        new PropertyMetadata(true, (target, _) => ((ChatView)target).UpdateActivityShown()));
-
-    private bool HostShowsFriendActivity => (bool)GetValue(HostShowsFriendActivityProperty);
-
-    private SettingsViewModel? Settings =>
-        (DataContext as MainWindowViewModel)?.Settings ?? (DataContext as ChatWindowViewModel)?.Settings;
-
-    private bool ShowsFriendActivity => Settings?.ShowFriendActivity ?? HostShowsFriendActivity;
-
-    private void ObserveSettings()
-    {
-        var next = Settings;
-        if (ReferenceEquals(observedSettings, next)) return;
-        if (observedSettings is not null) observedSettings.PropertyChanged -= OnSettingsChanged;
-        observedSettings = next;
-        if (next is not null) next.PropertyChanged += OnSettingsChanged;
-    }
-
-    private void OnSettingsChanged(object? sender, PropertyChangedEventArgs args)
-    {
-        if (args.PropertyName is nameof(SettingsViewModel.ShowFriendActivity) or null or "")
-            UpdateActivityShown();
     }
 
     private void OnConversationChanging(GroupViewModel? group)
@@ -1841,7 +1810,6 @@ public partial class ChatView : UserControl
         var visible = IsLoaded && IsVisible;
         ObservedGroup?.Activity.SetShown(this, visible);
         ObservedGroup?.Work.SetWatched(this, visible);
-        ActivityLayout?.SetPillsShown(ShowsFriendActivity);
         UpdateActivityCapacity();
     }
 

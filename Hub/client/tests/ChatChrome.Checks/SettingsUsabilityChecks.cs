@@ -138,7 +138,7 @@ internal static class SettingsUsabilityChecks
 
                 // 3. Concise hints for hard-to-recognize options in zh-CN & en-US, zero hover ToolTips on switches.
                 var hintNames = new[] { "GlassMaterialHint", "SeeThroughGlassHint", "ReducedMotionHint", "AmbientMotionHint" };
-                var toggleNames = new[] { "GlassMaterialToggle", "SeeThroughGlassToggle", "ReducedMotionToggle", "AmbientMotionToggle", "FriendActivityToggle" };
+                var toggleNames = new[] { "GlassMaterialToggle", "SeeThroughGlassToggle", "ReducedMotionToggle", "AmbientMotionToggle" };
                 var hints = hintNames.Select(name => (TextBlock)window.FindName(name)).ToArray();
                 var toggles = toggleNames.Select(name => (CheckBox)window.FindName(name)).ToArray();
                 Assert(hints.All(h => h.IsVisible && !string.IsNullOrWhiteSpace(h.Text)), "hard-to-recognize appearance hints missing in zh-CN");

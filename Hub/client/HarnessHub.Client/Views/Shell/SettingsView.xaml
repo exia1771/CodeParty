@@ -19,10 +19,6 @@
             <TextBlock Text="{loc:T Settings.0422}" Style="{StaticResource Text.Section}" />
             <settings:ThemeSelector Margin="0,0,0,10" />
 
-            <!-- 2026-11-24 Exia：快捷设置原透视玻璃位改为「显示输入框上方的好友状态」（透视玻璃保留在全部设置） -->
-            <CheckBox x:Name="ShowFriendActivityToggle" Style="{StaticResource ToggleSwitch}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" Content="{loc:T Settings.0431}" IsChecked="{Binding ShowFriendActivity}" />
-            <TextBlock Text="{loc:T Settings.0539}" Style="{StaticResource Text.Caption}" Margin="0,-2,0,12" TextWrapping="Wrap" />
-
             <CheckBox Style="{StaticResource ToggleSwitch}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" Content="{loc:T Settings.0437}" IsChecked="{Binding EnterSends}" />
             <TextBlock Text="{Binding SendHint}" Style="{StaticResource Text.Caption}" Margin="0,-2,0,12" />
 

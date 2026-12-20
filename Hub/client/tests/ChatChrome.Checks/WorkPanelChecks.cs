@@ -25,6 +25,7 @@ using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Overview;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Sessions;
 
@@ -54,7 +55,7 @@ internal static partial class WorkPanelChecks
         CheckTaskHistory(screenshots);
         CheckActivityDetailWindow(screenshots);
         CheckActivityFlyoutHeader();
-        CheckActivityBar(screenshots);
+        CheckMemberProjectionAndSessionFeedback();
         CheckOverviewTiles(screenshots);
         Console.WriteLine("PASS: work panel formats, newest-first merge, Step N of M, last-known routes, unchanged-revision skip, watched-only polling, flyout open/Escape/stale-close/live update, virtualized long list, empty/no-plan, dark/high-contrast/narrow layouts");
     }
@@ -835,44 +836,32 @@ internal static partial class WorkPanelChecks
         }
         finally { window.Close(); }
 
-        // Also verify ActivityFlyoutView (pill activity timeline) virtualizes an 80-item list with 0 eager TextBoxes.
-        var flyoutGroup = Group("合成药丸长活动群", [a]);
-        Responding(a);
-        flyoutGroup.Work.Apply(List(View(a, "s-long", 1, true, SampleFiles(), SamplePlan(), step80)), Owners(a));
-        flyoutGroup.Thinking.Update([a]);
-        var chat = new ChatView { DataContext = new ChatFixture(flyoutGroup) };
-        var chatWindow = new Window
+        // The same timeline is hosted directly in the activity detail view.
+        var activityGroup = Group("合成长活动群", [a]);
+        activityGroup.Work.Apply(List(View(a, "s-long", 1, true, SampleFiles(), SamplePlan(), step80)), Owners(a));
+        using var activity = new ActivityFlyoutViewModel(activityGroup, a, ActivityFlyoutMode.Activity);
+        var flyoutView = new ActivityFlyoutView { DataContext = activity };
+        var activityWindow = new Window
         {
-            Content = chat, Width = 860, Height = 560, ShowActivated = false, ShowInTaskbar = false,
-            Title = "HarnessHub synthetic long activity flyout"
+            Content = flyoutView, Width = 520, Height = 560, ShowActivated = false, ShowInTaskbar = false,
+            Title = "HarnessHub synthetic long activity timeline"
         };
-        chatWindow.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
-        chatWindow.Show();
+        activityWindow.Show();
         try
         {
             Drain();
-            var bar = (FrameworkElement)chat.FindName("ActivityBar");
-            var pill = Descendants<Grid>(bar).First(grid => grid.Name == "ActivityRow");
-            var flyoutWatch = System.Diagnostics.Stopwatch.StartNew();
-            Invoke(Descendants<Button>(pill).Single(button => button.Name == "ActivityNow"));
-            Drain();
-            flyoutWatch.Stop();
-            var activityFlyout = (Popup)chat.FindName("ActivityFlyout");
-            var flyoutView = (ActivityFlyoutView)chat.FindName("ActivityFlyoutContent");
             var activityItems = (ItemsControl)flyoutView.FindName("ActivityItems");
-            var flyoutRealized = Enumerable.Range(0, activityItems.Items.Count)
-                .Count(i => activityItems.ItemContainerGenerator.ContainerFromIndex(i) is not null);
-            var flyoutEagerTextBoxes = Descendants<TextBox>(activityItems).Count();
-            Console.WriteLine($"INFO: 80-item activity flyout open={flyoutWatch.ElapsedMilliseconds}ms, realized={flyoutRealized}/{activityItems.Items.Count}, eagerTextBoxes={flyoutEagerTextBoxes}");
-            Assert(activityFlyout.IsOpen && activityItems.Items.Count == 80 && flyoutRealized > 0 && flyoutRealized < 40 && flyoutEagerTextBoxes == 0,
-                $"80-item activity flyout was not virtualized or eagerly built TextBoxes (realized={flyoutRealized}, textBoxes={flyoutEagerTextBoxes})");
-            chat.CloseActivityFlyout(restoreFocus: false);
+            var showAll = (Button)flyoutView.FindName("ShowAllActivityButton");
+            Assert(activityItems.Items.Count == ActivityFlyoutViewModel.InitialItemLimit && showAll.IsVisible,
+                "long activity timeline did not start folded");
+            Invoke(showAll);
+            Drain();
+            var realized = Enumerable.Range(0, activityItems.Items.Count)
+                .Count(index => activityItems.ItemContainerGenerator.ContainerFromIndex(index) is not null);
+            Assert(activityItems.Items.Count == 80 && realized > 0 && realized < 40 && !Descendants<TextBox>(activityItems).Any(),
+                $"80-item activity timeline did not virtualize its rows ({realized}/{activityItems.Items.Count})");
         }
-        finally
-        {
-            flyoutGroup.Thinking.Reset();
-            chatWindow.Close();
-        }
+        finally { activityWindow.Close(); }
 
         Console.WriteLine("PASS: 80-item step/activity timelines open fast, stay virtualized with 0 eager detail controls, fold all node types to single-line summaries, lazily expand on click, and keep expansion + scroll + unchanged slots on live refresh");
     }
@@ -1415,201 +1404,74 @@ internal static partial class WorkPanelChecks
         ActivitySince = DateTimeOffset.UtcNow.AddSeconds(-75), ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5), Runtime = runtime
     }, true, DateTimeOffset.UtcNow));
 
-    /// <summary>
-    /// 2026-11-07 user: the live "正在执行" moves out of 全景 into the bar above the composer (Codex / DSH style): one fixed-height row
-    /// per thinking friend with its plan step and running operation; values tick without changing the height; at most three rows.
-    /// </summary>
-    internal static void CheckActivityBar(string? screenshots)
+    internal static void CheckMemberProjectionAndSessionFeedback()
     {
         CheckActivityMembers();
-        var a = Friend("合成甲：药丸开关", Colors.CadetBlue, Colors.SteelBlue);
-        var b = Friend("合成乙", Colors.Coral, Colors.Goldenrod);
-        var c = Friend("合成丙", Colors.Teal, Colors.DarkCyan);
-        var d = Friend("合成丁", Colors.Orchid, Colors.Plum);
-        var clock = new CardClock();
-        var group = Group("合成活动群", [a, b, c, d], clock: clock);
-        void UpdateThinkers(params MemberViewModel[] values)
-        {
-            group.Thinking.Update(values);
-            clock.Advance(TimeSpan.FromSeconds(3));
-            group.Thinking.RefreshClock();
-        }
-        Responding(a);
-        Responding(b);
-        group.Work.Apply(List(View(a, "s1", 1, true, SampleFiles(), SamplePlan(), SampleSteps())), Owners(a, b, c, d));
-        UpdateThinkers([a, b]);
-        var barModel = group.Activity;
-        var rowA = barModel.Rows.Single(row => row.Name == a.Name);
-        object? profileMember = null, privateMember = null;
-        group.OpenMember = member => profileMember = member;
-        var fixture = new ChatFixture(group)
-        {
-            PopOutCommand = new HarnessHub.Client.Mvvm.RelayCommand(member => privateMember = member)
-        };
-        var chat = new ChatView { DataContext = fixture };
-        var window = new Window
-        {
-            Content = chat, Width = 1980, Height = 620, ShowActivated = false, ShowInTaskbar = false,
-            Title = "HarnessHub synthetic activity pills with compact +N"
-        };
-        window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        var friend = Friend("合成会话好友", Colors.CadetBlue, Colors.SteelBlue);
+        var group = Group("合成会话反馈", [friend]);
+        var requestId = Guid.NewGuid();
+        var workspace = new ConversationWorkspaceViewModel(
+            new ServiceGateway(
+                ContextMenuServiceProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+                ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+                ContextMenuServiceProxy.Make<IAdminService>((method, _) => throw new NotSupportedException(method.Name)),
+                ContextMenuServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name))),
+            group.ProjectId ?? Guid.NewGuid());
+        group.SetWorkspaceSessions(workspace);
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window { Content = chat, Width = 960, Height = 560, ShowActivated = false, ShowInTaskbar = false };
         window.Show();
         try
         {
             Drain();
-            Pause(500);
-            var bar = (FrameworkElement)chat.FindName("ActivityBar");
-            var layout = chat.ActivityLayout!;
-            Assert(bar.IsVisible && layout.Rows.Count == 3 && layout.HasOverflow && layout.OverflowText == "+1"
-                && layout.IsOverflowWrapped == false && layout.Capacity == 3 && layout.Columns == 3,
-                $"the wide activity bar did not show three pills plus +N ({layout.Rows.Count}/{layout.Capacity}, {layout.OverflowText})");
-            var overflow = (Button)chat.FindName("ActivityOverflow");
-            Assert(overflow.IsVisible && Equals(overflow.Content, "+1"), "the compact +N is missing or unlabeled");
-            var rows = Descendants<Grid>(bar).Where(row => row.Name == "ActivityRow").ToArray();
-            Assert(rows.Length == 3 && rows.All(row => row.ActualWidth >= ActivityBarViewModel.MinPillWidth - .5),
-                "the three pills do not take the full band width alongside +N");
-            var workingB = layout.Rows.Single(row => row.Name == b.Name);
-            var workingBGrid = rows.Single(row => ReferenceEquals(row.DataContext, workingB));
-            var workingBDetail = Descendants<TextBlock>(workingBGrid).Single(text => text.Name == "RowDetail");
-            Assert(workingBDetail.IsVisible && workingBDetail.Text == "处理中 · 原生进展未确认"
-                && workingB.Status == "processing" && !workingB.HasElapsed
-                && Equals(Descendants<Border>(workingBGrid).Single(border => border.Name == "Frame").BorderBrush, chat.FindResource("Brush.BorderStrong")),
-                $"pre-E5 unconfirmed row did not show honest processing state (text='{workingBDetail.Text}', status='{workingB.Status}')");
-            Responding(b, nativeProgressAt: DateTimeOffset.UtcNow.AddSeconds(-3));
-            UpdateThinkers([a, b]);
-            Drain();
-            Assert(workingBDetail.IsVisible && workingBDetail.Text == "工作中"
-                && workingB.Status == "thinking" && workingB.HasElapsed
-                && Equals(Descendants<Border>(workingBGrid).Single(border => border.Name == "Frame").BorderBrush, chat.FindResource("Brush.AccentStrong")),
-                $"E5 confirmed row did not switch to working state (text='{workingBDetail.Text}', status='{workingB.Status}')");
-            var idleD = layout.Rows.Single(row => row.Name == d.Name);
-            var idleDGrid = rows.Single(row => ReferenceEquals(row.DataContext, idleD));
-            Assert(Descendants<Border>(idleDGrid).Single(border => border.Name == "Wash").Opacity == 0
-                && Descendants<Grid>(idleDGrid).Single(grid => grid.Name == "RowMetrics").Visibility == Visibility.Collapsed
-                && Equals(Descendants<TextBlock>(idleDGrid).Single(text => text.Name == "RowName").Foreground, chat.FindResource("Brush.TextMuted")),
-                "an idle row kept its identity wash, primary name or empty metrics");
-            using (var tight = new ActivityBarLayout(group.Activity, group))
-            {
-                tight.SetAvailableWidth((ActivityBarViewModel.MinPillWidth + 6) * 2);
-                Assert(tight.Rows.Count == 1 && tight.HasOverflow && tight.OverflowText == "+3" && tight.OverflowRows.Count == 3,
-                    "a two-pill band did not trade one slot for the compact +3 overflow");
-            }
-            // Step / activity / turn remain actionable; only the avatar changes to a details click.
-            var rowGrid = rows.Single(row => ReferenceEquals(row.DataContext, rowA));
-            var avatar = Descendants<Button>(rowGrid).Single(button => button.Name == "ActivityWho");
-            var step = Descendants<Button>(rowGrid).Single(button => button.Name == "ActivityStep");
-            var now = Descendants<Button>(rowGrid).Single(button => button.Name == "ActivityNow");
-            var turn = Descendants<Button>(rowGrid).Single(button => button.Name == "ActivityTurn");
-            Assert(step.IsEnabled && now.IsEnabled && (turn.Visibility != Visibility.Visible || turn.IsEnabled),
-                $"a pill segment stopped being actionable (step {step.IsEnabled}, now {now.IsEnabled}, turn {turn.Visibility}/{turn.IsEnabled})");
-            Invoke(avatar);
-            WaitFor(() => ReferenceEquals(profileMember, a));
-            Assert(privateMember is null, "a single avatar click also opened a private chat");
-            Invoke(overflow);
-            Drain();
-            Assert(fixture.IsMembersTileVisible && !Application.Current.Windows.OfType<ActivityOverflowWindow>().Any(w => w.IsVisible),
-                "the compact +N did not show the existing member tile or opened a second window");
-            Invoke(overflow);
-            Drain();
-            Assert(!fixture.IsMembersTileVisible, "the compact +N did not hide the member tile again");
-            Invoke(step);
-            WaitFor(() => ((Popup)chat.FindName("ActivityFlyout")).IsOpen);
-            ((Popup)chat.FindName("ActivityFlyout")).IsOpen = false;
-            Drain();
-
-            // The global switch hides the whole band (pills + reserved backdrop) and lets the chat show through.
-            var composerArea = (FrameworkElement)chat.FindName("ComposerArea");
-            var composerHost = (FrameworkElement)composerArea.Parent;
-            fixture.Settings.ShowFriendActivity = false;
-            Drain();
-            Assert(!bar.IsVisible && bar.Visibility == Visibility.Collapsed,
-                "turning the setting off left the activity band visible");
-            Assert(Math.Abs(composerHost.Margin.Top - 24) < .5,
-                $"the composer kept the pill band's reserved top margin after the switch was off ({composerHost.Margin.Top:0.#})");
-            Assert(((FrameworkElement)chat.FindName("ReadingArea")).IsVisible,
-                "the chat behind the removed pill band is not visible");
-
-            // Session operation feedback lives outside the band: it stays visible when pills are off,
-            // and the notice panel itself takes no space when there is nothing to say.
-            var notices = (StackPanel)chat.FindName("BarSessionNotice");
+            Assert(chat.FindName("ActivityBar") is null, "retired composer activity bar is still present");
             var feedback = (TextBlock)chat.FindName("BarSessionFeedback");
-            Assert(!notices.IsVisible, "the empty session-notice panel reserved space");
-            feedback.Text = "合成：会话操作反馈";
+            var notices = (StackPanel)chat.FindName("BarSessionNotice");
+            Assert(!notices.IsVisible, "the empty session notice panel reserved space");
+
+            var pending = new MemberView
+            {
+                MembershipId = friend.MembershipId ?? Guid.NewGuid(),
+                AgentId = friend.AgentId ?? Guid.NewGuid(),
+                Name = friend.Name,
+                Role = "developer",
+                Responsibilities = "",
+                Permissions = [],
+                Archived = false,
+                Version = 1,
+                ActiveRunCount = 0,
+                ParticipationConnectorId = Guid.NewGuid(),
+                Workspace = new ReceiverWorkspaceView
+                {
+                    Generation = 1, RequestId = requestId, HistoryAfterEventSeq = 0, State = "pending", RequestedPath = "/tmp/ws"
+                },
+                Receiver = new ReceiverStatusView
+                {
+                    Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready,
+                    Activity = ReceiverActivities.Idle, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+                }
+            };
+            workspace.ApplyMembers([pending]);
             feedback.Visibility = Visibility.Visible;
             Drain();
-            Assert(notices.IsVisible && notices.ActualHeight > 0 && !bar.IsVisible,
-                "turning the pills off also hid the session operation feedback");
+            Assert(notices.IsVisible && feedback.IsVisible && feedback.Text.Contains("等待接入端确认", StringComparison.Ordinal),
+                "pending session feedback did not appear");
 
-            fixture.Settings.ShowFriendActivity = true;
-            Drain();
-            Assert(bar.IsVisible && Math.Abs(composerHost.Margin.Top - 10) < .5,
-                "turning the setting back on did not restore the band and its 10-DIP margin");
-            feedback.Visibility = Visibility.Collapsed;
-            Drain();
-            Assert(!notices.IsVisible, "the session-notice panel kept space after its last notice cleared");
-
-            // Steady-state "会话已就绪" must collapse BarSessionFeedback instead of sticking above the composer,
-            // while true WorkspaceSessions state ("会话已就绪") remains intact. (Fresh ChatView keeps XAML binding intact.)
-            var reqId = Guid.NewGuid();
-            var mId = a.MembershipId ?? Guid.NewGuid();
-            var agentId = a.AgentId ?? Guid.NewGuid();
-            var connId = Guid.NewGuid();
-            var workspace = new ConversationWorkspaceViewModel(
-                new ServiceGateway(
-                    ContextMenuServiceProxy.Make<IQueryService>((m, _) => throw new NotSupportedException(m.Name)),
-                    ContextMenuServiceProxy.Make<ICommandService>((m, _) => throw new NotSupportedException(m.Name)),
-                    ContextMenuServiceProxy.Make<IAdminService>((m, _) => throw new NotSupportedException(m.Name)),
-                    ContextMenuServiceProxy.Make<IEventStreamService>((m, _) => throw new NotSupportedException(m.Name))),
-                group.ProjectId ?? Guid.NewGuid());
-            group.SetWorkspaceSessions(workspace);
-            var pendingMember = new HarnessHub.Contracts.Queries.MemberView
+            workspace.ApplyMembers([pending with
             {
-                MembershipId = mId, AgentId = agentId, Name = a.Name, Role = "developer",
-                Responsibilities = "", Permissions = [], Archived = false, Version = 1, ActiveRunCount = 0,
-                ParticipationConnectorId = connId,
-                Workspace = new ReceiverWorkspaceView { Generation = 1, RequestId = reqId, HistoryAfterEventSeq = 0, State = "pending", RequestedPath = "/tmp/ws" },
-                Receiver = new ReceiverStatusView { Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Idle, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5) }
-            };
-            workspace.ApplyMembers([pendingMember]);
-            var cleanChat = new ChatView { DataContext = fixture };
-            var cleanWindow = new Window { Content = cleanChat, Width = 960, Height = 560, ShowActivated = false, ShowInTaskbar = false };
-            cleanWindow.Show();
-            try
-            {
-                Drain();
-                var cleanFeedback = (TextBlock)cleanChat.FindName("BarSessionFeedback");
-                var cleanNotices = (StackPanel)cleanChat.FindName("BarSessionNotice");
-                cleanFeedback.Visibility = Visibility.Visible;
-                Drain();
-                Assert(cleanFeedback.IsVisible && cleanFeedback.Text.Contains("等待接入端确认", StringComparison.Ordinal),
-                    $"pending session feedback did not display while starting (text='{cleanFeedback.Text}')");
-
-                var readyMember = pendingMember with
+                Workspace = pending.Workspace! with
                 {
-                    Workspace = new ReceiverWorkspaceView
-                    {
-                        Generation = 1, RequestId = reqId, HistoryAfterEventSeq = 0, State = "ready", RequestedPath = "/tmp/ws",
-                        Applied = new ReceiverWorkspaceReport { Generation = 1, RequestId = reqId, State = "ready", ActualPath = "/tmp/ws" }
-                    }
-                };
-                workspace.ApplyMembers([readyMember]);
-                Drain();
-                Assert(!cleanFeedback.IsVisible && !cleanNotices.IsVisible
-                    && workspace.StatusText == "会话已就绪"
-                    && workspace.Members[0].StatusText == "会话已就绪",
-                    $"ready state stayed pinned above composer or altered true status (visible={cleanFeedback.IsVisible}, status='{workspace.StatusText}')");
-            }
-            finally { cleanWindow.Close(); }
-
-            Assert(!Application.Current.Windows.OfType<ActivityOverflowWindow>().Any(w => w.IsVisible), "the retired all-member window was opened by the pill bar");
-            if (screenshots is not null) Save(window, screenshots, "activity-bar-with-plus-n.png");
+                    State = "ready",
+                    Applied = new ReceiverWorkspaceReport { Generation = 1, RequestId = requestId, State = "ready", ActualPath = "/tmp/ws" }
+                }
+            }]);
+            Drain();
+            Assert(!feedback.IsVisible && !notices.IsVisible
+                && workspace.StatusText == "会话已就绪" && workspace.Members[0].StatusText == "会话已就绪",
+                "ready state kept a notice above the composer or changed the member status");
         }
-        finally
-        {
-            fixture.Settings.ShowFriendActivity = true;
-            window.Close();
-        }
-        Console.WriteLine("PASS: activity pills hide as a band, compact +N toggles the member tile, avatar opens details, other segments stay actionable");
+        finally { window.Close(); }
+        Console.WriteLine("PASS: current member projection and composer session notice lifecycle");
     }
 
     private static void CheckActivityFlyoutHeader()
@@ -1747,90 +1609,6 @@ internal static partial class WorkPanelChecks
         Drain();
         AssertBounds(bounds, "the final drag update was lost on release");
         Console.WriteLine("PASS: physical screen bounds follow all eight flyout resize handles, including repeated coordinates, reversal and screen limits");
-    }
-
-    private static void AssertPillTwoRows(Grid pill)
-    {
-        var row = (ActivityRowViewModel)pill.DataContext;
-        var header = Descendants<Grid>(pill).Single(grid => grid.Name == "RowHeader");
-        var metrics = Descendants<Grid>(pill).Single(grid => grid.Name == "RowMetrics");
-        var body = (Grid)header.Parent;
-        var name = Descendants<TextBlock>(header).Single(text => text.Name == "RowName");
-        var step = Descendants<Button>(metrics).Single(button => button.Name == "ActivityStep");
-        var now = Descendants<Button>(header).Single(button => button.Name == "ActivityNow");
-        var detail = Descendants<TextBlock>(now).Single(text => text.Name == "RowDetail");
-        var rate = Descendants<TextBlock>(metrics).Single(text => text.Name == "RowThroughput");
-        var elapsed = Descendants<TextBlock>(metrics).Single(text => text.Name == "RowElapsed");
-        var divider = Descendants<System.Windows.Shapes.Rectangle>(metrics).Single(shape => shape.Name == "ThroughputDivider");
-        var metricsFont = Grid.GetColumnSpan(metrics) == 2 ? 11 : 12;
-        Assert(body.RowDefinitions.Count == 2 && Grid.GetRow(header) == 0 && Grid.GetRow(metrics) == 1
-            && Bounds(header, pill).Bottom <= Bounds(metrics, pill).Top + .5
-            && name.FontSize == 13 && detail.FontSize == 13 && rate.FontSize == metricsFont && elapsed.FontSize == metricsFont,
-            "pill text is not two readable rows with telemetry below the header");
-        Assert(name.ActualWidth > 0 && now.ActualWidth > 0 && !double.IsInfinity(name.ActualWidth) && !double.IsInfinity(now.ActualWidth)
-            && name.TextTrimming == TextTrimming.CharacterEllipsis && detail.TextTrimming == TextTrimming.CharacterEllipsis
-            && IsInside(name, header, pill) && IsInside(now, header, pill)
-            && (!row.HasInline || detail.ActualWidth >= 20 && IsInside(detail, now, pill))
-            && Bounds(name, pill).Right <= Bounds(now, pill).Left + .5,
-            "name/command are not constrained to separate finite header columns");
-        var turn = Descendants<Button>(pill).Single(button => button.Name == "ActivityTurn");
-        if (Grid.GetColumnSpan(metrics) == 2)
-        {
-            Assert(Bounds(turn, pill).Bottom <= Bounds(metrics, pill).Top + .5, "the turn button overlaps metrics in the wrapped pill");
-        }
-        else
-        {
-            Assert(Math.Abs(Bounds(turn, pill).Left - Bounds(metrics, pill).Right - 5) < .5,
-                "the metrics did not leave room beside the turn button");
-        }
-        Assert(!Descendants<FrameworkElement>(pill).Any(element => element.Name is "RowState" or "StepDivider")
-            && !Descendants<TextBlock>(pill).Any(text => text.IsVisible && text.Text == $" · {row.StateText}"),
-            "the pill still allocates space for standalone state text or its divider");
-        Assert(step.IsVisible == row.HasStep && elapsed.IsVisible == row.HasElapsed
-            && rate.IsVisible == (row.Member?.ChatRuntime?.HasThroughputValue == true),
-            "the metrics are not visible according to the member's available data");
-        Assert(divider.Visibility == (rate.IsVisible && elapsed.IsVisible ? Visibility.Visible : Visibility.Collapsed),
-            "the metrics divider is shown without both values or missing between them");
-        if (divider.IsVisible)
-        {
-            var line = Bounds(divider, pill);
-            var gap = metricsFont == 11 ? 4 : 6;
-            Assert(IsInside(divider, metrics, pill) && line.Width > 0
-                && Math.Abs(line.Left - Bounds(rate, pill).Right - gap) < .5
-                && Math.Abs(Bounds(elapsed, pill).Left - line.Right - gap) < .5,
-                "the metrics divider did not leave a gap of about one space on either side");
-        }
-        if (step.IsVisible)
-        {
-            var fit = Descendants<FitChoicePanel>(step).Single();
-            var stepText = Descendants<TextBlock>(fit).Single(text => text.Name == (fit.Chosen == 0 ? "StepFull" : "StepShort"));
-            var stepBounds = Bounds(step, pill);
-            var firstMetric = rate.IsVisible ? rate : elapsed;
-            Assert(step.ActualWidth > 0 && IsInside(step, metrics, pill)
-                && stepText.FontSize == metricsFont && stepText.TextTrimming == TextTrimming.CharacterEllipsis
-                && Math.Abs(stepBounds.Left - Bounds(metrics, pill).Left) < .5
-                && (!firstMetric.IsVisible || Bounds(firstMetric, pill).Left >= stepBounds.Right - .5),
-                "Step left its leading alignment or overlapped the telemetry");
-        }
-        var metricsRight = Bounds(metrics, pill).Right;
-        if (elapsed.IsVisible)
-        {
-            var timeBounds = Bounds(elapsed, pill);
-            Assert(IsInside(elapsed, metrics, pill) && Math.Abs(timeBounds.Right - metricsRight) < .5,
-                "elapsed time did not align to the right of the second line");
-        }
-        if (rate.IsVisible)
-        {
-            var rateBounds = Bounds(rate, pill);
-            Assert(IsInside(rate, metrics, pill)
-                && (elapsed.IsVisible ? Math.Abs(Bounds(elapsed, pill).Top - rateBounds.Top) <= 2
-                    : Math.Abs(metricsRight - rateBounds.Right) < .5),
-                "throughput did not align with the elapsed time or the right edge");
-        }
-        AssertNoTextClipped(metrics);
-        foreach (var segment in new[] { step, now })
-            if (segment.Template.FindName("Fill", segment) is Border hover)
-                Assert(hover.CornerRadius == new CornerRadius(8), "pill segment hover is not a small rounded rectangle");
     }
 
     private static void CheckActivityMembers()
@@ -2019,38 +1797,6 @@ internal static partial class WorkPanelChecks
                     LiquidPreview.Save(backdrop, directory, $"work-panel-{suffix}.png", dark);
                 }
                 finally { window.Close(); }
-
-                var b = Friend("合成乙", Colors.Coral, Colors.Goldenrod);
-                var activityGroup = Group("合成活动群", [a, b]);
-                Responding(a);
-                Responding(b);
-                activityGroup.Work.Apply(List(View(a, "s1", 1, true, SampleFiles(), SamplePlan(), SampleSteps())), Owners(a, b));
-                activityGroup.Thinking.Update([a, b]);
-                var row = activityGroup.Activity.Rows.Single(item => item.Name == "合成甲");
-                var chat = new ChatView { DataContext = new ChatFixture(activityGroup) };
-                var chatWindow = new Window { Content = chat, Width = 760, Height = 560, ShowActivated = false, ShowInTaskbar = false, Title = "HarnessHub synthetic liquid preview chat" };
-                chatWindow.SetResourceReference(Control.BackgroundProperty, "Brush.Backdrop");
-                chatWindow.Show();
-                try
-                {
-                    Drain();
-                    var bar = (FrameworkElement)chat.FindName("ActivityBar");
-                    var pill = Descendants<Grid>(bar).Single(item => item.Name == "ActivityRow" && item.DataContext == row);
-                    var popup = (Popup)chat.FindName("ActivityFlyout");
-                    Descendants<Button>(pill).Single(button => button.Name == "ActivityStep").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                    Drain();
-                    Pause(400);
-                    LiquidPreview.Save((FrameworkElement)popup.Child, directory, $"activity-plan-{suffix}.png", dark);
-                    chat.CloseActivityFlyout(restoreFocus: false);
-                    Drain();
-                    Descendants<Button>(pill).Single(button => button.Name == "ActivityNow").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                    Drain();
-                    Pause(400);
-                    LiquidPreview.Save((FrameworkElement)popup.Child, directory, $"activity-timeline-{suffix}.png", dark);
-                    chat.CloseActivityFlyout(restoreFocus: false);
-                    Drain();
-                }
-                finally { chatWindow.Close(); }
             }
         }
         finally

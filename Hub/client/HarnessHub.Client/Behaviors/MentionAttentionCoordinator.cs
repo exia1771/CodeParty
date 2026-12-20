@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Threading;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
@@ -122,6 +123,7 @@ public sealed class MentionAttentionCoordinator : IDisposable
 
     private bool mainFlashing;
     private bool disposed;
+    private CancellationTokenSource? notificationNavigation;
     private GroupViewModel? observedSelectedGroup;
     private ConversationBranchesViewModel? observedSelectedBranches;
 
@@ -208,20 +210,20 @@ public sealed class MentionAttentionCoordinator : IDisposable
         // 3. MainWindow (for non-branch mentions, or tray fallback if a branch window already closed)
         if (branchWindow is not null)
         {
-            AlertChatWindow(branchWindow.ViewModel.SelectedGroup, message, branchWindow);
+            AlertChatWindow(branchWindow.ViewModel.SelectedGroup, message, branchId, branchWindow);
             return;
         }
 
         if (popOutShowsSameBranch && !group.IsBranchView)
         {
-            AlertChatWindow(sourceGroup, message, popOutWindow!);
+            AlertChatWindow(sourceGroup, message, branchId, popOutWindow!);
             return;
         }
 
         if (group.IsBranchView)
         {
             // Dedicated branch window already closed during delivery: do not mis-flash mainWindow or another chat.
-            NotifyTray(group, message, () => ActivateGroupFromNotification(group));
+            NotifyTray(group, message, branchId);
             return;
         }
 
@@ -264,7 +266,7 @@ public sealed class MentionAttentionCoordinator : IDisposable
         }
     }
 
-    private void AlertChatWindow(GroupViewModel group, MessageItemViewModel message, ChatWindow chatWindow)
+    private void AlertChatWindow(GroupViewModel group, MessageItemViewModel message, Guid? branchId, ChatWindow chatWindow)
     {
         ObserveChatWindow(chatWindow);
         if (CanFlashTaskbar(chatWindow))
@@ -275,7 +277,7 @@ public sealed class MentionAttentionCoordinator : IDisposable
             }
         }
 
-        NotifyTray(group, message, () => ActivateChatWindow(chatWindow, group));
+        NotifyTray(group, message, branchId, chatWindow);
     }
 
     private void AlertMainWindow(GroupViewModel group, MessageItemViewModel message, Guid? branchId)
@@ -289,67 +291,72 @@ public sealed class MentionAttentionCoordinator : IDisposable
             }
         }
 
-        NotifyTray(group, message, () => ActivateMainGroup(group, branchId));
+        NotifyTray(group, message, branchId);
     }
 
-    private void NotifyTray(GroupViewModel group, MessageItemViewModel message, Action onClick)
+    private void NotifyTray(GroupViewModel group, MessageItemViewModel message, Guid? branchId, ChatWindow? window = null)
     {
         if (notifyTray is null) return;
         var preview = message.Body.ReplaceLineEndings(" ").Trim();
         if (preview.Length > 80) preview = preview[..80] + "…";
-        notifyTray(Loc.F("Host.0003", message.AuthorName, group.Name), preview, onClick);
+        var messageId = message.MessageId;
+        notifyTray(Loc.F("Host.0003", message.AuthorName, group.Name), preview,
+            () => _ = OpenNotificationAsync(group, branchId, messageId, window));
     }
 
-    private void ActivateChatWindow(ChatWindow chatWindow, GroupViewModel group)
+    private async Task OpenNotificationAsync(GroupViewModel group, Guid? branchId, Guid? messageId, ChatWindow? window)
     {
-        if (disposed) return;
-        if (!chatWindow.IsClosed)
+        var sourceGroup = group.BranchViewSource ?? group;
+        if (disposed || mainWindow.IsClosed || !viewModel.Groups.Contains(sourceGroup)) return;
+        notificationNavigation?.Cancel();
+        using var navigation = new CancellationTokenSource();
+        notificationNavigation = navigation;
+        var token = navigation.Token;
+
+        try
         {
-            if (!chatWindow.IsVisible) chatWindow.Show();
-            if (chatWindow.WindowState == WindowState.Minimized) chatWindow.WindowState = WindowState.Normal;
-            chatWindow.Activate();
-            StopChatWindowFlash(chatWindow);
-            ClearMainPendingGroup(group.BranchViewSource ?? group, ResolveBranchId(group));
-            return;
+            if (window is null or { IsClosed: true } || !MatchesDisplayedBranch(window.ViewModel.SelectedGroup, branchId))
+            {
+                window = ResolveOpenBranchWindow(group, sourceGroup, branchId);
+                if (window is null && group.IsBranchView && sourceGroup.ProjectId is { } project && branchId is { } branch)
+                {
+                    viewModel.OpenBranchWindow(sourceGroup, branch);
+                    window = mainWindow.FindOpenBranchWindow(project, branch);
+                }
+                if (window is null && mainWindow.FindOpenChatWindow(sourceGroup) is { IsClosed: false } popOut
+                    && MatchesDisplayedBranch(popOut.ViewModel.SelectedGroup, branchId))
+                    window = popOut;
+            }
+
+            ClearMainPendingGroup(sourceGroup, branchId);
+            if (window is null)
+            {
+                revealMainWindow?.Invoke(false);
+                await mainWindow.NavigateToConversationMessageAsync(sourceGroup, branchId, messageId, token);
+                return;
+            }
+
+            if (!window.IsVisible) window.Show();
+            if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+            window.Activate();
+            StopChatWindowFlash(window);
+            if (messageId is not { } id) return;
+            window.Chat.SearchPalette.Close(restoreFocus: false);
+            await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, token);
+            var destination = window.ViewModel.SelectedGroup;
+            if (!window.IsClosed && window.Chat.IsLoaded && MatchesDisplayedBranch(destination, branchId))
+                await window.Chat.JumpToMessageAsync(destination, id, token);
         }
-
-        ActivateGroupFromNotification(group);
-    }
-
-    private void ActivateGroupFromNotification(GroupViewModel group)
-    {
-        if (group.IsBranchView && group.BranchViewSource is { } source && group.PinnedBranchId is { } branchId)
+        catch (OperationCanceledException) { }
+        catch (Exception)
         {
-            viewModel.OpenBranchWindow(source, branchId);
-            return;
+            if (!token.IsCancellationRequested && window is { IsClosed: false })
+                window.Chat.ShowLocateFeedback(Loc.T("Chat.0783"));
         }
-
-        ActivateMainGroup(group);
-    }
-
-    private void ActivateMainGroup(GroupViewModel group, Guid? branchId = null)
-    {
-        if (disposed || mainWindow.IsClosed) return;
-        if (revealMainWindow is not null)
+        finally
         {
-            revealMainWindow(false);
+            if (ReferenceEquals(notificationNavigation, navigation)) notificationNavigation = null;
         }
-        else
-        {
-            if (!mainWindow.IsVisible) mainWindow.Show();
-            if (mainWindow.WindowState == WindowState.Minimized) mainWindow.WindowState = WindowState.Normal;
-            mainWindow.Activate();
-        }
-
-        if (branchId is { } targetBranch) group.PreferredBranchId = targetBranch;
-        if (!ReferenceEquals(viewModel.SelectedGroup, group))
-        {
-            viewModel.SelectedGroup = group;
-        }
-
-        if (branchId is { } target && group.Branches is { } branches && branches.ViewedBranchId != target)
-            _ = branches.RequestSwitchToAsync(target);
-        ClearMainPendingGroup(group, branchId);
     }
 
     private void ObserveChatWindow(ChatWindow chatWindow)
@@ -517,6 +524,7 @@ public sealed class MentionAttentionCoordinator : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        notificationNavigation?.Cancel();
 
         mainWindow.Activated -= OnMainWindowActivated;
         mainWindow.StateChanged -= OnMainWindowStateChanged;
