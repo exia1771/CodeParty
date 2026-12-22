@@ -442,6 +442,118 @@ internal static class ReceiverCostChecks
             Save(detail, screenshots, "member-detail-turns.png");
         }
         finally { window.Close(); }
+
+        // Probe boundary: busy member with ONLY live tools (no completed turn usage/cost/throughput) and
+        // single-sided session token counters (input-only or output-only) must NEVER fabricate a completed-looking
+        // latest turn row or mislabel one side as a session token total.
+        var probeMember = new MemberViewModel("Probe", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Working, "工作中", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid()
+        };
+        var inputOnlySession = new ReceiverRuntimeUsage
+        {
+            Coverage = "self",
+            InputTokens = Counter(124_000),
+            OutputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+            CachedInputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+            ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+        };
+        var outputOnlySession = new ReceiverRuntimeUsage
+        {
+            Coverage = "self",
+            InputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+            OutputTokens = Counter(9_850),
+            CachedInputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+            ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+        };
+        var liveToolsOnlyRuntime = new ReceiverRuntime
+        {
+            ObservedAt = now,
+            SessionUsage = inputOnlySession,
+            Tools = new ReceiverTools
+            {
+                Calls = Counter(3),
+                Failed = Counter(0),
+                TotalMs = Counter(800),
+                Active = new ReceiverToolActive { Kind = ReceiverToolKinds.Shell, Since = now.AddSeconds(-4) }
+            }
+        };
+        probeMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActivitySince = now.AddSeconds(-15),
+            ActiveTurn = new ReceiverActiveTurn
+            {
+                ExecutionId = Guid.NewGuid(),
+                ActionId = "act-probe",
+                StartedAt = now.AddSeconds(-15),
+                NativeProgressAt = now
+            },
+            Runtime = liveToolsOnlyRuntime,
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+
+        var probeDetail = new MemberDetailView { DataContext = new DetailGroupFixture(probeMember, group) };
+        var probeWindow = new Window
+        {
+            Content = probeDetail, Width = 432, Height = 520, ShowActivated = false, ShowInTaskbar = false,
+            Title = "HarnessHub synthetic member detail scope probe"
+        };
+        probeWindow.Show();
+        try
+        {
+            Drain();
+            var probeCard = probeDetail.Card;
+            var completedCount = probeCard.Turns.Count(t => !t.IsRunning);
+            Assert(probeCard.Turns.Count == 1 && probeCard.Turns[0].IsRunning && completedCount == 0,
+                $"busy member with live tools only must not produce completed-looking turn rows (got {completedCount})");
+            Assert(!Descendants<Button>((DependencyObject)probeDetail.FindName("MemberTurnsList"))
+                .Any(b => b.Name == "CompletedTurnButton" && b.IsVisible),
+                "busy member with live tools only rendered a visible CompletedTurnButton");
+            Assert(!probeCard.HasSessionTokens && string.IsNullOrEmpty(probeCard.SessionTokensCompactText),
+                $"input-only session counters must not be shown as session total (got '{probeCard.SessionTokensCompactText}')");
+
+            // Also verify hover card hides session total for input-only and output-only counters, and live tools without Active still stay out of completed turns.
+            var hoverInputOnly = new MemberRuntimeCardViewModel(probeMember, probeMember.ChatRuntime);
+            Assert(hoverInputOnly.SummaryMetrics.All(m => m.Label != HarnessHub.Client.Localization.Loc.T("Ui.0144")),
+                "hover card displayed input-only session usage as session token total");
+
+            probeMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding,
+                ActivitySince = now.AddSeconds(-18),
+                ActiveTurn = new ReceiverActiveTurn
+                {
+                    ExecutionId = Guid.NewGuid(),
+                    ActionId = "act-probe",
+                    StartedAt = now.AddSeconds(-18),
+                    NativeProgressAt = now.AddSeconds(2)
+                },
+                Runtime = liveToolsOnlyRuntime with
+                {
+                    ObservedAt = now.AddSeconds(2),
+                    SessionUsage = outputOnlySession,
+                    Tools = new ReceiverTools { Calls = Counter(4), Failed = Counter(0), TotalMs = Counter(900) }
+                },
+                ReportedAt = now.AddSeconds(2),
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now.AddSeconds(2)));
+            Drain();
+            Assert(probeCard.Turns.Count == 1 && probeCard.Turns[0].IsRunning,
+                "busy member with completed tool calls only (Active=null) must still not produce a completed-looking turn row");
+            Assert(!probeCard.HasSessionTokens && string.IsNullOrEmpty(probeCard.SessionTokensCompactText),
+                $"output-only session counters must not be shown as session total (got '{probeCard.SessionTokensCompactText}')");
+            var hoverOutputOnly = new MemberRuntimeCardViewModel(probeMember, probeMember.ChatRuntime);
+            Assert(hoverOutputOnly.SummaryMetrics.All(m => m.Label != HarnessHub.Client.Localization.Loc.T("Ui.0144")),
+                "hover card displayed output-only session usage as session token total");
+        }
+        finally { probeWindow.Close(); }
     }
 
     /// <summary>

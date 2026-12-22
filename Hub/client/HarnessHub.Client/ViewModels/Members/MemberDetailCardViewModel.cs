@@ -211,7 +211,7 @@ public sealed class MemberDetailCardViewModel : ObservableObject
         }
 
         // Confirmed latest turn of the current native session only (from ChatRuntime; never mixed across sessions).
-        if (target.ChatRuntime is { } runtime && BuildLatestTurnFromChatRuntime(runtime) is { } latest)
+        if (target.ChatRuntime is { } runtime && BuildLatestTurnFromChatRuntime(runtime, isRunning) is { } latest)
         {
             list.Add(latest);
         }
@@ -274,7 +274,7 @@ public sealed class MemberDetailCardViewModel : ObservableObject
             : Loc.T("Member.Card.TurnRunning");
     }
 
-    private static TurnSnapshot? BuildLatestTurnFromChatRuntime(ChatRuntimeViewModel runtime)
+    private static TurnSnapshot? BuildLatestTurnFromChatRuntime(ChatRuntimeViewModel runtime, bool isRunning)
     {
         var raw = runtime.Runtime;
         var hasUsage = raw.Usage is not null && raw.Usage.Coverage != "unsupported"
@@ -284,12 +284,20 @@ public sealed class MemberDetailCardViewModel : ObservableObject
                 || MemberRuntimeCardViewModel.IsKnownCounter(raw.Usage.ReasoningOutputTokens));
         var costText = ReceiverCostText.CompactEstimate(raw.CostEstimates?.LatestTurn);
         var isCostPartial = ReceiverCostText.IsPartial(raw.CostEstimates?.LatestTurn);
-        var toolCount = raw.Tools?.Calls is { Value: > 0, Quality: MetricQuality.Reported or MetricQuality.Estimated } calls
-            ? (int)Math.Min(int.MaxValue, calls.Value.Value)
-            : (int?)null;
         var (throughputValue, throughputUnit) = FormatThroughputParts(raw.OutputThroughput);
 
-        if (!hasUsage && costText is null && toolCount is null && throughputValue is null) return null;
+        // While a turn is actively running, live tool counters alone belong to the active turn and must not
+        // fabricate a separate completed-looking "latest turn" row. Also avoid attributing an actively executing
+        // tool counter onto a previous completed turn row.
+        var hasCompletedTurnEvidence = hasUsage || costText is not null || throughputValue is not null;
+        if (isRunning && !hasCompletedTurnEvidence) return null;
+
+        var toolCount = !(isRunning && raw.Tools?.Active is not null)
+            && raw.Tools?.Calls is { Value: > 0, Quality: MetricQuality.Reported or MetricQuality.Estimated } calls
+            ? (int)Math.Min(int.MaxValue, calls.Value.Value)
+            : (int?)null;
+
+        if (!hasCompletedTurnEvidence && toolCount is null) return null;
 
         return new TurnSnapshot(
             Key: LatestTurnKey,

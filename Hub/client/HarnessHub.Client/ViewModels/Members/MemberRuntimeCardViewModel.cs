@@ -432,12 +432,11 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
     internal static string? FormatSessionTokensCompact(ReceiverRuntimeUsage? usage)
     {
         if (usage is null || usage.Coverage == "unsupported") return null;
-        var hasIn = IsKnownCounter(usage.InputTokens);
-        var hasOut = IsKnownCounter(usage.OutputTokens);
-        if (!hasIn && !hasOut) return null;
-        long total = (hasIn ? usage.InputTokens.Value!.Value : 0L) + (hasOut ? usage.OutputTokens.Value!.Value : 0L);
-        var estimated = (hasIn && usage.InputTokens.Quality == HarnessHub.Contracts.Telemetry.MetricQuality.Estimated)
-            || (hasOut && usage.OutputTokens.Quality == HarnessHub.Contracts.Telemetry.MetricQuality.Estimated);
+        // Only display a compact session total when both input and output are confirmed; never mislabel one side as a total.
+        if (!IsKnownCounter(usage.InputTokens) || !IsKnownCounter(usage.OutputTokens)) return null;
+        long total = usage.InputTokens.Value!.Value + usage.OutputTokens.Value!.Value;
+        var estimated = usage.InputTokens.Quality == HarnessHub.Contracts.Telemetry.MetricQuality.Estimated
+            || usage.OutputTokens.Quality == HarnessHub.Contracts.Telemetry.MetricQuality.Estimated;
         var formatted = MetricText.Readable(total);
         return estimated ? Loc.F("Usage.0021", formatted) : formatted;
     }
