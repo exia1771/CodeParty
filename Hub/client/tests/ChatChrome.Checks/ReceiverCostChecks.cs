@@ -597,6 +597,90 @@ internal static class ReceiverCostChecks
             Assert(runningTpBlock.Text == "42.5 tok/s",
                 $"RunningThroughputText did not display live throughput on the active turn row (got '{runningTpBlock.Text}')");
 
+            // Busy DSH-style member reporting live decode / call throughput ONLY (Turn = null, Usage = null):
+            // must ALSO keep only 1 running row, render live decode/call throughput on RunningTurnRow, and never fabricate a completed row.
+            var liveDecodeCall = new ReceiverOutputThroughput
+            {
+                SampleId = "live-decode-call-probe",
+                TimingBasis = ReceiverTimingBases.Decode,
+                Scope = ReceiverThroughputScopes.Call,
+                TokenBasis = ReceiverTokenBases.MainLoopOutput,
+                OutputTokens = Counter(60),
+                ElapsedMs = Counter(500)
+            };
+            probeMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding,
+                ActivitySince = now.AddSeconds(-21),
+                ActiveTurn = new ReceiverActiveTurn
+                {
+                    ExecutionId = Guid.NewGuid(),
+                    ActionId = "act-probe",
+                    StartedAt = now.AddSeconds(-21),
+                    NativeProgressAt = now.AddSeconds(5)
+                },
+                Runtime = new ReceiverRuntime
+                {
+                    ObservedAt = now.AddSeconds(5),
+                    Turn = null,
+                    Usage = null,
+                    OutputThroughput = liveDecodeCall
+                },
+                ReportedAt = now.AddSeconds(5),
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now.AddSeconds(5)));
+            Drain();
+            Assert(probeCard.Turns.Count == 1 && probeCard.Turns[0].IsRunning
+                && probeCard.Turns[0].HasThroughput && probeCard.Turns[0].ThroughputCompactText == "120 tok/s",
+                $"busy member with live decode/call throughput must keep 1 running row with throughput (count={probeCard.Turns.Count}, tp='{probeCard.Turns.FirstOrDefault()?.ThroughputCompactText}')");
+            Assert(!Descendants<Button>((DependencyObject)probeDetail.FindName("MemberTurnsList"))
+                .Any(b => b.Name == "CompletedTurnButton" && b.IsVisible),
+                "busy member with live decode/call throughput rendered an extra CompletedTurnButton");
+            var runningDecodeBlock = Descendants<TextBlock>((DependencyObject)probeDetail.FindName("MemberTurnsList"))
+                .Single(t => t.Name == "RunningThroughputText" && t.IsVisible);
+            Assert(runningDecodeBlock.Text == "120 tok/s",
+                $"RunningThroughputText did not display live decode/call throughput on the active turn row (got '{runningDecodeBlock.Text}')");
+
+            // Busy member with previous completed Usage + live decode/call throughput:
+            // live decode/call stays on the running row and is NOT duplicated onto the completed row.
+            probeMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding,
+                ActivitySince = now.AddSeconds(-21.5),
+                ActiveTurn = new ReceiverActiveTurn
+                {
+                    ExecutionId = Guid.NewGuid(),
+                    ActionId = "act-probe",
+                    StartedAt = now.AddSeconds(-21.5),
+                    NativeProgressAt = now.AddSeconds(5.5)
+                },
+                Runtime = new ReceiverRuntime
+                {
+                    ObservedAt = now.AddSeconds(5.5),
+                    Turn = null,
+                    Usage = new ReceiverRuntimeUsage
+                    {
+                        Coverage = "self",
+                        InputTokens = Counter(12_000),
+                        OutputTokens = Counter(1_600),
+                        CachedInputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+                        ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+                    },
+                    OutputThroughput = liveDecodeCall
+                },
+                ReportedAt = now.AddSeconds(5.5),
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now.AddSeconds(5.5)));
+            Drain();
+            Assert(probeCard.Turns.Count == 2 && probeCard.Turns[0].IsRunning
+                && probeCard.Turns[0].ThroughputCompactText == "120 tok/s"
+                && !probeCard.Turns[1].IsRunning && !probeCard.Turns[1].HasThroughput,
+                "live decode/call throughput must stay on the running row without leaking onto the completed row");
+
             // Busy member with previous completed Usage + live turn_elapsed/turn throughput:
             // live throughput stays on the running row and is NOT duplicated onto the completed latest-turn row.
             probeMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView

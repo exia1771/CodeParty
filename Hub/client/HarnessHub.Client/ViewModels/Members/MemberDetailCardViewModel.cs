@@ -279,13 +279,19 @@ public sealed class MemberDetailCardViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Live in-progress throughput reported via <c>turn_elapsed / turn</c> while a turn is running belongs
-    /// to the active running turn row and must not fabricate or leak onto a completed "latest turn" row.
+    /// Live in-progress throughput reported while a turn is running — either a stage checkpoint
+    /// (<c>turn_elapsed / turn</c>) or a single-call decode sample (<c>decode / call</c>, e.g. live DSH/MiniMax
+    /// reports with <c>runtime.turn = null</c> and no completed-turn usage) — belongs to the active running
+    /// turn row and must not fabricate or leak onto a completed "latest turn" row.
     /// </summary>
-    private static bool IsLiveTurnThroughput(ReceiverOutputThroughput? sample, bool isRunning) =>
-        isRunning && sample is not null
-        && string.Equals(sample.TimingBasis, ReceiverTimingBases.TurnElapsed, StringComparison.OrdinalIgnoreCase)
-        && string.Equals(sample.Scope, ReceiverThroughputScopes.Turn, StringComparison.OrdinalIgnoreCase);
+    private static bool IsLiveTurnThroughput(ReceiverOutputThroughput? sample, bool isRunning)
+    {
+        if (!isRunning || sample is null) return false;
+        return (string.Equals(sample.TimingBasis, ReceiverTimingBases.TurnElapsed, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(sample.Scope, ReceiverThroughputScopes.Turn, StringComparison.OrdinalIgnoreCase))
+            || (string.Equals(sample.TimingBasis, ReceiverTimingBases.Decode, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(sample.Scope, ReceiverThroughputScopes.Call, StringComparison.OrdinalIgnoreCase));
+    }
 
     private static TurnSnapshot? BuildLatestTurnFromChatRuntime(ChatRuntimeViewModel runtime, bool isRunning)
     {
