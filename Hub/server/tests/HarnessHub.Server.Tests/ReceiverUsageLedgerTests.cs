@@ -232,8 +232,10 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         var receiver = await CreateAsync();
         await Renew(receiver);
         var branch = (await Queries.GetConversationBranchesAsync(receiver.ProjectId)).ActiveBranchId;
-        var reports = Enumerable.Range(0, 21).Select(i => Entry(receiver, $"turn-{i}", 2, 1, fixture.Clock.UtcNow)
-            with { BranchId = branch }).ToArray();
+        // A single completion time forces the entry-ID tie breaker across the page boundary.
+        var completedAt = fixture.Clock.UtcNow;
+        var reports = Enumerable.Range(0, 21).Select(i => Entry(receiver, $"turn-{i}", 2, 1, completedAt)
+            with { BranchId = branch, ObservedAt = completedAt.AddMilliseconds(i) }).ToArray();
         await Accept(receiver, reports);
         var initial = await Admin.GetMemberTurnHistoryAsync(receiver.ProjectId, branch, receiver.MembershipId, new());
         Assert.Equal(21, initial.TotalCount);
@@ -242,6 +244,7 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         var last = await Admin.GetMemberTurnHistoryAsync(receiver.ProjectId, branch, receiver.MembershipId,
             new() { Before = initial.NextCursor });
         Assert.Null(last.NextCursor);
+        Assert.Single(last.Items);
         Assert.Equal(reports.Select(entry => entry.EntryId).OrderDescending(StringComparer.Ordinal),
             initial.Items.Concat(last.Items).Select(item => item.Turn.EntryId));
 

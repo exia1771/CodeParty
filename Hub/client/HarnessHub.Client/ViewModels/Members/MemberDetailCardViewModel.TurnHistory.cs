@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.Numerics;
 using System.Windows.Input;
@@ -16,7 +17,7 @@ public sealed partial class MemberDetailCardViewModel
 {
     private const int CollapsedTurnLimit = 3;
     private sealed record HistoryScope(ConversationBranchesViewModel Branches, long Generation, Guid ProjectId,
-        Guid BranchId, Guid MembershipId, Guid AgentId);
+        Guid BranchId, Guid MembershipId, Guid AgentId, long ClearedAfterSeq);
 
     private readonly List<TurnSnapshot> history = [];
     private readonly HashSet<(Guid Connector, string Entry)> historyKeys = [];
@@ -38,7 +39,7 @@ public sealed partial class MemberDetailCardViewModel
     public string HistoryToggleText => Loc.T(historyExpanded ? "Member.Card.HideHistory" : "Member.Card.ShowHistory");
     public string HistorySubtotalLabel => Loc.T(history.Count != HistoryCount ? "Member.Card.LoadedTotal" : "Member.Card.HistoryTotal");
     public string HistoryCaption => history.Count == 0
-        ? Loc.T(HasTurns ? "Member.Card.LatestTurn" : "Member.Card.Turns")
+        ? Loc.T(!HasTurns ? "Member.Card.Turns" : Turns[^1].IsRunning ? "Member.Card.TurnRunning" : "Member.Card.LatestTurn")
         : Loc.F("Member.Card.ReportedHistory", history.Count == HistoryCount ? $"{HistoryCount}" : $"{history.Count}/{HistoryCount}");
 
     public ICommand ToggleHistoryCommand { get; }
@@ -49,17 +50,22 @@ public sealed partial class MemberDetailCardViewModel
     {
         if (member is not { MembershipId: Guid id, AgentId: Guid agent }
             || group is not { ProjectId: Guid project, Branches: { ViewedBranchId: Guid branch } branches }
-            || branch == Guid.Empty || !branches.Gateway.SupportsMemberTurnHistory
+            || branch == Guid.Empty
             || group.FindCurrentMember(member) is not { } current || current.MembershipId != id || current.AgentId != agent)
             return null;
-        return new(branches, branches.Gateway.Generation, project, branch, id, agent);
+        return new(branches, branches.Gateway.Generation, project, branch, id, agent, branches.ViewedHistoryClearedAfterSeq);
     }
 
     private void OnHistoryCleared(Guid branchId)
     {
-        if (historyScope?.BranchId != branchId) return;
-        UpdateHistoryScope(true, reset: true);
-        RefreshTurns();
+        if (historyScope?.BranchId == branchId) Refresh(member, group, loadHistory: true);
+    }
+
+    private void OnBranchListChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(ConversationBranchesViewModel.IsListLoaded)
+            && historyScope is { } scope && scope.ClearedAfterSeq != scope.Branches.ViewedHistoryClearedAfterSeq)
+            Refresh(member, group, loadHistory: true);
     }
 
     private void UpdateHistoryScope(bool enabled, bool reset)
@@ -77,7 +83,11 @@ public sealed partial class MemberDetailCardViewModel
             return;
         }
 
-        if (historyScope is not null) historyScope.Branches.HistoryCleared -= OnHistoryCleared;
+        if (historyScope is not null)
+        {
+            historyScope.Branches.HistoryCleared -= OnHistoryCleared;
+            historyScope.Branches.PropertyChanged -= OnBranchListChanged;
+        }
         historyRead?.Cancel();
         historyRead = null;
         historyScope = next;
@@ -88,8 +98,9 @@ public sealed partial class MemberDetailCardViewModel
         if (next is not null)
         {
             next.Branches.HistoryCleared += OnHistoryCleared;
-            _ = ReadHistoryAsync(null);
+            next.Branches.PropertyChanged += OnBranchListChanged;
         }
+        if (next?.Branches.Gateway.SupportsMemberTurnHistory == true) _ = ReadHistoryAsync(null);
         else NotifyHistoryChanged();
     }
 
@@ -114,7 +125,7 @@ public sealed partial class MemberDetailCardViewModel
 
     private async Task ReadHistoryAsync(string? before)
     {
-        if (historyScope is not { } scope || historyRead is not null) return;
+        if (historyScope is not { } scope || historyRead is not null || !scope.Branches.Gateway.SupportsMemberTurnHistory) return;
         using var read = new CancellationTokenSource();
         historyRead = read;
         HistoryError = null;

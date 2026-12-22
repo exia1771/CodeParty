@@ -221,7 +221,9 @@ public sealed partial class MemberDetailCardViewModel : ObservableObject
         {
             list.AddRange(historyExpanded ? history : history.Take(CollapsedTurnLimit));
         }
-        else if (target.ChatRuntime is { } runtime && BuildLatestTurnFromChatRuntime(runtime, isRunning) is { } latest)
+        // Runtime cannot prove its latest completed turn was delivered after a history clear.
+        else if (ownerGroup?.Branches?.ViewedHistoryClearedAfterSeq is not > 0
+                 && target.ChatRuntime is { } runtime && BuildLatestTurnFromChatRuntime(runtime, isRunning) is { } latest)
         {
             list.Add(latest);
         }

@@ -6,6 +6,7 @@ using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
@@ -24,11 +25,20 @@ internal static class MemberTurnHistoryChecks
 {
     public static void Run(string? screenshots)
     {
-        CheckPages(screenshots);
-        CheckLateReads();
-        CheckPopup(screenshots);
-        CheckFallback();
-        CheckClearedAndRetry();
+        // The standalone console entry point has no WPF synchronization context. Keep asynchronous
+        // branch updates and window teardown on the same dispatcher, as in the desktop client.
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        try
+        {
+            CheckPages(screenshots);
+            CheckLateReads();
+            CheckPopup(screenshots);
+            CheckFallback();
+            CheckClearedEmptyAndReopen(screenshots);
+            CheckClearedAndRetry();
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
         Console.WriteLine("PASS: member turn history, paging, partial totals, member and branch fences, live and legacy fallback");
     }
 
@@ -187,6 +197,54 @@ internal static class MemberTurnHistoryChecks
         }
     }
 
+    private static void AssertCleared(MemberDetailCardViewModel card, string context)
+    {
+        Assert(card.HistoryCount == 0 && card.HistorySummary.Length == 0 && card.HistoryCaption == Loc.T("Member.Card.TurnRunning")
+            && card.Turns.Count == 1 && card.Turns[0].IsRunning && card.SessionTokensCompactText == "35k",
+            $"cleared branch leaked the last runtime turn or lost live/session metrics ({context})");
+    }
+
+    private static void CheckClearedEmptyAndReopen(string? screenshots)
+    {
+        var empty = new MemberTurnHistoryPage { Items = [], TotalCount = 0 };
+        using var f = new Fixture();
+        var card = f.View.Card;
+        f.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = [Entry(Guid.NewGuid(), 1)], TotalCount = 1 });
+        Until(() => card.HistoryCount == 1, "first history read failed");
+        f.Branches.NoteHistoryCleared(f.Hub.B1, 20);
+        f.NextRead().Result.SetResult(empty);
+        Until(() => !card.IsReadingHistory, "empty page after clearing history did not settle");
+        AssertCleared(card, "empty page");
+        f.Window.Activate();
+        Drain();
+        using var popup = new MemberDetailPopupHost();
+        var anchor = (FrameworkElement)f.View.FindName("MemberNameText");
+        Assert(popup.Open(f.Window, f, f.DetailGroup, f.DetailMember, anchor), "could not reopen a cleared member card");
+        var reopened = popup.DetailContent!.Card;
+        var reload = f.NextRead();
+        AssertCleared(reopened, "reopening before the response");
+        reload.Result.SetResult(empty);
+        Until(() => !reopened.IsReadingHistory, "reopened empty page did not settle");
+        AssertCleared(reopened, "reopened empty page");
+        SaveElement(popup.ContentElement!, screenshots, "member-turns-cleared.png");
+        popup.Close(restoreFocus: false);
+        Drain();
+
+        PumpTask(f.Branches.RequestSwitchToAsync(f.Hub.B2));
+        f.NextRead().Result.SetResult(empty);
+        Until(() => !card.IsReadingHistory, "uncleared branch did not settle");
+        Assert(card.Turns.Count == 2 && card.Turns[1].InputText == "101", "clear boundary leaked to a different branch");
+        PumpTask(f.Branches.RequestSwitchToAsync(f.Hub.B1));
+        f.NextRead().Result.SetResult(empty);
+        Until(() => !card.IsReadingHistory, "return to cleared branch did not settle");
+        AssertCleared(card, "after returning to the branch");
+
+        using var restored = new Fixture(cleared: true);
+        restored.NextRead().Result.SetResult(empty);
+        Until(() => !restored.View.Card.IsReadingHistory, "restored branch did not settle");
+        AssertCleared(restored.View.Card, "initial branch list carried a clear boundary");
+    }
+
     private static void CheckClearedAndRetry()
     {
         using var f = new Fixture();
@@ -202,6 +260,7 @@ internal static class MemberTurnHistoryChecks
             "cleared rows remained visible during reload");
         refresh.Result.SetException(new InvalidOperationException("synthetic fixed failure"));
         Until(() => card.HistoryError is not null && !card.IsReadingHistory, "read failure did not offer retry");
+        AssertCleared(card, "failed read after clear");
         card.RetryHistoryCommand.Execute(null);
         var missing = row with { Turn = row.Turn with { Cost = null, TurnDurationMs = null } };
         f.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = [missing], TotalCount = 1 });
@@ -217,12 +276,23 @@ internal static class MemberTurnHistoryChecks
         Assert(legacy.Reads.IsEmpty && !card.HasTurnCount && card.Turns.Count == 2 && card.Turns[0].IsRunning
             && card.Turns[1].InputText == "101" && card.SessionTokensCompactText == "35k",
             "legacy Hub was queried or lost live/latest fallback");
+        legacy.Branches.NoteHistoryCleared(legacy.Hub.B1, 20);
+        AssertCleared(card, "legacy service after clear");
+        Assert(legacy.Reads.IsEmpty, "clearing a legacy branch attempted the new RPC");
         using var empty = new Fixture();
         empty.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = [], TotalCount = 0 });
         Until(() => !empty.View.Card.IsReadingHistory, "empty history stayed pending");
         Assert(empty.View.Card.Turns.Count == 2 && empty.View.Card.Turns[1].InputText == "101"
             && !((Button)empty.View.FindName("ToggleTurnHistoryButton")).IsVisible,
             "empty history should retain the real latest turn without paging controls");
+
+        // A refreshed branch snapshot can reveal a clear that this window missed while disconnected.
+        var index = empty.Hub.Branches.FindIndex(item => item.BranchId == empty.Hub.B1);
+        empty.Hub.Branches[index] = empty.Hub.Branches[index] with { HistoryClearedAfterSeq = 30 };
+        PumpTask(empty.Branches.RefreshAsync());
+        empty.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = [], TotalCount = 0 });
+        Until(() => !empty.View.Card.IsReadingHistory, "history did not refresh after a new branch clear point");
+        AssertCleared(empty.View.Card, "refreshed branch list");
     }
 
     private static MemberTurnUsageView Entry(Guid connector, int index, bool partial = false)
@@ -268,8 +338,13 @@ internal static class MemberTurnHistoryChecks
         private MemberViewModel member;
         public MemberViewModel DetailMember { get => member; set => SetProperty(ref member, value); }
 
-        public Fixture(bool supported = true)
+        public Fixture(bool supported = true, bool cleared = false)
         {
+            if (cleared)
+            {
+                var index = Hub.Branches.FindIndex(item => item.BranchId == Hub.B1);
+                Hub.Branches[index] = Hub.Branches[index] with { HistoryClearedAfterSeq = 20 };
+            }
             var admin = ModelSettingsServiceProxy.Make<IAdminService>((method, args) =>
             {
                 if (method.Name != nameof(IAdminService.GetMemberTurnHistoryAsync)) return method.Invoke(Hub.Admin, args);
