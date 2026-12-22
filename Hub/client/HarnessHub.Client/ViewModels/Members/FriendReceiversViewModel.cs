@@ -41,7 +41,7 @@ public sealed class FriendReceiversViewModel : ObservableObject
     private string deleteKey = string.Empty;
     private string? defaultSignature;
     private string defaultKey = string.Empty;
-    private string status = Loc.T("Member.0250");
+    private string status = string.Empty;
     private string? error;
     private ReceiverPairingViewModel? activePairing;
 
@@ -95,7 +95,11 @@ public sealed class FriendReceiversViewModel : ObservableObject
     public string? Error
     {
         get => error;
-        private set => SetProperty(ref error, value);
+        private set
+        {
+            if (value is not null) Status = string.Empty;
+            SetProperty(ref error, value);
+        }
     }
 
     public ReceiverPairingViewModel? CreatePairingViewModel()
@@ -182,7 +186,7 @@ public sealed class FriendReceiversViewModel : ObservableObject
 
             ApplyConnectors(connectors, agentId);
             Error = null;
-            Status = DescribeSummary();
+            Status = string.Empty;
         }
         catch (Exception exception)
         {
@@ -191,8 +195,7 @@ public sealed class FriendReceiversViewModel : ObservableObject
                 return;
             }
 
-            Error = UiError.From(exception).Message;
-            Status = Loc.T("Member.0252");
+            Error = $"{Loc.T("Member.0252")} {UiError.From(exception).Message}";
         }
         finally
         {
@@ -215,6 +218,7 @@ public sealed class FriendReceiversViewModel : ObservableObject
         var sequence = ++readSequence;
         loading = true;
         Error = null;
+        Status = Loc.T("Member.0251");
         Changed();
         try
         {
@@ -239,7 +243,7 @@ public sealed class FriendReceiversViewModel : ObservableObject
             }
 
             ApplyConnectors(connectors, agentId);
-            Status = DescribeSummary();
+            Status = string.Empty;
             if (onConnectorsChanged is not null && Current(owner))
             {
                 try
@@ -259,8 +263,7 @@ public sealed class FriendReceiversViewModel : ObservableObject
                 return;
             }
 
-            Error = UiError.From(exception).Message;
-            Status = Loc.T("Member.0253");
+            Error = $"{Loc.T("Member.0253")} {UiError.From(exception).Message}";
         }
         finally
         {
@@ -295,7 +298,6 @@ public sealed class FriendReceiversViewModel : ObservableObject
         if (!gateway.SupportsFriendDefaultConnector)
         {
             Error = Loc.T("Member.DefaultReceiverUnsupported");
-            Status = Error;
             return;
         }
 
@@ -359,7 +361,6 @@ public sealed class FriendReceiversViewModel : ObservableObject
             {
                 Error = failure.Message;
             }
-            Status = Error;
         }
         finally
         {
@@ -382,7 +383,7 @@ public sealed class FriendReceiversViewModel : ObservableObject
         var message = Loc.T("Member.DeleteReceiverConfirmBody")
             + (item.IsDefault ? Loc.T("Member.DeleteReceiverDefaultNote") : string.Empty);
         var request = new ConfirmRequest(
-            Loc.F("Member.DeleteReceiverConfirmTitle", item.Title),
+            Loc.F("Member.DeleteReceiverConfirmTitle", item.TitleLine),
             message,
             Loc.T("Common.Delete"),
             () => ExecuteDeleteReceiverAsync(item, owner),
@@ -471,7 +472,6 @@ public sealed class FriendReceiversViewModel : ObservableObject
             }
 
             Error = failure.Message;
-            Status = failure.Message;
             return failure.Message;
         }
         finally
@@ -508,25 +508,12 @@ public sealed class FriendReceiversViewModel : ObservableObject
         deleteKey = string.Empty;
         defaultSignature = null;
         defaultKey = string.Empty;
+        Status = string.Empty;
         error = null;
         Receivers.Clear();
         OnPropertyChanged(nameof(DefaultConnectorId));
         OnPropertyChanged(nameof(Error));
         Changed();
-    }
-
-    private string DescribeSummary()
-    {
-        if (Receivers.Count == 0)
-        {
-            return Loc.T("Member.0254");
-        }
-
-        var pending = Receivers.Count(item => item.IsPending);
-        var online = Receivers.Count(item => item.IsOnline);
-        return pending > 0
-            ? Loc.F("Member.0255", Receivers.Count, online, pending)
-            : Loc.F("Member.0256", Receivers.Count, online);
     }
 
     private async Task<Guid?> EnsureTeamIdAsync(long owner)
@@ -761,32 +748,36 @@ public sealed record FriendReceiverItemViewModel(
     int ActiveTokenCount,
     bool IsDefault = false)
 {
-    public bool HasDefaultWorkspace => !string.IsNullOrWhiteSpace(DefaultWorkspace);
-    public bool HasPathKind => !string.IsNullOrWhiteSpace(PathKindLabel);
-    public bool HasBrowseRoots => BrowseRoots.Count > 0;
     public bool IsOnline => !IsPending && IsReceiverOnline == true;
     public bool IsOffline => !IsPending && IsReceiverOnline == false;
     public bool CanSetDefault => !IsPending && !IsDefault;
 
-    public string WorkspaceLine => HasDefaultWorkspace ? Loc.F("Member.0257", DefaultWorkspace) : string.Empty;
-    public string BrowseRootsLine => BrowseRoots.Count switch
+    public string TitleLine => $"{Title} · {ShortId}";
+    public string? WorkspaceLine => DefaultWorkspace ?? BrowseRoots.FirstOrDefault();
+    public string WorkspaceToolTip
     {
-        0 => string.Empty,
-        1 => Loc.F("Member.0258", BrowseRoots[0]),
-        _ => Loc.F("Member.0259", BrowseRoots[0], BrowseRoots.Count)
-    };
-    public string BrowseRootsToolTip => string.Join(Environment.NewLine, BrowseRoots);
+        get
+        {
+            var lines = new List<string>();
+            if (DefaultWorkspace is not null) lines.Add(Loc.F("Member.0257", DefaultWorkspace));
+            var comparison = PathKindLabel == "Windows" ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var roots = BrowseRoots.Where(root => !string.Equals(root, DefaultWorkspace, comparison)).ToArray();
+            if (roots.Length > 0) lines.Add(Loc.F("Member.0258", string.Join(Environment.NewLine, roots)));
+            return string.Join(Environment.NewLine, lines);
+        }
+    }
 
-    public string AccessibleText => HasDefaultWorkspace
-        ? $"{Title}，{OnlineStatusText}，{WorkspaceLine}，{MetaLine}"
-        : $"{Title}，{OnlineStatusText}，{MetaLine}";
+    public string AccessibleText => string.Join(" · ", new[]
+    {
+        TitleLine, IsDefault ? Loc.T("Member.DefaultBadge") : null, OnlineStatusText, WorkspaceToolTip, MetaLine
+    }.Where(part => !string.IsNullOrWhiteSpace(part)));
 
     public static FriendReceiverItemViewModel From(ConnectorView connector, ConnectorMetadata metadata, Guid? defaultConnectorId = null)
     {
         var shortId = ConnectorContractFields.ShortId(connector.ConnectorId);
-        var title = metadata.ReceiverPending && metadata.DisplayName is null
-            ? Loc.F("Member.0260", shortId)
-            : ConnectorContractFields.PreferredName(connector, metadata);
+        var title = metadata.DisplayName ?? (string.IsNullOrWhiteSpace(connector.HarnessName)
+            ? Loc.T("Member.0357")
+            : ConnectorContractFields.PreferredName(connector, metadata));
         var onlineText = metadata.ReceiverPending
             ? Loc.T("Member.0261")
             : metadata.IsReceiverOnline switch
@@ -796,20 +787,15 @@ public sealed record FriendReceiverItemViewModel(
                 null => connector.LastSeenAt is null ? Loc.T("Member.0262") : Loc.T("Member.0263")
             };
 
-        var parts = new List<string> { shortId };
-        if (metadata.DisplayName is { Length: > 0 } && !string.IsNullOrWhiteSpace(connector.HarnessName))
-        {
-            var harness = string.IsNullOrWhiteSpace(connector.HarnessVersion)
-                ? connector.HarnessName.Trim()
-                : $"{connector.HarnessName.Trim()} {connector.HarnessVersion.Trim()}";
-            parts.Add(harness);
-        }
-
-        parts.Add(Loc.F("Member.0264", connector.ActiveTokenCount));
-        parts.Add(FormatLastSeen(connector.LastSeenAt, connector.ActiveTokenCount, metadata.ReceiverPending));
-
         var defaultWorkspace = ConnectorContractFields.EffectiveDefaultWorkspace(connector, metadata);
         var pathKindLabel = ConnectorContractFields.PathKindLabel(metadata.ReceiverPathKind);
+        var parts = new List<string>();
+        if (metadata.DisplayName is not null && !string.IsNullOrWhiteSpace(connector.HarnessName))
+        {
+            parts.Add($"{connector.HarnessName.Trim()} {connector.HarnessVersion?.Trim()}".TrimEnd());
+        }
+        if (pathKindLabel is not null) parts.Add(pathKindLabel);
+        if (connector.LastSeenAt is { } seen) parts.Add(FormatLastSeen(seen));
 
         return new FriendReceiverItemViewModel(
             connector.ConnectorId,
@@ -827,18 +813,8 @@ public sealed record FriendReceiverItemViewModel(
             defaultConnectorId == connector.ConnectorId);
     }
 
-    private static string FormatLastSeen(DateTimeOffset? lastSeenAt, int activeTokenCount, bool pending)
+    private static string FormatLastSeen(DateTimeOffset seen)
     {
-        if (pending && lastSeenAt is null)
-        {
-            return Loc.T("Member.0265");
-        }
-
-        if (lastSeenAt is not { } seen)
-        {
-            return activeTokenCount > 0 ? Loc.T("Member.0266") : Loc.T("Member.0267");
-        }
-
         var ago = DateTimeOffset.Now - seen;
         return ago switch
         {

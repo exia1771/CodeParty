@@ -77,6 +77,8 @@ public abstract class FormViewModel : ObservableObject
         }
     }
 
+    protected void ResetKey() => Key = NewKey();
+
     private static string NewKey() => Guid.NewGuid().ToString("N");
 }
 
@@ -1168,6 +1170,7 @@ public sealed class EditFriendViewModel : FormViewModel
     public const int ExtraPromptLimit = 4000;
 
     private string name = string.Empty;
+    private string originalName = string.Empty;
     private string originalRoleKey = string.Empty;
     private string originalRoleName = string.Empty;
     private string currentPermissionSummary = string.Empty;
@@ -1269,7 +1272,16 @@ public sealed class EditFriendViewModel : FormViewModel
         set => SetProperty(ref isExtraPromptExpanded, value);
     }
 
-    public string ExtraPromptSummary => ExtraPrompt.Length == 0 ? Loc.T("Ui.0188") : Loc.F("Ui.0189", ExtraPrompt.Length);
+    public string ExtraPromptSummary
+    {
+        get
+        {
+            var text = ExtraPrompt.Trim().ReplaceLineEndings(" ");
+            if (text.Length == 0) return Loc.T("Ui.0188");
+            var preview = new System.Globalization.StringInfo(text);
+            return preview.LengthInTextElements <= 48 ? text : preview.SubstringByTextElements(0, 48) + "…";
+        }
+    }
 
     public string ExtraPromptCounter => $"{ExtraPrompt.Length} / {ExtraPromptLimit}";
 
@@ -1380,7 +1392,7 @@ public sealed class EditFriendViewModel : FormViewModel
         Reset();
         agentId = friend.AgentId ?? Guid.Empty;
         expectedVersion = friend.Version ?? 0;
-        Name = friend.Name;
+        originalName = Name = friend.Name;
         Initial = friend.Initial;
         StartColor = friend.StartColor;
         EndColor = friend.EndColor;
@@ -1422,6 +1434,9 @@ public sealed class EditFriendViewModel : FormViewModel
     public void Refresh(MemberViewModel fresh)
     {
         expectedVersion = fresh.Version ?? 0;
+        if (Name.Trim() == originalName) Name = fresh.Name;
+        originalName = fresh.Name;
+        ResetKey();
         originalAvatarRef = fresh.AvatarRef;
 
         // Fields the user did not touch follow the latest version; touched ones keep the draft.
@@ -1516,6 +1531,24 @@ public sealed class EditFriendViewModel : FormViewModel
     public Guid AgentId => agentId;
 
     public int ExpectedVersion => expectedVersion;
+
+    internal bool HasProfileEdits => Name.Trim() != originalName || AvatarChange is not null
+        || RoleChange is not null || ResponsibilitiesChange is not null;
+
+    // Profile and model requests are independent. If the second fails, retry only the unsaved fields.
+    internal void AcceptProfile(AgentAdminView saved)
+    {
+        expectedVersion = saved.Version;
+        originalName = saved.Name;
+        originalAvatarRef = saved.AvatarRef;
+        originalRoleKey = saved.Role;
+        originalRoleName = saved.RoleDisplayName ?? saved.Role;
+        currentPermissionSummary = PermissionSets.Summary(saved.Permissions);
+        originalExtraPrompt = saved.Responsibilities;
+        IsConfirmingRoleChange = false;
+        RaiseRoleChange();
+        ResetKey();
+    }
 
     internal void SyncExpectedVersion(int version)
     {

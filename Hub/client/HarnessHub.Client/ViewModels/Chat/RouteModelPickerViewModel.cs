@@ -266,8 +266,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     private bool HasAvailableDraftSpeed => draftServiceTier is null || DraftServiceTiers.Contains(draftServiceTier);
     private bool HasAvailableDraftSelection => draftModelId is { } model
         && FindModel(draftProvider, model) is { } entry
-        && (entry.ReasoningEfforts.Count == 0 ? draftEffort is null
-            : draftEffort is not null && entry.ReasoningEfforts.Contains(draftEffort, StringComparer.Ordinal));
+        && ModelSelection.Allowed(entry, draftEffort);
     internal long DraftGeneration => draftGeneration;
 
     public bool CanPickDraftEffort => CanPick && DraftEffortChoices.Count > 0;

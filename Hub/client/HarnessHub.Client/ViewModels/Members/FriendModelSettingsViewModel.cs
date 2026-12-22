@@ -11,7 +11,7 @@ using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
-/// <summary>Connector-wide model intent and its real receiver receipt, separate from friend profile edits.</summary>
+/// <summary>Connector-wide draft. Only the profile's Save action submits it.</summary>
 public sealed class FriendModelSettingsViewModel : ObservableObject
 {
     private readonly ServiceGateway gateway;
@@ -43,14 +43,13 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         this.gateway = gateway;
         timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
         timer.Tick += (_, _) => _ = RefreshAsync();
-        ApplyCommand = new RelayCommand(() => _ = ApplyAsync(), () => CanApply);
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => opened && SelectedConnector is not null && !IsSubmitting);
     }
 
     public ObservableCollection<FriendConnectorChoice> Connectors { get; } = [];
     public ObservableCollection<FriendModelChoice> Models { get; } = [];
     public ObservableCollection<FriendEffortChoice> Efforts { get; } = [];
-    public ICommand ApplyCommand { get; }
+    internal Func<Guid, Guid, bool>? IsResponding { get; init; }
     public ICommand RefreshCommand { get; }
 
     public FriendConnectorChoice? SelectedConnector
@@ -114,17 +113,50 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
 
     public bool IsSubmitting => submitting;
     public bool IsLoading => loadingConnectors || loadingSettings;
-    public bool CanChooseConnector => opened && !loadingConnectors;
+    public bool CanChooseConnector => opened && !loadingConnectors && !submitting;
+    public bool HasModels => Models.Count > 0;
+    public bool ShowConnector => Connectors.Count > 1;
+    public bool IsDeferred => snapshot is { Online: true } && (MatchingReceipt?.State == "deferred"
+        || (currentAgentId is Guid agent && IsResponding?.Invoke(agent, snapshot.ConnectorId) == true));
+    private ReceiverModelReceipt? MatchingReceipt => snapshot is { ReceiverInstanceId: not null, Desired: { } target, Receipt: { } receipt }
+        && receipt.Revision == snapshot.Revision && target.Revision == snapshot.Revision
+        && receipt.Provider == target.Provider && receipt.ModelId == target.ModelId && receipt.ReasoningEffort == target.ReasoningEffort
+        ? receipt : null;
+    public string? Hint => Error is not null ? null : SelectedConnector is null || IsLoading ? Status :
+        snapshot is { Online: false } ? Loc.T("Settings.0258") : !HasModels ? Loc.T("Settings.0259") : null;
+    public string? Failure => Error ?? (MatchingReceipt is { State: "failed" } failed
+        ? Loc.F("Settings.ModelRejected", FailureName(failed.ErrorCode)) : null);
+    internal bool HasDraft => userEditedSelection && !HasAcceptedSelection;
+    internal string? DraftError => HasDraft && !CanApply ? Error ?? Hint ?? Loc.T("Settings.0256") : null;
+
+    internal sealed record Draft(Guid ConnectorId, RequestReceiverModelSettingsCommand Command);
+
+    internal Draft? CaptureDraft() => HasDraft && CanApply && snapshot?.Catalog is { } catalog
+        && SelectedConnector is { } connector && SelectedModel is { } model
+        ? new Draft(connector.ConnectorId, new RequestReceiverModelSettingsCommand
+        {
+            ExpectedCatalogVersion = catalog.Version, ExpectedRevision = snapshot.Revision,
+            Provider = model.Provider, ModelId = model.ModelId, ReasoningEffort = SelectedEffort?.Value
+        }) : null;
+
+    internal async Task<string?> SaveDraftAsync(Draft? draft)
+    {
+        // Do not rebase an edit on a new catalog or submit a later selection after the profile write.
+        if (draft != CaptureDraft()) return Loc.T("Settings.0256");
+        if (draft is null) return DraftError;
+        await ApplyAsync(draft);
+        return Error ?? (HasDraft ? Loc.T("Settings.0257") : null);
+    }
+
     public bool CanEditSelection => snapshot is { Online: true } && !submitting && !loadingSettings;
     public bool HasEfforts => Efforts.Count > 0;
     public bool HasNoAdjustableEffort => SelectedModel is not null && !HasEfforts;
     public bool CanApply => opened && CanEditSelection && SelectedConnector is not null && SelectedModel is not null
-        && (HasEfforts ? SelectedEffort is not null : SelectedEffort is null)
+        && ModelSelection.Allowed(SelectedModel.Option, SelectedEffort?.Value)
         && !HasAcceptedSelection;
     private bool HasAcceptedSelection => snapshot?.Desired is { } desired && desired.Revision == snapshot.Revision
         && desired.ModelId == SelectedModel?.ModelId && desired.Provider == SelectedModel?.Provider && desired.ReasoningEffort == SelectedEffort?.Value
-        && !(snapshot.Receipt is { State: "failed" } receipt && receipt.Revision == desired.Revision
-            && receipt.ModelId == desired.ModelId && receipt.Provider == desired.Provider && receipt.ReasoningEffort == desired.ReasoningEffort);
+        && MatchingReceipt?.State != "failed";
     public Guid? DefaultConnectorId => defaultConnectorId;
     public string Status { get => status; private set => SetProperty(ref status, value); }
     public string? Error { get => error; private set => SetProperty(ref error, value); }
@@ -362,14 +394,14 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         }
     }
 
-    public async Task ApplyAsync()
+    internal Task ApplyAsync() => CaptureDraft() is { } draft ? ApplyAsync(draft) : Task.CompletedTask;
+
+    private async Task ApplyAsync(Draft draft)
     {
-        if (!CanApply || snapshot?.Catalog is not { } catalog || SelectedConnector is not { } connector || SelectedModel is not { } model) return;
         var owner = epoch;
-        var command = new RequestReceiverModelSettingsCommand { ExpectedCatalogVersion = catalog.Version,
-            ExpectedRevision = snapshot.Revision, Provider = model.Provider, ModelId = model.ModelId, ReasoningEffort = SelectedEffort?.Value };
+        var command = draft.Command;
         // A failed transport retry reuses this exact key; an edited request gets a new key.
-        var signature = System.Text.Json.JsonSerializer.Serialize(new { connector.ConnectorId, command });
+        var signature = System.Text.Json.JsonSerializer.Serialize(new { draft.ConnectorId, command });
         if (requestSignature != signature) { requestSignature = signature; requestKey = Guid.NewGuid().ToString("N"); }
         var key = requestKey;
         submitting = true;
@@ -379,11 +411,11 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         Changed();
         try
         {
-            var result = await gateway.AdminAsync(admin => admin.RequestReceiverModelSettingsAsync(connector.ConnectorId,
+            var result = await gateway.AdminAsync(admin => admin.RequestReceiverModelSettingsAsync(draft.ConnectorId,
                 command, new CommandOptions { IdempotencyKey = $"friend-model-{key}" }));
             if (!Current(owner)) return;
             userEditedSelection = false;
-            Accept(result.Data, connector.ConnectorId);
+            Accept(result.Data, draft.ConnectorId);
             requestSignature = null;
         }
         catch (Exception exception)
@@ -443,13 +475,13 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
                 effort = selectedEffort?.Value;
             }
 
+            updatingSelection = true;
             if (catalogChanged)
             {
                 Models.Clear();
                 foreach (var item in view.Catalog?.Models ?? []) Models.Add(new FriendModelChoice(item));
             }
 
-            updatingSelection = true;
             try
             {
                 selectedModel = FindModel(modelId, provider);
@@ -553,7 +585,8 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
     private void Changed()
     {
         foreach (var property in new[] { nameof(IsSubmitting), nameof(IsLoading), nameof(CanChooseConnector), nameof(CanEditSelection),
-            nameof(CanApply), nameof(HasEfforts), nameof(HasNoAdjustableEffort) }) OnPropertyChanged(property);
+            nameof(CanApply), nameof(HasEfforts), nameof(HasNoAdjustableEffort), nameof(IsDeferred),
+            nameof(HasModels), nameof(ShowConnector), nameof(Hint), nameof(Failure) }) OnPropertyChanged(property);
         CommandManager.InvalidateRequerySuggested();
     }
 }

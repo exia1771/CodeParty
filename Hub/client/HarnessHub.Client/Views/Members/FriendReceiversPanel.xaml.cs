@@ -22,6 +22,13 @@ public partial class FriendReceiversPanel : UserControl
         }
     }
 
+    private void OnOpenReceiverMenu(object sender, RoutedEventArgs eventArgs)
+    {
+        var button = (Button)sender;
+        button.ContextMenu.PlacementTarget = button;
+        button.ContextMenu.IsOpen = true;
+    }
+
     private void OnOpenPairingClick(object sender, RoutedEventArgs eventArgs)
     {
         if (DataContext is not FriendReceiversViewModel viewModel)

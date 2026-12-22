@@ -35,41 +35,8 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- 接入记录 -->
-                    <Border Style="{StaticResource Secondary.SectionFlushPanel}" Margin="0,0,0,12">
-                        <StackPanel>
-                            <Border Style="{StaticResource Secondary.SectionHeaderRow}">
-                                <TextBlock Text="{loc:T Shell.0137}" Style="{StaticResource Secondary.SectionTitle}" />
-                            </Border>
-
-                            <ItemsControl ItemsSource="{Binding Connections}" Focusable="False">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Border Style="{StaticResource Secondary.FlatRow}" Padding="16,10" AutomationProperties.Name="{Binding}">
-                                            <StackPanel>
-                                                <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
-                                                <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0">
-                                                    <Run Text="{Binding LastSeenText, Mode=OneWay}" /><Run Text="{loc:T Shell.0138}" /><Run Text="{Binding ActiveTokenCount, Mode=OneWay}" />
-                                                </TextBlock>
-                                            </StackPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-
-                            <Border Padding="16,12" Visibility="{Binding HasConnections, Converter={StaticResource CollapsedWhen}}">
-                                <TextBlock Text="{loc:T Shell.0139}" Style="{StaticResource Secondary.Hint}" />
-                            </Border>
-
-                            <Border Padding="16,10" Background="{DynamicResource Brush.Surface.Sunken}"
-                                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,0"
-                                    Visibility="{Binding ConnectionHint, Converter={StaticResource VisibleWhen}}">
-                                <TextBlock Text="{Binding ConnectionHint}" Style="{StaticResource Secondary.Hint}" />
-                            </Border>
-                        </StackPanel>
-                    </Border>
-
                     <StackPanel Visibility="{Binding HasToken, Converter={StaticResource CollapsedWhen}}" Margin="0,2,0,0">
+                        <TextBlock Text="{Binding ConnectionHint}" Style="{StaticResource Secondary.Hint}" Margin="0,0,0,10" />
                         <Button x:Name="GenerateButton" Style="{StaticResource CardPrimaryButton}" HorizontalAlignment="Left"
                                 Command="{Binding GenerateCommand}"
                                 ToolTip="{loc:T Shell.0140}"
@@ -106,7 +73,7 @@
                                                VerticalAlignment="Center" />
                                 </DockPanel>
                                 <TextBox Style="{StaticResource Secondary.ReadOnlyCodeBox}" Text="{Binding HarnessPromptText, Mode=OneWay}"
-                                         TextWrapping="Wrap" Margin="0,10,0,0" MaxHeight="150" VerticalScrollBarVisibility="Auto"
+                                         TextWrapping="Wrap" Margin="0,10,0,0"
                                          VerticalContentAlignment="Top" AutomationProperties.Name="{loc:T Shell.0149}" />
                                 <TextBlock Style="{StaticResource Secondary.Hint}" Margin="0,6,0,0" Foreground="{DynamicResource Brush.Warning}"
                                            Text="{loc:T Shell.0150}" />

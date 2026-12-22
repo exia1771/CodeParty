@@ -203,7 +203,7 @@ internal static class ServerConnectionChecks
             page.UrlDraft = serverA.Url;
             page.TokenDraft = TokenA;
             page.SaveCommand.Execute(null);
-            PumpUntil(() => connection.IsConnected, "save and connect reaches A");
+            PumpUntil(() => connection.IsConnected && !page.IsBusy, "save and connect reaches A");
             var generationA = connection.Gateway.Generation;
             Assert(switches.SequenceEqual([true]) && connects.SequenceEqual([false]), "first save switches (another server) and connects once");
             Assert(page.TokenDraft.Length == 0 && page.HasSavedToken, "after saving the token draft is cleared and the token is kept saved");
@@ -216,7 +216,7 @@ internal static class ServerConnectionChecks
             page.UrlDraft = serverB.Url;
             page.TokenDraft = TokenB;
             page.SaveCommand.Execute(null);
-            PumpUntil(() => connection.IsConnected && connection.Gateway.Generation != generationA, "switch to B connects a new generation");
+            PumpUntil(() => connection.IsConnected && connection.Gateway.Generation != generationA && !page.IsBusy, "switch to B connects a new generation");
             Assert(switches.SequenceEqual([true, true]), "switching to another address announces a server change before retiring the old set");
             Assert(connection.Endpoint!.ServerUrl == serverB.Url && connection.Meta?.HubInstanceId == serverB.InstanceId, "the live connection is B");
 
@@ -336,7 +336,7 @@ internal static class ServerConnectionChecks
             PumpUntil(() => first.IsConnected, "first enrollment connects");
             Assert(enrollments.Count == 1 && enrollments[0].ClientId == clientId && enrollments[0].Name == ServerConnection.ClientName,
                 "the first save enrolls exactly once with this computer's id and name");
-            Assert(first.TenantId == tenant && page.TenantText.Contains(tenant.ToString("D"), StringComparison.Ordinal) && page.ClientIdText == clientId.ToString("D"),
+            Assert(first.TenantId == tenant && page.TenantIdText == tenant.ToString("D") && page.TenantName == "合成电脑" && page.ClientIdText == clientId.ToString("D"),
                 "the page shows this computer's id and tenant");
             var saved = new ServerConnectionStore(directory).Load();
             Assert(saved is { } s && s.AccessToken == tenantToken && s.TenantId == tenant && s.TenantName == "合成电脑", "the tenant token (not the initialization token) is saved");
@@ -581,7 +581,7 @@ internal static class ServerConnectionChecks
             Assert(page.PageStatusText == connection.StatusText && page.PageStatusText.Contains("不会改为直连", StringComparison.Ordinal),
                 "PageStatusText must preserve real ConnectionBlocked failure reason");
             Assert(page.ProxyModeDraft is null && !page.IsDirectProxy && !page.IsHttpProxy && page.HasProxyProblem, "an unknown saved mode selects neither method");
-            Assert(page.Error == ServerConnectionStore.ProxyProblemText && !page.ReconnectCommand.CanExecute(null), "the page explains the problem and 重新连接 is unavailable");
+            Assert(page.Error == ServerConnectionStore.ProxyProblemText && page.PageError is null && !page.ReconnectCommand.CanExecute(null), "the page explains the problem and 重新连接 is unavailable");
             page.SaveCommand.Execute(null);
             Assert(page.Error?.StartsWith("请选择连接方式", StringComparison.Ordinal) == true && server.ProbeCount == 0, "saving without choosing a method is refused on the page");
 
@@ -613,7 +613,7 @@ internal static class ServerConnectionChecks
             page.UrlDraft = server.Url;
             page.TokenDraft = TokenA;
             page.SaveCommand.Execute(null);
-            PumpUntil(() => connection.IsConnected, "direct save connects");
+            PumpUntil(() => connection.IsConnected && !page.IsBusy, "direct save connects");
             Assert(connection.RouteText == "连接方式：直连", "the status area names the route");
             var generation = connection.Gateway.Generation;
             var clientId = connection.ClientId;
@@ -631,7 +631,7 @@ internal static class ServerConnectionChecks
             page.ProxyAddressDraft = " http://127.0.0.1:7890/ ";
             Assert(page.ShowProxyBypassNote, "HTTP 代理 for a local server shows that it always goes direct");
             page.SaveCommand.Execute(null);
-            PumpUntil(() => connection.IsConnected && connection.Gateway.Generation != generation, "a proxy-only change connects a new generation");
+            PumpUntil(() => connection.IsConnected && connection.Gateway.Generation != generation && !page.IsBusy, "a proxy-only change connects a new generation");
             Assert(switches.SequenceEqual([true, false]), "a proxy-only change is announced as the same server, so views keep their content");
             Assert(connection.TenantId == TenantA && connection.Endpoint!.AccessToken == TokenA && connection.ClientId == clientId && page.HasSavedToken,
                 "a proxy-only change keeps the tenant, token and client id (no new enrollment)");
@@ -648,7 +648,7 @@ internal static class ServerConnectionChecks
             Assert(page.ProxyAddressDraft == LocalProxy.Address && !page.ShowProxyBypassNote, "switching to 直连 keeps the typed address in the draft");
             generation = connection.Gateway.Generation;
             page.SaveCommand.Execute(null);
-            PumpUntil(() => connection.IsConnected && connection.Gateway.Generation != generation, "back to direct connects");
+            PumpUntil(() => connection.IsConnected && connection.Gateway.Generation != generation && !page.IsBusy, "back to direct connects");
             Assert(connection.Endpoint!.Proxy == new DesktopProxyOptions() && connection.TenantId == TenantA && switches[^1] == false,
                 "back to direct saves no address and keeps the tenant");
         }
@@ -1330,7 +1330,7 @@ internal static class ServerConnectionChecks
     }
 
     /// <summary>Just enough of /desktop/v1 for the client: the probe and an RPC endpoint that can be held open.</summary>
-    private sealed class FakeDesktopServer : IDisposable
+    internal sealed class FakeDesktopServer : IDisposable
     {
         private readonly TcpListener listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource stop = new();

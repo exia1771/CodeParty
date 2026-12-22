@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using System.Windows.Input;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
@@ -57,8 +56,6 @@ public sealed class AccessSetupViewModel : ObservableObject
     /// <summary>Close is owned by the shell; this guards the form while a token is being issued.</summary>
     public ICommand CloseCommand { get; }
 
-    public ObservableCollection<ConnectionEntry> Connections { get; } = [];
-
     public string FriendName => friend?.Name ?? string.Empty;
 
     public string ProjectName => string.IsNullOrWhiteSpace(projectName) ? Loc.T("Ui.0147") : projectName;
@@ -95,8 +92,6 @@ public sealed class AccessSetupViewModel : ObservableObject
             return Loc.T("Ui.0150");
         }
     }
-
-    public bool HasConnections => Connections.Count > 0;
 
     public bool HasToken => !string.IsNullOrEmpty(token);
 
@@ -198,20 +193,10 @@ public sealed class AccessSetupViewModel : ObservableObject
             if (!IsCurrent(key)) return;
             var result = await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(team));
             if (!IsCurrent(key)) return;
-            var relevant = result.Connectors
-                .Where(connector => connector.AgentId == agentId)
+            activeConnector = result.Connectors
+                .Where(connector => connector.AgentId == agentId && connector.RevokedAt is null)
                 .Where(connector => projectId is null || connector.ProjectAllowlist.Contains(projectId.Value))
-                .OrderByDescending(connector => connector.LastSeenAt ?? DateTimeOffset.MinValue)
-                .ToList();
-
-            activeConnector = relevant.FirstOrDefault(connector => connector.RevokedAt is null);
-            Connections.Clear();
-            foreach (var connector in relevant)
-            {
-                Connections.Add(ConnectionEntry.From(connector));
-            }
-
-            OnPropertyChanged(nameof(HasConnections));
+                .MaxBy(connector => connector.LastSeenAt ?? DateTimeOffset.MinValue);
             OnPropertyChanged(nameof(ConnectionHint));
         }
         catch (Exception exception)
@@ -317,7 +302,6 @@ public sealed class AccessSetupViewModel : ObservableObject
         projectName = string.Empty;
         activeConnector = null;
         accessKey = Guid.NewGuid().ToString("N");
-        Connections.Clear();
         Token = null;
         Error = null;
         CopyStatus = null;
@@ -327,7 +311,6 @@ public sealed class AccessSetupViewModel : ObservableObject
         OnPropertyChanged(nameof(ProjectName));
         OnPropertyChanged(nameof(ProjectId));
         OnPropertyChanged(nameof(HasProject));
-        OnPropertyChanged(nameof(HasConnections));
         OnPropertyChanged(nameof(ConnectionHint));
         CommandManager.InvalidateRequerySuggested();
     }

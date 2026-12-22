@@ -78,6 +78,7 @@ public sealed class MemberViewModel : ObservableObject
             {
                 self.quota = FriendQuotaViewModel.From(source, self.ParticipationConnectorId, self.quotaBuiltAt);
             }
+            self.RefreshConnection();
             self.OnPropertyChanged(string.Empty);
         });
     }
@@ -177,12 +178,12 @@ public sealed class MemberViewModel : ObservableObject
     public void RefreshConnection()
     {
         var next = ConnectionStatus.Evaluate(activeConnectorCount, connectorLastSeenAt, receiver, hasActiveRuns, DateTimeOffset.UtcNow);
-        if (next == connection)
-        {
-            return;
-        }
-
+        var changed = next != connection;
         connection = next;
+        // The relative time can change while the avatar dot stays the same.
+        OnPropertyChanged(nameof(FriendConnectionSummary));
+        if (!changed) return;
+
         OnPropertyChanged(nameof(Connection));
         OnPropertyChanged(nameof(ConnectionDot));
         OnPropertyChanged(nameof(ConnectionText));
@@ -648,6 +649,31 @@ public sealed class MemberViewModel : ObservableObject
         ? Loc.T("Conn.0084")
         : HarnessVersion is null ? Loc.F("Member.0324", HarnessName) : $"{HarnessName} {HarnessVersion}";
 
+    public string FriendConnectionSummary
+    {
+        get
+        {
+            var harness = string.IsNullOrWhiteSpace(HarnessName) ? null
+                : string.IsNullOrWhiteSpace(HarnessVersion) ? HarnessName : $"{HarnessName} {HarnessVersion}";
+            var seen = connectorLastSeenAt is { } at ? FormatLastSeen(at) : null;
+            var state = seen is null || ConnectionDot is ConnectionState.NotConnected or ConnectionState.NotSeen or ConnectionState.Lost
+                ? ConnectionText : null;
+            return string.Join(" · ", new[] { harness, state, seen }.Where(part => !string.IsNullOrWhiteSpace(part)));
+        }
+    }
+
+    internal static string FormatLastSeen(DateTimeOffset seen)
+    {
+        var ago = DateTimeOffset.Now - seen;
+        return ago switch
+        {
+            { TotalMinutes: < 1 } => Loc.T("Conn.0088"),
+            { TotalHours: < 1 } => Loc.F("Conn.0089", (int)ago.TotalMinutes),
+            { TotalDays: < 1 } => Loc.F("Conn.0090", (int)ago.TotalHours),
+            _ => Loc.F("Conn.0091", seen.ToLocalTime().ToString(Loc.T("Usage.0048"), CultureInfo.InvariantCulture))
+        };
+    }
+
     public string? Responsibilities
     {
         get => responsibilities;
@@ -894,6 +920,7 @@ public sealed class MemberViewModel : ObservableObject
         OnPropertyChanged(nameof(HarnessName));
         OnPropertyChanged(nameof(HarnessVersion));
         OnPropertyChanged(nameof(HarnessText));
+        OnPropertyChanged(nameof(FriendConnectionSummary));
     }
 
     /// <summary>Applies a fresh runtime picture; keeps the selected run when it is still active.</summary>

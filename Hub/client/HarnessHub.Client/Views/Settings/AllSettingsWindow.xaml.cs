@@ -16,6 +16,21 @@ namespace HarnessHub.Client.Views.Settings;
 /// </summary>
 public partial class AllSettingsWindow : Window
 {
+    internal Func<string, bool> CopyIdentityText { get; set; } = Presentation.ClipboardText.TrySet;
+    private int copySequence;
+
+    private async void OnCopyIdentity(object sender, RoutedEventArgs args)
+    {
+        if (viewModel.AllSettings.Server is not { } server) return;
+        var id = sender == CopyTenantId ? server.TenantIdText : server.ClientIdText;
+        if (id is null) return;
+
+        var sequence = ++copySequence;
+        IdentityNotice.Text = CopyIdentityText(id) ? Loc.T("Chat.0028") : Presentation.ClipboardText.BusyMessage;
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        if (sequence == copySequence) IdentityNotice.Text = string.Empty;
+    }
+
     private void OnFontSizeLostFocus(object sender, KeyboardFocusChangedEventArgs args)
     {
         var input = (System.Windows.Controls.TextBox)sender;
@@ -208,6 +223,7 @@ public partial class AllSettingsWindow : Window
             ServerTokenBox.PasswordChanged += (_, _) =>
             {
                 if (!syncingTokenBox) connection.TokenDraft = ServerTokenBox.Password;
+                ServerTokenHint.Visibility = connection.TokenDraft.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             };
             void ClearToken()
             {
@@ -401,6 +417,7 @@ public partial class AllSettingsWindow : Window
         AppearanceThemeRow.Padding = selectorRowPadding;
         AppearanceLanguageRow.Padding = selectorRowPadding;
         FontOptions.Tag = narrow;
+        ServerIdentityCard.Tag = narrow;
         System.Windows.Controls.DockPanel.SetDock(UpdateHeaderActions, narrow ? System.Windows.Controls.Dock.Bottom : System.Windows.Controls.Dock.Right);
         UpdateHeaderActions.Margin = narrow ? new Thickness(0, 8, 0, 0) : new Thickness(14, 0, 0, 0);
         System.Windows.Controls.DockPanel.SetDock(UpdateSourceSegment, narrow ? System.Windows.Controls.Dock.Bottom : System.Windows.Controls.Dock.Right);

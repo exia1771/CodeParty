@@ -1003,108 +1003,184 @@
                             </Border>
                         </StackPanel>
 
-                        <!-- 连接服务：沿用 CardFlush 分行卡片，整合状态、地址、唯一连接方式、授权令牌（含新设备初始化）、测试/保存与本机身份 -->
+                        <!-- 连接服务：代理配置仍在独立页面编辑，两页共用同一份草稿。 -->
                         <StackPanel x:Name="ServerPanel" DataContext="{Binding Server}" behaviors:Motion.RevealOffsetY="6"
                                     Visibility="{Binding DataContext.AllSettings.IsServerCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}">
-
-                            <!-- 卡片 1：当前连接状态（图标 + 文字，不只靠颜色；不再重复显示连接方式；未配置时省去重复导航句） -->
-                            <Border x:Name="ServerStatusCard" Style="{StaticResource CardFlush}">
-                                <Border Style="{StaticResource CardFirstRow}">
-                                    <StackPanel>
+                            <StackPanel.Resources>
+                                <Style x:Key="ServerLabel" TargetType="TextBlock" BasedOn="{StaticResource RowLabel}">
+                                    <Setter Property="Width" Value="96" />
+                                    <Setter Property="VerticalAlignment" Value="Center" />
+                                    <Setter Property="FontSize" Value="13" />
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                </Style>
+                                <Style x:Key="IdentityLabel" TargetType="TextBlock" BasedOn="{StaticResource ServerLabel}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Tag, ElementName=ServerIdentityCard}" Value="True">
+                                            <Setter Property="Width" Value="64" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                                <Style x:Key="ServerIdentity" TargetType="TextBox">
+                                    <Setter Property="IsReadOnly" Value="True" />
+                                    <Setter Property="BorderThickness" Value="0" />
+                                    <Setter Property="Background" Value="Transparent" />
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                                    <Setter Property="FontFamily" Value="{StaticResource Font.Code}" />
+                                    <Setter Property="FontSize" Value="12.5" />
+                                    <Setter Property="VerticalAlignment" Value="Center" />
+                                    <Setter Property="TextWrapping" Value="Wrap" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Tag, ElementName=ServerIdentityCard}" Value="True">
+                                            <Setter Property="FontSize" Value="11" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </StackPanel.Resources>
+                            <DockPanel Margin="4,2,4,8">
+                                <TextBlock Text="{loc:T Settings.0407}" Style="{StaticResource RowSub}" Margin="0,0,12,0" />
+                                <TextBlock x:Name="IdentityNotice" behaviors:LiveRegion.IsLive="True" Style="{StaticResource RowSub}" Margin="0" TextAlignment="Right" />
+                            </DockPanel>
+                            <Border x:Name="ServerIdentityCard" Style="{StaticResource CardFlush}">
+                                <StackPanel>
+                                    <Border Style="{StaticResource CardFirstRow}" Padding="14,8" MinHeight="48">
                                         <DockPanel>
-                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
-                                                <Button x:Name="ServerIncompatibleUpdateButton" Content="{loc:T Chat.0650}" Style="{StaticResource CardPrimaryButton}" Margin="0,0,8,0"
-                                                        Visibility="{Binding Connection.IsIncompatible, Converter={StaticResource VisibleWhen}}"
-                                                        Command="{Binding DataContext.OpenUpdateSettingsCommand, ElementName=Root}"
-                                                        AutomationProperties.Name="{loc:T Chat.0651}" />
-                                                <Button x:Name="ReconnectServerButton" Content="{loc:T Chat.0654}" Style="{StaticResource CardSecondaryButton}"
-                                                        Command="{Binding ReconnectCommand}"
-                                                        AutomationProperties.Name="{loc:T Chat.0655}" />
-                                            </StackPanel>
-                                            <DockPanel VerticalAlignment="Center">
-                                                <Border DockPanel.Dock="Left" Width="34" Height="34" CornerRadius="8" Margin="0,0,12,0" VerticalAlignment="Center"
-                                                        Background="{DynamicResource Brush.Surface.Sunken}">
-                                                    <TextBlock x:Name="ServerStateIcon" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center" Focusable="False" IsHitTestVisible="False">
-                                                        <TextBlock.Style>
-                                                            <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
-                                                                <Setter Property="Text" Value="&#xE783;" />
-                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                            <TextBlock Text="{loc:T Settings.0410}" Style="{StaticResource IdentityLabel}" />
+                                            <Button x:Name="CopyTenantId" DockPanel.Dock="Right" Content="&#xE8C8;" Style="{StaticResource ToolbarIconButton}"
+                                                    ToolTip="{loc:T Settings.Server.CopyTenantId}" AutomationProperties.Name="{loc:T Settings.Server.CopyTenantId}"
+                                                    Visibility="{Binding TenantIdText, Converter={StaticResource VisibleWhen}}" Click="OnCopyIdentity" />
+                                            <WrapPanel VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding TenantName}" Style="{StaticResource RowLabel}" FontSize="13" FontWeight="SemiBold"
+                                                           VerticalAlignment="Center" Margin="0,0,8,0" Visibility="{Binding TenantName, Converter={StaticResource VisibleWhen}}" />
+                                                <TextBox x:Name="TenantIdText" Text="{Binding TenantIdText, Mode=OneWay}" Style="{StaticResource ServerIdentity}"
+                                                         Foreground="{DynamicResource Brush.TextMuted}" AutomationProperties.Name="{loc:T Settings.0411}"
+                                                         Visibility="{Binding TenantIdText, Converter={StaticResource VisibleWhen}}" />
+                                            </WrapPanel>
+                                        </DockPanel>
+                                    </Border>
+                                    <Border Style="{StaticResource CardRow}" Padding="14,8">
+                                        <DockPanel>
+                                            <TextBlock Text="{loc:T Settings.0408}" Style="{StaticResource IdentityLabel}" />
+                                            <Button x:Name="CopyClientId" DockPanel.Dock="Right" Content="&#xE8C8;" Style="{StaticResource ToolbarIconButton}"
+                                                    ToolTip="{loc:T Settings.Server.CopyClientId}" AutomationProperties.Name="{loc:T Settings.Server.CopyClientId}" Click="OnCopyIdentity" />
+                                            <TextBox x:Name="ClientIdText" Text="{Binding ClientIdText, Mode=OneWay}" Style="{StaticResource ServerIdentity}"
+                                                     AutomationProperties.Name="{loc:T Settings.0409}" />
+                                        </DockPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+
+                            <TextBlock Text="{loc:T Settings.Server.Service}" Style="{StaticResource RowSub}" Margin="4,6,4,8" />
+                            <Border x:Name="ServerConfigCard" Style="{StaticResource CardFlush}">
+                                <StackPanel>
+                                    <Border Style="{StaticResource CardFirstRow}" Padding="14,10">
+                                        <StackPanel>
+                                            <DockPanel>
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                                                    <Button x:Name="ServerIncompatibleUpdateButton" Content="{loc:T Chat.0650}" Style="{StaticResource CardSecondaryButton}" Margin="0,0,8,0"
+                                                            Visibility="{Binding Connection.IsIncompatible, Converter={StaticResource VisibleWhen}}"
+                                                            Command="{Binding DataContext.OpenUpdateSettingsCommand, ElementName=Root}"
+                                                            AutomationProperties.Name="{loc:T Chat.0651}" />
+                                                    <Button x:Name="ReconnectServerButton" Content="&#xE72C;" Style="{StaticResource ToolbarIconButton}"
+                                                            ToolTip="{loc:T Chat.0654}" Command="{Binding ReconnectCommand}"
+                                                            AutomationProperties.Name="{loc:T Chat.0655}" />
+                                                </StackPanel>
+                                                <DockPanel VerticalAlignment="Center">
+                                                    <Border DockPanel.Dock="Left" Width="34" Height="34" CornerRadius="8" Margin="0,0,12,0" VerticalAlignment="Center">
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
                                                                 <Style.Triggers>
                                                                     <DataTrigger Binding="{Binding Connection.IsConnected}" Value="True">
-                                                                        <Setter Property="Text" Value="&#xE73E;" />
-                                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Work.Done}" />
-                                                                    </DataTrigger>
-                                                                    <DataTrigger Binding="{Binding Connection.IsRetrying}" Value="True">
-                                                                        <Setter Property="Text" Value="&#xE72C;" />
+                                                                        <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
                                                                     </DataTrigger>
                                                                 </Style.Triggers>
                                                             </Style>
-                                                        </TextBlock.Style>
-                                                    </TextBlock>
-                                                </Border>
-                                                <StackPanel VerticalAlignment="Center">
-                                                    <TextBlock x:Name="ServerStateText" Text="{Binding PageStatusText}" Style="{StaticResource SettingPrimaryTitle}"
-                                                               behaviors:LiveRegion.IsLive="True" AutomationProperties.Name="{loc:F Settings.0406, Path=PageStatusText}" />
-                                                    <TextBlock x:Name="ServerVersionText" Text="{Binding Connection.ServerVersionText}" Style="{StaticResource RowSub}" Margin="0,2,0,0"
-                                                               Visibility="{Binding Connection.ServerVersionText, Converter={StaticResource VisibleWhen}}" />
-                                                </StackPanel>
+                                                        </Border.Style>
+                                                        <TextBlock x:Name="ServerStateIcon" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center" Focusable="False" IsHitTestVisible="False">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
+                                                                    <Setter Property="Text" Value="&#xE783;" />
+                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding Connection.IsConnected}" Value="True">
+                                                                            <Setter Property="Text" Value="&#xE73E;" />
+                                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding Connection.IsRetrying}" Value="True">
+                                                                            <Setter Property="Text" Value="&#xE72C;" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                    </Border>
+                                                    <StackPanel VerticalAlignment="Center">
+                                                        <TextBlock x:Name="ServerStateText" Text="{Binding PageStatusText}" Style="{StaticResource SettingPrimaryTitle}" FontSize="13.5"
+                                                                   behaviors:LiveRegion.IsLive="True" AutomationProperties.Name="{loc:F Settings.0406, Path=PageStatusText}" />
+                                                        <TextBlock x:Name="ServerVersionText" Text="{Binding Connection.ServerVersionText}" Style="{StaticResource RowSub}" Margin="0,2,0,0"
+                                                                   Visibility="{Binding Connection.ServerVersionText, Converter={StaticResource VisibleWhen}}" />
+                                                    </StackPanel>
+                                                </DockPanel>
                                             </DockPanel>
-                                        </DockPanel>
-                                        <TextBlock x:Name="ServerErrorDetail" Text="{Binding Connection.ErrorDetail}" Style="{StaticResource FieldError}" TextWrapping="Wrap" Margin="0,8,0,0"
-                                                   Visibility="{Binding Connection.ErrorDetail, Converter={StaticResource VisibleWhen}}" />
-                                    </StackPanel>
-                                </Border>
-                            </Border>
-
-                            <!-- 卡片 2：连接配置流程（地址 → 连接方式/代理 → 授权令牌与初始化 → 测试与保存） -->
-                            <Border x:Name="ServerConfigCard" Style="{StaticResource CardFlush}">
-                                <StackPanel>
-                                    <!-- 服务器地址 -->
-                                    <Border Style="{StaticResource CardFirstRow}">
-                                        <StackPanel>
-                                            <TextBlock Text="{loc:T Settings.0412}" Style="{StaticResource SettingPrimaryTitle}" />
-                                            <TextBlock Text="{loc:T Settings.0413}" Style="{StaticResource RowSub}" Margin="0,2,0,8" />
-                                            <TextBox x:Name="ServerUrlBox" Style="{StaticResource SettingsTextBox}"
-                                                     Text="{Binding UrlDraft, UpdateSourceTrigger=PropertyChanged}" MaxLength="300"
-                                                     AutomationProperties.Name="{loc:T Settings.0412}" AutomationProperties.HelpText="{loc:T Settings.0414}" />
+                                            <TextBlock x:Name="ServerErrorDetail" Text="{Binding Connection.ErrorDetail}" Style="{StaticResource FieldError}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                                       Visibility="{Binding Connection.ErrorDetail, Converter={StaticResource VisibleWhen}}" />
                                         </StackPanel>
                                     </Border>
 
-                                    <!-- 连接方式（整合为唯一展示入口，跳转「代理」页修改并共享同一份草稿） -->
-                                    <Border Style="{StaticResource CardRow}">
+                                    <Border Style="{StaticResource CardRow}" Padding="14,10">
                                         <DockPanel>
-                                            <Button x:Name="EditClientProxy" DockPanel.Dock="Right" Content="{loc:T Settings.0415}" Style="{StaticResource CardSecondaryButton}"
-                                                    VerticalAlignment="Center" Margin="12,0,0,0"
-                                                    Command="{Binding DataContext.AllSettings.OpenProxyCommand, ElementName=Root}"
-                                                    AutomationProperties.Name="{loc:T Settings.0415}" AutomationProperties.HelpText="{loc:T Settings.0416}" />
-                                            <StackPanel VerticalAlignment="Center">
-                                                <TextBlock Text="{loc:T Settings.0382}" Style="{StaticResource SettingPrimaryTitle}" />
-                                                <TextBlock x:Name="ClientProxySummary" Text="{Binding ProxySummaryText}" Style="{StaticResource Text.Body}" FontSize="13.5"
-                                                           TextWrapping="Wrap" Margin="0,3,0,0"
-                                                           AutomationProperties.Name="{loc:F Settings.0417, Path=ProxySummaryText}" />
-                                                <TextBlock x:Name="ServerProxyBypassNote" Text="{loc:T Settings.0390}" Style="{StaticResource RowSub}" Margin="0,2,0,0"
-                                                           Visibility="{Binding ShowProxyBypassNote, Converter={StaticResource VisibleWhen}}" />
-                                                <TextBlock x:Name="ClientProxyUnsaved" Text="{loc:T Settings.0418}" Style="{StaticResource RowSub}" Margin="0,2,0,0"
-                                                           Foreground="{DynamicResource Brush.Warning}"
-                                                           Visibility="{Binding HasUnsavedProxyChange, Converter={StaticResource VisibleWhen}}" />
-                                            </StackPanel>
+                                            <TextBlock Text="{loc:T Settings.0412}" Style="{StaticResource ServerLabel}" />
+                                            <TextBox x:Name="ServerUrlBox" Style="{StaticResource SettingsTextBox}" FontFamily="{StaticResource Font.Code}"
+                                                     Text="{Binding UrlDraft, UpdateSourceTrigger=PropertyChanged}" MaxLength="300" ToolTip="{loc:T Settings.0413}"
+                                                     AutomationProperties.Name="{loc:T Settings.0412}" AutomationProperties.HelpText="{loc:T Settings.0414}" />
                                         </DockPanel>
                                     </Border>
-
-                                    <!-- 授权令牌 + 新设备初始化 -->
-                                    <Border Style="{StaticResource CardRow}">
+                                    <Border Style="{StaticResource CardRow}" Padding="14,10">
                                         <StackPanel>
-                                            <DockPanel Margin="0,0,0,8">
-                                                <Button x:Name="InitializeServerToken" DockPanel.Dock="Right" Content="{loc:T Settings.Server.Initialize}" Style="{StaticResource CardSecondaryButton}"
-                                                        VerticalAlignment="Center" Margin="12,0,0,0"
+                                            <DockPanel>
+                                                <TextBlock Text="{loc:T Settings.0382}" Style="{StaticResource ServerLabel}" Width="Auto" Margin="0,0,8,0" />
+                                                <Button x:Name="EditClientProxy" Style="{StaticResource SoftButton}" MinWidth="156"
+                                                        HorizontalAlignment="Right" HorizontalContentAlignment="Stretch"
+                                                        Foreground="{DynamicResource Brush.Text}" Background="{DynamicResource Brush.Surface.Sunken}"
+                                                        Command="{Binding DataContext.AllSettings.OpenProxyCommand, ElementName=Root}"
+                                                        ToolTip="{loc:T Settings.0415}" AutomationProperties.Name="{loc:F Settings.0417, Path=ProxySummaryText}"
+                                                        AutomationProperties.HelpText="{loc:T Settings.0416}">
+                                                    <DockPanel>
+                                                        <TextBlock DockPanel.Dock="Right" Style="{StaticResource Text.Icon}" FontSize="11" Text="&#xE76C;"
+                                                                   Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
+                                                        <TextBlock x:Name="ClientProxySummary" Text="{Binding ProxySummaryText}" FontWeight="Normal"
+                                                                   VerticalAlignment="Center" TextWrapping="Wrap" />
+                                                    </DockPanel>
+                                                </Button>
+                                            </DockPanel>
+                                            <TextBlock x:Name="ServerProxyBypassNote" Text="{loc:T Settings.0390}" Style="{StaticResource RowSub}"
+                                                       Visibility="{Binding ShowProxyBypassNote, Converter={StaticResource VisibleWhen}}" />
+                                            <TextBlock x:Name="ClientProxyUnsaved" Text="{loc:T Settings.0418}" Style="{StaticResource RowSub}"
+                                                       Foreground="{DynamicResource Brush.Warning}"
+                                                       Visibility="{Binding HasUnsavedProxyChange, Converter={StaticResource VisibleWhen}}" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Style="{StaticResource CardRow}" Padding="14,10">
+                                        <StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{loc:T Settings.0420}" Style="{StaticResource ServerLabel}" />
+                                                <Grid Grid.Column="1">
+                                                    <PasswordBox x:Name="ServerTokenBox" Style="{StaticResource SettingsPasswordBox}" ToolTip="{Binding TokenHint}"
+                                                                 AutomationProperties.Name="{loc:T Settings.0420}" AutomationProperties.HelpText="{Binding TokenHint}" />
+                                                    <TextBlock x:Name="ServerTokenHint" Text="{Binding TokenPlaceholder}" Margin="12,0" VerticalAlignment="Center"
+                                                               FontSize="12.5" Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
+                                                </Grid>
+                                                <Button x:Name="InitializeServerToken" Grid.Column="2" Content="{loc:T Settings.Server.Initialize}"
+                                                        Style="{StaticResource GhostButton}" FontSize="13" Margin="8,0,0,0" Padding="6,4"
                                                         Command="{Binding InitializeCommand}" ToolTip="{Binding InitializeHelpText}"
                                                         AutomationProperties.Name="{loc:T Settings.Server.Initialize}"
                                                         AutomationProperties.HelpText="{Binding InitializeHelpText}" />
-                                                <TextBlock Text="{loc:T Settings.0419}" Style="{StaticResource SettingPrimaryTitle}" VerticalAlignment="Center" />
-                                            </DockPanel>
-                                            <PasswordBox x:Name="ServerTokenBox" Style="{StaticResource SettingsPasswordBox}"
-                                                         AutomationProperties.Name="{loc:T Settings.0420}" AutomationProperties.HelpText="{Binding TokenHint}" />
-                                            <TextBlock x:Name="ServerTokenHint" Text="{Binding TokenHint}" Style="{StaticResource RowSub}" Margin="0,6,0,0" />
+                                            </Grid>
                                             <TextBlock x:Name="ServerInitNotice" behaviors:LiveRegion.IsLive="True" Text="{Binding InitNotice}" TextWrapping="Wrap" Margin="0,6,0,0"
                                                        Visibility="{Binding InitNotice, Converter={StaticResource VisibleWhen}}">
                                                 <TextBlock.Style>
@@ -1122,9 +1198,9 @@
                                     </Border>
 
                                     <!-- 底部操作栏：测试连接 + 保存并连接 + 即时结果 -->
-                                    <Border Style="{StaticResource CardNest}" Padding="18,12">
+                                    <Border Style="{StaticResource CardNest}" Padding="14,12">
                                         <StackPanel>
-                                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
                                                 <Button x:Name="TestServer" Content="{loc:T Settings.0392}" Style="{StaticResource CardSecondaryButton}" MinWidth="92" Margin="0,0,8,0"
                                                         Command="{Binding TestCommand}" AutomationProperties.Name="{loc:T Settings.0392}" />
                                                 <Button x:Name="SaveServer" Content="{loc:T Settings.0421}" Style="{StaticResource CardPrimaryButton}" MinWidth="108"
@@ -1145,43 +1221,9 @@
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
-                                            <TextBlock x:Name="ServerError" behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="0,8,0,0"
-                                                       Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
+                                            <TextBlock x:Name="ServerError" behaviors:LiveRegion.IsLive="True" Text="{Binding PageError}" Style="{StaticResource FieldError}" Margin="0,8,0,0"
+                                                       Visibility="{Binding PageError, Converter={StaticResource VisibleWhen}}" />
                                         </StackPanel>
-                                    </Border>
-                                </StackPanel>
-                            </Border>
-
-                            <!-- 卡片 3：本机身份与租户（独立设备只读信息，不打断上方配置流程） -->
-                            <Border x:Name="ServerIdentityCard" Style="{StaticResource CardFlush}">
-                                <StackPanel>
-                                    <Border Style="{StaticResource CardFirstRow}" Padding="18,12">
-                                        <StackPanel>
-                                            <TextBlock Text="{loc:T Settings.0407}" Style="{StaticResource SettingPrimaryTitle}" />
-                                            <TextBlock Text="{Binding TenantNote}" Style="{StaticResource RowSub}" Margin="0,3,0,0" />
-                                        </StackPanel>
-                                    </Border>
-                                    <Border Style="{StaticResource CardNest}" Padding="18,10">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto" />
-                                                <ColumnDefinition Width="*" />
-                                            </Grid.ColumnDefinitions>
-                                            <Grid.RowDefinitions>
-                                                <RowDefinition Height="Auto" />
-                                                <RowDefinition Height="Auto" />
-                                            </Grid.RowDefinitions>
-                                            <TextBlock Text="{loc:T Settings.0408}" Style="{StaticResource Text.Caption}" Margin="0,0,14,6" VerticalAlignment="Center" />
-                                            <TextBox x:Name="ClientIdText" Grid.Column="1" Text="{Binding ClientIdText, Mode=OneWay}" IsReadOnly="True" BorderThickness="0"
-                                                     Background="Transparent" Foreground="{DynamicResource Brush.Text}" FontFamily="{StaticResource Font.Code}" FontSize="12.5"
-                                                     TextWrapping="Wrap" Margin="0,0,0,6"
-                                                     AutomationProperties.Name="{loc:T Settings.0409}" />
-                                            <TextBlock Grid.Row="1" Text="{loc:T Settings.0410}" Style="{StaticResource Text.Caption}" Margin="0,0,14,0" VerticalAlignment="Center" />
-                                            <TextBox x:Name="TenantIdText" Grid.Row="1" Grid.Column="1" Text="{Binding TenantText, Mode=OneWay}" IsReadOnly="True" BorderThickness="0"
-                                                     Background="Transparent" Foreground="{DynamicResource Brush.Text}" FontFamily="{StaticResource Font.Code}" FontSize="12.5"
-                                                     TextWrapping="Wrap"
-                                                     AutomationProperties.Name="{loc:T Settings.0411}" />
-                                        </Grid>
                                     </Border>
                                 </StackPanel>
                             </Border>

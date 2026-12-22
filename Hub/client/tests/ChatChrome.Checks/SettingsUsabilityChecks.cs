@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
@@ -255,7 +256,15 @@ internal static class SettingsUsabilityChecks
             var tokenFile = Path.Combine(tempDir, "synthetic-token");
             File.WriteAllText(tokenFile, SyntheticToken + "\r\n");
 
-            var connection = new ServerConnection(new ServerConnectionStore(tempDir), Dispatcher.CurrentDispatcher);
+            var tenantId = Guid.NewGuid();
+            var tenantToken = $"hht.{tenantId:N}.{Guid.NewGuid():N}";
+            using var server = new ServerConnectionChecks.FakeDesktopServer(tenantToken, Guid.NewGuid());
+            var connection = new ServerConnection(new ServerConnectionStore(tempDir), Dispatcher.CurrentDispatcher,
+                (initial, clientId, _, _, _) =>
+                {
+                    Assert(initial.ServerUrl == server.Url && initial.AccessToken == SyntheticToken, "unexpected enrollment draft");
+                    return Task.FromResult(new TenantEnrollment(tenantId, tenantToken, clientId, "GN-001"));
+                });
             var model = CreateShell(tempDir, connection);
             model.Settings.IsReducedMotion = true;
             model.AllSettings.IsServerCategory = true;
@@ -276,10 +285,19 @@ internal static class SettingsUsabilityChecks
                 window.UpdateLayout();
                 Drain();
 
-                // 1. No duplicated connection-mode text in status card; single canonical mode in config card.
-                // Unconfigured status card uses concise "未连接服务" without repeating "请在 全部设置 → 连接服务 里填写".
-                Assert(window.FindName("ServerRouteText") is null,
-                    "duplicate ServerRouteText still exists in ServerStatusCard");
+                // Identity first, with one service card for status, configuration and actions.
+                var identity = (Border)window.FindName("ServerIdentityCard");
+                var service = (Border)window.FindName("ServerConfigCard");
+                var copyTenant = (Button)window.FindName("CopyTenantId");
+                var copyDevice = (Button)window.FindName("CopyClientId");
+                var reconnect = (Button)window.FindName("ReconnectServerButton");
+                var placeholder = (TextBlock)window.FindName("ServerTokenHint");
+                var version = (TextBlock)window.FindName("ServerVersionText");
+                Assert(identity.TranslatePoint(new Point(0, identity.ActualHeight), window).Y <= service.TranslatePoint(new Point(), window).Y
+                    && service.IsAncestorOf(reconnect) && service.IsAncestorOf(version) && window.FindName("ServerRouteText") is null,
+                    "connection status should be part of the service card below identity");
+                Assert(!copyTenant.IsVisible && copyDevice.IsVisible && !reconnect.IsEnabled && !version.IsVisible,
+                    "empty device should have only its device ID available to copy");
                 var stateText = (TextBlock)window.FindName("ServerStateText");
                 Assert(stateText.Text == "未连接服务" && !stateText.Text.Contains("全部设置", StringComparison.Ordinal),
                     $"ServerStateText should be concise '未连接服务' when unconfigured (got '{stateText.Text}')");
@@ -300,12 +318,17 @@ internal static class SettingsUsabilityChecks
                 Assert(urlBox.ActualHeight <= 42 && tokenBox.ActualHeight <= 42,
                     $"server inputs still oversized (url={urlBox.ActualHeight:F1}, token={tokenBox.ActualHeight:F1})");
 
-                // 2. Portable file picker via real button fills PasswordBox off-UI-thread without echoing synthetic token in any visible TextBlock.
+                Assert(placeholder.IsVisible && placeholder.Text == Loc.T("Settings.Server.NewToken")
+                    && tokenBox.ToolTip is string && urlBox.ToolTip is string, "missing first-use placeholder or connection tooltips");
+                Save(window, screenshots, "server-empty.png");
+
+                // Portable file picker via real button fills PasswordBox without echoing synthetic tokens.
+                urlBox.Text = server.Url;
                 model.AllSettings.Server!.TokenFilePicker = () => tokenFile;
-                ((IInvokeProvider)new ButtonAutomationPeer(initButton).GetPattern(PatternInterface.Invoke)!).Invoke();
+                Invoke(initButton);
                 WaitUntil(() => !model.AllSettings.Server.IsBusy);
                 Drain();
-                Assert(tokenBox.Password == SyntheticToken && model.AllSettings.Server.TokenDraft == SyntheticToken,
+                Assert(!placeholder.IsVisible && tokenBox.Password == SyntheticToken && model.AllSettings.Server.TokenDraft == SyntheticToken,
                     "clicking 初始化 did not populate ServerTokenBox and TokenDraft");
                 Assert(initNotice.IsVisible && !initNotice.Text.Contains(SyntheticToken, StringComparison.Ordinal),
                     "ServerInitNotice missing or echoed synthetic token");
@@ -341,12 +364,85 @@ internal static class SettingsUsabilityChecks
                 Save(window, screenshots, "usability-server-en-light.png");
 
                 // Changing ServerUrlBox away from the initialized address must clear the real PasswordBox & TokenDraft.
-                urlBox.Text = "http://127.0.0.1:6543";
+                urlBox.Text = "http://127.0.0.1:6543/changed";
                 Drain();
                 Assert(tokenBox.Password.Length == 0 && model.AllSettings.Server!.TokenDraft.Length == 0,
                     "changing ServerUrlBox away from initialized address did not clear ServerTokenBox");
                 Assert(initNotice.IsVisible && !CjkRegex.IsMatch(initNotice.Text),
                     $"cleared-on-address-change notice missing or not localized: '{initNotice.Text}'");
+
+                AppLocalization.Current.Apply(LanguageChoice.ZhCn);
+                urlBox.Text = server.Url;
+                Invoke(initButton);
+                WaitUntil(() => !model.AllSettings.Server.IsBusy);
+                Invoke(saveButton);
+                WaitUntil(() => connection.IsConnected && !model.AllSettings.Server.IsBusy);
+                Drain();
+                Assert(stateText.Text == Loc.T("Settings.Server.Connected") && version.Text == connection.ServerVersionText
+                    && version.IsVisible && reconnect.IsEnabled && copyTenant.IsVisible && placeholder.IsVisible
+                    && placeholder.Text == Loc.T("Settings.Server.SavedToken") && tokenBox.Password.Length == 0,
+                    "connected service details, identity or saved-token placeholder did not update after enrollment");
+                Save(window, screenshots, "server-connected.png");
+                appearance.Apply(ThemeChoice.Dark, false, false);
+                Drain();
+                Save(window, screenshots, "server-connected-dark.png");
+                appearance.Apply(ThemeChoice.Light, false, false);
+                var highContrast = new ResourceDictionary
+                {
+                    Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Palette.HighContrast.xaml")
+                };
+                window.Resources.MergedDictionaries.Add(highContrast);
+                Drain();
+                Save(window, screenshots, "server-connected-highcontrast.png");
+                window.Resources.MergedDictionaries.Remove(highContrast);
+
+                AppLocalization.Current.Apply(LanguageChoice.EnUs);
+                window.Width = 560;
+                Drain();
+                Assert(AutomationProperties.GetName(copyDevice) == "Copy device ID" && AutomationProperties.GetName(copyTenant) == "Copy tenant ID"
+                    && placeholder.Text == "Leave blank to keep" && tokenBox.ActualWidth >= 120 && tokenBox.ActualHeight <= 42,
+                    "identity controls and placeholder should remain usable at minimum width in English");
+                Save(window, screenshots, "server-connected-en-narrow560.png");
+
+                string? copied = null;
+                window.CopyIdentityText = id => { copied = id; return true; };
+                Invoke(copyTenant);
+                Assert(copied == tenantId.ToString("D"), "copy tenant must exclude its name and credentials");
+                Invoke(copyDevice);
+                Assert(copied == connection.ClientId.ToString("D"), "copy device did not use the device ID");
+                window.CopyIdentityText = _ => false;
+                Invoke(copyDevice);
+                Assert(((TextBlock)window.FindName("IdentityNotice")).Text == HarnessHub.Client.Presentation.ClipboardText.BusyMessage,
+                    "clipboard failure should remain visible");
+
+                var probes = server.ProbeCount;
+                Invoke(reconnect);
+                WaitUntil(() => connection.IsConnected && server.ProbeCount > probes);
+                urlBox.Text = "https://new.example.test";
+                Drain();
+                Assert(placeholder.IsVisible && placeholder.Text == Loc.T("Settings.Server.ChangedAddressToken"),
+                    "an edited address must not suggest saved credentials are reused");
+                Invoke(editProxy);
+                Assert(model.AllSettings.IsProxyCategory, "clicking the connection mode should open proxy settings");
+                model.AllSettings.Server.IsHttpProxy = true;
+                model.AllSettings.Server.ProxyAddressDraft = "http://127.0.0.1:7890";
+                model.AllSettings.IsServerCategory = true;
+                Drain();
+                Assert(urlBox.Text == "https://new.example.test" && proxySummary.Text == model.AllSettings.Server.ProxySummaryText
+                    && ((TextBlock)window.FindName("ClientProxyUnsaved")).IsVisible,
+                    "proxy navigation should retain both drafts and the unsaved warning");
+                urlBox.Text = server.Url;
+                Drain();
+                Assert(((TextBlock)window.FindName("ServerProxyBypassNote")).IsVisible && placeholder.Text == Loc.T("Settings.Server.SavedToken"),
+                    "a local server should expose proxy bypass and restored credential behavior");
+
+                static void Invoke(Button button)
+                {
+                    Assert(button.IsVisible && button.IsEnabled && button.Focusable && button.IsTabStop,
+                        $"connection action unavailable to keyboard users: {button.Name}");
+                    ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+                    Drain();
+                }
             }
             finally
             {

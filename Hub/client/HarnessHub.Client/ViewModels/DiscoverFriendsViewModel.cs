@@ -12,9 +12,8 @@ using HarnessHub.Client.Localization;
 namespace HarnessHub.Client.ViewModels;
 
 /// <summary>
-/// "发现好友" (docs/contracts/receiver-discovery.md §4): receivers waiting to be added, the team's
-/// receiver credentials, a collapsed manual add and the connection records. Discoveries are re-read
-/// every few seconds only while the dialog is open; every service call runs off the Dispatcher.
+/// Receivers waiting to be added, dismissed requests and the team's receiver credentials.
+/// Discoveries are polled only while the dialog is open. The shell owns the scoped friend list.
 /// </summary>
 public sealed class DiscoverFriendsViewModel : ObservableObject
 {
@@ -43,7 +42,8 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
     private string? copyStatus;
     private string? successText;
     private Guid? acceptedAgentId;
-    private bool isLoadingConnections;
+    private bool isCredentialExpanded;
+    private string? friendsLoadError;
 
     private static string DefaultCredentialLabel => Loc.T("Member.0025");
 
@@ -53,6 +53,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
         this.resolveTeam = resolveTeam;
         this.ensureTeam = ensureTeam;
         this.roles = roles;
+        ObserveLanguage(nameof(DismissedHeader), nameof(IssuedTitle));
 
         // Open "加为好友" forms follow a fresh role list in place.
         roles.Changed += () =>
@@ -85,28 +86,23 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
 
     public ObservableCollection<ReceiverCredentialItem> Credentials { get; } = [];
 
-    public ObservableCollection<ConnectionEntry> Connections { get; } = [];
-
     public bool HasPending => Pending.Count > 0;
 
     public bool HasDismissed => Dismissed.Count > 0;
 
     public string DismissedHeader => Loc.F("Member.0026", Dismissed.Count);
 
-    /// <summary>The first read finished; until then the empty state is not shown.</summary>
     public bool HasLoaded
     {
         get => hasLoaded;
-        private set
-        {
-            if (SetProperty(ref hasLoaded, value))
-            {
-                OnPropertyChanged(nameof(ShowsEmpty));
-            }
-        }
+        private set => SetProperty(ref hasLoaded, value);
     }
 
-    public bool ShowsEmpty => HasLoaded && !HasPending;
+    public string? FriendsLoadError
+    {
+        get => friendsLoadError;
+        internal set => SetProperty(ref friendsLoadError, value);
+    }
 
     /// <summary>The last refresh failed; earlier results stay on screen.</summary>
     public string? LoadError
@@ -125,6 +121,18 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
     {
         get => isManualExpanded;
         set => SetProperty(ref isManualExpanded, value);
+    }
+
+    public bool IsCredentialExpanded
+    {
+        get => isCredentialExpanded;
+        set
+        {
+            if (SetProperty(ref isCredentialExpanded, value) && !value)
+            {
+                IssueError = null;
+            }
+        }
     }
 
     public bool HasCredentials => Credentials.Count > 0;
@@ -200,22 +208,6 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
 
     public ICommand OpenAcceptedCommand { get; }
 
-    public bool IsLoadingConnections
-    {
-        get => isLoadingConnections;
-        private set
-        {
-            if (SetProperty(ref isLoadingConnections, value))
-            {
-                OnPropertyChanged(nameof(ShowsNoConnections));
-            }
-        }
-    }
-
-    public bool HasConnections => Connections.Count > 0;
-
-    public bool ShowsNoConnections => !IsLoadingConnections && !HasConnections;
-
     /// <summary>A command is in flight; the dialog stays open until it settles.</summary>
     public bool IsBusy => IsIssuing || receivers.Values.Any(item => item.IsBusy) || Credentials.Any(item => item.IsBusy);
 
@@ -233,6 +225,8 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
         acceptedAgentId = null;
         IsDismissedExpanded = false;
         IsManualExpanded = false;
+        IsCredentialExpanded = false;
+        FriendsLoadError = null;
         NewCredentialLabel = DefaultCredentialLabel;
         IssueError = null;
         ClearIssued();
@@ -245,12 +239,10 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
         // actionable rows while waiting for the first scoped read.
         ApplyReceivers([]);
         ApplyCredentials([]);
-        Connections.Clear();
         session = new CancellationTokenSource();
         sessionGeneration = gateway.Generation;
         CommandManager.InvalidateRequerySuggested();
         _ = PollAsync(session.Token);
-        _ = LoadConnectionsAsync();
         _ = roles.RefreshAsync();
     }
 
@@ -410,7 +402,6 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
         OnPropertyChanged(nameof(HasPending));
         OnPropertyChanged(nameof(HasDismissed));
         OnPropertyChanged(nameof(DismissedHeader));
-        OnPropertyChanged(nameof(ShowsEmpty));
     }
 
     private void ApplyCredentials(IReadOnlyList<ReceiverCredentialView> views)
@@ -494,7 +485,6 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
             OnPropertyChanged(nameof(HasPending));
             OnPropertyChanged(nameof(HasDismissed));
             OnPropertyChanged(nameof(DismissedHeader));
-            OnPropertyChanged(nameof(ShowsEmpty));
 
             acceptedAgentId = result.Data.Agent.AgentId;
             SuccessText = Loc.F("Member.0030", result.Data.Agent.Name);
@@ -530,7 +520,6 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
 
         if (IsCurrent(token))
         {
-            _ = LoadConnectionsAsync();
             _ = RefreshNowAsync();
         }
         return null;
@@ -626,6 +615,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
                 issuedLabel = result.Data.Credential.Label;
                 OnPropertyChanged(nameof(IssuedTitle));
                 IssuedToken = token;
+                IsCredentialExpanded = false;
             }
             else
             {
@@ -668,47 +658,6 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
         OnPropertyChanged(nameof(IssuedTitle));
     }
 
-    private async Task LoadConnectionsAsync()
-    {
-        if (IsLoadingConnections || session is not { } current || !IsCurrent(current.Token))
-        {
-            return;
-        }
-
-        var token = current.Token;
-        IsLoadingConnections = true;
-        try
-        {
-            var team = teamId ?? await resolveTeam();
-            if (!IsCurrent(token)) return;
-            var entries = new List<ConnectionEntry>();
-            if (team is { } id)
-            {
-                var result = await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(id));
-                if (!IsCurrent(token)) return;
-                entries.AddRange(result.Connectors
-                    .OrderByDescending(connector => connector.LastSeenAt ?? DateTimeOffset.MinValue)
-                    .Select(ConnectionEntry.From));
-            }
-
-            Connections.Clear();
-            foreach (var entry in entries)
-            {
-                Connections.Add(entry);
-            }
-        }
-        catch (Exception exception)
-        {
-            if (IsCurrent(token)) LoadError = Loc.F("Member.0039", UiError.From(exception).Message);
-        }
-        finally
-        {
-            OnPropertyChanged(nameof(HasConnections));
-            IsLoadingConnections = false;
-            OnPropertyChanged(nameof(ShowsNoConnections));
-        }
-    }
-
     internal static string NewKey() => Guid.NewGuid().ToString("N");
 
     internal static string RelativeTime(TimeSpan ago, DateTimeOffset at, string verb) => ago switch
@@ -743,6 +692,7 @@ public sealed class DiscoveredReceiverItem : ObservableObject
     {
         this.owner = owner;
         this.view = view;
+        ObserveLanguage(nameof(AccessibleText), nameof(LastSeenText));
         Form = new AcceptReceiverForm(owner.Roles) { Submit = SubmitAsync };
         Form.PropertyChanged += (_, eventArgs) =>
         {
@@ -771,18 +721,11 @@ public sealed class DiscoveredReceiverItem : ObservableObject
 
     public string Title => view.HarnessVersion is { Length: > 0 } version ? $"{view.HarnessName} {version}" : view.HarnessName;
 
-    public string HostText => string.IsNullOrWhiteSpace(view.Host) ? Loc.T("Member.0043") : view.Host;
-
-    public string ReceiverText
+    // The announcement has no separate OS field. Show the host and installation id it actually sent.
+    public string RequestDetail => string.Join(" · ", new[]
     {
-        get
-        {
-            var receiver = view.ReceiverName is { Length: > 0 } name
-                ? view.ReceiverVersion is { Length: > 0 } version ? $"{name} {version}" : name
-                : Loc.T("Member.0044");
-            return Loc.F("Member.0045", receiver, view.CredentialLabel);
-        }
-    }
+        view.Host, view.InstallationId.ToString("N")[..8], Title
+    }.Where(part => !string.IsNullOrWhiteSpace(part)));
 
     public string LastSeenText => DiscoverFriendsViewModel.RelativeTime(now - view.LastSeenAt, view.LastSeenAt, Loc.T("Member.0046"));
 
@@ -791,7 +734,8 @@ public sealed class DiscoveredReceiverItem : ObservableObject
 
     public string AccessibleText => string.Join("，", new[]
     {
-        Title, HostText, ReceiverText, LastSeenText, IsStale ? Loc.T("Member.0047") : null, IsDismissed ? Loc.T("Member.0048") : null
+        RequestDetail, view.ReceiverName, view.ReceiverVersion, Loc.F("Member.0045", view.CredentialLabel),
+        LastSeenText, IsStale ? Loc.T("Member.0047") : null, IsDismissed ? Loc.T("Member.0048") : null
     }.Where(part => part is not null));
 
     /// <summary>The list item's UI Automation name.</summary>
@@ -816,8 +760,7 @@ public sealed class DiscoveredReceiverItem : ObservableObject
         var statusChanged = fresh.Status != view.Status;
         view = fresh;
         OnPropertyChanged(nameof(Title));
-        OnPropertyChanged(nameof(HostText));
-        OnPropertyChanged(nameof(ReceiverText));
+        OnPropertyChanged(nameof(RequestDetail));
         if (statusChanged)
         {
             OnPropertyChanged(nameof(IsDismissed));
@@ -885,6 +828,7 @@ public sealed class ReceiverCredentialItem : ObservableObject
     {
         this.owner = owner;
         this.view = view;
+        ObserveLanguage(nameof(DetailText), nameof(AccessibleText), nameof(RevokeText), nameof(RevokeAccessibleName));
         RevokeCommand = new RelayCommand(() => _ = RevokeAsync(), () => !IsRevoked && !IsBusy);
         CancelRevokeCommand = new RelayCommand(CancelRevoke, () => !IsBusy);
     }

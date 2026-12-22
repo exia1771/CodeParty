@@ -1,3 +1,7 @@
+using HarnessHub.Contracts.Errors;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.Views.Shell;
+using HarnessHub.Contracts.Queries;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -22,12 +26,112 @@ internal static class FriendModelSettingsChecks
     public static void Run(string? screenshots)
     {
         CheckSelectors(screenshots);
+        var context = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        try
+        {
+            CheckEditorSave(screenshots);
+            CheckEditorSave(null, conflict: true);
+            CheckEditorSave(null, changedDraft: true);
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(context); }
         CheckApplyDisablesImmediately();
         CheckRealReceiptsAndStaleReads();
         CheckConnectorAndFriendFences();
         CheckRetryAndOffline();
         CheckDefaultConnectorAndNativeDefaultLoaded();
         Console.WriteLine("PASS: friend model selectors, explicit connector identity, receipt states, deferred application and late-result fences");
+    }
+
+    private sealed class Info : IApplicationInfoQuery
+    {
+        public ApplicationInfo GetApplicationInfo() => new("Synthetic", "1.0");
+    }
+
+    private static void CheckEditorSave(string? screenshots, bool conflict = false, bool changedDraft = false)
+    {
+        using var f = new Fixture();
+        var shell = new MainWindowViewModel(new Info(),
+            ModelSettingsServiceProxy.Make<IQueryService>((m, _) => throw new NotSupportedException(m.Name)),
+            ModelSettingsServiceProxy.Make<ICommandService>((m, _) => throw new NotSupportedException(m.Name)), f.Admin,
+            ModelSettingsServiceProxy.Make<IEventStreamService>((m, _) => throw new NotSupportedException(m.Name)),
+            new AvatarStore(Path.GetTempPath()));
+        var editor = new EditFriendDialog { DataContext = shell };
+        var window = new Window { Content = editor, Width = 520, Height = 720, ShowActivated = false, ShowInTaskbar = false };
+        void OpenEditor()
+        {
+            shell.SelectedFriend = new MemberViewModel("测试好友", "成员", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+                { AgentId = f.Agent, Version = 1 };
+            shell.OpenEditFriendCommand.Execute(null);
+            var vm = shell.FriendModelSettings;
+            Until(() => !vm.IsLoading);
+            Assert(shell.IsEditFriendOpen && vm.Models.Count > 0, $"editor did not load: open={shell.IsEditFriendOpen}, connectors={vm.Connectors.Count}, selected={vm.SelectedConnector is not null}, reads={f.Reads}, status={vm.Status}, error={vm.Error}");
+            var settings = shell.FriendModelSettings;
+            settings.SelectedModel = settings.Models[1];
+            settings.SelectedEffort = settings.Efforts[1];
+        }
+        try
+        {
+            window.Show();
+            OpenEditor();
+            shell.EditFriend.Name = "应放弃";
+            shell.CloseEditFriendCommand.Execute(null);
+            Assert(!shell.IsEditFriendOpen && f.ProfileUpdates == 0 && f.Requests.Count == 0, "cancel submitted profile or model");
+            OpenEditor();
+            if (conflict)
+            {
+                shell.EditFriend.ExtraPrompt = "合成测试";
+                f.Conflict = true;
+                shell.EditFriend.SubmitCommand.Execute(null);
+                Until(() => !shell.EditFriend.IsBusy);
+                Assert(shell.IsEditFriendOpen && shell.EditFriend.Error is not null && f.Requests.Count == 0 &&
+                    shell.EditFriend.Name == "外部改名" && shell.EditFriend.ExpectedVersion == 2 && shell.FriendModelSettings.HasDraft,
+                    "a conflicting profile submitted the model or kept the old, untouched name");
+                shell.EditFriend.SubmitCommand.Execute(null);
+                Until(() => !shell.EditFriend.IsBusy);
+                Assert(!shell.IsEditFriendOpen && f.LastEdit is { ExpectedVersion: 2, Name: "外部改名" } &&
+                    f.Requests.Count == 1, "retry overwrote an external rename or lost the model");
+                return;
+            }
+            shell.EditFriend.Name = "新名字";
+            if (changedDraft)
+            {
+                f.ProfileGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                shell.EditFriend.SubmitCommand.Execute(null);
+                Until(() => f.ProfileUpdates == 1);
+                var settings = shell.FriendModelSettings;
+                settings.SelectedEffort = settings.Efforts[0];
+                f.ProfileGate.SetResult();
+                Until(() => !shell.EditFriend.IsBusy);
+                Assert(shell.EditFriend.Error is not null && shell.IsEditFriendOpen && f.Requests.Count == 0 && settings.HasDraft,
+                    "profile save submitted a different model draft");
+                return;
+            }
+            Drain();
+            if (screenshots is not null)
+            {
+                window.UpdateLayout();
+                var image = new RenderTargetBitmap((int)window.ActualWidth, (int)window.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+                image.Render(window);
+                var png = new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(image));
+                using var file = File.Create(Path.Combine(screenshots, "friend-editor-draft.png"));
+                png.Save(file);
+            }
+            f.FailSubmit = true;
+            shell.EditFriend.SubmitCommand.Execute(null);
+            Until(() => !shell.EditFriend.IsBusy);
+            Assert(shell.IsEditFriendOpen && shell.EditFriend.Error is not null && f.ProfileUpdates == 1 &&
+                shell.FriendModelSettings.HasDraft && f.Requests.Count == 1 && shell.EditFriend.ExpectedVersion == 2,
+                "partial save did not retain the draft, version and error");
+            Wait(shell.FriendModelSettings.RefreshAsync());
+            shell.EditFriend.SubmitCommand.Execute(null);
+            Until(() => !shell.EditFriend.IsBusy);
+            Assert(!shell.IsEditFriendOpen && f.ProfileUpdates == 1 && f.Requests.Count == 2
+                && f.Requests[0].Key == f.Requests[1].Key && f.Requests[1].Command is { ModelId: "synthetic-b", ReasoningEffort: "max" },
+                "saving the editor did not retry just the unsaved model");
+        }
+        finally { window.Close(); shell.Shutdown(); }
     }
 
     private static void CheckSelectors(string? screenshots)
@@ -47,10 +151,10 @@ internal static class FriendModelSettingsChecks
         {
             Drain();
             var model = (ComboBox)panel.FindName("ModelPicker");
-            var effort = (ComboBox)panel.FindName("EffortPicker");
+            var effort = (ListBox)panel.FindName("EffortPicker");
             Assert(new ComboBoxAutomationPeer(model).GetName() == "好友模型" && model.Focusable,
                 "model selector lost its accessible name or keyboard navigation");
-            Assert(new ComboBoxAutomationPeer(effort).GetName() == "好友思考级别", "effort selector lost its accessible name");
+            Assert(new ListBoxAutomationPeer(effort).GetName() == "好友思考级别", "effort selector lost its accessible name");
             model.SelectedIndex = 0;
             Drain();
             Assert(f.Model.SelectedModel?.ModelId == "synthetic-a" && f.Model.Efforts.Select(item => item.Value).SequenceEqual(["", "low"]),
@@ -77,7 +181,8 @@ internal static class FriendModelSettingsChecks
             }
         }
         finally { window.Close(); }
-        Assert(f.Requests.Count == 0, "editing selectors submitted before pressing apply");
+        f.Model.Close();
+        Assert(f.Requests.Count == 0 && !f.Model.HasDraft, "cancel sent the selection or left a draft pending");
     }
 
     private static void CheckApplyDisablesImmediately()
@@ -92,13 +197,14 @@ internal static class FriendModelSettingsChecks
         try
         {
             Drain();
-            var button = (Button)panel.FindName("ApplyModelButton");
-            Assert(button.IsEnabled, "a valid new model choice was disabled");
+            var model = (ComboBox)panel.FindName("ModelPicker");
+            Assert(panel.FindName("ApplyModelButton") is null && model.IsEnabled && f.Model.HasDraft,
+                "model draft requires a separate apply action or cannot be edited");
             f.BlockSubmit = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            var submit = f.Model.ApplyAsync();
+            var submit = f.Model.SaveDraftAsync(f.Model.CaptureDraft());
             Assert(f.Model.IsSubmitting && !f.Model.CanApply, "submission did not synchronously close the duplicate-submit gate");
             Drain();
-            Assert(!button.IsEnabled, "the actual apply button stayed enabled during submission");
+            Assert(!model.IsEnabled, "the editor stayed enabled during submission");
             Wait(f.Model.ApplyAsync());
             Until(() => f.Requests.Count == 1);
             f.View = f.View with { Revision = 1, Desired = new ReceiverModelSelection
@@ -106,12 +212,14 @@ internal static class FriendModelSettingsChecks
             f.BlockSubmit.SetResult(Result(f.View));
             Wait(submit);
             Drain();
-            Assert(!f.Model.IsSubmitting && !button.IsEnabled, "request acceptance re-enabled a duplicate pending choice");
+            Assert(!f.Model.IsSubmitting && !f.Model.HasDraft && !f.Model.CanApply, "request acceptance re-enabled a duplicate pending choice");
             Wait(f.Model.ApplyAsync());
             Assert(f.Requests.Count == 1, "the pending selection was submitted twice");
             f.View = f.View with { Receipt = Receipt(f.View, "deferred", 0, 1) };
             Wait(f.Model.RefreshAsync());
-            Assert(!f.Model.CanApply, "a deferred selection was offered for duplicate submission");
+            Drain();
+            Assert(!f.Model.CanApply && ((TextBlock)panel.FindName("DeferredHint")).IsVisible && f.Model.Hint is null,
+                "deferred state did not show just the header indicator");
             f.View = f.View with { Receipt = Receipt(f.View, "applied", 1, 0) };
             Wait(f.Model.RefreshAsync());
             Assert(!f.Model.CanApply, "an already applied selection was offered for duplicate submission");
@@ -217,7 +325,7 @@ internal static class FriendModelSettingsChecks
         Assert(!f.Model.CanApply && f.Model.Status.Contains("离线", StringComparison.Ordinal), "offline receiver remained writable");
         f.View = f.View with { Online = true, Catalog = new ReceiverModelCatalog { Version = "changed", Models = [] } };
         Wait(f.Model.RefreshAsync());
-        Assert(f.Model.Models.Count == 0 && f.Model.SelectedModel is null && !f.Model.CanApply, "removed model stayed selectable after catalog refresh");
+        Assert(f.Model.Models.Count == 0 && f.Model.SelectedModel is null && !f.Model.CanApply && !string.IsNullOrEmpty(f.Model.Hint), "removed model stayed selectable after catalog refresh");
     }
 
     private static void CheckDefaultConnectorAndNativeDefaultLoaded()
@@ -304,7 +412,7 @@ internal static class FriendModelSettingsChecks
             {
                 Drain();
                 var modelCombo = (ComboBox)panel.FindName("ModelPicker");
-                var effortCombo = (ComboBox)panel.FindName("EffortPicker");
+                var effortCombo = (ListBox)panel.FindName("EffortPicker");
                 Assert(modelCombo.SelectedItem is FriendModelChoice { ModelId: "claude-sonnet" }
                     && effortCombo.SelectedItem is FriendEffortChoice { Value: "" },
                     "FriendModelSettingsPanel ComboBoxes did not bind default receiver's loaded model and effort");
@@ -366,6 +474,11 @@ internal static class FriendModelSettingsChecks
         public Guid OtherAgent { get; } = Guid.NewGuid();
         public FriendModelSettingsViewModel Model { get; }
         public ReceiverModelSettingsView View;
+        public IAdminService Admin { get; }
+        public int ProfileUpdates;
+        public bool Conflict;
+        public UpdateAgentCommand? LastEdit;
+        public TaskCompletionSource? ProfileGate;
         public int Reads;
         public bool PendingReadStarted;
         public bool FailSubmit;
@@ -383,8 +496,32 @@ internal static class FriendModelSettingsChecks
                     new() { ModelId = "synthetic-a", ReasoningEfforts = ["", "low"] },
                     new() { ModelId = "synthetic-b", ReasoningEfforts = ["high", "max"] },
                     new() { ModelId = "synthetic-no-effort", ReasoningEfforts = [] }] } };
-            var admin = ModelSettingsServiceProxy.Make<IAdminService>((method, args) =>
+            var admin = Admin = ModelSettingsServiceProxy.Make<IAdminService>((method, args) =>
             {
+                if (method.Name == nameof(IAdminService.GetTeamsAsync)) return Task.FromResult(new TeamsResult
+                    { Teams = [new TeamView { TeamId = Team, Name = "测试", CreatedAt = DateTimeOffset.UtcNow }] });
+                if (method.Name == nameof(IAdminService.GetTeamRolesAsync)) return Task.FromResult(new TeamRolesResult { Roles = [] });
+                AgentAdminView Friend(string name, int version) => new()
+                {
+                    AgentId = Agent, TeamId = Team, Version = version, Archived = false, Permissions = [],
+                    Name = name, Role = "", Responsibilities = ""
+                };
+                if (method.Name == nameof(IAdminService.GetTeamAgentsAsync)) return Task.FromResult(new AgentsResult
+                    { Agents = [Friend("外部改名", 2)] });
+                if (method.Name == nameof(IAdminService.UpdateAgentAsync))
+                {
+                    LastEdit = (UpdateAgentCommand)args![1]!;
+                    ProfileUpdates++;
+                    if (Conflict && ProfileUpdates == 1)
+                        throw new HarnessHubBusinessException(BusinessErrorCodes.VersionConflict, "Synthetic conflict");
+                    return SaveProfileAsync(LastEdit);
+                }
+                async Task<CommandResult<AgentAdminView>> SaveProfileAsync(UpdateAgentCommand edit)
+                {
+                    if (ProfileGate is not null) await ProfileGate.Task;
+                    return new CommandResult<AgentAdminView> { RequestId = "synthetic", CommandId = Guid.NewGuid(),
+                        Data = Friend(edit.Name!, edit.ExpectedVersion + 1) };
+                }
                 if (method.Name == nameof(IAdminService.GetTeamConnectorsAsync)) return Task.FromResult(new ConnectorsResult { Connectors = connectors });
                 if (method.Name == nameof(IAdminService.GetReceiverModelSettingsAsync))
                 {

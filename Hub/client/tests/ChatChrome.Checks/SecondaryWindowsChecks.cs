@@ -1,7 +1,11 @@
 using System.IO;
 using System.Reflection;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -244,70 +248,232 @@ internal static class SecondaryWindowsChecks
 
     private static void CheckFriendsDialog(string? screenshots)
     {
-        var codex = new MemberViewModel("Codex", "developer", Color.FromRgb(0x3B, 0x82, 0xA6), Color.FromRgb(0x28, 0x66, 0x53), Presence.Working, "正在复核", [])
+        var now = DateTimeOffset.UtcNow;
+        var team = Guid.NewGuid();
+        var agents = new List<AgentAdminView>();
+        var connectors = new List<ConnectorView>();
+        var credentials = new List<ReceiverCredentialView>
         {
-            AgentId = Guid.NewGuid(), Version = 1
+            new() { CredentialId = Guid.NewGuid(), TeamId = team, Label = "这台电脑", CreatedAt = now.AddDays(-5), LastUsedAt = now.AddMinutes(-3) }
         };
-        codex.UpdateConnection(1, DateTimeOffset.Now.AddSeconds(-12), true);
-        var gemini = new MemberViewModel("哈基米", "developer", Color.FromRgb(0x52, 0x8B, 0x7A), Color.FromRgb(0x2B, 0x64, 0x55), Presence.Idle, "", [])
+        DiscoveredReceiverView? request = new()
         {
-            AgentId = Guid.NewGuid(), Version = 1
+            DiscoveryId = Guid.NewGuid(), InstallationId = Guid.NewGuid(), Status = DiscoveryStatuses.Pending,
+            CredentialId = credentials[0].CredentialId, CredentialLabel = credentials[0].Label,
+            HarnessName = "Code CLI", HarnessVersion = "3.0", Host = "GN-002", SuggestedName = "小助手",
+            FirstSeenAt = now, LastSeenAt = now, EntryType = "http", Capabilities = []
         };
-        gemini.UpdateConnection(1, DateTimeOffset.Now.AddMinutes(-2), true);
-        var fish = new MemberViewModel("大肥鱼", "developer", Color.FromRgb(0x6D, 0x7A, 0x9C), Color.FromRgb(0x43, 0x53, 0x77), Presence.Idle, "", [])
+        void AddFriend(string name, string? harness, string? version, DateTimeOffset seen)
         {
-            AgentId = Guid.NewGuid(), Version = 1
-        };
-        fish.UpdateConnection(0, null, false);
+            var agent = new AgentAdminView
+            {
+                AgentId = Guid.NewGuid(), TeamId = team, Name = name, Role = "", Responsibilities = "", Permissions = [],
+                Archived = false, Version = 1, ActiveConnectorCount = 1, ConnectorLastSeenAt = seen
+            };
+            agents.Add(agent);
+            connectors.Add(new ConnectorView
+            {
+                ConnectorId = Guid.NewGuid(), AgentId = agent.AgentId, AgentName = name, HarnessName = harness, HarnessVersion = version,
+                LastSeenAt = seen, EntryType = "http", Capabilities = [], ProjectAllowlist = []
+            });
+        }
+        AddFriend("Claude Code", null, null, now.AddDays(-3));
+        AddFriend("哈基米", "Gemini CLI", "0.21", now);
+        AddFriend("大肥鱼", "Claude Code", "2.1", now);
+        AddFriend("小海螺", "MiniMax Code", "0.8.2", now);
+        AddFriend("龙娘", "Codex", "0.164.0", now);
 
-        var shell = CreateShell(codex, gemini, fish);
+        static Task<CommandResult<T>> Success<T>(T data) => Task.FromResult(new CommandResult<T>
+        {
+            RequestId = "friends-check", CommandId = Guid.NewGuid(), Data = data
+        });
+
+        var admin = ContextMenuServiceProxy.Make<IAdminService>((method, args) =>
+        {
+            switch (method.Name)
+            {
+                case nameof(IAdminService.GetTeamsAsync):
+                    return Task.FromResult(new TeamsResult { Teams = [new TeamView { TeamId = team, Name = "Test", CreatedAt = now }] });
+                case nameof(IAdminService.GetTeamAgentsAsync):
+                    return Task.FromResult(new AgentsResult { Agents = agents.ToArray() });
+                case nameof(IAdminService.GetTeamConnectorsAsync):
+                    return Task.FromResult(new ConnectorsResult { Connectors = connectors.ToArray() });
+                case nameof(IAdminService.GetTeamRolesAsync):
+                    return Task.FromResult(new TeamRolesResult { Roles = [] });
+                case nameof(IAdminService.GetDiscoveredReceiversAsync):
+                    return Task.FromResult(new DiscoveredReceiversResult { Receivers = request is null ? [] : [request] });
+                case nameof(IAdminService.GetReceiverCredentialsAsync):
+                    return Task.FromResult(new ReceiverCredentialsResult { Credentials = credentials.ToArray() });
+                case nameof(IAdminService.DismissDiscoveredReceiverAsync) when request?.DiscoveryId == (Guid)args![0]!:
+                    request = request! with { Status = DiscoveryStatuses.Dismissed };
+                    return Success(new OkResult { Ok = true });
+                case nameof(IAdminService.AcceptDiscoveredReceiverAsync) when request?.DiscoveryId == (Guid)args![0]!:
+                    AddFriend(((AcceptDiscoveredReceiverCommand)args[1]!).Name, request!.HarnessName, request.HarnessVersion, now);
+                    request = null;
+                    return Success(new AcceptDiscoveredReceiverResult { Agent = agents[^1], Connector = connectors[^1] });
+                case nameof(IAdminService.RevokeReceiverCredentialAsync) when credentials[0].CredentialId == (Guid)args![0]!:
+                    credentials[0] = credentials[0] with { RevokedAt = now };
+                    request = null;
+                    return Success(new OkResult { Ok = true });
+                case nameof(IAdminService.IssueReceiverCredentialAsync):
+                    var added = new ReceiverCredentialView
+                    {
+                        CredentialId = Guid.NewGuid(), TeamId = team, Label = ((IssueReceiverCredentialCommand)args![1]!).Label, CreatedAt = now
+                    };
+                    credentials.Add(added);
+                    return Success(new IssueReceiverCredentialResult { Credential = added, Token = Guid.NewGuid().ToString("N") });
+                default: throw new NotSupportedException(method.Name);
+            }
+        });
+        var shell = new MainWindowViewModel(
+            new Info(),
+            ContextMenuServiceProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            admin,
+            ContextMenuServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            new AvatarStore(Path.GetTempPath()));
         var view = new FriendsDialog();
-        var host = new DialogHostWindow(null, "好友与发现", view, shell, 600, 680, 440, 420)
+        var host = new DialogHostWindow(null, "好友与发现", view, shell, 600, 660, 440, 420)
         {
             ShowActivated = false,
             ShowInTaskbar = false
         };
+
+        void WaitFor(Func<bool> condition, string step)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (!condition())
+            {
+                if (clock.Elapsed > TimeSpan.FromSeconds(8)) throw new TimeoutException($"FriendsDialog timeout during {step}");
+                Drain();
+                Thread.Sleep(2);
+            }
+            Drain();
+        }
+        static void Invoke(Button button)
+        {
+            Assert(button.IsVisible && button.IsEnabled, $"FriendsDialog button {button.Name} unavailable");
+            ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+        }
+        void RunCommand(ICommand command) =>
+            Invoke(FindDescendants<Button>(view).Single(button => button.IsVisible && button.Command == command));
+
+        var language = AppLocalization.Current.Choice;
+        shell.OpenFriendsCommand.Execute(null);
         host.Show();
         try
         {
-            Drain();
-            AssertCaption(host, "好友与发现", "People");
-            Assert(!ContainsExactText(view, "好友与发现"), "FriendsDialog repeats the title inside its content");
+            var discover = shell.Discover;
             var list = (ItemsControl)view.FindName("TeamFriendsList");
-            var body = (StackPanel)view.FindName("Body");
-            Assert(list.IsVisible && list.Items.Count == 3 && body.IsVisible,
-                "FriendsDialog existing friends list or discovery body missing");
-            list.UpdateLayout();
-            var deleteButtons = FindDescendants<Button>(list)
-                .Where(b => b.IsVisible && Equals(b.Command, shell.DeleteFriendCommand))
-                .ToArray();
-            Assert(deleteButtons.Length == 3 && deleteButtons.All(b => b.CanExecuteDeleteReady()),
-                $"FriendsDialog existing friends list missing Delete buttons (found {deleteButtons.Length})");
-            Save(host, screenshots, "friends-light.png");
-
-            WithPalette("Dark", () =>
-            {
-                Drain();
-                Save(host, screenshots, "friends-dark.png");
-            });
-
-            host.Width = 440;
-            host.Height = 600;
-            Drain();
+            var pending = (ItemsControl)view.FindName("PendingRequests");
+            var nameBox = (TextBox)view.FindName("CredentialNameBox");
+            WaitFor(() => discover.HasLoaded && list.Items.Count == 5, "open");
             AssertCaption(host, "好友与发现", "People");
+            Assert(!ContainsExactText(view, "好友与发现") && !ContainsExactText(view, "接入记录"), "FriendsDialog repeated a section");
+            Assert(list.IsVisible && pending.IsVisible && pending.Items.Count == 1 && discover.Credentials.Count == 1 && !nameBox.IsVisible,
+                "expected five friends, one pending request, one credential, and no persistent credential name box");
+            var friend = (MemberViewModel)list.Items[1];
+            Assert(ContainsExactText(list, "Gemini CLI 0.21 · 刚刚连过") && !ContainsExactText(list, "接入方未声明")
+                && FindDescendants<Button>(list).Count(b => b.IsVisible && b.Command == shell.OpenCreateGroupForFriendCommand) == 5,
+                "friend rows are missing connector details or new conversation actions");
+            var outer = FindDescendants<ScrollViewer>(view).Single(s => s.IsVisible);
+            Assert(outer.ScrollableHeight < 1, "expected five friends, one pending request and a credential to fit in the default window");
+            Save(host, screenshots, "friends-light.png");
+            WithPalette("Dark", () => { Drain(); Save(host, screenshots, "friends-dark.png"); });
+            WithPalette("HighContrast", () => { Drain(); Save(host, screenshots, "friends-highcontrast.png"); });
+            host.Width = 440;
+            Drain();
             Save(host, screenshots, "friends-narrow.png");
+            AppLocalization.Current.Apply(LanguageChoice.EnUs);
+            host.Title = Loc.T("Shell.0125");
+            Drain();
+            Assert(ContainsExactText(view, "New Receiver request") && ContainsExactText(list, "Gemini CLI 0.21 · Connected just now")
+                && VisualTexts(list).Any(text => text.StartsWith("Disconnected", StringComparison.Ordinal))
+                && VisualTexts(view).Any(text => text.StartsWith("Created ", StringComparison.Ordinal)),
+                "friend discovery text did not follow the language change");
+            Save(host, screenshots, "friends-narrow-en.png");
+            AppLocalization.Current.Apply(language);
+            host.Title = Loc.T("Shell.0125");
+            host.Width = 600;
+            Drain();
+
+            var rowButtons = FindDescendants<Button>(list).Where(b => ReferenceEquals(b.DataContext, friend)).ToArray();
+            var more = rowButtons.Single(b => b.ContextMenu is not null);
+            Assert(rowButtons.Length == 3 && more.IsTabStop && more.Focusable, "friend row or menu is not keyboard accessible");
+            more.Focus();
+            more.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(more)!, Environment.TickCount, Key.Enter)
+            {
+                RoutedEvent = Keyboard.KeyDownEvent
+            });
+            Drain();
+            var menu = more.ContextMenu!;
+            Assert(menu.IsOpen && menu.PlacementTarget == more, "Enter failed to open the friend menu");
+            var items = menu.Items.Cast<MenuItem>().ToArray();
+            Assert(items.Length == 2 && items[0].Command == shell.OpenContextFriendEditorCommand && items[1].Command == shell.DeleteFriendCommand
+                && items.All(item => item.IsEnabled && ReferenceEquals(item.CommandParameter, friend)), "incorrect friend menu targets");
+            ((IInvokeProvider)new MenuItemAutomationPeer(items[1]).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            Assert(shell.IsDeleteConfirmOpen && Equals(shell.DeleteConfirm.Target, friend.AgentId) && list.Items.Count == 5,
+                "friend menu delete skipped confirmation or targeted another friend");
+            shell.CloseDeleteConfirmCommand.Execute(null);
+            Invoke(rowButtons.Single(b => b.Command == shell.OpenContextFriendEditorCommand));
+            Assert(shell.IsEditFriendOpen && shell.EditFriend.AgentId == friend.AgentId, "row click did not edit the selected friend");
+            shell.CloseEditFriendCommand.Execute(null);
+
+            var manual = (ToggleButton)view.FindName("ManualAction");
+            ((IToggleProvider)new ToggleButtonAutomationPeer(manual).GetPattern(PatternInterface.Toggle)!).Toggle();
+            Drain();
+            Assert(((TextBox)view.FindName("ManualNameBox")).IsVisible, "manual add did not expand in place");
+            manual.IsChecked = false;
+            var receiver = discover.Pending.Single();
+            RunCommand(receiver.BeginAcceptCommand);
+            Assert(receiver.IsAccepting && receiver.Form.Name == "小助手" && agents.Count == 5, "Allow bypassed the name and role form");
+            Save(host, screenshots, "friends-allow.png");
+            RunCommand(receiver.CancelAcceptCommand);
+            RunCommand(receiver.DismissCommand);
+            WaitFor(() => discover.HasDismissed, "decline");
+            Assert(!pending.IsVisible && !ContainsExactText(view, "新接收端请求接入"), "empty pending request section remained visible");
+            Save(host, screenshots, "friends-no-pending.png");
+            discover.IsDismissedExpanded = true;
+            Drain();
+            RunCommand(receiver.BeginAcceptCommand);
+            RunCommand(receiver.Form.SubmitCommand);
+            WaitFor(() => list.Items.Count == 6 && !discover.HasDismissed, "allow previously declined receiver");
+            Assert(discover.SuccessText is not null && agents[^1].Name == "小助手", "accepted friend missing");
+
+            var credential = discover.Credentials.Single();
+            RunCommand(credential.RevokeCommand);
+            Assert(credential.IsConfirmingRevoke && credentials[0].RevokedAt is null, "first revoke click performed the destructive action");
+            Save(host, screenshots, "friends-revoke.png");
+            RunCommand(credential.CancelRevokeCommand);
+            Assert(!credential.IsConfirmingRevoke && !credential.IsRevoked, "cancel revoke did not keep the credential");
+            RunCommand(credential.RevokeCommand);
+            RunCommand(credential.RevokeCommand);
+            WaitFor(() => credential.IsRevoked, "confirm revoke");
+            var generate = (ToggleButton)view.FindName("CredentialAction");
+            ((IToggleProvider)new ToggleButtonAutomationPeer(generate).GetPattern(PatternInterface.Toggle)!).Toggle();
+            Drain();
+            Assert(nameBox.IsVisible && credentials.Count == 1, "Generate should only reveal the name field");
+            nameBox.Text = "新设备";
+            Drain();
+            Save(host, screenshots, "friends-generate.png");
+            RunCommand(discover.IssueCommand);
+            WaitFor(() => discover.HasIssuedToken && !discover.IsBusy, "credential issue");
+            Assert(!nameBox.IsVisible && credentials[^1].Label == "新设备", "issued credential label or editor state wrong");
+            shell.CloseFriendsCommand.Execute(null);
+            Assert(!discover.HasIssuedToken, "one-time credential survived closing friends");
 
             CheckFriendsDialogDeleteCrossTeamAndDiscoverRefresh();
         }
         finally
         {
+            AppLocalization.Current.Apply(language);
             host.ForceClose();
+            shell.Shutdown();
             Drain();
         }
     }
-
-    private static bool CanExecuteDeleteReady(this Button button) =>
-        button.Command?.CanExecute(button.CommandParameter) == true;
 
     private static IEnumerable<T> FindDescendants<T>(DependencyObject root) where T : DependencyObject
     {

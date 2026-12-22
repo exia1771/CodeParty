@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -48,7 +49,7 @@ internal static class FriendReceiversChecks
         CheckMessageWorkspaceSelectionRecovery();
         CheckWorkspaceFailureRecoveryScopeGuards();
         CheckUnifiedWorkspaceRecoveryPillMemberListAndFallback();
-        CheckEditFriendDialogIntegration();
+        CheckEditFriendDialogIntegration(screenshots);
         CheckDefaultReceiverAndDeleteReceiver();
         Console.WriteLine("PASS: pairing token window, receiver profiles, resizable dialogs, rail preservation, create-group per-row directories, remote directory picker and locked receiver read-only view");
     }
@@ -101,15 +102,19 @@ internal static class FriendReceiversChecks
         Assert(f.Model.Receivers.Count == 3 && f.Model.HasReceivers, "expected 3 non-revoked receivers for the edited friend");
         Assert(f.Model.Receivers[0].ConnectorId == onlineId && f.Model.Receivers[0].IsOnline && f.Model.Receivers[0].OnlineStatusText == "在线",
             "online receiver should be ordered first");
-        Assert(f.Model.Receivers[0].WorkspaceLine == @"默认目录：D:\Work\Repo" && f.Model.Receivers[0].PathKindLabel == "Windows",
-            "receiver default workspace or path kind was not shown");
+        var online = f.Model.Receivers[0];
+        Assert(online.WorkspaceLine == @"D:\Work\Repo" && online.WorkspaceToolTip.Contains(@"可浏览根目录：D:\Work", StringComparison.Ordinal)
+            && online.MetaLine == "Codex · Windows · 刚刚连过" && f.Model.Status.Length == 0,
+            "receiver should expose a single directory, root details, platform and last connection without a count summary");
 
         var offline = f.Model.Receivers.Single(item => item.ConnectorId == offlineId);
-        Assert(offline.IsOffline && offline.OnlineStatusText == "离线" && offline.PathKindLabel == "Linux / WSL" && offline.HasBrowseRoots,
+        Assert(offline.IsOffline && offline.OnlineStatusText == "离线" && offline.MetaLine.Contains("Linux / WSL", StringComparison.Ordinal)
+            && offline.WorkspaceToolTip.Contains("/home/dev", StringComparison.Ordinal),
             "offline POSIX receiver metadata was not projected");
 
         var pending = f.Model.Receivers.Single(item => item.ConnectorId == pendingId);
-        Assert(pending.IsPending && !pending.IsOnline && pending.OnlineStatusText == "等待配对",
+        Assert(pending.IsPending && !pending.IsOnline && pending.OnlineStatusText == "等待配对"
+            && pending.MetaLine.Length == 0 && pending.WorkspaceLine is null,
             "pending pairing connector did not show pending status");
 
         var panel = new FriendReceiversPanel { DataContext = f.Model };
@@ -2607,7 +2612,9 @@ internal static class FriendReceiversChecks
             Assert(menuHeaders.Any(h => h.Contains("选择目录", StringComparison.Ordinal))
                    && menuHeaders.Any(h => h.Contains("重试恢复", StringComparison.Ordinal))
                    && menuHeaders.Any(h => h.Contains("接收端", StringComparison.Ordinal))
-                   && menuHeaders.Any(h => h.Contains("不会自动重放", StringComparison.Ordinal)),
+                   && pillMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, Loc.T("Chat.0791"))
+                       && Equals(item.ToolTip, group.WorkspaceFailures[0].Detail)
+                       && item.ToolTip is string detail && detail.Contains("不会自动重放", StringComparison.Ordinal)),
                 $"Unified MemberMenu lacked consolidated recovery items: [{string.Join(", ", menuHeaders)}]");
 
             // 2. Receipt-only failure on Bob shows concise 目录不可用, and active Thinking on Alice overrides any workspace warning while active.
@@ -2731,39 +2738,129 @@ internal static class FriendReceiversChecks
         public GroupViewModel? SelectedGroup => selectedGroup;
     }
 
-    private static void CheckEditFriendDialogIntegration()
+    private static void CheckEditFriendDialogIntegration(string? screenshots)
+    {
+        var previous = AppLocalization.Current.Choice;
+        foreach (var palette in new[] { "Light", "Dark", "HighContrast" })
+        {
+            var colors = new ResourceDictionary { Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{palette}.xaml") };
+            Application.Current.Resources.MergedDictionaries.Add(colors);
+            AppLocalization.Current.Apply(palette == "Dark" ? LanguageChoice.EnUs : LanguageChoice.ZhCn);
+            try
+            {
+                CheckEditor(palette, screenshots);
+            }
+            finally
+            {
+                Application.Current.Resources.MergedDictionaries.Remove(colors);
+                AppLocalization.Current.Apply(previous);
+                Drain();
+            }
+        }
+    }
+
+    private static void CheckEditor(string palette, string? screenshots)
     {
         using var f = new Fixture();
-        f.AddExisting(f.Agent, "集成检查端", @"D:\Integration", isOnline: true, pathKind: "windows");
-        Wait(f.Model.OpenAsync(f.Agent, f.Team, "集成好友"));
+        const string path = "/mnt/c/Users/Synthetic/CodeParty/workspace";
+        f.AgentDefaultConnectorId = f.AddExisting(f.Agent, "GN-001", path, isOnline: true, pathKind: "posix",
+            browseRoots: [path], lastSeen: DateTimeOffset.Now, harnessName: "Codex");
+        f.Connectors[0] = f.Connectors[0] with { HarnessVersion = "0.164.0" };
+        Wait(f.Model.OpenAsync(f.Agent, f.Team, "龙娘", f.AgentDefaultConnectorId));
 
         var roles = new TeamRoleCatalog(f.Gateway, () => Task.FromResult<Guid?>(f.Team));
-        var editFriend = new EditFriendViewModel(roles);
-        var modelSettings = new FriendModelSettingsViewModel(f.Gateway);
-        var host = new EditFriendDialogHost(editFriend, f.Model, modelSettings);
-        var dialog = new EditFriendDialog { DataContext = host };
-        var window = new Window
+        roles.Set([new TeamRoleView
         {
-            Content = dialog,
-            Width = 520,
-            Height = 680,
-            ShowActivated = false,
-            ShowInTaskbar = false,
-            Title = "HarnessHub synthetic EditFriendDialog receivers check"
+            RoleKey = "dev", DisplayName = "Developer", Prompt = "", Permissions = [], Version = 1, AgentCount = 0, HolderCount = 0,
+            CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
+        }]);
+        var friend = new MemberViewModel("龙娘", "Developer", Colors.Plum, Colors.MediumPurple, Presence.Idle, "", [])
+        {
+            AgentId = f.Agent, Version = 1, RoleKey = ""
+        };
+        friend.SetAvatar("avatar:synthetic.png", null);
+        var editFriend = new EditFriendViewModel(roles) { Avatars = new AvatarStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))) };
+        editFriend.Load(friend);
+        var modelSettings = new FriendModelSettingsViewModel(f.Gateway);
+        Wait(modelSettings.OpenAsync(f.Agent, f.Team, f.AgentDefaultConnectorId));
+        Until(() => !modelSettings.IsLoading && modelSettings.Models.Count == 1);
+        var host = new EditFriendDialogHost(editFriend, f.Model, modelSettings);
+        var dialog = new EditFriendDialog();
+        var window = new DialogHostWindow(null, Loc.T("Shell.0124"), dialog, host, palette == "Light" ? 520 : 420, 680, 420, 440)
+        {
+            ShowActivated = false, ShowInTaskbar = false
         };
         window.Show();
         try
         {
             Drain();
-            var receiversPanel = FindVisualChild<FriendReceiversPanel>(dialog);
-            Assert(receiversPanel is not null && receiversPanel.IsVisible, "FriendReceiversPanel was not mounted inside EditFriendDialog");
-            Assert(ReferenceEquals(receiversPanel!.DataContext, f.Model), "FriendReceiversPanel did not bind to FriendReceivers");
+            var panel = FindVisualChild<FriendReceiversPanel>(dialog)!;
+            Assert(panel.IsVisible && ReferenceEquals(panel.DataContext, f.Model), "FriendReceiversPanel was not bound inside the editor");
+            var receiver = f.Model.Receivers.Single();
+            Assert(receiver.WorkspaceLine == path && receiver.WorkspaceToolTip == Loc.F("Member.0257", path)
+                && receiver.MetaLine.StartsWith("Codex 0.164.0 · Linux / WSL · ", StringComparison.Ordinal)
+                && FindVisualChildren<TextBlock>(panel, text => text.IsVisible && text.Text.Contains(path, StringComparison.Ordinal)).Count() == 1,
+                "the editor duplicated equal roots, omitted the Harness version, or lost the platform");
+            var avatar = (Button)dialog.FindName("PickAvatarButton");
+            var name = (TextBox)dialog.FindName("NameBox");
+            var role = (ComboBox)dialog.FindName("RoleBox");
+            var toggle = (ToggleButton)dialog.FindName("PromptToggle");
+            var prompt = (TextBox)dialog.FindName("PromptBox");
+            var namePos = name.TranslatePoint(new Point(), dialog);
+            var rolePos = role.TranslatePoint(new Point(), dialog);
+            Assert(avatar.Focusable && avatar.IsEnabled && role.IsEnabled && role.SelectedItem == editFriend.Roles.Selected
+                && namePos.X > avatar.TranslatePoint(new Point(avatar.ActualWidth, 0), dialog).X
+                && Math.Abs(namePos.X - rolePos.X) < 1 && namePos.Y < rolePos.Y && role.ActualWidth > 120,
+                "avatar, name and role are not aligned or usable on the narrow editor");
+            Assert(!prompt.IsVisible && editFriend.ExtraPromptSummary == Loc.T("Ui.0188") && toggle.Focusable,
+                "prompt should start collapsed with its localized empty state");
+            ModelPickerWindowChecks.Save(window, screenshots, $"friend-editor-{palette}.png");
+
+            avatar.ContextMenu.PlacementTarget = avatar;
+            avatar.ContextMenu.IsOpen = true;
+            Drain();
+            var clear = avatar.ContextMenu.Items.OfType<MenuItem>().Single();
+            Assert(clear.IsEnabled && clear.Command == editFriend.ClearAvatarCommand, "the avatar menu lost its clear action");
+            InvokeMenuItem(clear);
+            Assert(editFriend.AvatarChange == "" && friend.AvatarRef is not null, "clear should only change the draft avatar");
+
+            var provider = (IToggleProvider)new ToggleButtonAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)!;
+            provider.Toggle();
+            Drain();
+            Assert(prompt.IsVisible && prompt.AcceptsReturn && prompt.MaxLength == EditFriendViewModel.ExtraPromptLimit,
+                "expanding the prompt should expose the multiline editor with its existing limit");
+            prompt.Text = "  Synthetic\r\nexample  ";
+            provider.Toggle();
+            Drain();
+            Assert(!prompt.IsVisible && editFriend.ExtraPromptSummary == "Synthetic example"
+                && editFriend.ResponsibilitiesChange == prompt.Text, "prompt preview should not change the entered text");
+
+            role.SelectedIndex = 1;
+            Drain();
+            var save = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            editFriend.Submit = () => save.Task;
+            editFriend.SubmitCommand.Execute(null);
+            Assert(editFriend.RoleChange == "dev" && editFriend.IsConfirmingRoleChange && !editFriend.IsBusy,
+                "changing the role skipped its permission confirmation");
+            editFriend.SubmitCommand.Execute(null);
+            Drain();
+            Assert(editFriend.IsBusy && !name.IsEnabled && !role.IsEnabled && !avatar.IsEnabled && !panel.IsEnabled && !toggle.IsEnabled
+                && !FindVisualChild<FriendModelSettingsPanel>(dialog)!.IsEnabled, "saving left part of the form editable");
+            save.SetResult(null);
+            Until(() => !editFriend.IsBusy && name.IsEnabled);
         }
         finally
         {
             modelSettings.Close();
-            window.Close();
+            window.ForceClose();
+            Drain();
         }
+    }
+
+    private static void InvokeMenuItem(MenuItem item)
+    {
+        ((IInvokeProvider)new MenuItemAutomationPeer(item).GetPattern(PatternInterface.Invoke)!).Invoke();
+        Drain();
     }
 
     private static void CheckDefaultReceiverAndDeleteReceiver()
@@ -2798,14 +2895,38 @@ internal static class FriendReceiversChecks
             {
                 Drain();
                 var list = (ItemsControl)panel.FindName("ReceiversList");
+                MenuItem OpenAction(Guid connectorId, ICommand command)
+                {
+                    var receiver = f.Model.Receivers.Single(r => r.ConnectorId == connectorId);
+                    var button = FindVisualChild<Button>(list, b => b.Name == "ReceiverMenuButton" && ReferenceEquals(b.DataContext, receiver))!;
+                    Assert(button is { Focusable: true, IsEnabled: true } && new ButtonAutomationPeer(button).GetName().Contains(receiver.ShortId),
+                        "receiver menu button is not keyboard accessible or lacks a target name");
+                    button.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(button)!, 0, Key.Enter)
+                    {
+                        RoutedEvent = Keyboard.KeyDownEvent
+                    });
+                    Drain();
+                    var menu = button.ContextMenu;
+                    var items = menu.Items.OfType<MenuItem>().Where(i => i.IsVisible).ToArray();
+                    Assert(menu.IsOpen && items.Length == (receiver.IsPending ? 1 : 2)
+                        && items.All(i => i.IsEnabled && ReferenceEquals(i.CommandParameter, receiver)),
+                        "Enter did not open actions for this specific receiver");
+                    return items.Single(i => i.Command == command);
+                }
                 Assert(f.Model.Receivers[0].ConnectorId == c1 && f.Model.Receivers[0].IsDefault
                     && !f.Model.Receivers.Single(r => r.ConnectorId == pendingId).CanSetDefault,
                     "default receiver was not sorted first or pending receiver was marked SetDefault-able");
 
+                var pendingAction = OpenAction(pendingId, f.Model.DeleteReceiverCommand);
+                ((ContextMenu)pendingAction.Parent).IsOpen = false;
+                Drain();
+                InvokeMenuItem(OpenAction(c1, f.Model.ClearDefaultCommand));
+                Until(() => !f.Model.IsBusy && f.AgentDefaultConnectorId is null && f.Model.Receivers.All(r => !r.IsDefault));
+
                 // Apply c2 as default receiver -> updates Agent, FriendReceivers, and FriendModelSettings immediately.
                 var row2 = f.Model.Receivers.Single(r => r.ConnectorId == c2);
                 Assert(f.Model.SetDefaultCommand.CanExecute(row2), "SetDefaultCommand disabled on eligible receiver");
-                f.Model.SetDefaultCommand.Execute(row2);
+                InvokeMenuItem(OpenAction(c2, f.Model.SetDefaultCommand));
                 Until(() => !f.Model.IsBusy && f.AgentDefaultConnectorId == c2 && modelSettings.SelectedConnector?.ConnectorId == c2);
                 Drain();
                 Assert(f.Model.Receivers[0].ConnectorId == c2 && f.Model.Receivers[0].IsDefault
@@ -2815,12 +2936,12 @@ internal static class FriendReceiversChecks
                 // Delete receiver: Cancel keeps c2; Confirm revokes c2, clears default, removes row, and syncs EN wording cleanly.
                 ConfirmWindow.Present = confirm =>
                 {
-                    Assert(confirm.Model.Title.Contains("备用高速端", StringComparison.Ordinal)
+                    Assert(confirm.Model.Title.Contains(f.Model.Receivers[0].TitleLine, StringComparison.Ordinal)
                         && confirm.Model.Message.Contains("默认接收端", StringComparison.Ordinal),
                         "delete receiver confirmation did not warn about default receiver");
                     return false;
                 };
-                f.Model.DeleteReceiverCommand.Execute(f.Model.Receivers[0]);
+                InvokeMenuItem(OpenAction(c2, f.Model.DeleteReceiverCommand));
                 Drain();
                 Assert(f.RevokeCalls.Count == 0 && f.Model.Receivers.Any(r => r.ConnectorId == c2),
                     "cancelling delete receiver revoked the connector anyway");
@@ -2831,7 +2952,7 @@ internal static class FriendReceiversChecks
                     Until(() => !confirm.Model.IsBusy);
                     return true;
                 };
-                f.Model.DeleteReceiverCommand.Execute(f.Model.Receivers[0]);
+                InvokeMenuItem(OpenAction(c2, f.Model.DeleteReceiverCommand));
                 Until(() => !f.Model.IsBusy && f.RevokeCalls.Count == 1 && !f.Model.Receivers.Any(r => r.ConnectorId == c2));
                 Drain();
                 Assert(f.AgentDefaultConnectorId is null && f.Model.DefaultConnectorId is null
@@ -3020,6 +3141,20 @@ internal static class FriendReceiversChecks
                 if (method.Name == nameof(IAdminService.GetArchivedProjectsAsync))
                 {
                     return Task.FromResult(new ProjectsResult { Projects = [] });
+                }
+
+                if (method.Name == nameof(IAdminService.GetReceiverModelSettingsAsync))
+                {
+                    return Task.FromResult(new ReceiverModelSettingsView
+                    {
+                        ConnectorId = (Guid)args![0]!, ReceiverInstanceId = Guid.NewGuid(), Online = true,
+                        Catalog = new ReceiverModelCatalog
+                        {
+                            Version = "synthetic",
+                            Models = [new() { Provider = "openai", ModelId = "gpt-6.2-sol", ReasoningEfforts = ["low", "medium", "high", "xhigh"] }],
+                            NativeDefault = new ReceiverNativeModelDefault { ModelId = "gpt-6.2-sol", ReasoningEffort = "high" }
+                        }
+                    });
                 }
 
                 if (method.Name == nameof(IAdminService.GetTeamAgentsAsync))

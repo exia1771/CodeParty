@@ -43,7 +43,8 @@ public sealed class ServerConnectionViewModel : ObservableObject
         SaveCommand = new RelayCommand(() => _ = SaveAsync(), () => !IsBusy);
         ReconnectCommand = new RelayCommand(() => _ = connection.ReconnectAsync(), () => !IsBusy && HasSavedToken && !HasProxyProblem);
         InitializeCommand = new RelayCommand(() => _ = InitializeFromTrustedSourceAsync(), () => !IsBusy);
-        ObserveLanguage(nameof(PageStatusText), nameof(ProxySummaryText), nameof(TokenHint), nameof(TenantText), nameof(TenantNote), nameof(InitializeHelpText), nameof(InitNotice));
+        ObserveLanguage(nameof(PageStatusText), nameof(ProxySummaryText), nameof(TokenHint), nameof(TokenPlaceholder),
+            nameof(TenantName), nameof(InitializeHelpText), nameof(InitNotice));
     }
 
     public ServerConnection Connection => connection;
@@ -52,10 +53,12 @@ public sealed class ServerConnectionViewModel : ObservableObject
     /// Concise status heading for the 连接服务 page itself: when unconfigured with no failure reason, avoids repeating
     /// the "go to 全部设置 → 连接服务" navigation hint while preserving every real connection or enrollment error verbatim.
     /// </summary>
-    public string PageStatusText =>
-        connection.State == ServerConnectionState.NotConfigured && string.IsNullOrEmpty(connection.LastError)
-            ? Loc.T("Settings.Server.NotConfigured")
-            : connection.StatusText;
+    public string PageStatusText => connection.State switch
+    {
+        ServerConnectionState.NotConfigured when string.IsNullOrEmpty(connection.LastError) => Loc.T("Settings.Server.NotConfigured"),
+        ServerConnectionState.Connected => Loc.T("Settings.Server.Connected"),
+        _ => connection.StatusText
+    };
 
     public ICommand TestCommand { get; }
     public ICommand SaveCommand { get; }
@@ -99,7 +102,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
                 OnPropertyChanged(nameof(ShowProxyBypassNote));
                 OnPropertyChanged(nameof(ProxyTargetText));
                 OnPropertyChanged(nameof(InitializeHelpText));
-                OnPropertyChanged(nameof(TokenHint));
+                NotifyTokenHelpChanged();
                 DraftChanged();
                 if (clearedInitializedToken)
                 {
@@ -222,11 +225,20 @@ public sealed class ServerConnectionViewModel : ObservableObject
     /// <summary>The saved proxy setting is unusable; the connection is held until a method is chosen and saved again.</summary>
     public bool HasProxyProblem => connection.Endpoint is { HasProxyProblem: true };
 
-    public string TokenHint => !HasSavedToken
-        ? Loc.T("Conn.0097")
+    private void NotifyTokenHelpChanged()
+    {
+        OnPropertyChanged(nameof(TokenHint));
+        OnPropertyChanged(nameof(TokenPlaceholder));
+    }
+
+    private (string Hint, string Placeholder) TokenHelpKeys => !HasSavedToken
+        ? ("Conn.0097", "Settings.Server.NewToken")
         : MatchesSavedAddress(ServerEndpoint.NormalizeUrl(UrlDraft))
-            ? Loc.T("Conn.0096")
-            : Loc.T("Conn.Init.TokenHintAddressChanged");
+            ? ("Conn.0096", "Settings.Server.SavedToken")
+            : ("Conn.Init.TokenHintAddressChanged", "Settings.Server.ChangedAddressToken");
+
+    public string TokenPlaceholder => Loc.T(TokenHelpKeys.Placeholder);
+    public string TokenHint => Loc.T(TokenHelpKeys.Hint);
 
     private bool MatchesSavedAddress(string? normalizedUrl) =>
         normalizedUrl is not null
@@ -278,11 +290,9 @@ public sealed class ServerConnectionViewModel : ObservableObject
     /// <summary>This computer's persistent identity; shown so the user can tell computers apart on the service.</summary>
     public string ClientIdText => connection.ClientId.ToString("D");
 
-    public string TenantText => connection.TenantId is { } tenant
-        ? connection.Endpoint?.TenantName is { Length: > 0 } name ? $"{name}（{tenant:D}）" : tenant.ToString("D")
-        : Loc.T("Conn.0098");
+    public string? TenantIdText => connection.TenantId?.ToString("D");
 
-    public string TenantNote => Loc.T("Conn.0099");
+    public string? TenantName => connection.TenantId is null ? Loc.T("Conn.0098") : connection.Endpoint?.TenantName;
 
     public bool IsBusy
     {
@@ -311,8 +321,14 @@ public sealed class ServerConnectionViewModel : ObservableObject
     public string? Error
     {
         get => error;
-        private set => SetProperty(ref error, value);
+        private set
+        {
+            if (SetProperty(ref error, value)) OnPropertyChanged(nameof(PageError));
+        }
     }
+
+    // A blocked proxy already explains the failure in the service header. Keep Error on the separate proxy page.
+    public string? PageError => Error == PageStatusText ? null : Error;
 
     /// <summary>Called when the page opens: shows the saved address and connection method again (unsaved edits are dropped).</summary>
     public void Open()
@@ -331,7 +347,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
         ShowProxyProblem();
         OnPropertyChanged(nameof(HasSavedToken));
         OnPropertyChanged(nameof(HasProxyProblem));
-        OnPropertyChanged(nameof(TokenHint));
+        NotifyTokenHelpChanged();
         OnPropertyChanged(nameof(InitializeHelpText));
     }
 
@@ -467,7 +483,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
             TokenCleared?.Invoke();
             OnPropertyChanged(nameof(HasSavedToken));
             OnPropertyChanged(nameof(HasProxyProblem));
-            OnPropertyChanged(nameof(TokenHint));
+            NotifyTokenHelpChanged();
         }
         catch (Exception exception) when (exception is System.IO.IOException or UnauthorizedAccessException)
         {
@@ -659,6 +675,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
         if (eventArgs.PropertyName is nameof(ServerConnection.State) or nameof(ServerConnection.StatusText) or nameof(ServerConnection.LastError))
         {
             OnPropertyChanged(nameof(PageStatusText));
+            OnPropertyChanged(nameof(PageError));
         }
 
         if (eventArgs.PropertyName == nameof(ServerConnection.Endpoint))
@@ -666,8 +683,9 @@ public sealed class ServerConnectionViewModel : ObservableObject
             OnPropertyChanged(nameof(HasUnsavedProxyChange));
             OnPropertyChanged(nameof(HasSavedToken));
             OnPropertyChanged(nameof(HasProxyProblem));
-            OnPropertyChanged(nameof(TokenHint));
-            OnPropertyChanged(nameof(TenantText));
+            NotifyTokenHelpChanged();
+            OnPropertyChanged(nameof(TenantName));
+            OnPropertyChanged(nameof(TenantIdText));
         }
     }
 }

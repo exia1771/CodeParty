@@ -249,7 +249,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             _ = UsageDashboard.EnsureLoadedAsync();
         });
         EditFriend = new EditFriendViewModel(editFriendRoles) { Submit = SubmitEditFriendAsync, Avatars = avatars };
-        FriendModelSettings = new FriendModelSettingsViewModel(gateway);
+        FriendModelSettings = new FriendModelSettingsViewModel(gateway)
+        {
+            IsResponding = (agent, connector) => serviceGroups.Any(group => group.Members.Any(member =>
+                member.AgentId == agent && member.ParticipationConnectorId == connector && member.Receiver.IsResponding))
+        };
         FriendReceivers = new FriendReceiversViewModel(gateway, RefreshAfterReceiverChangeAsync)
         {
             ResolveAgentVersion = agentId =>
@@ -821,12 +825,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                 // Refresh this snapshot on open or after discovery even if the main chat changed teams.
                 if (forceRefresh || scope.Friends.Count == 0 || scope.FriendsTeamId is { } known && known != team)
                     await GetDialogFriendsAsync(scope, team, forceRefresh: forceRefresh || scope.Friends.Count == 0);
-                if (IsDialogScopeCurrent(scope)) OnPropertyChanged(nameof(FriendsDialogFriends));
+                if (IsDialogScopeCurrent(scope))
+                {
+                    Discover.FriendsLoadError = null;
+                    OnPropertyChanged(nameof(FriendsDialogFriends));
+                }
             }
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            // Discovery's own reads explain service failures; keep the last scoped friend list.
+            if (IsDialogScopeCurrent(scope))
+                Discover.FriendsLoadError = Loc.F("Member.0039", UiError.From(exception).Message);
         }
     }
 
@@ -2025,29 +2034,38 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             return Loc.T("Shell.0081");
         }
 
-        // The stored picture is ready before its reference is sent; once sent it is never cleaned up here.
-        var avatarChange = EditFriend.AvatarChange;
-        if (avatarChange is { Length: > 0 })
-        {
-            EditFriend.MarkAvatarSubmitted();
-        }
-
+        if (FriendModelSettings.DraftError is { } invalidDraft) return invalidDraft;
+        var modelDraft = FriendModelSettings.CaptureDraft();
         try
         {
-            await gateway.AdminAsync(admin => admin.UpdateAgentAsync(
-                EditFriend.AgentId,
-                new UpdateAgentCommand
-                {
-                    // Name, plus avatar / role / extra prompt only when they changed ("" clears); an omitted
-                    // field is kept. A new role brings that role's default permissions (confirmed in the dialog).
-                    ExpectedVersion = EditFriend.ExpectedVersion,
-                    Name = EditFriend.Name.Trim(),
-                    AvatarRef = avatarChange,
-                    Role = EditFriend.RoleChange,
-                    Responsibilities = EditFriend.ResponsibilitiesChange
-                },
-                new CommandOptions { IdempotencyKey = $"friend-edit-{EditFriend.Key}" }));
+            var profileChanged = EditFriend.HasProfileEdits;
+            if (profileChanged)
+            {
+                var avatarChange = EditFriend.AvatarChange;
+                if (avatarChange is { Length: > 0 }) EditFriend.MarkAvatarSubmitted();
+                var result = await gateway.AdminAsync(admin => admin.UpdateAgentAsync(
+                    EditFriend.AgentId,
+                    new UpdateAgentCommand
+                    {
+                        ExpectedVersion = EditFriend.ExpectedVersion,
+                        Name = EditFriend.Name.Trim(),
+                        AvatarRef = avatarChange,
+                        Role = EditFriend.RoleChange,
+                        Responsibilities = EditFriend.ResponsibilitiesChange
+                    },
+                    new CommandOptions { IdempotencyKey = $"friend-edit-{EditFriend.Key}" }));
+                if (!IsDialogScopeCurrent(scope)) return DialogScopeChanged;
+                EditFriend.AcceptProfile(result.Data);
+            }
+
+            var failure = await FriendModelSettings.SaveDraftAsync(modelDraft);
             if (!IsDialogScopeCurrent(scope)) return DialogScopeChanged;
+            if (failure is not null)
+            {
+                if (!profileChanged) return failure;
+                await LoadFriendsAsync();
+                return Loc.F("Settings.ProfileOnlySaved", failure);
+            }
             IsEditFriendOpen = false;
             await LoadFriendsAsync();
             if (scope.Generation != gateway.Generation) return DialogScopeChanged;

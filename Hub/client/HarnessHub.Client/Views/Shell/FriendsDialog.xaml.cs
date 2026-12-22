@@ -1,3 +1,4 @@
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 
@@ -10,6 +11,22 @@ public partial class FriendsDialog : UserControl
         InitializeComponent();
     }
 
-    /// <summary>Focus goes to the first control in the body (a card's 加为好友, else 生成凭证's name box…).</summary>
     public void FocusFirst() => Body.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+
+    private void OnMoreClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { ContextMenu: { } menu } button) return;
+        menu.PlacementTarget = button;
+        menu.IsOpen = true;
+        menu.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+    }
+
+    private void OnNameBoxShown(object sender, DependencyPropertyChangedEventArgs args)
+    {
+        if (sender is TextBox box && box.IsVisible)
+        {
+            box.Focus();
+            box.SelectAll();
+        }
+    }
 }
