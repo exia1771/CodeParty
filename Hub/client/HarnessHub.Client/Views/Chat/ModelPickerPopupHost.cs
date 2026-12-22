@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -17,9 +16,7 @@ namespace HarnessHub.Client.Views.Chat;
 /// Hosts <see cref="ModelPickerPopupView"/> in a lightweight in-window <see cref="Popup"/>.
 /// The same host serves the chat composer / avatar entries and non-chat member menus:
 /// opening retargets an already-open popup, clicking outside or deactivating the host window closes it,
-/// and closing always discards unapplied drafts. If the popup closes while an apply request is in flight,
-/// the request is allowed to finish before its view model is disposed; an open confirmation dialog owned
-/// by the picker keeps the popup alive so it can be answered normally.
+/// and every dismissal commits the edited routes once, independently of the popup lifetime.
 /// </summary>
 public sealed class ModelPickerPopupHost : IDisposable
 {
@@ -31,13 +28,11 @@ public sealed class ModelPickerPopupHost : IDisposable
 
     private readonly Popup popup;
     private readonly ModelPickerPopupView content;
-    private readonly List<ModelPickerPopupViewModel> pendingModels = [];
     private ShellLayoutStore? store;
     private Window? hostWindow;
     private GroupViewModel? group;
     private FrameworkElement? anchor;
     private ModelPickerPopupViewModel? viewModel;
-    private int confirmOutstanding;
     private bool anchorToggles;
     private bool closingInternally;
     private bool disposed;
@@ -50,6 +45,7 @@ public sealed class ModelPickerPopupHost : IDisposable
         this.content = content ?? throw new ArgumentNullException(nameof(content));
         this.store = store;
         content.CloseRequested += OnContentCloseRequested;
+        content.LostKeyboardFocus += OnContentLostFocus;
         content.LeftPaneWidthCommitted += OnLeftPaneWidthCommitted;
         popup.Closed += OnPopupClosed;
     }
@@ -105,17 +101,7 @@ public sealed class ModelPickerPopupHost : IDisposable
         this.anchorToggles = anchorToggles;
         store ??= ShellLayoutStore.Shared;
 
-        viewModel = new ModelPickerPopupViewModel(group)
-        {
-            Confirm = async request =>
-            {
-                confirmOutstanding++;
-                try { return await Shell.ConfirmWindow.AskAsync(host, request); }
-                finally { confirmOutstanding--; }
-            }
-        };
-        viewModel.ApplyCompleted += OnApplyCompleted;
-        viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        viewModel = new ModelPickerPopupViewModel(group);
         content.DataContext = viewModel;
 
         host.Deactivated += OnHostDeactivated;
@@ -220,6 +206,7 @@ public sealed class ModelPickerPopupHost : IDisposable
         if (disposed) return;
         disposed = true;
         content.CloseRequested -= OnContentCloseRequested;
+        content.LostKeyboardFocus -= OnContentLostFocus;
         content.LeftPaneWidthCommitted -= OnLeftPaneWidthCommitted;
         popup.Closed -= OnPopupClosed;
         if (sessionActive) CleanupActive();
@@ -306,10 +293,16 @@ public sealed class ModelPickerPopupHost : IDisposable
 
     private void OnContentCloseRequested() => Close(restoreFocus: true);
 
-    private void OnApplyCompleted()
+    private void OnContentLostFocus(object sender, KeyboardFocusChangedEventArgs args)
     {
-        // Only the currently presented picker needs to close here; a pending model was already closed.
-        if (sessionActive && viewModel is not null) Close(restoreFocus: true);
+        if (viewModel is not { } current || IsWithin(content, args.NewFocus as DependencyObject)) return;
+        // Template changes can temporarily clear focus while rebuilding the selected model row.
+        _ = content.Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (ReferenceEquals(viewModel, current) && !content.IsKeyboardFocusWithin
+                && Keyboard.FocusedElement is DependencyObject focused && !IsWithin(content, focused))
+                Close(restoreFocus: false);
+        });
     }
 
     private void OnLeftPaneWidthCommitted(double width)
@@ -319,23 +312,14 @@ public sealed class ModelPickerPopupHost : IDisposable
         _ = target?.SaveModelPickerLeftWidthAsync(Math.Round(width));
     }
 
-    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs args)
-    {
-        if (args.PropertyName is not (nameof(ModelPickerPopupViewModel.IsApplyingAll) or null or "")) return;
-        if (!popup.IsOpen) return;
-        popup.StaysOpen = viewModel?.IsApplyingAll == true;
-    }
-
     private void OnHostDeactivated(object? sender, EventArgs args)
     {
-        if (confirmOutstanding > 0) return;
         if (sessionActive) Close(restoreFocus: false);
     }
 
     private void OnHostPreviewMouseDown(object sender, MouseButtonEventArgs args)
     {
         if (!sessionActive || args.ChangedButton != MouseButton.Left) return;
-        if (confirmOutstanding > 0) return;
         var source = args.OriginalSource as DependencyObject;
         if (IsWithin(content, source)) return;
         if (anchorToggles && anchor is { } toggle && IsWithin(toggle, source))
@@ -394,35 +378,12 @@ public sealed class ModelPickerPopupHost : IDisposable
         anchorToggles = false;
         if (model is not null)
         {
-            model.SetPopupOpen(false);
-            model.ApplyCompleted -= OnApplyCompleted;
-            model.PropertyChanged -= OnViewModelPropertyChanged;
-            if (model.IsApplyingAll)
-            {
-                pendingModels.Add(model);
-                model.PropertyChanged += OnPendingModelPropertyChanged;
-            }
-            else
-            {
-                model.Dispose();
-            }
+            // Start each request before disposing the transient presentation. Route pickers belong to
+            // the conversation and publish failures there even if this host has already disappeared.
+            _ = model.SaveAsync();
+            model.Dispose();
         }
         Closed?.Invoke();
-    }
-
-    private void OnPendingModelPropertyChanged(object? sender, PropertyChangedEventArgs args)
-    {
-        if (sender is ModelPickerPopupViewModel model && args.PropertyName is (nameof(ModelPickerPopupViewModel.IsApplyingAll) or null or ""))
-        {
-            if (!model.IsApplyingAll) FinishPending(model);
-        }
-    }
-
-    private void FinishPending(ModelPickerPopupViewModel model)
-    {
-        if (!pendingModels.Remove(model)) return;
-        model.PropertyChanged -= OnPendingModelPropertyChanged;
-        model.Dispose();
     }
 
     internal static bool IsWithin(DependencyObject? ancestor, DependencyObject? source)

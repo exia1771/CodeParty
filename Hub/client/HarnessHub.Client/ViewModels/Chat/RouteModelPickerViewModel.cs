@@ -411,7 +411,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         if (CaptureDraft() is { } snapshot) await ApplyDraftAsync(snapshot, waitForIdle);
     }
 
-    // Capture the whole per-friend CAS target before a batch or a confirmation can yield to another UI event.
+    // Capture the whole per-friend CAS target before refreshing the catalog or sending a request.
     internal RouteModelDraftSnapshot? CaptureDraft() => HasDraft && draftModelId is { } model
         && membershipId is { } membership && view is { ConnectorId: { } connector, Catalog: { } catalog }
         && DraftConnectorCurrent
@@ -435,6 +435,47 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         if (result.Saved && draftGeneration == snapshot.DraftGeneration && MatchesTarget(snapshot))
             ResetDraft();
         return result;
+    }
+
+    // The popup may be reopened while this request is pending. Own the immutable draft here
+    // and retire it synchronously, so neither a second close nor a later branch can submit it.
+    internal async Task<RouteModelSaveResult> SavePopupDraftAsync(RouteModelDraftSnapshot? draft, bool memberBusy)
+    {
+        if (draft is null || !IsDraftCurrent(draft))
+        {
+            var problem = CanApply ? Loc.T("Chat.0386") : ApplyButtonToolTip;
+            ResetDraft();
+            Error = problem;
+            return new(null, problem);
+        }
+
+        var owner = epoch;
+        var connection = gateway.Generation;
+        var cancelling = IsCancellingPendingSwitch;
+        IsSubmitting = true;
+        ResetDraft();
+        try
+        {
+            await RefreshAsync();
+            if (!Current(owner) || connection != gateway.Generation) return new(null, Loc.T("Chat.0459"));
+            if (!MatchesTarget(draft))
+            {
+                Error = Loc.T("Chat.0442");
+                return new(null, Error);
+            }
+            if (view is not { Supported: true, Online: true, Catalog: { } catalog } current
+                || current.RouteRevision != draft.RouteRevision || catalog.Version != draft.CatalogVersion)
+            {
+                Error = DisabledReason ?? Loc.T("Chat.0386");
+                return new(null, Error);
+            }
+            var waitForIdle = !cancelling && !SessionInactive && (current.ReceiverBusy ?? memberBusy);
+            return await RequestAsync(draft.Provider, draft.ModelId, draft.ReasoningEffort, draft.ServiceTier, waitForIdle);
+        }
+        finally
+        {
+            if (Current(owner)) IsSubmitting = false;
+        }
     }
 
     /// <summary>Drops the draft, returning the window to the applied/effective selection.</summary>

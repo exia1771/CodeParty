@@ -321,6 +321,13 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--model-picker-save-only"))
+            {
+                ModelPickerWindowChecks.CheckAutoSaveOnDismissInDirectAndGroupWindows(output);
+                ConversationBranchChecks.CheckModelPicker(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--model-picker-state-only"))
             {
                 ModelPickerWindowChecks.CheckOnDemandCatalogRefresh();

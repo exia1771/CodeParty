@@ -1,12 +1,10 @@
-using System.Collections;
-using System.Collections.Specialized;
 using System.ComponentModel;
-using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using System.Windows.Threading;
@@ -18,23 +16,13 @@ namespace HarnessHub.Client.Views.Chat;
 /// <summary>
 /// Unified friend/provider/model/effort selection view hosted in <see cref="ModelPickerPopupHost"/>.
 /// Uses the same dynamic palette tokens as the friend detail surface so light, dark, and high-contrast stay aligned.
-/// Supports internal left/right pane resizing, stable right-pane scrolling, and a smooth
-/// single-selection effort thumb transition.
+/// The per-member selector uses the receiver's effort options; animation clocks belong to a visible host only.
 /// </summary>
 public partial class ModelPickerPopupView : UserControl
 {
-    private static readonly TimeSpan EffortSlideDuration = TimeSpan.FromMilliseconds(160);
-    private static readonly TimeSpan FastSpeedFlowPeriod = TimeSpan.FromMilliseconds(1800);
-    private static readonly TimeSpan UltrafastSpeedFlowPeriod = TimeSpan.FromMilliseconds(720);
-    private const double DefaultLeftColumnWidth = 240;
+    private const double DefaultLeftColumnWidth = 216;
     private const double MinRightColumnWidth = 260;
-    private const double SpeedFlowSpacing = 22;
-    private const double SpeedFlowStreakWidth = 9;
-    private const double SpeedFlowStreakHeight = 3;
-    private const double TrackThickness = 3;
-    private const double TrackTop = 9.5;
-    private const double TrackNodeGap = 6.5;
-    public const double CompactLeftRailThreshold = 224;
+    private const double CompactLeftRailThreshold = 128;
 
     private static readonly DependencyPropertyKey IsCompactLeftRailPropertyKey = DependencyProperty.RegisterReadOnly(
         nameof(IsCompactLeftRail), typeof(bool), typeof(ModelPickerPopupView), new PropertyMetadata(false));
@@ -45,8 +33,14 @@ public partial class ModelPickerPopupView : UserControl
         new PropertyMetadata(false, (target, _) => ((ModelPickerPopupView)target).ApplyHostMode()));
 
     private INotifyPropertyChanged? observedContext;
-    private INotifyCollectionChanged? observedEffortSteps;
-    private readonly List<INotifyPropertyChanged> observedStepItems = [];
+    private Window? owner;
+    private bool ownerDeactivated;
+    private double lastExpandedWidth = DefaultLeftColumnWidth;
+    private Storyboard? speedFlow;
+    private TranslateTransform? sweep;
+    private Border? activePill;
+    private Ellipse? speedDot;
+    private bool motionUpdateScheduled;
     private double preferredLeftColumnWidth = DefaultLeftColumnWidth;
     private double preDragLeftColumnWidth = DefaultLeftColumnWidth;
     private double dragStartVisibleWidth;
@@ -54,20 +48,17 @@ public partial class ModelPickerPopupView : UserControl
     private bool splitterDragActive;
     private double keyStartVisibleWidth;
     private bool hasKeyStartWidth;
-    private bool thumbSyncScheduled;
-    private bool thumbSyncAnimate;
-    private bool hasThumbPosition;
-    private int lastActiveEffortIndex = -1;
-    private object? lastEffortMember;
-    private string lastEffortStepSignature = string.Empty;
-    private bool speedFlowUpdateScheduled;
-    private string speedFlowKey = string.Empty;
-    private string trackKey = string.Empty;
 
     public ModelPickerPopupView()
     {
         InitializeComponent();
-        DataContextChanged += OnDataContextChanged;
+        DataContextChanged += (_, _) =>
+        {
+            StopSpeedFlow();
+            ObserveContext();
+            CatalogScroll.ScrollToTop();
+            ScheduleMotionUpdate();
+        };
         SizeChanged += (_, e) =>
         {
             if (e.NewSize.Width > 0) ApplyPreferredLeftColumnWidth(AvailableSplitWidth(e.NewSize.Width));
@@ -76,21 +67,37 @@ public partial class ModelPickerPopupView : UserControl
         {
             ApplyHostMode();
             ApplyPreferredLeftColumnWidth(AvailableSplitWidth(ActualWidth));
-            UpdateEffortThumbPosition(animate: false);
+            ObserveContext();
+            owner = Window.GetWindow(this);
+            if (owner is null && Parent is Popup { PlacementTarget: { } anchor }) owner = Window.GetWindow(anchor);
+            if (owner is not null)
+            {
+                owner.Deactivated += OnOwnerDeactivated;
+                owner.Activated += OnOwnerActivated;
+            }
+            ownerDeactivated = false;
             Motion.ReducedMotionChanged += OnMotionChanged;
-            ScheduleSpeedFlowUpdate();
+            ScheduleMotionUpdate();
         };
         Unloaded += (_, _) =>
         {
-            DetachObservers();
+            if (owner is not null)
+            {
+                owner.Deactivated -= OnOwnerDeactivated;
+                owner.Activated -= OnOwnerActivated;
+                owner = null;
+            }
+            if (observedContext is not null) observedContext.PropertyChanged -= OnViewModelPropertyChanged;
+            observedContext = null;
             Motion.ReducedMotionChanged -= OnMotionChanged;
             StopSpeedFlow();
         };
         IsVisibleChanged += (_, e) =>
         {
             if (e.NewValue is false) StopSpeedFlow();
-            else ScheduleSpeedFlowUpdate();
+            else ScheduleMotionUpdate();
         };
+        EffortStepsList.ItemContainerGenerator.StatusChanged += (_, _) => ScheduleMotionUpdate();
     }
 
     public bool FillsHost
@@ -113,17 +120,9 @@ public partial class ModelPickerPopupView : UserControl
 
     public double RightPaneWidth => RightColumn.ActualWidth;
 
-    public double EffortThumbX => EffortThumbTranslate.X;
-
-    public bool IsEffortThumbVisible => EffortActiveThumb.Visibility == Visibility.Visible;
-
-    public bool IsSpeedFlowActive { get; private set; }
-
-    public TimeSpan SpeedFlowPeriod { get; private set; }
-
-    public double SpeedFlowOffset => SpeedFlowTranslate.X;
-
-    public int SpeedFlowNodeCount => SpeedFlowNodes.Children.Count;
+    internal bool IsSpeedFlowActive => speedFlow is not null;
+    internal TimeSpan SpeedFlowPeriod { get; private set; }
+    internal double SpeedFlowOffset => sweep?.X ?? 0;
 
     public void FocusDefault()
     {
@@ -147,8 +146,8 @@ public partial class ModelPickerPopupView : UserControl
         if (FillsHost) return;
         var cardWidth = hostWidth > 0 ? Math.Min(640, Math.Max(300, hostWidth - 32)) : 640;
         var cardHeight = hostHeight > 0
-            ? Math.Min(500, Math.Max(240, Math.Min(hostHeight - 32, Math.Max(360, hostHeight - 96))))
-            : 500;
+            ? Math.Min(400, Math.Max(240, Math.Min(hostHeight - 32, Math.Max(360, hostHeight - 96))))
+            : 400;
         CardRoot.Width = cardWidth;
         CardRoot.Height = cardHeight;
         ApplyPreferredLeftColumnWidth(InnerSplitWidth(cardWidth));
@@ -193,335 +192,156 @@ public partial class ModelPickerPopupView : UserControl
         CardRoot.Margin = new Thickness(12);
         // Keep host-applied bounds when the popup opens/reloads; fall back to the wide default before any host sizing.
         if (double.IsNaN(CardRoot.Width) || CardRoot.Width <= 0) CardRoot.Width = 640;
-        if (double.IsNaN(CardRoot.Height) || CardRoot.Height <= 0) CardRoot.Height = 500;
+        if (double.IsNaN(CardRoot.Height) || CardRoot.Height <= 0) CardRoot.Height = 400;
         CardRoot.MaxHeight = double.PositiveInfinity;
         CardRoot.HorizontalAlignment = HorizontalAlignment.Left;
         CardRoot.VerticalAlignment = VerticalAlignment.Top;
         CardRoot.Effect = TryFindResource("Effect.Floating") as Effect;
-        LeftPaneBorder.CornerRadius = new CornerRadius(0, 0, 0, 15);
+        LeftPaneBorder.CornerRadius = new CornerRadius(11, 0, 0, 11);
     }
 
-    private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs args)
+    private void ObserveContext()
     {
-        DetachObservers();
-        StopSpeedFlow();
-        hasThumbPosition = false;
-        lastActiveEffortIndex = -1;
-        lastEffortMember = null;
-        lastEffortStepSignature = string.Empty;
-
-        if (args.NewValue is INotifyPropertyChanged notifier)
-        {
-            observedContext = notifier;
-            observedContext.PropertyChanged += OnViewModelPropertyChanged;
-        }
-
-        ObserveEffortSteps(GetEffortStepsCollection(args.NewValue));
-        CatalogScroll.ScrollToTop();
-        ScheduleEffortThumbSync(animate: false);
-        ScheduleSpeedFlowUpdate();
-    }
-
-    private void DetachObservers()
-    {
-        if (observedContext is not null)
-        {
-            observedContext.PropertyChanged -= OnViewModelPropertyChanged;
-            observedContext = null;
-        }
-        ObserveEffortSteps(null);
-    }
-
-    private void ObserveEffortSteps(IEnumerable? steps)
-    {
-        if (observedEffortSteps is not null)
-        {
-            observedEffortSteps.CollectionChanged -= OnEffortStepsCollectionChanged;
-            observedEffortSteps = null;
-        }
-        foreach (var item in observedStepItems)
-        {
-            item.PropertyChanged -= OnEffortStepItemPropertyChanged;
-        }
-        observedStepItems.Clear();
-
-        if (steps is INotifyCollectionChanged collection)
-        {
-            observedEffortSteps = collection;
-            observedEffortSteps.CollectionChanged += OnEffortStepsCollectionChanged;
-        }
-
-        if (steps is not null)
-        {
-            foreach (var entry in steps)
-            {
-                if (entry is INotifyPropertyChanged itemNotifier)
-                {
-                    itemNotifier.PropertyChanged += OnEffortStepItemPropertyChanged;
-                    observedStepItems.Add(itemNotifier);
-                }
-            }
-        }
+        if (observedContext is not null) observedContext.PropertyChanged -= OnViewModelPropertyChanged;
+        observedContext = IsLoaded ? DataContext as INotifyPropertyChanged : null;
+        if (observedContext is not null) observedContext.PropertyChanged += OnViewModelPropertyChanged;
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
-        switch (args.PropertyName)
-        {
-            case "SelectedMember":
-                CatalogScroll.ScrollToTop();
-                ScheduleEffortThumbSync(animate: false);
-                break;
-            case "EffortSteps":
-                ObserveEffortSteps(GetEffortStepsCollection(DataContext));
-                ScheduleEffortThumbSync(animate: false);
-                break;
-            case "SelectedEffortIndex":
-            case "EffortText":
-            case "CanPickEffort":
-            case null:
-            case "":
-                ScheduleEffortThumbSync(animate: true);
-                break;
-            case "HasEfforts":
-                ScheduleEffortThumbSync(animate: true);
-                ScheduleSpeedFlowUpdate();
-                break;
-            case "SpeedIcon":
-            case "HasServiceTiers":
-                ScheduleSpeedFlowUpdate();
-                break;
-            case "IsAccelerated":
-                ScheduleEffortThumbSync(animate: false);
-                ScheduleSpeedFlowUpdate();
-                break;
-        }
+        if (args.PropertyName is nameof(ModelPickerPopupViewModel.SelectedMember) or nameof(ModelPickerPopupViewModel.SearchQuery))
+            CatalogScroll.ScrollToTop();
+
+        if (args.PropertyName is nameof(ModelPickerPopupViewModel.SelectedEffortIndex) or nameof(ModelPickerPopupViewModel.HasEfforts)
+            or nameof(ModelPickerPopupViewModel.SpeedIcon) or nameof(ModelPickerPopupViewModel.HasServiceTiers) or null or "")
+            ScheduleMotionUpdate();
     }
 
-    private void OnEffortStepsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs args)
+    private void OnOwnerDeactivated(object? sender, EventArgs args)
     {
-        ObserveEffortSteps(sender as IEnumerable);
-        ScheduleEffortThumbSync(animate: true);
+        ownerDeactivated = true;
+        StopSpeedFlow();
     }
 
-    private void OnEffortStepItemPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    private void OnOwnerActivated(object? sender, EventArgs args)
     {
-        if (args.PropertyName is "IsCurrent" or "IsSelected" or "IsEnabled" or null or "")
-        {
-            ScheduleEffortThumbSync(animate: true);
-        }
-    }
-
-    private void ScheduleEffortThumbSync(bool animate)
-    {
-        thumbSyncAnimate |= animate;
-        if (thumbSyncScheduled) return;
-        thumbSyncScheduled = true;
-        Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
-        {
-            var shouldAnimate = thumbSyncAnimate;
-            thumbSyncScheduled = false;
-            thumbSyncAnimate = false;
-            UpdateEffortThumbPosition(shouldAnimate);
-            ScheduleSpeedFlowUpdate();
-        });
+        ownerDeactivated = false;
+        ScheduleMotionUpdate();
     }
 
     private void OnMotionChanged()
     {
         if (Motion.IsReduced) StopSpeedFlow();
-        else ScheduleSpeedFlowUpdate();
+        else ScheduleMotionUpdate();
     }
 
-    private void ScheduleSpeedFlowUpdate()
+    private void ScheduleMotionUpdate()
     {
-        if (speedFlowUpdateScheduled) return;
-        speedFlowUpdateScheduled = true;
-        Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
+        if (!IsLoaded || motionUpdateScheduled) return;
+        motionUpdateScheduled = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
-            speedFlowUpdateScheduled = false;
+            motionUpdateScheduled = false;
             UpdateSpeedFlow();
         });
     }
 
     private void UpdateSpeedFlow()
     {
-        var icon = GetPropertyValue(DataContext, "SpeedIcon") as string;
-        var period = icon switch
-        {
-            "LightningFast" => FastSpeedFlowPeriod,
-            "LightningUltrafast" => UltrafastSpeedFlowPeriod,
-            _ => TimeSpan.Zero
-        };
-        var hasTiers = GetPropertyValue(DataContext, "HasServiceTiers") is true;
-        var hasEfforts = GetPropertyValue(DataContext, "HasEfforts") is true;
-        var active = IsLoaded && IsVisible && !Motion.IsReduced && hasTiers && hasEfforts
-            && period > TimeSpan.Zero && CollectEffortStepSnapshots(DataContext).Count >= 2
-            && EffortBarHost.IsVisible && EffortBarHost.ActualWidth > 0;
-        if (!active)
+        if (!IsLoaded || !IsVisible || ownerDeactivated || Motion.IsReduced || SystemParameters.HighContrast
+            || !ModelSpeedButton.IsVisible || SpeedBolt.Kind is not ("LightningFast" or "LightningUltrafast"))
         {
             StopSpeedFlow();
             return;
         }
 
-        var stepCount = CollectEffortStepSnapshots(DataContext).Count;
-        var inset = stepCount > 0 ? EffortBarHost.ActualWidth / stepCount / 2.0 : 0;
-        var layerWidth = Math.Max(0, EffortBarHost.ActualWidth - inset * 2);
-        var key = $"{layerWidth:0.##}|{period.TotalMilliseconds:0}|{inset:0.##}";
-        if (IsSpeedFlowActive && string.Equals(key, speedFlowKey, StringComparison.Ordinal)) return;
-        if (layerWidth <= 0) { StopSpeedFlow(); return; }
+        var step = EffortStepsList.Tag is int index ? EffortButton(index) : null;
+        var pill = step?.Template.FindName("Pill", step) as Border;
+        var period = TimeSpan.FromMilliseconds(SpeedBolt.Kind == "LightningUltrafast" ? 720 : 1800);
+        if (speedFlow is not null && ReferenceEquals(activePill, pill) && SpeedFlowPeriod == period) return;
+        StopSpeedFlow();
 
-        SpeedFlowLayer.Margin = new Thickness(inset, 0, inset, 0);
-        SpeedFlowNodes.Children.Clear();
-        for (var x = 0.0; x <= layerWidth + SpeedFlowSpacing; x += SpeedFlowSpacing)
+        var amber = ((SolidColorBrush)FindResource("Brush.Presence.Waiting")).Color;
+        var teal = ((SolidColorBrush)FindResource("Brush.Presence.Working")).Color;
+        var storyboard = new Storyboard();
+        void Animate(FrameworkElement target, string property, double from, double to, double milliseconds, bool pulse = false)
         {
-            // 背景拖影：只在节点和连线之下流动（Panel.ZIndex 低于节点层），加速时它才是“往后退”的那一层。
-            var streak = new Border
+            var animation = new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(milliseconds))
             {
-                Width = SpeedFlowStreakWidth,
-                Height = SpeedFlowStreakHeight,
-                CornerRadius = new CornerRadius(SpeedFlowStreakHeight / 2),
-                Opacity = 0.38,
-                IsHitTestVisible = false
+                RepeatBehavior = RepeatBehavior.Forever,
+                AutoReverse = pulse,
+                EasingFunction = pulse ? new SineEase { EasingMode = EasingMode.EaseInOut } : null
             };
-            streak.SetResourceReference(Border.BackgroundProperty, "Brush.AccentStrong");
-            Canvas.SetLeft(streak, x - SpeedFlowStreakWidth / 2);
-            Canvas.SetTop(streak, 11.0 - SpeedFlowStreakHeight / 2);
-            SpeedFlowNodes.Children.Add(streak);
+            Storyboard.SetTarget(animation, target);
+            Storyboard.SetTargetProperty(animation, new PropertyPath(property));
+            storyboard.Children.Add(animation);
         }
-        SpeedFlowLayer.Visibility = Visibility.Visible;
-        speedFlowKey = key;
+
+        Animate(SpeedBolt, "(UIElement.RenderTransform).(ScaleTransform.ScaleX)", 1, 1.2, 800, pulse: true);
+        Animate(SpeedBolt, "(UIElement.RenderTransform).(ScaleTransform.ScaleY)", 1, 1.2, 800, pulse: true);
+        if (EffortBarHost.IsVisible)
+        {
+            sweep = new TranslateTransform();
+            SpeedSweep.Background = new LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0.5),
+                EndPoint = new Point(1, 0.5),
+                RelativeTransform = sweep,
+                GradientStops =
+                {
+                    new GradientStop(teal with { A = 0 }, 0),
+                    new GradientStop(teal, 0.4),
+                    new GradientStop(amber, 0.6),
+                    new GradientStop(amber with { A = 0 }, 1)
+                }
+            };
+            Animate(SpeedSweep, "(Border.Background).(Brush.RelativeTransform).(TranslateTransform.X)", -1, 1, period.TotalMilliseconds);
+        }
+
+        if (pill is not null && step is not null)
+        {
+            activePill = pill;
+            var rotation = new RotateTransform(0, 0.5, 0.5);
+            pill.BorderBrush = new LinearGradientBrush(teal, amber, 0) { RelativeTransform = rotation };
+            pill.Effect = new DropShadowEffect { Color = teal, BlurRadius = 10, Opacity = 0.32, ShadowDepth = 0 };
+            Animate(pill, "(Border.BorderBrush).(Brush.RelativeTransform).(RotateTransform.Angle)", 0, 360, 2400);
+            speedDot = (Ellipse)step.Template.FindName("SpeedDot", step);
+            speedDot.Visibility = Visibility.Visible;
+            speedDot.Effect = new DropShadowEffect { Color = amber, BlurRadius = 6, ShadowDepth = 0 };
+            Animate(speedDot, "Opacity", 0.35, 1, 600, pulse: true);
+        }
+
         SpeedFlowPeriod = period;
-        IsSpeedFlowActive = true;
-        Motion.FlowLeft(SpeedFlowTranslate, SpeedFlowSpacing, period);
+        speedFlow = storyboard;
+        storyboard.Begin(this, isControllable: true);
     }
 
     private void StopSpeedFlow()
     {
-        SpeedFlowTranslate.BeginAnimation(TranslateTransform.XProperty, null);
-        SpeedFlowTranslate.X = 0;
-        SpeedFlowNodes.Children.Clear();
-        SpeedFlowLayer.Visibility = Visibility.Collapsed;
-        speedFlowKey = string.Empty;
+        if (speedFlow is null) return;
+        speedFlow.Remove(this);
+        speedFlow = null;
         SpeedFlowPeriod = TimeSpan.Zero;
-        IsSpeedFlowActive = false;
-    }
-
-    private void UpdateEffortThumbPosition(bool animate)
-    {
-        var steps = CollectEffortStepSnapshots(DataContext);
-        var count = steps.Count;
-        var trackWidth = EffortBarHost.ActualWidth;
-        if (count <= 0 || trackWidth <= 0)
+        SpeedSweep.Background = null;
+        sweep = null;
+        if (activePill is not null)
         {
-            EffortActiveThumb.Visibility = Visibility.Collapsed;
-            EffortTrackLayer.Children.Clear();
-            trackKey = string.Empty;
-            hasThumbPosition = false;
-            lastActiveEffortIndex = -1;
-            lastEffortStepSignature = string.Empty;
-            return;
+            activePill.ClearValue(Border.BorderBrushProperty);
+            activePill.Effect = null;
+            activePill = null;
         }
-
-        var stepWidth = trackWidth / count;
-        RebuildEffortTrack(steps, stepWidth);
-        // 加速时连线整体退到背景；未选中节点由样式里的 MultiDataTrigger 同步退后。
-        EffortTrackLayer.Opacity = GetPropertyValue(DataContext, "IsAccelerated") is true ? 0.45 : 1.0;
-
-        var activeIndex = ResolveActiveEffortIndex(DataContext, steps);
-        if (activeIndex < 0 || activeIndex >= count)
+        if (speedDot is not null)
         {
-            EffortActiveThumb.Visibility = Visibility.Collapsed;
-            hasThumbPosition = false;
-            lastActiveEffortIndex = -1;
-            return;
-        }
-
-        var member = GetPropertyValue(DataContext, "SelectedMember");
-        var stepSignature = string.Join('|', steps.Select(s => s.Value));
-        var sameContext = ReferenceEquals(member, lastEffortMember)
-            && string.Equals(stepSignature, lastEffortStepSignature, StringComparison.Ordinal);
-
-        var targetX = (activeIndex + 0.5) * stepWidth - EffortActiveThumb.Width / 2.0;
-        var shouldAnimate = animate
-            && hasThumbPosition
-            && sameContext
-            && activeIndex != lastActiveEffortIndex
-            && EffortActiveThumb.Visibility == Visibility.Visible
-            && !Motion.IsReduced;
-
-        EffortActiveThumb.Visibility = Visibility.Visible;
-        EffortActiveThumb.Opacity = ResolveCanPickEffort(DataContext) ? 1.0 : 0.55;
-        ApplyTierBrush(EffortThumbCore, Shape.FillProperty, steps[activeIndex].Value);
-        ApplyTierBrush(EffortHeaderTitleText, TextBlock.ForegroundProperty, steps[activeIndex].Value);
-
-        if (shouldAnimate)
-        {
-            Motion.To(EffortThumbTranslate, TranslateTransform.XProperty, targetX, EffortSlideDuration, Motion.EaseOut);
-        }
-        else
-        {
-            EffortThumbTranslate.BeginAnimation(TranslateTransform.XProperty, null);
-            EffortThumbTranslate.X = targetX;
-        }
-
-        hasThumbPosition = true;
-        lastActiveEffortIndex = activeIndex;
-        lastEffortMember = member;
-        lastEffortStepSignature = stepSignature;
-    }
-
-    /// <summary>
-    /// Draws the connecting line as segments between neighbouring nodes, leaving a gap on both sides of every node,
-    /// so the line can never cover a node (2026-12-18). Segments between two strength tiers use the accent colour,
-    /// the rest stay on the neutral track colour.
-    /// </summary>
-    private void RebuildEffortTrack(IReadOnlyList<(string Value, bool IsCurrent)> steps, double stepWidth)
-    {
-        var key = $"{stepWidth:0.##}|{string.Join('|', steps.Select(step => step.Value))}";
-        if (string.Equals(key, trackKey, StringComparison.Ordinal)) return;
-        trackKey = key;
-        EffortTrackLayer.Children.Clear();
-        if (steps.Count < 2 || stepWidth <= 0) return;
-
-        for (var index = 0; index < steps.Count - 1; index++)
-        {
-            var start = (index + 0.5) * stepWidth + TrackNodeGap;
-            var end = (index + 1.5) * stepWidth - TrackNodeGap;
-            if (end - start < 1) continue;
-            var strength = ModelPickerPopupViewModel.TryEffortStrengthRank(steps[index].Value, out _)
-                && ModelPickerPopupViewModel.TryEffortStrengthRank(steps[index + 1].Value, out _);
-            var segment = new Border
-            {
-                Width = end - start,
-                Height = TrackThickness,
-                CornerRadius = new CornerRadius(TrackThickness / 2),
-                Opacity = strength ? 0.45 : 1.0,
-                IsHitTestVisible = false
-            };
-            segment.SetResourceReference(Border.BackgroundProperty, strength ? "Brush.AccentStrong" : "Brush.Ring.Track");
-            Canvas.SetLeft(segment, start);
-            Canvas.SetTop(segment, TrackTop);
-            EffortTrackLayer.Children.Add(segment);
+            speedDot.Visibility = Visibility.Collapsed;
+            speedDot.Effect = null;
+            speedDot = null;
         }
     }
 
-    /// <summary>Points a shape / text at the tier colour of a strength level; none and neutral keep their style triggers.</summary>
-    private void ApplyTierBrush(FrameworkElement target, DependencyProperty property, string? value)
+    private void OnToggleMemberRail(object sender, RoutedEventArgs args)
     {
-        var key = ModelPickerPopupViewModel.EffortTierBrushKey(value);
-        if (key is null)
-        {
-            target.ClearValue(property);
-            return;
-        }
-        target.SetResourceReference(property, key);
-    }
-
-    private void OnEffortBarSizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        UpdateEffortThumbPosition(animate: false);
-        ScheduleSpeedFlowUpdate();
+        if (!IsCompactLeftRail) lastExpandedWidth = preferredLeftColumnWidth;
+        CommitLeftColumnWidth(IsCompactLeftRail ? lastExpandedWidth : LeftColumn.MinWidth);
     }
 
     private void OnSplitBodySizeChanged(object sender, SizeChangedEventArgs e)
@@ -664,10 +484,13 @@ public partial class ModelPickerPopupView : UserControl
 
     private void ApplyPreferredLeftColumnWidth(double totalWidth)
     {
+        RightColumn.MinWidth = totalWidth > 0 ? Math.Clamp(totalWidth - LeftColumn.MinWidth, 216, MinRightColumnWidth) : MinRightColumnWidth;
         var target = ClampPreferenceBounds(preferredLeftColumnWidth);
         if (totalWidth > 0)
         {
-            target = Math.Clamp(target, LeftColumn.MinWidth, MaxAllowedLeftWidth(totalWidth));
+            var maxWidth = MaxAllowedLeftWidth(totalWidth);
+            ToggleMemberRail.IsEnabled = maxWidth >= CompactLeftRailThreshold;
+            target = maxWidth < CompactLeftRailThreshold ? LeftColumn.MinWidth : Math.Clamp(target, LeftColumn.MinWidth, maxWidth);
         }
         if (!LeftColumn.Width.IsAbsolute || Math.Abs(LeftColumn.Width.Value - target) >= 0.5)
         {
@@ -713,92 +536,21 @@ public partial class ModelPickerPopupView : UserControl
         e.Handled = true;
     }
 
+    private Button? EffortButton(int index) =>
+        index >= 0 && index < EffortStepsList.Items.Count
+        && EffortStepsList.ItemContainerGenerator.ContainerFromIndex(index) is DependencyObject container
+            ? FindFirstFocusableButton(container) : null;
+
     private void OnEffortBarKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Left && e.Key != Key.Right) return;
-        var delta = e.Key == Key.Left ? -1 : 1;
-        if (DataContext is ModelPickerPopupViewModel model)
-        {
-            model.StepEffort(delta);
-            e.Handled = true;
-            FocusActiveEffortStepIfWithin();
-            return;
-        }
-
-        if (DataContext?.GetType().GetMethod("StepEffort", BindingFlags.Instance | BindingFlags.Public, [typeof(int)]) is { } stepMethod)
-        {
-            stepMethod.Invoke(DataContext, [delta]);
-            e.Handled = true;
-            FocusActiveEffortStepIfWithin();
-        }
+        if (e.Key is not (Key.Left or Key.Right) || EffortStepsList.Tag is not int index) return;
+        var next = index < 0 ? (e.Key == Key.Left ? EffortStepsList.Items.Count - 1 : 0)
+            : index + (e.Key == Key.Left ? -1 : 1);
+        e.Handled = true;
+        if (EffortButton(next) is not { } button) return;
+        button.Focus();
+        button.Command.Execute(button.CommandParameter);
     }
-
-    private void FocusActiveEffortStepIfWithin()
-    {
-        if (!EffortBarHost.IsKeyboardFocusWithin) return;
-        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
-        {
-            var steps = CollectEffortStepSnapshots(DataContext);
-            var activeIndex = ResolveActiveEffortIndex(DataContext, steps);
-            if (activeIndex < 0 || activeIndex >= EffortStepsList.Items.Count) return;
-            if (EffortStepsList.ItemContainerGenerator.ContainerFromIndex(activeIndex) is DependencyObject container
-                && FindFirstFocusableButton(container) is { } button)
-            {
-                button.Focus();
-            }
-        });
-    }
-
-    private static IEnumerable? GetEffortStepsCollection(object? dataContext) =>
-        dataContext is ModelPickerPopupViewModel model
-            ? model.EffortSteps
-            : GetPropertyValue(dataContext, "EffortSteps") as IEnumerable;
-
-    private static List<(string Value, bool IsCurrent)> CollectEffortStepSnapshots(object? dataContext)
-    {
-        var result = new List<(string Value, bool IsCurrent)>();
-        if (dataContext is ModelPickerPopupViewModel model)
-        {
-            foreach (var step in model.EffortSteps)
-            {
-                result.Add((step.Value, step.IsCurrent));
-            }
-            return result;
-        }
-
-        if (GetEffortStepsCollection(dataContext) is { } steps)
-        {
-            foreach (var item in steps)
-            {
-                var value = GetPropertyValue(item, "Value") as string ?? string.Empty;
-                var isCurrent = GetPropertyValue(item, "IsCurrent") is true
-                    || GetPropertyValue(item, "IsSelected") is true;
-                result.Add((value, isCurrent));
-            }
-        }
-        return result;
-    }
-
-    private static int ResolveActiveEffortIndex(object? dataContext, IReadOnlyList<(string Value, bool IsCurrent)> steps)
-    {
-        if (GetPropertyValue(dataContext, "SelectedEffortIndex") is int explicitIndex)
-        {
-            return explicitIndex;
-        }
-        for (var i = 0; i < steps.Count; i++)
-        {
-            if (steps[i].IsCurrent) return i;
-        }
-        return -1;
-    }
-
-    private static bool ResolveCanPickEffort(object? dataContext) =>
-        dataContext is ModelPickerPopupViewModel model
-            ? model.CanPickEffort
-            : GetPropertyValue(dataContext, "CanPickEffort") is true;
-
-    private static object? GetPropertyValue(object? target, string propertyName) =>
-        target?.GetType().GetProperty(propertyName, BindingFlags.Instance | BindingFlags.Public)?.GetValue(target);
 
     private static T? FindAncestor<T>(DependencyObject? source) where T : DependencyObject
     {
@@ -821,5 +573,23 @@ public partial class ModelPickerPopupView : UserControl
             if (FindFirstFocusableButton(child) is { } nested) return nested;
         }
         return null;
+    }
+}
+
+/// <summary>Equal-width segments that wrap as a group when the catalog labels no longer fit.</summary>
+public sealed class EffortSegmentPanel : UniformGrid
+{
+    protected override Size MeasureOverride(Size constraint)
+    {
+        var widest = 1d;
+        foreach (UIElement segment in InternalChildren)
+        {
+            segment.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            widest = Math.Max(widest, segment.DesiredSize.Width);
+        }
+        var count = Math.Max(1, InternalChildren.Count);
+        var perRow = Math.Clamp(Math.Floor(constraint.Width / widest), 1, count);
+        Columns = (int)Math.Ceiling(count / Math.Ceiling(count / perRow));
+        return base.MeasureOverride(constraint);
     }
 }

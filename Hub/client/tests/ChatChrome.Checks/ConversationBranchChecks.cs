@@ -2151,7 +2151,7 @@ internal static partial class ConversationBranchChecks
 
     // ---- Direct chat model pill --------------------------------------------------------------------------
 
-    private static void CheckModelPicker(string? screenshots)
+    internal static void CheckModelPicker(string? screenshots)
     {
         var projectId = Guid.NewGuid();
         var friend = new MemberViewModel("合成私聊好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []) { AgentId = Guid.NewGuid(), MembershipId = Guid.NewGuid() };
@@ -2240,7 +2240,7 @@ internal static partial class ConversationBranchChecks
             Assert(picker.CanPick && picker.PillText == "synthetic-pro · medium" && picker.StateText == "同步中…" && picker.Tone == "pending", "inherited state without receipt was not pending");
             Assert(popupModel.EffortSteps.Select(s => s.DisplayName).SequenceEqual(["low", "medium", "high"])
                 && popupModel.EffortSteps.Single(s => s.IsCurrent).Value == "medium"
-                && popupModel.Members.Single().Subtitle == "synthetic-pro",
+                && popupModel.Members.Single().Subtitle == "synthetic-pro · medium",
                 "popup did not reflect actual catalog efforts and friend subtitle");
             popupModel.SearchQuery = "mini";
             Drain();
@@ -2299,7 +2299,7 @@ internal static partial class ConversationBranchChecks
             var before = requests.Count;
             picker.SetDraftModel(null, "synthetic-mini", null);
             Assert(requests.Count == before && picker.HasDraft && picker.CanApply && picker.DraftModelId == "synthetic-mini"
-                && popupModel.HasDraft && popupModel.CanApply && popupModel.PendingSummary.Contains("synthetic-mini", StringComparison.Ordinal),
+                && popupModel.HasDraft && popupModel.CanApply && popupModel.SelectedMember?.Subtitle == "synthetic-mini",
                 "staging a model sent a request or failed to mark the draft");
             picker.SetDraftEffort("low");
             Assert(picker.DraftEffort is null && !popupModel.CanPickEffort,
@@ -2307,10 +2307,10 @@ internal static partial class ConversationBranchChecks
             picker.ResetDraft();
             Assert(!picker.HasDraft && !popupModel.HasDraft && !popupModel.CanApply, "reset draft did not clear the staged selection");
             picker.SetDraftModel(null, "synthetic-pro", "high");
-            popupModel.ApplyCommand.Execute(null);
-            WaitFor(() => requests.Count == before + 1 && !picker.IsSubmitting, "apply draft command");
+            chat.CloseModelPickerPopup(restoreFocus: false);
+            WaitFor(() => requests.Count == before + 1 && !picker.IsSubmitting, "save the draft on close");
             Assert(requests.Last() is { ModelId: "synthetic-pro", ReasoningEffort: "high" }, "Apply did not commit the staged model and effort");
-            Assert(!picker.HasDraft && !chat.IsModelPickerOpen, "Apply left the picker open or the draft staged");
+            Assert(!picker.HasDraft && !chat.IsModelPickerOpen, "model picker remained open or the draft was not saved");
             Drain();
 
             // Offline: no picking (and thus no draft/apply); clearing still available at the picker level (avatar menu).
@@ -2321,10 +2321,10 @@ internal static partial class ConversationBranchChecks
             popupModel = chat.OpenModelPickerPopup() ?? throw new InvalidOperationException("model picker did not reopen");
             popupContent = chat.ModelPickerView ?? throw new InvalidOperationException("model picker content missing");
             Drain();
-            Assert(!popupModel.CanApply && !popupModel.HasDraft && popupModel.PendingSummary == string.Empty,
+            Assert(!popupModel.CanApply && !popupModel.HasDraft,
                 "offline popup should not offer Apply or a draft");
-            popupModel.ApplyCommand.Execute(null);
-            Assert(requests.Count == before + 1, "Apply while offline must not send a request");
+            picker.SetDraftModel(null, "synthetic-mini", null);
+            Assert(!picker.HasDraft && requests.Count == before + 1, "offline picker accepted an edit");
             Drain();
 
             foreach (var (palette, name) in new[] { ("Dark", "model-popup-dark.png"), ("HighContrast", "model-popup-hc.png") })
@@ -2455,20 +2455,16 @@ internal static partial class ConversationBranchChecks
             Assert(hub.RouteModelRequests.Count == 0 && steps.SequenceEqual(popup.EffortSteps)
                 && popup.EffortSteps.Single(step => step.IsCurrent).Value == "medium",
                 "effort change submitted early, rebuilt focusable steps or kept multiple levels highlighted");
-            var apply = (Button)popupContent.FindName("ApplyButton");
             var appliedPicker = popup.ActivePicker!;
-            ((IInvokeProvider)new ButtonAutomationPeer(apply).GetPattern(PatternInterface.Invoke)!).Invoke();
-            WaitFor(() => chat.IsModelPickerOpen && appliedPicker.EffortText == "medium" && hub.RouteModelRequests.Count == 1
-                && !popup.IsApplyingAll,
-                "Apply All submitted the effort draft and kept the group result popup open");
+            Assert(popupContent.FindName("ApplyButton") is null, "manual action remained in the model popup");
+            chat.CloseModelPickerPopup(restoreFocus: false);
+            WaitFor(() => !chat.IsModelPickerOpen && appliedPicker.EffortText == "medium" && hub.RouteModelRequests.Count == 1
+                && !popup.IsApplyingAll, "closing did not save the group effort draft");
             WaitFor(() => !appliedPicker.IsSubmitting && appliedPicker.StateText == "已保存，将在会话启动时使用",
                 "an unopened branch shows saved even when the older server omits session_active");
             Assert(!appliedPicker.IsSwitchingModel && !appliedPicker.IsPending && appliedPicker.Settings is { SessionActive: null, Receipt: null }
-                && hub.SessionRequests.Count == 0 && popup.SelectedMember is { HasSavedResult: true, EditBadgeText: "已保存" },
-                "saving on an unopened branch showed progress, started a session or mislabeled the saved result");
-            // The user explicitly closes after inspecting the batch result; receipt events must still update it.
-            chat.CloseModelPickerPopup(restoreFocus: false);
-            Drain();
+                && hub.SessionRequests.Count == 0 && !appliedPicker.HasDraft,
+                "saving on an unopened branch showed progress, started a session or retained a draft");
             hub.OpenRow(targetFriend.Name, hub.B2, BranchNativeHistories.New, deadline: null);
             hub.EmitReceiverUpdate();
             WaitFor(() => appliedPicker.IsSwitchingModel, "an activated legacy route waits for its model receipt");

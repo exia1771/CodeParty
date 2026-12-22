@@ -15,7 +15,7 @@ namespace HarnessHub.Client.ViewModels.Chat;
 /// <summary>
 /// View model for the unified bottom-left composer model &amp; reasoning-effort popup.
 /// Left pane lists conversation friends (auto-selecting the direct friend); right pane displays search,
-/// provider-grouped model choices, reasoning effort and speed, with session-scoped Apply and receiver receipts.
+/// provider-grouped model choices, reasoning effort and speed, with per-session drafts committed on dismissal.
 /// </summary>
 public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
 {
@@ -35,8 +35,6 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     private string? catalogRefreshError;
     private string? catalogVersionAtRefresh;
     private bool disposed;
-    private int batchTotal;
-    private int batchFinished;
 
     public ModelPickerPopupViewModel(GroupViewModel group)
     {
@@ -44,7 +42,6 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         ClearSearchCommand = new RelayCommand(() => SearchQuery = string.Empty, () => HasSearchQuery);
         RefreshCatalogCommand = new RelayCommand(() => _ = RefreshCatalogAsync(),
             () => !disposed && !applying && !refreshing && ActivePicker is { HasRoute: true });
-        ApplyCommand = new RelayCommand(() => _ = ApplyAsync(), () => CanApply);
         CycleSpeedCommand = new RelayCommand(CycleSpeed,
             () => !disposed && !applying && ActivePicker?.CanPick == true && HasServiceTiers);
 
@@ -129,10 +126,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(EmptyCatalogText));
         CommandManager.InvalidateRequerySuggested();
     }
-    public ICommand ApplyCommand { get; }
     public ICommand CycleSpeedCommand { get; }
-    internal event Action? ApplyCompleted;
-    internal Func<ConfirmRequest, Task<bool>>? Confirm { get; set; }
 
     public string HeaderTitle => Loc.T("Chat.0345");
     public string BranchTitleText => group.HeaderTitle;
@@ -193,7 +187,6 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     {
         get
         {
-            if (SelectedMember?.SaveFailure is { } failure) return Loc.F("Chat.0348", failure);
             if (ActivePicker is not { } picker) return string.Empty;
             var runtimeModel = ResolveBranchRuntimeModel(SelectedMember);
             if (IsNativeDefaultStatusActive(picker))
@@ -226,7 +219,6 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     {
         get
         {
-            if (SelectedMember?.SaveFailure is not null) return "fail";
             if (ActivePicker is not { } picker) return "idle";
             var runtimeModel = ResolveBranchRuntimeModel(SelectedMember);
             if (IsNativeDefaultStatusActive(picker))
@@ -277,13 +269,12 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     public bool HasDisabledReason => catalogRefreshError is not null || (HasCatalogModels && !string.IsNullOrEmpty(ActiveDisabledReason));
     public bool IsActiveLoading => ActivePicker is { IsLoading: true, Settings: null };
     public bool IsSubmitting => ActivePicker?.IsSubmitting == true;
-    public string? ActiveError => SelectedMember?.SaveFailure ?? ActivePicker?.Error;
+    public string? ActiveError => ActivePicker?.Error;
     public bool HasError => !string.IsNullOrEmpty(ActiveError);
     public string? OperationErrorText
     {
         get
         {
-            if (SelectedMember?.SaveFailure is { } failure) return Loc.F("Chat.0348", failure);
             if (ActivePicker is not { } picker) return null;
             if (!string.IsNullOrEmpty(picker.Error)) return picker.Error;
             return picker.Settings?.Receipt?.State == "failed" ? picker.StateText : null;
@@ -392,52 +383,6 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         return rank >= 0;
     }
 
-    internal static string EffortTierKind(string? value) =>
-        IsNoneEffort(value) ? "none" : TryEffortStrengthRank(value, out _) ? "strength" : "neutral";
-
-    internal static double EffortTierStrength(string? value, IEnumerable<string?> reportedValues)
-    {
-        if (!TryEffortStrengthRank(value, out var rank)) return 0;
-        var ranks = reportedValues
-            .Select(item => TryEffortStrengthRank(item, out var itemRank) ? (int?)itemRank : null)
-            .Where(item => item.HasValue)
-            .Select(item => item!.Value)
-            .ToArray();
-        if (ranks.Length <= 1) return 1;
-        var min = ranks.Min();
-        var max = ranks.Max();
-        return max <= min ? 1 : (rank - min) / (double)(max - min);
-    }
-
-    /// <summary>
-    /// Strength tiers stay fully opaque (2026-12-18): the low → high ramp is carried by the per-tier colour
-    /// (<c>Brush.Tier.0..6</c>) instead of an opacity ramp, so a node is never see-through and the track line
-    /// behind it can never read as covering it. Only "none" / "neutral" keep their subdued opacity.
-    /// </summary>
-    internal static double TierDotOpacityFor(string tierKind, double strength) => tierKind switch
-    {
-        "none" => 0.16,
-        "neutral" => 0.55,
-        _ => 1.0
-    };
-
-    internal static double TierLabelOpacityFor(string tierKind, double strength) => tierKind switch
-    {
-        "none" => 0.52,
-        "neutral" => 1.0,
-        _ => 1.0
-    };
-
-    internal static double EffortTitleOpacityFor(string tierKind, double strength) => tierKind switch
-    {
-        "none" => 0.52,
-        "neutral" => 1.0,
-        _ => 1.0
-    };
-
-    /// <summary>Palette key of a strength tier (minimal = 0 … ultra = 6); null for none / neutral.</summary>
-    internal static string? EffortTierBrushKey(string? value) =>
-        TryEffortStrengthRank(value, out var rank) ? $"Brush.Tier.{rank}" : null;
     public bool HasEfforts => EffortSteps.Count > 0;
     public bool CanPickEffort => !applying && ActivePicker?.CanPick == true && ActiveEffortChoices.Count > 0;
     private IReadOnlyList<RouteServiceTierChoice> ActiveServiceTierChoices =>
@@ -447,62 +392,15 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     public string SpeedTitle => SelectedSpeed?.DisplayName ?? Loc.T("Chat.0356");
     public string SpeedIcon => ModelSpeedPresentation.Icon(SelectedSpeed?.Value);
 
-    /// <summary>
-    /// A Fast / Ultrafast speed is selected (draft or inherited): the effort track pushes every unselected node
-    /// and the connecting line into the background and only keeps the selected node in the foreground.
-    /// </summary>
     public bool IsAccelerated => SpeedIcon is "LightningFast" or "LightningUltrafast";
     public string SpeedToolTip => SelectedSpeed?.Description ?? Loc.T("Chat.0357");
     public string SpeedButtonName => Loc.F("Chat.0358", SpeedTitle);
     public bool IsApplyingAll => applying;
-    public bool CanClose => !applying;
     public int DraftCount => Members.Count(item => item.Picker.HasDraft);
     public int ReadyDraftCount => Members.Count(item => item.Picker.CanApply);
     public bool CanApply => !disposed && !applying && ReadyDraftCount > 0;
     public bool HasDraft => DraftCount > 0;
-    public string ApplyButtonText => Members.Count <= 1 ? Loc.T("Chat.0359") : DraftCount > 0 ? Loc.F("Chat.0360", DraftCount) : Loc.T("Chat.0361");
-
-    public string PendingSummary
-    {
-        get
-        {
-            if (applying) return Loc.F("Chat.0362", batchFinished, batchTotal);
-            var parts = new List<string>();
-            if (HasDraft)
-            {
-                if (Members.Count > 1) parts.Add(Loc.F("Chat.0363", DraftCount));
-                if (ActivePicker is { HasDraft: true } picker) parts.Add(picker.PendingSummary);
-                if (ReadyDraftCount < DraftCount) parts.Add(Loc.F("Chat.0364", DraftCount - ReadyDraftCount));
-            }
-            var saved = Members.Count(item => item.HasSavedResult);
-            var failed = Members.Count(item => item.SaveFailure is not null);
-            if (saved > 0) parts.Add(Loc.F("Chat.0365", saved));
-            if (failed > 0) parts.Add(Loc.F("Chat.0366", failed));
-            return string.Join(" · ", parts);
-        }
-    }
-
-    public string ApplyButtonToolTip => applying ? Loc.T("Chat.0367")
-        : Members.Count <= 1 ? ActivePicker?.ApplyButtonToolTip ?? string.Empty
-        : !HasDraft ? Loc.T("Chat.0368")
-        : ReadyDraftCount == 0 ? Loc.T("Chat.0369")
-        : Loc.F("Chat.0370", ReadyDraftCount)
-          + (ReadyDraftCount < DraftCount ? Loc.F("Chat.0371", DraftCount - ReadyDraftCount) : string.Empty);
     public int SelectedEffortIndex => EffortSteps.ToList().FindIndex(step => step.IsCurrent);
-    private ModelEffortStepItem? CurrentEffortStep => EffortSteps.FirstOrDefault(step => step.IsCurrent);
-    public string EffortTitleKind =>
-        CurrentEffortStep?.TierKind ?? EffortTierKind(ActivePicker?.DraftEffort ?? NativeEffort);
-    public double EffortTitleOpacity
-    {
-        get
-        {
-            var step = CurrentEffortStep;
-            return step is not null
-                ? EffortTitleOpacityFor(step.TierKind, step.TierStrength)
-                : EffortTitleOpacityFor(EffortTitleKind, 0);
-        }
-    }
-
     public string EmptyCatalogText
     {
         get
@@ -745,7 +643,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             nameof(IsActiveLoading), nameof(IsSubmitting), nameof(ActiveError), nameof(HasError),
             nameof(HasCatalogModels), nameof(HasVisibleGroups), nameof(EmptyCatalogText),
             nameof(EffortText), nameof(EffortTitle), nameof(HasEfforts), nameof(CanPickEffort), nameof(EffortSummaryHint),
-            nameof(SelectedEffortIndex), nameof(EffortTitleKind), nameof(EffortTitleOpacity),
+            nameof(SelectedEffortIndex),
             nameof(HasServiceTiers), nameof(SpeedTitle), nameof(SpeedIcon), nameof(SpeedToolTip), nameof(SpeedButtonName),
             nameof(IsAccelerated)
         })
@@ -757,8 +655,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
 
     private void RaiseBatchState()
     {
-        foreach (var name in new[] { nameof(IsApplyingAll), nameof(CanClose), nameof(DraftCount), nameof(ReadyDraftCount),
-            nameof(HasDraft), nameof(CanApply), nameof(ApplyButtonText), nameof(PendingSummary), nameof(ApplyButtonToolTip) })
+        foreach (var name in new[] { nameof(IsApplyingAll), nameof(DraftCount), nameof(ReadyDraftCount),
+            nameof(HasDraft), nameof(CanApply) })
             OnPropertyChanged(name);
         CommandManager.InvalidateRequerySuggested();
     }
@@ -924,7 +822,6 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         }
 
         EffortSteps.Clear();
-        var reportedValues = steps.Select(step => (string?)step.Value).ToArray();
         for (var i = 0; i < steps.Count; i++)
         {
             var step = steps[i];
@@ -935,9 +832,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
                 step.DisplayName,
                 step.IsCurrent,
                 enabled,
-                new RelayCommand(() => SelectEffort(step.Value), () => CanPickEffort),
-                EffortTierKind(step.Value),
-                EffortTierStrength(step.Value, reportedValues)));
+                new RelayCommand(() => SelectEffort(step.Value), () => CanPickEffort)));
         }
     }
 
@@ -987,110 +882,34 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         picker.CycleDraftServiceTier(inherited, inherited is null ? null : ResolveNativeEffort(inherited));
     }
 
-    private async Task ApplyAsync()
+    internal async Task SaveAsync()
     {
-        if (!CanApply) return;
-        var entries = Members.Where(item => item.Picker.HasDraft)
-            .Select(item => new BatchEntry(item, item.Picker.MembershipId, item.Picker.BranchId,
-                item.Picker.DraftGeneration, item.Picker.CaptureDraft())).ToArray();
-        if (entries.Length == 0) return;
-        var branches = group.Branches;
-        var viewedBranch = branches?.ViewedBranchId;
-        var closeAfterSave = false;
+        if (disposed || applying) return;
+        var edited = Members.Where(item => item.Picker.HasDraft).ToArray();
+        if (edited.Length == 0) return;
         applying = true;
-        batchTotal = entries.Length;
-        batchFinished = 0;
-        RaiseActiveState(forceRebuild: true);
         try
         {
-            // Refresh all staged rows once, not just the currently selected friend. The captured intent is
-            // still the compare-and-set target: a catalog/revision/receiver change must not silently rebase it.
-            await RefreshEntriesAsync();
-            if (!BatchTargetCurrent()) return;
-
-            var busy = entries.Where(entry => Ready(entry) && WaitForIdle(entry)).ToArray();
-            if (busy.Length > 0)
-            {
-                var names = string.Join("、", busy.Select(entry => entry.Item.Name));
-                if (Confirm is null || !await Confirm(new ConfirmRequest(
-                    entries.Length == 1 ? Loc.T("Chat.0381") : Loc.T("Chat.0382"),
-                    Loc.F("Chat.0383", names),
-                    entries.Length == 1 ? Loc.T("Chat.0384") : Loc.T("Chat.0361"), () => Task.FromResult<string?>(null), Loc.T("Chat.0385")))) return;
-                if (!BatchTargetCurrent()) return;
-                // The confirmation only approves these original selections, never a changed target/version.
-                await RefreshEntriesAsync();
-                if (!BatchTargetCurrent()) return;
-            }
-
-            // Save independently: one failed route does not roll back or prevent an unrelated friend's save.
-            // The batch is a desktop convenience, not a promise of atomic execution in remote Harness sessions.
-            var results = await Task.WhenAll(entries.Select(SaveEntryAsync));
-            closeAfterSave = BatchTargetCurrent() && group.IsDirect && entries.Length == 1
-                && results[0].Saved && !results[0].WaitForIdle && !HasDraft;
-        }
-        catch (Exception exception)
-        {
-            if (BatchTargetCurrent())
-            {
-                var message = UiError.From(exception).Message;
-                foreach (var entry in entries.Where(SameRoute))
-                    entry.Item.RecordSaveFailure(entry.DraftGeneration, message);
-            }
+            await Task.WhenAll(edited.Select(SaveMemberAsync));
         }
         finally
         {
             applying = false;
             if (!disposed) RaiseActiveState(forceRebuild: true);
         }
-        // Preserve the direct-chat convenience only after the request is confirmed saved. Group windows
-        // stay open to show every friend's actual receipt, including partial failures and deferred switches.
-        if (closeAfterSave && !disposed) ApplyCompleted?.Invoke();
 
-        bool BatchTargetCurrent() => !disposed && ReferenceEquals(branches, group.Branches)
-            && viewedBranch == group.Branches?.ViewedBranchId;
-        bool SameRoute(BatchEntry entry) => BatchTargetCurrent() && trackedItems.Contains(entry.Item)
-            && entry.Item.Picker.MembershipId == entry.MembershipId && entry.Item.Picker.BranchId == entry.BranchId;
-        bool Ready(BatchEntry entry) => SameRoute(entry) && entry.Snapshot is { } snapshot
-            && entry.Item.Picker.IsDraftCurrent(snapshot);
-        bool WaitForIdle(BatchEntry entry) => !entry.Item.Picker.IsCancellingPendingSwitch
-            && !entry.Item.Picker.SessionInactive && (entry.Item.Picker.Settings?.ReceiverBusy ?? entry.Item.Member.IsBusy);
-        Task RefreshEntriesAsync() => Task.WhenAll(entries.Where(SameRoute).Select(entry => entry.Item.Picker.RefreshAsync()));
-
-        async Task<(bool Saved, bool WaitForIdle)> SaveEntryAsync(BatchEntry entry)
+        async Task SaveMemberAsync(ModelPickerMemberItem item)
         {
-            var item = entry.Item;
             var picker = item.Picker;
-            try
-            {
-                if (!SameRoute(entry)) return (false, false);
-                if (entry.Snapshot is not { } snapshot || !picker.IsDraftCurrent(snapshot))
-                {
-                    item.RecordSaveFailure(entry.DraftGeneration, picker.CanApply
-                        ? Loc.T("Chat.0386") : picker.ApplyButtonToolTip);
-                    return (false, false);
-                }
-                var waitForIdle = WaitForIdle(entry);
-                item.BeginSaving(snapshot);
-                group.ObserveModelChange(picker, item.Name);
-                var saved = await picker.ApplyDraftAsync(snapshot, waitForIdle);
-                if (SameRoute(entry))
-                {
-                    if (saved.Saved) item.RecordSaved(snapshot, saved.SavedRevision!.Value);
-                    else item.RecordSaveFailure(entry.DraftGeneration, saved.Failure ?? Loc.T("Chat.0387"));
-                }
-                return (saved.Saved && SameRoute(entry), waitForIdle);
-            }
-            catch (Exception exception)
-            {
-                if (SameRoute(entry)) item.RecordSaveFailure(entry.DraftGeneration, UiError.From(exception).Message);
-                return (false, false);
-            }
-            finally
-            {
-                item.EndSaving(entry.Snapshot);
-                batchFinished++;
-                if (!disposed) RaiseBatchState();
-            }
+            var draft = picker.CaptureDraft();
+            if (draft is not null) item.BeginSaving(draft);
+            group.ObserveModelChange(picker, item.Name);
+            var result = await picker.SavePopupDraftAsync(draft, item.Member.IsBusy);
+            if (disposed || !trackedItems.Contains(item)) return;
+            if (draft is not null && result.Saved && picker.MatchesTarget(draft))
+                item.RecordSaved(draft, result.SavedRevision!.Value);
+            item.EndSaving(draft);
+            RaiseBatchState();
         }
     }
 
@@ -1123,9 +942,6 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         EffortSteps.Clear();
     }
 
-    private sealed record BatchEntry(ModelPickerMemberItem Item, Guid? MembershipId, Guid? BranchId,
-        long DraftGeneration, RouteModelDraftSnapshot? Snapshot);
-
     private sealed record CatalogTarget(RouteModelPickerViewModel Picker, Guid? Membership, Guid? Branch, Guid? Connector, long Connection)
     {
         public bool Matches(RouteModelPickerViewModel? picker) => ReferenceEquals(Picker, picker)
@@ -1143,7 +959,6 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
     private RouteModelDraftSnapshot? savingDraft;
     private RouteModelDraftSnapshot? savedDraft;
     private long? savedRevision;
-    private (long Generation, string Message)? saveFailure;
     private (Guid? Membership, Guid? Branch, long Generation, string Summary)? invalidatedDraft;
 
     public ModelPickerMemberItem(MemberViewModel member, RouteModelPickerViewModel picker,
@@ -1163,6 +978,7 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
     internal void NotifyRuntimeScopeChanged()
     {
         OnPropertyChanged(nameof(Subtitle));
+        OnPropertyChanged(nameof(MemberToolTip));
         OnPropertyChanged(nameof(AccessibleName));
         RaiseEditState();
     }
@@ -1179,7 +995,44 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
         set => SetProperty(ref isSelected, value);
     }
 
-    public string Subtitle => Picker switch
+    public string Subtitle
+    {
+        get
+        {
+            var model = Picker.HasDraft ? Picker.DraftModelId : Picker.Settings?.Effective.ModelId;
+            var effort = Picker.HasDraft ? Picker.DraftEffort : Picker.Settings?.Effective.ReasoningEffort;
+            if (model is null && CurrentRuntimeModel is { } actual && ReportedModelLabel(actual) is not null)
+            {
+                model = string.IsNullOrWhiteSpace(actual.Id) ? actual.DisplayName : actual.Id;
+                if (Member.Receiver.Runtime?.Reasoning is { Basis: ReasoningBasis.Effective or ReasoningBasis.Configured } reasoning)
+                    effort = reasoning.EffortRaw;
+            }
+            if (model is null && CachedDefault(Picker) is { } cached)
+            {
+                model = cached.ModelId;
+                effort = cached.ReasoningEffort;
+            }
+            if (model is null) return IsOffline ? Loc.T("Settings.0220") : ModelStatus;
+            // Preserve the provider when two catalog entries share a model ID.
+            if (Picker.Settings?.Catalog?.Models.Count(option => option.ModelId == model) > 1)
+            {
+                var provider = Picker.DraftModelId is not null ? Picker.DraftProvider
+                    : CurrentRuntimeModel?.Provider ?? CachedDefault(Picker)?.Provider;
+                model = ModelLabel.Of(provider, model);
+            }
+            var suffix = effort is null ? string.Empty : $" · {RouteModelPickerViewModel.EffortName(effort)}";
+            return (IsOffline ? Loc.T("Chat.0393") : string.Empty) + model + suffix;
+        }
+    }
+
+    private string? SelectedSpeed => Picker.DraftServiceTier ?? (Picker.HasDraft ? null : Picker.ConfirmedServiceTier);
+    public bool IsAccelerated => SelectedSpeed is ModelServiceTiers.Fast or ModelServiceTiers.Ultrafast;
+    public string MemberToolTip => $"{Name} · {Subtitle}\n" +
+        (HasInvalidatedDraft ? EditHint : Picker.ModelChangeProblem ??
+            (ModelPickerPopupViewModel.HasRuntimeMismatch(Picker, CurrentRuntimeModel, out _, out _) ? ModelStatus + "\n" : string.Empty)
+            + Loc.T("Chat.ModelAutoSave"));
+
+    private string ModelStatus => Picker switch
     {
         { Settings: null, IsLoading: true } => Loc.T("Common.Loading"),
         { Settings: null, Error: not null } => Loc.T("Chat.0388"),
@@ -1223,11 +1076,9 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
     public bool HasPendingModelSwitch => Picker.IsWaitingForIdle;
     public string? AvatarConnectionText => ActivityRowViewModel.CombineConnectionText(Member.ConnectionText, Picker.PendingModelSwitchTip);
     public bool HasConfirmedAcceleration => Picker.ConfirmedServiceTier is ModelServiceTiers.Fast or ModelServiceTiers.Ultrafast;
-    public string ConfirmedSpeedIcon => ModelSpeedPresentation.Icon(Picker.ConfirmedServiceTier);
+    public string SpeedIcon => ModelSpeedPresentation.Icon(SelectedSpeed);
 
     public bool HasDraft => Picker.HasDraft;
-    public string? SaveFailure => HasDraft && saveFailure is { } failure && failure.Generation == Picker.DraftGeneration
-        ? failure.Message : null;
     public bool HasSavedResult => savedDraft is { } saved && MatchesRoute(saved)
         && savedRevision == Picker.Settings?.RouteRevision;
     private bool HasInvalidatedDraft => invalidatedDraft is { } stale && stale.Membership == Picker.MembershipId
@@ -1247,7 +1098,7 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
         : Picker.SessionInactive ? Loc.T("Chat.0402")
         : Loc.T("Chat.0403");
 
-    public string EditBadgeTone => IsSaving ? "pending" : HasDraft ? SaveFailure is not null ? "fail" : "pending" : HasInvalidatedDraft ? "fail"
+    public string EditBadgeTone => IsSaving ? "pending" : HasDraft ? "pending" : HasInvalidatedDraft ? "fail"
         : !HasSavedResult ? "idle"
         : ModelPickerPopupViewModel.HasRuntimeMismatch(Picker, CurrentRuntimeModel, out _, out _) ? "fail"
         : ModelPickerPopupViewModel.IsNativeDefaultStatusActive(Picker)
@@ -1255,7 +1106,7 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
         : Picker.Tone;
 
     public string EditDetail => IsSaving ? Picker.DraftTargetSummary
-        : HasDraft ? (SaveFailure is not null ? string.Empty : Picker.DraftTargetSummary)
+        : HasDraft ? Picker.DraftTargetSummary
         : HasInvalidatedDraft ? Loc.F("Chat.0404", invalidatedDraft!.Value.Summary)
         : string.Empty;
 
@@ -1265,7 +1116,6 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
         {
             if (IsSaving) return Loc.F("Chat.0405", Picker.DraftTargetSummary);
             if (HasDraft) return Picker.PendingSummary
-                + (SaveFailure is { } failure ? Loc.F("Chat.0406", failure) : string.Empty)
                 + (!Picker.CanApply ? $"\n{Picker.ApplyButtonToolTip}" : string.Empty);
             if (HasInvalidatedDraft) return Loc.F("Chat.0407", invalidatedDraft!.Value.Summary);
             if (!HasSavedResult || savedDraft is not { } saved) return string.Empty;
@@ -1284,7 +1134,6 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
     internal void BeginSaving(RouteModelDraftSnapshot snapshot)
     {
         savingDraft = snapshot;
-        saveFailure = null;
         RaiseEditState();
     }
 
@@ -1308,14 +1157,6 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
     {
         savedDraft = snapshot;
         savedRevision = revision;
-        saveFailure = null;
-        RaiseEditState();
-    }
-
-    internal void RecordSaveFailure(long generation, string message)
-    {
-        if (!HasDraft || Picker.DraftGeneration != generation) return;
-        saveFailure = (generation, message);
         RaiseEditState();
     }
 
@@ -1330,7 +1171,7 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
 
     private void RaiseEditState()
     {
-        foreach (var name in new[] { nameof(HasDraft), nameof(SaveFailure), nameof(HasSavedResult), nameof(HasEditBadge),
+        foreach (var name in new[] { nameof(HasDraft), nameof(HasSavedResult), nameof(HasEditBadge),
             nameof(EditBadgeText), nameof(EditBadgeTone), nameof(EditDetail), nameof(EditHint), nameof(AccessibleName) })
             OnPropertyChanged(name);
         EditStateChanged?.Invoke();
@@ -1340,16 +1181,19 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
     {
         if (args.PropertyName is null or "" or nameof(RouteModelPickerViewModel.Settings)
             or nameof(RouteModelPickerViewModel.IsWaitingForIdle)
+            or nameof(RouteModelPickerViewModel.DraftGeneration)
             or nameof(RouteModelPickerViewModel.PendingModelSwitchTip)
             or nameof(RouteModelPickerViewModel.StateText))
         {
             OnPropertyChanged(nameof(Subtitle));
+            OnPropertyChanged(nameof(MemberToolTip));
             OnPropertyChanged(nameof(StatusTone));
             OnPropertyChanged(nameof(IsOffline));
             OnPropertyChanged(nameof(HasPendingModelSwitch));
             OnPropertyChanged(nameof(AvatarConnectionText));
             OnPropertyChanged(nameof(HasConfirmedAcceleration));
-            OnPropertyChanged(nameof(ConfirmedSpeedIcon));
+            OnPropertyChanged(nameof(IsAccelerated));
+            OnPropertyChanged(nameof(SpeedIcon));
             OnPropertyChanged(nameof(AccessibleName));
         }
         if (args.PropertyName is null or "" or nameof(RouteModelPickerViewModel.Settings)
@@ -1365,6 +1209,7 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
         {
             OnPropertyChanged(nameof(Name));
             OnPropertyChanged(nameof(Subtitle));
+            OnPropertyChanged(nameof(MemberToolTip));
             OnPropertyChanged(nameof(AvatarConnectionText));
             OnPropertyChanged(nameof(AccessibleName));
             RaiseEditState();
@@ -1406,7 +1251,7 @@ public sealed class ModelOptionItem(RouteModelChoice choice, bool isEnabled, boo
 
 /// <summary>One discrete stop along the catalog-driven reasoning effort bar (ordered low → ultra).</summary>
 public sealed class ModelEffortStepItem(int index, int count, string value, string displayName, bool isCurrent, bool isEnabled,
-    ICommand selectCommand, string tierKind = "neutral", double tierStrength = 0)
+    ICommand selectCommand)
     : ObservableObject
 {
     private bool current = isCurrent;
@@ -1416,13 +1261,6 @@ public sealed class ModelEffortStepItem(int index, int count, string value, stri
     public int Count { get; } = count;
     public string Value { get; } = value;
     public string DisplayName { get; } = displayName;
-    public string TierKind { get; } = tierKind;
-    public double TierStrength { get; } = tierStrength;
-
-    /// <summary>Strength rank (minimal = 0 … ultra = 6) used by the view to pick <c>Brush.Tier.N</c>; -1 for none / neutral.</summary>
-    public int TierRank { get; } = ModelPickerPopupViewModel.TryEffortStrengthRank(value, out var rank) ? rank : -1;
-    public double TierDotOpacity => ModelPickerPopupViewModel.TierDotOpacityFor(TierKind, TierStrength);
-    public double TierLabelOpacity => ModelPickerPopupViewModel.TierLabelOpacityFor(TierKind, TierStrength);
     public bool IsCurrent => current;
     public bool IsEnabled => enabled;
     public ICommand SelectCommand { get; } = selectCommand;
