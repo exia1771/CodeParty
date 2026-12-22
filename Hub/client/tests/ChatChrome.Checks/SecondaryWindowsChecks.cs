@@ -549,8 +549,8 @@ internal static class SecondaryWindowsChecks
             var turnCount = (TextBlock)view.FindName("MemberTurnCountValue");
             var turns = (FrameworkElement)view.FindName("MemberTurnsSection");
             Assert(summary.IsVisible && lifetime.IsVisible && lifetime.Text == "$18.42"
-                && sessionTokens.IsVisible && turnCount.IsVisible && turnCount.Text == "1" && turns.IsVisible,
-                "MemberDetail 3-cell summary and turn list must be visible");
+                && sessionTokens.IsVisible && !turnCount.IsVisible && turns.IsVisible,
+                "MemberDetail summary (lifetime + session tokens, unsourced turn count hidden) and latest turn must be visible");
             Assert(view.FindName("ChatCostValue") is null && view.FindName("CacheHitBar") is null,
                 "MemberDetail must not carry hover-card context/model/cache standalone cards");
             Save(host, screenshots, "member-detail-light.png");

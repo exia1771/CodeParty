@@ -183,8 +183,8 @@ internal static class ReceiverCostChecks
             var sessionTokens = (TextBlock)detail.FindName("MemberSessionTokensValue");
             var turnCount = (TextBlock)detail.FindName("MemberTurnCountValue");
             Assert(sessionTokens.IsVisible && sessionTokens.Text == "120"
-                && turnCount.IsVisible && turnCount.Text == "1",
-                $"detail summary strip expected session tokens '120' and 1 turn, got '{sessionTokens.Text}' / '{turnCount.Text}'");
+                && !turnCount.IsVisible,
+                $"detail summary strip expected session tokens '120' and hidden unsourced turn count, got '{sessionTokens.Text}' / turnCountVisible={turnCount.IsVisible}");
             var turnTexts = Descendants<TextBlock>((DependencyObject)detail.FindName("MemberTurnsList"))
                 .Where(b => b.IsVisible).Select(b => b.Text).ToArray();
             Assert(turnTexts.Contains("$0.012345") && turnTexts.Contains("*"),
@@ -234,9 +234,10 @@ internal static class ReceiverCostChecks
     }
 
     /// <summary>
-    /// 2026-12-22 Item 4: click-avatar card reads confirmed completed turns from IFriendTurnAnchorResolver.GetSnapshots,
-    /// pins an active turn at top, attributes tools/subagents only for 1-to-1 single-turn actions (never guessing for
-    /// multi-turn actions), preserves expanded state across live refreshes, and hides missing sections cleanly.
+    /// 2026-12-22 Item 4 (post-review): click-avatar card converges to the current session's confirmed latest turn
+    /// (plus active live turn at top), hides unsourced total turn count, never mixes branch-cached turns or cross-turn
+    /// tools/subagents across native sessions, and updates rows in place so live refreshes preserve keyboard focus and
+    /// expanded state.
     /// </summary>
     private static void CheckDetailCardTurnHistoryAndAttribution(string? screenshots)
     {
@@ -257,6 +258,36 @@ internal static class ReceiverCostChecks
             UpdatedAt = now,
             Estimate = Estimate("partial", ("USD", "4.82"))
         });
+
+        var throughput = new ReceiverOutputThroughput
+        {
+            SampleId = "t1",
+            TimingBasis = ReceiverTimingBases.TurnWall,
+            Scope = ReceiverThroughputScopes.Turn,
+            TokenBasis = ReceiverTokenBases.MainLoopOutput,
+            OutputTokens = Counter(1200),
+            ElapsedMs = Counter(4000)
+        };
+
+        var currentRuntime = new ReceiverRuntime
+        {
+            ObservedAt = now.AddSeconds(-30),
+            Usage = Usage(42_000, 1_800, 38_000, 200),
+            SessionUsage = Usage(124_000, 9_850, 86_800, 2_100),
+            Tools = new ReceiverTools
+            {
+                Calls = Counter(3),
+                Failed = Counter(0),
+                TotalMs = Counter(1200)
+            },
+            OutputThroughput = throughput,
+            CostEstimates = new ReceiverCostEstimates
+            {
+                LatestTurn = Estimate("partial", ("USD", "0.34")),
+                Session = Estimate("complete", ("USD", "1.67"))
+            }
+        };
+
         member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
         {
             Status = ReceiverStatuses.Live,
@@ -267,9 +298,10 @@ internal static class ReceiverCostChecks
             {
                 ExecutionId = Guid.NewGuid(),
                 ActionId = "act-running",
-                StartedAt = now.AddSeconds(-42)
+                StartedAt = now.AddSeconds(-42),
+                NativeProgressAt = now
             },
-            Runtime = Runtime(new ReceiverCostEstimates { Session = Estimate("complete", ("USD", "1.67")) }),
+            Runtime = currentRuntime,
             ReportedAt = now,
             ExpiresAt = now.AddMinutes(5)
         }, true, now));
@@ -301,18 +333,8 @@ internal static class ReceiverCostChecks
             ProjectId = projectId
         };
 
-        var attrSingle = new ActivityTurnAttribution(membershipId, agentId, "act-single", Guid.NewGuid(), null, null);
-        var attrMulti = new ActivityTurnAttribution(membershipId, agentId, "act-multi", Guid.NewGuid(), null, null);
-        var throughput = new ReceiverOutputThroughput
-        {
-            SampleId = "t1",
-            TimingBasis = ReceiverTimingBases.TurnWall,
-            Scope = ReceiverThroughputScopes.Turn,
-            TokenBasis = ReceiverTokenBases.MainLoopOutput,
-            OutputTokens = Counter(1200),
-            ElapsedMs = Counter(4000)
-        };
-
+        // Seed cached branch snapshots from earlier actions/sessions: they must NOT leak into the card or fabricate a turn count.
+        var attrOtherSession = new ActivityTurnAttribution(membershipId, agentId, "act-other-session", Guid.NewGuid(), null, null);
         group.DefaultTurnAnchorResolver.ApplySnapshotPage(new ChatActivitySnapshotPage(
             ProjectId: projectId,
             BranchId: branchId,
@@ -320,161 +342,102 @@ internal static class ReceiverCostChecks
             [
                 new ChatActivitySnapshotView
                 {
-                    Attribution = attrSingle,
+                    Attribution = attrOtherSession,
                     Usage =
                     [
                         new ChatActivityUsageView(
-                            EntryId: "usage-single-1",
-                            OccurredAt: now.AddMinutes(-10),
-                            ObservedAt: now.AddMinutes(-10),
+                            EntryId: "usage-other-1",
+                            OccurredAt: now.AddMinutes(-20),
+                            ObservedAt: now.AddMinutes(-20),
                             Model: null,
-                            Usage: Usage(42_000, 1_800, 38_000, 200),
-                            TurnDurationMs: 12_000,
-                            OutputThroughput: throughput,
-                            Cost: Estimate("complete", ("USD", "0.34")))
-                    ]
-                },
-                new ChatActivitySnapshotView
-                {
-                    Attribution = attrMulti,
-                    Usage =
-                    [
-                        new ChatActivityUsageView(
-                            EntryId: "usage-multi-1",
-                            OccurredAt: now.AddMinutes(-5),
-                            ObservedAt: now.AddMinutes(-5),
-                            Model: null,
-                            Usage: Usage(15_000, 900, 10_000, 0),
-                            TurnDurationMs: 6_000,
+                            Usage: Usage(99_000, 4_000, 80_000, 0),
+                            TurnDurationMs: 25_000,
                             OutputThroughput: null,
-                            Cost: Estimate("partial", ("USD", "0.11"))),
-                        new ChatActivityUsageView(
-                            EntryId: "usage-multi-2",
-                            OccurredAt: now.AddMinutes(-3),
-                            ObservedAt: now.AddMinutes(-3),
-                            Model: null,
-                            Usage: Usage(18_000, 1_100, 12_000, 0),
-                            TurnDurationMs: 7_000,
-                            OutputThroughput: null,
-                            Cost: Estimate("complete", ("USD", "0.14")))
+                            Cost: Estimate("complete", ("USD", "9.99")))
                     ]
                 }
             ],
             HasMore: false,
             LatestSequence: 10));
 
-        var gateway = new ServiceGateway(
-            SearchChecksProxy.Make<IQueryService>((_, _) => throw new NotSupportedException()),
-            SearchChecksProxy.Make<ICommandService>((_, _) => throw new NotSupportedException()),
-            SearchChecksProxy.Make<IAdminService>((_, _) => throw new NotSupportedException()),
-            SearchChecksProxy.Make<IEventStreamService>((_, _) => throw new NotSupportedException()));
-        var timeline = new TimelineActivitiesViewModel(gateway, projectId, () => branchId);
-        timeline.ApplyPage(new TimelineActivityPage(
-            ProjectId: projectId,
-            BranchId: branchId,
-            Items:
-            [
-                new TimelineActivityView
-                {
-                    Sequence = 1, ActivityId = "tool-s1", AgentId = agentId, MembershipId = membershipId, BranchId = branchId,
-                    SessionKey = "sess-1", Kind = "tool", Subtype = "command", Summary = "dotnet build", Status = "completed",
-                    StartedAt = now.AddMinutes(-10), EndedAt = now.AddMinutes(-10).AddSeconds(2), ObservedAt = now.AddMinutes(-10), TimeSource = "receiver"
-                },
-                new TimelineActivityView
-                {
-                    Sequence = 2, ActivityId = "tool-s2", AgentId = agentId, MembershipId = membershipId, BranchId = branchId,
-                    SessionKey = "sess-1", Kind = "tool", Subtype = "read", Summary = "MemberDetailView.xaml", Status = "completed",
-                    StartedAt = now.AddMinutes(-10), EndedAt = now.AddMinutes(-10).AddSeconds(1), ObservedAt = now.AddMinutes(-10), TimeSource = "receiver"
-                },
-                new TimelineActivityView
-                {
-                    Sequence = 3, ActivityId = "tool-m1", AgentId = agentId, MembershipId = membershipId, BranchId = branchId,
-                    SessionKey = "sess-1", Kind = "tool", Subtype = "command", Summary = "shared multi-turn cmd", Status = "completed",
-                    StartedAt = now.AddMinutes(-5), EndedAt = now.AddMinutes(-5).AddSeconds(1), ObservedAt = now.AddMinutes(-5), TimeSource = "receiver"
-                }
-            ],
-            HasMore: false,
-            LatestSequence: 3));
-        group.SetTimelineActivities(timeline);
-
-        var subagentTask = new BackgroundTaskView
-        {
-            AgentId = agentId,
-            AgentName = member.Name,
-            MembershipId = membershipId,
-            BranchId = branchId,
-            SessionKey = "sess-1",
-            ReceivedAt = now.AddMinutes(-10),
-            Live = false,
-            Task = new ReceiverBackgroundTask
-            {
-                Id = "sub-1",
-                Kind = ReceiverBackgroundTaskKinds.Subagent,
-                Title = "research",
-                Status = ReceiverWorkItemStatuses.Completed,
-                StartedAt = now.AddMinutes(-10),
-                EndedAt = now.AddMinutes(-9),
-                UpdatedAt = now.AddMinutes(-9)
-            }
-        };
-        group.Background.Apply([subagentTask], [BackgroundTaskRow.Create(subagentTask, null, now)]);
-
-        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(
-            ProjectId: projectId,
-            BranchId: branchId,
-            Turns: [attrSingle, attrMulti],
-            Messages: [],
-            Activities:
-            [
-                new ActivityItemAttribution("tool-s1", attrSingle),
-                new ActivityItemAttribution("tool-s2", attrSingle),
-                new ActivityItemAttribution("tool-m1", attrMulti)
-            ],
-            BackgroundTasks:
-            [
-                new ActivityBackgroundAttribution(new ActivityBackgroundRef(membershipId, "sess-1", "sub-1"), attrSingle)
-            ]));
-
         var detail = new MemberDetailView { DataContext = new DetailGroupFixture(member, group) };
         var window = new Window
         {
-            Content = detail, Width = 432, Height = 720, ShowActivated = false, ShowInTaskbar = false,
+            Content = detail, Width = 432, Height = 640, ShowActivated = true, ShowInTaskbar = false,
             Title = "HarnessHub synthetic member detail turns"
         };
         window.Show();
+        window.Activate();
         try
         {
             Drain();
             var card = detail.Card;
             Assert(card.HasLifetimeCost && card.LifetimeCostCompactText == "$4.82" && card.IsLifetimeCostPartial,
                 "avatar card summary lost partial lifetime cost");
-            Assert(card.HasTurnCount && card.Turns.Count == 4,
-                $"expected 1 active + 3 completed snapshot turns, got {card.Turns.Count}");
-            Assert(card.Turns[0].IsRunning && card.Turns[0].NumberText == "#4",
-                "active running turn must be pinned at top with newest turn number");
+            Assert(card.HasSessionTokens && card.SessionTokensCompactText == "134k",
+                $"avatar card summary lost session tokens (got '{card.SessionTokensCompactText}')");
+            Assert(!card.HasTurnCount && !((FrameworkElement)detail.FindName("MemberTurnCountValue")).IsVisible,
+                "avatar card must hide unsourced total turn count instead of using cached snapshot count");
 
-            var singleTurn = card.Turns.Single(t => t.Key == "usage-single-1");
-            Assert(singleTurn.NumberText == "#1" && singleTurn.HasToolCount && singleTurn.ToolCountText == "2"
-                && singleTurn.HasSubagentCount && singleTurn.SubagentCountText == "1"
-                && singleTurn.HasCost && singleTurn.CostText == "$0.34" && !singleTurn.IsCostPartial
-                && singleTurn.HasThroughput && singleTurn.ThroughputValue == "300"
-                && singleTurn.Tags.Any(tag => tag.IsSubagent && tag.Label == "research"),
-                "1-to-1 single-turn snapshot did not reliably attribute its tools, subagent, throughput or cost");
+            // Only 2 rows: live active turn pinned at top + current session's confirmed latest turn (never the other-session snapshot!).
+            Assert(card.Turns.Count == 2 && card.Turns[0].IsRunning && !card.Turns[1].IsRunning,
+                $"expected active + latest turn only, got {card.Turns.Count}");
+            var latestTurn = card.Turns[1];
+            Assert(latestTurn.InputText == "42k" && latestTurn.OutputText == "1.8k"
+                && latestTurn.HasToolCount && latestTurn.ToolCountText == "3"
+                && latestTurn.HasCost && latestTurn.CostText == "$0.34" && latestTurn.IsCostPartial
+                && latestTurn.HasThroughput && latestTurn.ThroughputValue == "300",
+                "latest turn row lost confirmed current-session usage, per-turn tool count, throughput or partial cost");
+            Assert(!card.Turns.Any(t => t.CostText == "$9.99"),
+                "branch-cached snapshot from another session leaked into the avatar card");
 
-            var multiTurn1 = card.Turns.Single(t => t.Key == "usage-multi-1");
-            var multiTurn2 = card.Turns.Single(t => t.Key == "usage-multi-2");
-            Assert(!multiTurn1.HasToolCount && !multiTurn1.HasSubagentCount && !multiTurn2.HasToolCount && !multiTurn2.HasSubagentCount
-                && multiTurn1.IsCostPartial && !multiTurn2.IsCostPartial,
-                "multi-turn action must NOT guess or duplicate action-level tools/subagents onto individual turns");
-
-            // Expand single turn and verify expanded state survives live refresh.
-            card.ToggleTurn(singleTurn);
+            // Keyboard focus + expand + live refresh MUST keep the same Button container, keyboard focus, and expanded state.
+            var turnButton = Descendants<Button>((DependencyObject)detail.FindName("MemberTurnsList"))
+                .Single(b => b.Name == "CompletedTurnButton" && b.IsVisible);
+            Keyboard.Focus(turnButton);
             Drain();
-            Assert(singleTurn.IsExpanded, "toggling completed turn did not expand it");
-            card.Refresh(member, group);
+            Assert(turnButton.IsKeyboardFocused, "failed to move keyboard focus onto CompletedTurnButton");
+            ((IInvokeProvider)new ButtonAutomationPeer(turnButton).GetPattern(PatternInterface.Invoke)!).Invoke();
             Drain();
-            Assert(card.Turns.Single(t => t.Key == "usage-single-1").IsExpanded,
-                "live refresh lost expanded turn state");
+            Assert(latestTurn.IsExpanded, "invoking focused CompletedTurnButton did not expand turn detail");
+
+            // Push a live refresh updating runtime values (cost, tokens, elapsed) and verify focus + container + expansion survive!
+            member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding,
+                ActivitySince = now.AddSeconds(-55),
+                ActiveTurn = new ReceiverActiveTurn
+                {
+                    ExecutionId = Guid.NewGuid(),
+                    ActionId = "act-running",
+                    StartedAt = now.AddSeconds(-55),
+                    NativeProgressAt = now.AddSeconds(1)
+                },
+                Runtime = currentRuntime with
+                {
+                    ObservedAt = now.AddSeconds(-5),
+                    CostEstimates = new ReceiverCostEstimates
+                    {
+                        LatestTurn = Estimate("complete", ("USD", "0.35")),
+                        Session = Estimate("complete", ("USD", "1.68"))
+                    }
+                },
+                ReportedAt = now.AddSeconds(1),
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now.AddSeconds(1)));
+            Drain();
+
+            var buttonAfterRefresh = Descendants<Button>((DependencyObject)detail.FindName("MemberTurnsList"))
+                .Single(b => b.Name == "CompletedTurnButton" && b.IsVisible);
+            Assert(ReferenceEquals(turnButton, buttonAfterRefresh),
+                "live refresh destroyed and recreated CompletedTurnButton instead of updating in place");
+            Assert(buttonAfterRefresh.IsKeyboardFocused,
+                "live refresh dropped keyboard focus from expanded CompletedTurnButton");
+            Assert(ReferenceEquals(latestTurn, card.Turns[1]) && latestTurn.IsExpanded
+                && latestTurn.CostText == "$0.35" && !latestTurn.IsCostPartial,
+                "live refresh lost expanded state or failed to update latest turn metrics in place");
 
             Save(detail, screenshots, "member-detail-turns.png");
         }

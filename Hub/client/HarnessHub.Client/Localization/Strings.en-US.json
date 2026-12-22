@@ -4889,6 +4889,7 @@
   "Member.Card.More": "More",
   "Member.Card.SessionTokens": "Session Tokens",
   "Member.Card.Turns": "Turns",
+  "Member.Card.LatestTurn": "Latest turn",
   "Member.Card.CacheHit": "Cache Hit",
   "Member.Card.SessionCost": "Session Cost",
   "Member.Card.Throughput": "Throughput",

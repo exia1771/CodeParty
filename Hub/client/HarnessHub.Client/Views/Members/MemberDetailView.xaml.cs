@@ -7,8 +7,6 @@ using System.Windows.Input;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
-using HarnessHub.Client.ViewModels.Background;
-using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview.Work;
 
@@ -19,7 +17,6 @@ public partial class MemberDetailView : UserControl
     private INotifyPropertyChanged? hostNotifier;
     private MemberViewModel? observedMember;
     private GroupViewModel? observedGroup;
-    private TimelineActivitiesViewModel? observedTimeline;
 
     public MemberDetailView()
     {
@@ -98,9 +95,6 @@ public partial class MemberDetailView : UserControl
     {
         if (observedGroup is null) return;
         observedGroup.Work.Changed += OnWorkChanged;
-        observedGroup.PropertyChanged += OnGroupPropertyChanged;
-        observedGroup.Background.PropertyChanged += OnBackgroundPropertyChanged;
-        AttachTimeline(observedGroup.TimelineActivities);
     }
 
     private void DetachGroupListeners()
@@ -108,19 +102,7 @@ public partial class MemberDetailView : UserControl
         if (observedGroup is not null)
         {
             observedGroup.Work.Changed -= OnWorkChanged;
-            observedGroup.PropertyChanged -= OnGroupPropertyChanged;
-            observedGroup.Background.PropertyChanged -= OnBackgroundPropertyChanged;
         }
-
-        AttachTimeline(null);
-    }
-
-    private void AttachTimeline(TimelineActivitiesViewModel? next)
-    {
-        if (ReferenceEquals(observedTimeline, next)) return;
-        if (observedTimeline is not null) observedTimeline.Changed -= OnTimelineChanged;
-        observedTimeline = next;
-        if (observedTimeline is not null) observedTimeline.Changed += OnTimelineChanged;
     }
 
     private void OnHostPropertyChanged(object? sender, PropertyChangedEventArgs args)
@@ -134,26 +116,7 @@ public partial class MemberDetailView : UserControl
     private void OnMemberPropertyChanged(object? sender, PropertyChangedEventArgs args) =>
         Card.Refresh(observedMember, observedGroup);
 
-    private void OnGroupPropertyChanged(object? sender, PropertyChangedEventArgs args)
-    {
-        if (args.PropertyName is null or "" or nameof(GroupViewModel.TimelineActivities))
-        {
-            AttachTimeline(observedGroup?.TimelineActivities);
-            Card.Refresh(observedMember, observedGroup);
-        }
-    }
-
     private void OnWorkChanged(WorkChange _) => Card.Refresh(observedMember, observedGroup);
-
-    private void OnTimelineChanged() => Card.Refresh(observedMember, observedGroup);
-
-    private void OnBackgroundPropertyChanged(object? sender, PropertyChangedEventArgs args)
-    {
-        if (args.PropertyName is null or "" or nameof(BackgroundTasksViewModel.Items))
-        {
-            Card.Refresh(observedMember, observedGroup);
-        }
-    }
 
     private void OnTurnRowClick(object sender, RoutedEventArgs args)
     {

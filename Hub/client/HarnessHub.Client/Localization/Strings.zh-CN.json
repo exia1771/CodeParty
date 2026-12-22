@@ -4889,6 +4889,7 @@
   "Member.Card.More": "更多",
   "Member.Card.SessionTokens": "本会话 Token",
   "Member.Card.Turns": "轮次",
+  "Member.Card.LatestTurn": "最近一轮",
   "Member.Card.CacheHit": "缓存命中",
   "Member.Card.SessionCost": "会话费用",
   "Member.Card.Throughput": "吞吐",
