@@ -1398,29 +1398,20 @@ internal static class RailAvatarChecks
         }
         finally { railWindow.Close(); Drain(); }
         var detail = new MemberDetailView { DataContext = shell };
-        var window = Show(detail, 620, 720, "HarnessHub synthetic friend detail edit");
+        var window = Show(detail, 432, 640, "HarnessHub synthetic friend detail edit");
         try
         {
             Drain();
+            Assert(detail.FindName("MemberBanner") is null, "friend detail card should no longer draw the top gradient banner");
             var edit = Descendants<Button>(detail).Single(button => AutomationProperties.GetName(button) == "编辑好友资料");
             Assert(edit.IsVisible, "friend detail overlay lost the edit button");
             var editOrigin = edit.TranslatePoint(new Point(0, 0), detail);
-            Assert(editOrigin.Y >= 104 && editOrigin.Y + edit.ActualHeight <= 150,
-                $"detail edit button must sit below the 104 DIP banner inside the header strip (top={editOrigin.Y:0.#}, bottom={editOrigin.Y + edit.ActualHeight:0.#})");
+            Assert(editOrigin.Y >= 0 && editOrigin.Y + edit.ActualHeight <= 92,
+                $"detail edit icon button must sit inside the compact header strip (top={editOrigin.Y:0.#}, bottom={editOrigin.Y + edit.ActualHeight:0.#})");
             Assert(editOrigin.X > detail.ActualWidth * 0.6,
                 $"detail edit button must sit on the right side of the header (x={editOrigin.X:0.#}, width={detail.ActualWidth:0.#})");
-            var accentStrong = (Brush)Application.Current.FindResource("Brush.AccentStrong");
-            var onAccent = (Brush)Application.Current.FindResource("Brush.OnAccent");
-            Assert(Equals(edit.Background, accentStrong) && Equals(edit.Foreground, onAccent),
-                "detail edit button did not use green theme accent colors (Brush.AccentStrong / Brush.OnAccent)");
             var editIcon = Descendants<HubIcon>(edit).SingleOrDefault(icon => string.Equals(icon.Kind, "Edit", StringComparison.OrdinalIgnoreCase));
-            var editLabel = Descendants<TextBlock>(edit).SingleOrDefault(tb => tb.Text == "编辑好友");
-            Assert(editIcon is not null && editLabel is not null,
-                "detail edit button must contain an Edit HubIcon and the '编辑好友' label");
-            var iconX = editIcon!.TranslatePoint(new Point(0, 0), edit).X;
-            var labelX = editLabel!.TranslatePoint(new Point(0, 0), edit).X;
-            Assert(iconX + editIcon.ActualWidth <= labelX + 0.5,
-                $"detail edit icon must appear to the left of the text (iconRight={iconX + editIcon.ActualWidth:0.#}, labelLeft={labelX:0.#})");
+            Assert(editIcon is not null, "detail edit button must contain an Edit HubIcon");
             Save(detail, output, "member-detail-edit.png");
 
             foreach (var (palette, file) in new[] { ("Dark", "member-detail-edit-dark.png"), ("HighContrast", "member-detail-edit-hc.png") })
@@ -1428,10 +1419,9 @@ internal static class RailAvatarChecks
                 var dict = new ResourceDictionary { Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{palette}.xaml") };
                 Application.Current.Resources.MergedDictionaries.Add(dict);
                 Drain();
-                var themedAccent = (Brush)Application.Current.FindResource("Brush.AccentStrong");
-                var themedOnAccent = (Brush)Application.Current.FindResource("Brush.OnAccent");
-                Assert(Equals(edit.Background, themedAccent) && Equals(edit.Foreground, themedOnAccent),
-                    $"detail edit button did not adapt theme brushes in {palette}");
+                var themedMuted = (Brush)Application.Current.FindResource("Brush.TextMuted");
+                Assert(Equals(edit.Foreground, themedMuted),
+                    $"detail edit icon button did not adapt theme foreground in {palette}");
                 Save(detail, output, file);
                 Application.Current.Resources.MergedDictionaries.Remove(dict);
                 Drain();

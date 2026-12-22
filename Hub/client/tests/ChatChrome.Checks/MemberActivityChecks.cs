@@ -738,8 +738,14 @@ internal static partial class ConversationBranchChecks
 
             Button PopAvatarOf(MemberViewModel target) =>
                 Descendants<Button>(popFriends).Single(b => b.Name == "OverflowWho" && b.DataContext is ActivityRowViewModel r && ReferenceEquals(r.Member, target));
-            Button PopRemoveButton() =>
-                Descendants<Button>(popFriends.MemberDetailPopup.DetailContent!).Single(b => Equals(b.Content, Loc.T("Member.0562")));
+            void InvokePopRemove()
+            {
+                var more = Descendants<Button>(popFriends.MemberDetailPopup.DetailContent!).Single(b => b.Name == "MoreActionsButton");
+                Invoke(more);
+                Phase1MainWindowFixture.Drain();
+                var item = more.ContextMenu!.Items.OfType<MenuItem>().Single(m => Equals(m.Header, Loc.T("Member.0562")));
+                ((IInvokeProvider)new MenuItemAutomationPeer(item).GetPattern(PatternInterface.Invoke)!).Invoke();
+            }
 
             // 1. Pop-out window removal failure MUST keep the in-place popup open and display the error in place.
             Invoke(PopAvatarOf(fixture.Alice));
@@ -749,7 +755,7 @@ internal static partial class ConversationBranchChecks
                 && !popWindow.OwnedWindows.OfType<DialogHostWindow>().Any(),
                 "pop-out avatar click opened an independent DialogHostWindow");
 
-            Invoke(PopRemoveButton());
+            InvokePopRemove();
             WaitFor(() => pendingRemovals.Count == 1, "pop-out removal request started");
             Phase1MainWindowFixture.Drain();
             Assert(popFriends.MemberDetailPopup.IsOpen && ReferenceEquals(popFriends.MemberDetailPopup.Member, fixture.Alice),
@@ -767,7 +773,7 @@ internal static partial class ConversationBranchChecks
                 "pop-out removal failure closed popup or dropped member from group");
 
             // 2. Pop-out delayed success receipt for Alice after switching to Bob MUST NOT close Bob's popup.
-            Invoke(PopRemoveButton());
+            InvokePopRemove();
             WaitFor(() => pendingRemovals.Count == 1, "second pop-out removal request started");
             Invoke(PopAvatarOf(fixture.Bob));
             WaitFor(() => popFriends.MemberDetailPopup.IsOpen && ReferenceEquals(popFriends.MemberDetailPopup.Member, fixture.Bob),
@@ -820,15 +826,20 @@ internal static partial class ConversationBranchChecks
             Phase1MainWindowFixture.Drain();
             Button AvatarOf(MemberViewModel target) =>
                 Descendants<Button>(overflow).Single(b => b.Name == "OverflowWho" && b.DataContext is ActivityRowViewModel row && ReferenceEquals(row.Member, target));
-            Button RemoveButtonInPopup() =>
-                Descendants<Button>(overflow.MemberDetailPopup.DetailContent!).Single(b => Equals(b.Content, Loc.T("Member.0562")));
+            void InvokeRemoveInPopup()
+            {
+                var more = Descendants<Button>(overflow.MemberDetailPopup.DetailContent!).Single(b => b.Name == "MoreActionsButton");
+                Invoke(more);
+                Phase1MainWindowFixture.Drain();
+                var item = more.ContextMenu!.Items.OfType<MenuItem>().Single(m => Equals(m.Header, Loc.T("Member.0562")));
+                ((IInvokeProvider)new MenuItemAutomationPeer(item).GetPattern(PatternInterface.Invoke)!).Invoke();
+            }
 
             // 1. Open A's detail popup and trigger "移出这个群" while receipt is still in flight.
             Invoke(AvatarOf(alice));
             WaitFor(() => overflow.MemberDetailPopup.IsOpen && ReferenceEquals(overflow.MemberDetailPopup.Member, alice),
                 "open Alice detail popup for delayed removal");
-            var removeAliceBtn = RemoveButtonInPopup();
-            Invoke(removeAliceBtn);
+            InvokeRemoveInPopup();
             WaitFor(() => pendingRemovals.ContainsKey(aliceId), "Alice removal request started");
 
             // 2. Before A's receipt returns, switch directly to B's detail popup.
@@ -852,7 +863,7 @@ internal static partial class ConversationBranchChecks
             Invoke(AvatarOf(carol));
             WaitFor(() => overflow.MemberDetailPopup.IsOpen && ReferenceEquals(overflow.MemberDetailPopup.Member, carol),
                 "open Carol detail popup for delayed failure check");
-            Invoke(RemoveButtonInPopup());
+            InvokeRemoveInPopup();
             WaitFor(() => pendingRemovals.ContainsKey(carolId), "Carol removal request started");
             Invoke(AvatarOf(bob));
             WaitFor(() => overflow.MemberDetailPopup.IsOpen && ReferenceEquals(overflow.MemberDetailPopup.Member, bob),
@@ -866,7 +877,7 @@ internal static partial class ConversationBranchChecks
                 "Carol's delayed removal error leaked into Bob's detail popup");
 
             // 6. When the initiating popup (B) stays open, its own success receipt MUST still close it.
-            Invoke(RemoveButtonInPopup());
+            InvokeRemoveInPopup();
             WaitFor(() => pendingRemovals.ContainsKey(bobId), "Bob removal request started");
             pendingRemovals[bobId].SetResult(null);
             WaitFor(() => !overflow.MemberDetailPopup.IsOpen,

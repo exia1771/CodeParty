@@ -4885,5 +4885,21 @@
   "Conn.Init.ClearedOnAddressChange": "服务地址已变更，已清空原地址自动填入的令牌；请为目标服务重新填写或初始化授权令牌。",
   "Conn.Init.TokenRequiredForNewAddress": "服务地址已变更，请填写新地址的授权令牌（不会沿用原服务的已保存凭据）。",
   "Conn.Init.TokenHintAddressChanged": "已更改服务地址，请填写新地址的授权令牌（不会沿用原服务的已保存凭据）。",
-  "Conn.Init.ManualDraftPreserved": "当前输入框已有手动填写的令牌，已为你保留；如需使用「初始化」自动填入，请先清空令牌输入框。"
+  "Conn.Init.ManualDraftPreserved": "当前输入框已有手动填写的令牌，已为你保留；如需使用「初始化」自动填入，请先清空令牌输入框。",
+  "Member.Card.More": "更多",
+  "Member.Card.SessionTokens": "本会话 Token",
+  "Member.Card.Turns": "轮次",
+  "Member.Card.CacheHit": "缓存命中",
+  "Member.Card.SessionCost": "会话费用",
+  "Member.Card.Throughput": "吞吐",
+  "Member.Card.CacheShort": "缓存 {0}",
+  "Member.Card.ReasoningShort": "推理 {0}",
+  "Member.Card.QuotaRefreshFailed": "额度刷新失败",
+  "Member.Card.ResetShortDate": "{0} 重置",
+  "Member.Card.ResetShortIn": "{0}后",
+  "Member.Card.TurnRunning": "进行中",
+  "Member.Card.TurnAccessible": "第 {0} 轮，{1}",
+  "Member.Card.ExpandTurn": "展开轮次明细",
+  "Member.Card.CollapseTurn": "收起轮次明细",
+  "Member.Card.PartialCostTip": "包含部分已上报费用，缺失用量未计入"
 }

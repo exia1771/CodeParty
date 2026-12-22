@@ -161,7 +161,7 @@ public partial class ChatWindow : Window
 
             focusBeforeDetail = Keyboard.FocusedElement;
             var view = new Members.MemberDetailView();
-            var window = new Shell.DialogHostWindow(this, Loc.T("Shell.0119"), view, ViewModel, 640, 680, 460, 420,
+            var window = new Shell.DialogHostWindow(this, Loc.T("Shell.0119"), view, ViewModel, 432, 640, 360, 380,
                 canClose: null,
                 onUserClose: () => ViewModel.DetailMember = null,
                 focusInitial: view.FocusFirst);

@@ -2,18 +2,23 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Controls;
+using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Background;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Members;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Telemetry;
 
@@ -24,8 +29,9 @@ internal static class ReceiverCostChecks
         CheckQualityAndPrecision();
         CheckCacheScopes();
         CheckDetailAndTooltip(screenshots);
+        CheckDetailCardTurnHistoryAndAttribution(screenshots);
         CheckChatAvatarTipAndCacheBar(screenshots);
-        Console.WriteLine("PASS: receiver cost scopes, unknown/free/partial values, currency precision, stale details, cache-hit bar and tooltip bindings");
+        Console.WriteLine("PASS: receiver cost scopes, unknown/free/partial values, currency precision, avatar card turn history/attribution and redesigned hover card bindings");
     }
 
     private static void CheckQualityAndPrecision()
@@ -161,44 +167,52 @@ internal static class ReceiverCostChecks
         var detail = new MemberDetailView { DataContext = new DetailFixture(member) };
         var window = new Window
         {
-            Content = detail, Width = 650, Height = 800, ShowActivated = false, ShowInTaskbar = false,
+            Content = detail, Width = 432, Height = 640, ShowActivated = false, ShowInTaskbar = false,
             Title = "HarnessHub synthetic receiver cost check"
         };
         window.Show();
         try
         {
             Drain();
-            var latest = (TextBlock)detail.FindName("ChatCostValue");
-            var session = (TextBlock)detail.FindName("SessionCostValue");
-            var updated = (TextBlock)detail.FindName("CostUpdatedValue");
-            Assert(latest.Text == "估算 USD 0.012345（部分）" && session.Text == "估算 CNY 2.5 · USD 0.15（部分）",
-                "detail cost bindings lost scope, currencies or partial state");
-            Assert(new TextBlockAutomationPeer(latest).GetName() == "这一轮费用 " + latest.Text,
-                "detail estimate lacks an accessible scope");
-            Assert(updated.Text.Contains("最后一次估算", StringComparison.Ordinal), "expired estimate appeared live");
+            // 2026-12-22 Item 4: click-avatar card separates from hover card (no standalone ChatCostValue / CacheHitBar cards).
+            Assert(detail.FindName("ChatCostValue") is null && detail.FindName("CacheHitBar") is null,
+                "MemberDetailView should no longer duplicate hover-card standalone cost/cache cards");
             Assert(member.ChatRuntime?.SessionCacheWriteInputText == "7" && member.ChatRuntime.ChatCacheWriteInputText == "2",
                 "cache writes lost their turn/session scope");
-            var cacheBar = (QuotaBar)detail.FindName("CacheHitBar");
-            Assert(cacheBar.IsVisible && Math.Abs(cacheBar.Ratio - 0.4) < 0.001
-                && AutomationProperties.GetName(cacheBar).Contains("缓存命中", StringComparison.Ordinal),
-                "the session token card lost its cache-hit bar, ratio or accessible name");
-            session.BringIntoView();
+
+            var sessionTokens = (TextBlock)detail.FindName("MemberSessionTokensValue");
+            var turnCount = (TextBlock)detail.FindName("MemberTurnCountValue");
+            Assert(sessionTokens.IsVisible && sessionTokens.Text == "120"
+                && turnCount.IsVisible && turnCount.Text == "1",
+                $"detail summary strip expected session tokens '120' and 1 turn, got '{sessionTokens.Text}' / '{turnCount.Text}'");
+            var turnTexts = Descendants<TextBlock>((DependencyObject)detail.FindName("MemberTurnsList"))
+                .Where(b => b.IsVisible).Select(b => b.Text).ToArray();
+            Assert(turnTexts.Contains("$0.012345") && turnTexts.Contains("*"),
+                "fallback turn row did not render exact partial USD cost: " + string.Join(" | ", turnTexts));
+
+            // Click the completed turn row to expand inline detail without inner scrollbar.
+            var turnButton = Descendants<Button>((DependencyObject)detail.FindName("MemberTurnsList"))
+                .Single(b => b.Name == "CompletedTurnButton" && b.IsVisible);
+            ((IInvokeProvider)new ButtonAutomationPeer(turnButton).GetPattern(PatternInterface.Invoke)!).Invoke();
             Drain();
+            var expandedTexts = Descendants<TextBlock>((DependencyObject)detail.FindName("MemberTurnsList"))
+                .Where(b => b.IsVisible).Select(b => b.Text).ToArray();
+            Assert(expandedTexts.Any(t => t.Contains("3", StringComparison.Ordinal)) && expandedTexts.Contains("20") && expandedTexts.Contains("4"),
+                "expanding completed turn did not reveal input/cached/output details: " + string.Join(" | ", expandedTexts));
             Save(detail, screenshots, "receiver-cost-estimates.png");
 
+            // Missing session usage must hide the session token cell cleanly instead of showing 0 / 未提供.
             Update(member, source with { SessionUsage = null }, live: true);
             Drain();
-            Assert(((TextBlock)detail.FindName("CacheHitScopeLabel")).Text == "缓存命中（这一轮）"
-                && Math.Abs(cacheBar.Ratio - 0.15) < 0.001
-                && AutomationProperties.GetName(cacheBar).StartsWith("这一轮", StringComparison.Ordinal),
-                "the session token card mislabeled the latest-turn fallback");
+            Assert(!sessionTokens.IsVisible, "detail summary strip did not hide missing session tokens");
 
-            // Replace the complete receiver picture as a real member refresh does. A new unknown
-            // snapshot must clear old known amounts, not keep the last amount as a current value.
+            // Replace the complete receiver picture: a new snapshot with complete $0 clears partial marker and unknown session cost.
             Update(member, source with { CostEstimates = new ReceiverCostEstimates { LatestTurn = Estimate("complete", ("USD", "0")) } }, live: true);
             Drain();
-            Assert(latest.Text == "估算 USD 0" && session.Text == "0（未知）" && !updated.Text.Contains("最后一次", StringComparison.Ordinal),
-                "receiver refresh retained a stale amount, stale scope or stale quality");
+            var updatedTurnTexts = Descendants<TextBlock>((DependencyObject)detail.FindName("MemberTurnsList"))
+                .Where(b => b.IsVisible).Select(b => b.Text).ToArray();
+            Assert(updatedTurnTexts.Contains("$0") && !updatedTurnTexts.Contains("*"),
+                "receiver refresh retained a stale amount or stale partial marker: " + string.Join(" | ", updatedTurnTexts));
 
             var chat = new ChatView { DataContext = new ChatFixture(new GroupViewModel("固定群", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [member], new Channel())) };
             var tip = (ToolTip)chat.Resources["RuntimeTip"];
@@ -208,11 +222,11 @@ internal static class ReceiverCostChecks
             try
             {
                 Drain();
-                var text = Descendants<TextBlock>(tip).Select(block => block.Text).ToArray();
-                Assert(text.Contains("本次会话费用") && text.Contains("0（未知）"),
-                    "chat tooltip does not expose the session estimate scope");
-                Assert(text.Contains("会话 Token") && text.Any(line => line.Contains("输入", StringComparison.Ordinal) && line.Contains("输出", StringComparison.Ordinal)),
-                    "chat tooltip omitted the current session token line");
+                var text = Descendants<TextBlock>(tip).Where(b => b.IsVisible).Select(block => block.Text).ToArray();
+                Assert(!text.Contains("0（未知）") && !text.Contains("会话费用"),
+                    "hover card showed missing session cost instead of hiding it: " + string.Join(" | ", text));
+                Assert(text.Contains("会话 Token") && text.Contains("120"),
+                    "hover card omitted compact session token tile: " + string.Join(" | ", text));
             }
             finally { tip.IsOpen = false; }
         }
@@ -220,8 +234,256 @@ internal static class ReceiverCostChecks
     }
 
     /// <summary>
-    /// 2026-11-08: hovering a friend's avatar inside the conversation shows the same runtime card as the rail (the message
-    /// header's RuntimeTip), and that card carries the session cache-hit bar.
+    /// 2026-12-22 Item 4: click-avatar card reads confirmed completed turns from IFriendTurnAnchorResolver.GetSnapshots,
+    /// pins an active turn at top, attributes tools/subagents only for 1-to-1 single-turn actions (never guessing for
+    /// multi-turn actions), preserves expanded state across live refreshes, and hides missing sections cleanly.
+    /// </summary>
+    private static void CheckDetailCardTurnHistoryAndAttribution(string? screenshots)
+    {
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.Empty;
+        var agentId = Guid.NewGuid();
+        var membershipId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+
+        var member = new MemberViewModel("Opus", "developer", Color.FromRgb(0xB0, 0x7A, 0x3B), Color.FromRgb(0x8C, 0x5C, 0x24), Presence.Working, "工作中", [])
+        {
+            AgentId = agentId,
+            MembershipId = membershipId
+        };
+        member.UpdateConnection(1, now, false);
+        member.UpdateLifetimeCost(new AgentLifetimeCostView
+        {
+            UpdatedAt = now,
+            Estimate = Estimate("partial", ("USD", "4.82"))
+        });
+        member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActivitySince = now.AddSeconds(-42),
+            ActiveTurn = new ReceiverActiveTurn
+            {
+                ExecutionId = Guid.NewGuid(),
+                ActionId = "act-running",
+                StartedAt = now.AddSeconds(-42)
+            },
+            Runtime = Runtime(new ReceiverCostEstimates { Session = Estimate("complete", ("USD", "1.67")) }),
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+        member.UpdateQuota(new AgentQuotaView
+        {
+            Sources =
+            [
+                new ReceiverQuotaSourceView
+                {
+                    ConnectorId = Guid.NewGuid(),
+                    HarnessName = "Claude Code",
+                    Live = true,
+                    ReceivedAt = now,
+                    Snapshot = new ReceiverQuotaSnapshot
+                    {
+                        ObservedAt = now.AddMinutes(-1),
+                        Meters =
+                        [
+                            new ReceiverQuotaMeter { Id = "five_hour", Label = "5 小时", Kind = "window", Unit = "percent", Remaining = "72", ResetsAt = now.AddHours(3), WindowSeconds = 18000, Quality = "reported" },
+                            new ReceiverQuotaMeter { Id = "weekly", Label = "本周", Kind = "period", Unit = "percent", Remaining = "93", ResetsAt = now.AddDays(4), Quality = "reported" }
+                        ]
+                    }
+                }
+            ]
+        }, now);
+
+        var group = new GroupViewModel("头像卡测试群", "测试群", [Colors.CadetBlue, Colors.SteelBlue], [member], new Channel())
+        {
+            ProjectId = projectId
+        };
+
+        var attrSingle = new ActivityTurnAttribution(membershipId, agentId, "act-single", Guid.NewGuid(), null, null);
+        var attrMulti = new ActivityTurnAttribution(membershipId, agentId, "act-multi", Guid.NewGuid(), null, null);
+        var throughput = new ReceiverOutputThroughput
+        {
+            SampleId = "t1",
+            TimingBasis = ReceiverTimingBases.TurnWall,
+            Scope = ReceiverThroughputScopes.Turn,
+            TokenBasis = ReceiverTokenBases.MainLoopOutput,
+            OutputTokens = Counter(1200),
+            ElapsedMs = Counter(4000)
+        };
+
+        group.DefaultTurnAnchorResolver.ApplySnapshotPage(new ChatActivitySnapshotPage(
+            ProjectId: projectId,
+            BranchId: branchId,
+            Items:
+            [
+                new ChatActivitySnapshotView
+                {
+                    Attribution = attrSingle,
+                    Usage =
+                    [
+                        new ChatActivityUsageView(
+                            EntryId: "usage-single-1",
+                            OccurredAt: now.AddMinutes(-10),
+                            ObservedAt: now.AddMinutes(-10),
+                            Model: null,
+                            Usage: Usage(42_000, 1_800, 38_000, 200),
+                            TurnDurationMs: 12_000,
+                            OutputThroughput: throughput,
+                            Cost: Estimate("complete", ("USD", "0.34")))
+                    ]
+                },
+                new ChatActivitySnapshotView
+                {
+                    Attribution = attrMulti,
+                    Usage =
+                    [
+                        new ChatActivityUsageView(
+                            EntryId: "usage-multi-1",
+                            OccurredAt: now.AddMinutes(-5),
+                            ObservedAt: now.AddMinutes(-5),
+                            Model: null,
+                            Usage: Usage(15_000, 900, 10_000, 0),
+                            TurnDurationMs: 6_000,
+                            OutputThroughput: null,
+                            Cost: Estimate("partial", ("USD", "0.11"))),
+                        new ChatActivityUsageView(
+                            EntryId: "usage-multi-2",
+                            OccurredAt: now.AddMinutes(-3),
+                            ObservedAt: now.AddMinutes(-3),
+                            Model: null,
+                            Usage: Usage(18_000, 1_100, 12_000, 0),
+                            TurnDurationMs: 7_000,
+                            OutputThroughput: null,
+                            Cost: Estimate("complete", ("USD", "0.14")))
+                    ]
+                }
+            ],
+            HasMore: false,
+            LatestSequence: 10));
+
+        var gateway = new ServiceGateway(
+            SearchChecksProxy.Make<IQueryService>((_, _) => throw new NotSupportedException()),
+            SearchChecksProxy.Make<ICommandService>((_, _) => throw new NotSupportedException()),
+            SearchChecksProxy.Make<IAdminService>((_, _) => throw new NotSupportedException()),
+            SearchChecksProxy.Make<IEventStreamService>((_, _) => throw new NotSupportedException()));
+        var timeline = new TimelineActivitiesViewModel(gateway, projectId, () => branchId);
+        timeline.ApplyPage(new TimelineActivityPage(
+            ProjectId: projectId,
+            BranchId: branchId,
+            Items:
+            [
+                new TimelineActivityView
+                {
+                    Sequence = 1, ActivityId = "tool-s1", AgentId = agentId, MembershipId = membershipId, BranchId = branchId,
+                    SessionKey = "sess-1", Kind = "tool", Subtype = "command", Summary = "dotnet build", Status = "completed",
+                    StartedAt = now.AddMinutes(-10), EndedAt = now.AddMinutes(-10).AddSeconds(2), ObservedAt = now.AddMinutes(-10), TimeSource = "receiver"
+                },
+                new TimelineActivityView
+                {
+                    Sequence = 2, ActivityId = "tool-s2", AgentId = agentId, MembershipId = membershipId, BranchId = branchId,
+                    SessionKey = "sess-1", Kind = "tool", Subtype = "read", Summary = "MemberDetailView.xaml", Status = "completed",
+                    StartedAt = now.AddMinutes(-10), EndedAt = now.AddMinutes(-10).AddSeconds(1), ObservedAt = now.AddMinutes(-10), TimeSource = "receiver"
+                },
+                new TimelineActivityView
+                {
+                    Sequence = 3, ActivityId = "tool-m1", AgentId = agentId, MembershipId = membershipId, BranchId = branchId,
+                    SessionKey = "sess-1", Kind = "tool", Subtype = "command", Summary = "shared multi-turn cmd", Status = "completed",
+                    StartedAt = now.AddMinutes(-5), EndedAt = now.AddMinutes(-5).AddSeconds(1), ObservedAt = now.AddMinutes(-5), TimeSource = "receiver"
+                }
+            ],
+            HasMore: false,
+            LatestSequence: 3));
+        group.SetTimelineActivities(timeline);
+
+        var subagentTask = new BackgroundTaskView
+        {
+            AgentId = agentId,
+            AgentName = member.Name,
+            MembershipId = membershipId,
+            BranchId = branchId,
+            SessionKey = "sess-1",
+            ReceivedAt = now.AddMinutes(-10),
+            Live = false,
+            Task = new ReceiverBackgroundTask
+            {
+                Id = "sub-1",
+                Kind = ReceiverBackgroundTaskKinds.Subagent,
+                Title = "research",
+                Status = ReceiverWorkItemStatuses.Completed,
+                StartedAt = now.AddMinutes(-10),
+                EndedAt = now.AddMinutes(-9),
+                UpdatedAt = now.AddMinutes(-9)
+            }
+        };
+        group.Background.Apply([subagentTask], [BackgroundTaskRow.Create(subagentTask, null, now)]);
+
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(
+            ProjectId: projectId,
+            BranchId: branchId,
+            Turns: [attrSingle, attrMulti],
+            Messages: [],
+            Activities:
+            [
+                new ActivityItemAttribution("tool-s1", attrSingle),
+                new ActivityItemAttribution("tool-s2", attrSingle),
+                new ActivityItemAttribution("tool-m1", attrMulti)
+            ],
+            BackgroundTasks:
+            [
+                new ActivityBackgroundAttribution(new ActivityBackgroundRef(membershipId, "sess-1", "sub-1"), attrSingle)
+            ]));
+
+        var detail = new MemberDetailView { DataContext = new DetailGroupFixture(member, group) };
+        var window = new Window
+        {
+            Content = detail, Width = 432, Height = 720, ShowActivated = false, ShowInTaskbar = false,
+            Title = "HarnessHub synthetic member detail turns"
+        };
+        window.Show();
+        try
+        {
+            Drain();
+            var card = detail.Card;
+            Assert(card.HasLifetimeCost && card.LifetimeCostCompactText == "$4.82" && card.IsLifetimeCostPartial,
+                "avatar card summary lost partial lifetime cost");
+            Assert(card.HasTurnCount && card.Turns.Count == 4,
+                $"expected 1 active + 3 completed snapshot turns, got {card.Turns.Count}");
+            Assert(card.Turns[0].IsRunning && card.Turns[0].NumberText == "#4",
+                "active running turn must be pinned at top with newest turn number");
+
+            var singleTurn = card.Turns.Single(t => t.Key == "usage-single-1");
+            Assert(singleTurn.NumberText == "#1" && singleTurn.HasToolCount && singleTurn.ToolCountText == "2"
+                && singleTurn.HasSubagentCount && singleTurn.SubagentCountText == "1"
+                && singleTurn.HasCost && singleTurn.CostText == "$0.34" && !singleTurn.IsCostPartial
+                && singleTurn.HasThroughput && singleTurn.ThroughputValue == "300"
+                && singleTurn.Tags.Any(tag => tag.IsSubagent && tag.Label == "research"),
+                "1-to-1 single-turn snapshot did not reliably attribute its tools, subagent, throughput or cost");
+
+            var multiTurn1 = card.Turns.Single(t => t.Key == "usage-multi-1");
+            var multiTurn2 = card.Turns.Single(t => t.Key == "usage-multi-2");
+            Assert(!multiTurn1.HasToolCount && !multiTurn1.HasSubagentCount && !multiTurn2.HasToolCount && !multiTurn2.HasSubagentCount
+                && multiTurn1.IsCostPartial && !multiTurn2.IsCostPartial,
+                "multi-turn action must NOT guess or duplicate action-level tools/subagents onto individual turns");
+
+            // Expand single turn and verify expanded state survives live refresh.
+            card.ToggleTurn(singleTurn);
+            Drain();
+            Assert(singleTurn.IsExpanded, "toggling completed turn did not expand it");
+            card.Refresh(member, group);
+            Drain();
+            Assert(card.Turns.Single(t => t.Key == "usage-single-1").IsExpanded,
+                "live refresh lost expanded turn state");
+
+            Save(detail, screenshots, "member-detail-turns.png");
+        }
+        finally { window.Close(); }
+    }
+
+    /// <summary>
+    /// 2026-12-22 Item 7: hovering a friend's avatar inside the conversation renders the redesigned compact hover card
+    /// (3-cell summary hiding missing stats, honest session vs turn cache label, no click/overflow filler hints).
     /// </summary>
     private static void CheckChatAvatarTipAndCacheBar(string? screenshots)
     {
@@ -248,23 +510,19 @@ internal static class ReceiverCostChecks
             try
             {
                 Drain();
-                var text = Descendants<TextBlock>(tip).Select(block => block.Text).ToArray();
-                Assert(text.Contains("本次会话缓存命中") && text.Contains("40.0%"),
-                    "the chat avatar hover card did not show the session cache-hit text: " + string.Join(" | ", text));
-                var bar = Descendants<QuotaBar>(tip).SingleOrDefault(item => item.Name == "CacheHitBar");
-                Assert(bar is { IsVisible: true } && Math.Abs(bar.Ratio - 0.4) < 0.001
-                    && AutomationProperties.GetName(bar).Contains("缓存命中", StringComparison.Ordinal),
-                    "the chat avatar hover card lost its cache-hit bar, ratio or accessible name");
+                var text = Descendants<TextBlock>(tip).Where(b => b.IsVisible).Select(block => block.Text).ToArray();
+                Assert(text.Contains("缓存命中") && text.Contains("40.0%")
+                    && text.Contains("会话 Token") && text.Contains("120")
+                    && !text.Contains("会话费用")
+                    && !text.Any(t => t.Contains("点头像查看", StringComparison.Ordinal)),
+                    "the chat avatar hover card did not show compact cache/tokens tiles without missing-cost or click hints: " + string.Join(" | ", text));
                 Save(tip, screenshots, "chat-avatar-runtime-tip.png");
                 Update(member, Runtime() with { SessionUsage = null }, live: true);
                 Drain();
-                text = Descendants<TextBlock>(tip).Select(block => block.Text).ToArray();
-                bar = Descendants<QuotaBar>(tip).SingleOrDefault(item => item.Name == "CacheHitBar");
-                Assert(text.Contains("这一轮缓存命中") && text.Contains("15.0%")
-                    && !text.Contains("本次会话缓存命中") && bar is { IsVisible: true }
-                    && Math.Abs(bar.Ratio - 0.15) < 0.001
-                    && AutomationProperties.GetName(bar).StartsWith("这一轮", StringComparison.Ordinal),
-                    "the avatar hover card did not refresh the fallback scope, ratio and accessible text together");
+                text = Descendants<TextBlock>(tip).Where(b => b.IsVisible).Select(block => block.Text).ToArray();
+                Assert(text.Contains("缓存命中（这一轮）") && text.Contains("15.0%")
+                    && !text.Contains("会话 Token"),
+                    "the avatar hover card did not refresh to turn-fallback cache scope and hide missing session tokens: " + string.Join(" | ", text));
             }
             finally { tip.IsOpen = false; }
         }
@@ -330,6 +588,16 @@ internal static class ReceiverCostChecks
     public sealed class DetailFixture(MemberViewModel member)
     {
         public MemberViewModel DetailMember { get; } = member;
+        public ICommand CloseMemberCommand { get; } = new RelayCommand(() => { });
+        public ICommand RemoveFromGroupCommand => CloseMemberCommand;
+        public bool CanRemoveDetailMember => false;
+        public string? DetailError => null;
+    }
+
+    public sealed class DetailGroupFixture(MemberViewModel member, GroupViewModel group)
+    {
+        public MemberViewModel DetailMember { get; } = member;
+        public GroupViewModel DetailGroup { get; } = group;
         public ICommand CloseMemberCommand { get; } = new RelayCommand(() => { });
         public ICommand RemoveFromGroupCommand => CloseMemberCommand;
         public bool CanRemoveDetailMember => false;

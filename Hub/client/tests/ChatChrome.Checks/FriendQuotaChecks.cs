@@ -210,12 +210,16 @@ internal static class FriendQuotaChecks
         window = Show(detail);
         try
         {
-            var absent = (TextBlock)detail.FindName("MemberQuotaAbsent");
-            Assert(absent.IsVisible && !((ItemsControl)detail.FindName("MemberQuotaSources")).IsVisible && absent.Text.Contains("不算作 0", StringComparison.Ordinal),
-                "member detail hid the absent reason or drew an empty quota");
+            var section = (FrameworkElement)detail.FindName("MemberQuotaSection");
+            var sources = (ItemsControl)detail.FindName("MemberQuotaSources");
+            Assert(!section.IsVisible && !sources.IsVisible,
+                "member detail should hide the quota section cleanly when no quota is reported");
             silent.UpdateQuota(quota); Drain();
-            Assert(!absent.IsVisible && ((ItemsControl)detail.FindName("MemberQuotaSources")).IsVisible, "detail did not refresh the quota in place");
-            ((FrameworkElement)detail.FindName("MemberQuotaSources")).BringIntoView(); Drain();
+            Assert(section.IsVisible && sources.IsVisible, "detail did not refresh the quota in place");
+            var detailTexts = Descendants<TextBlock>(sources).Where(b => b.IsVisible).Select(b => b.Text).ToArray();
+            Assert(detailTexts.Contains("5 小时") && detailTexts.Contains("12%") && detailTexts.Contains("82%"),
+                "detail quota section did not show integer-rounded percentages: " + string.Join(" | ", detailTexts));
+            sources.BringIntoView(); Drain();
             Save(detail, screenshots, "friend-quota-detail.png");
         }
         finally { window.Close(); }
@@ -235,22 +239,40 @@ internal static class FriendQuotaChecks
             try
             {
                 Drain();
-                var texts = Descendants<TextBlock>(tip).Select(block => block.Text).ToArray();
-                Assert(texts.Contains("额度") && texts.Contains("剩 12%") && texts.Contains("另有 1 项，点头像查看") && !texts.Contains("1,200 / 2,000 积分"),
-                    "chat avatar tooltip did not show the first three meters and the overflow hint: " + string.Join(" | ", texts));
+                var texts = Descendants<TextBlock>(tip).Where(block => block.IsVisible).Select(block => block.Text).ToArray();
+                Assert(texts.Contains("额度") && texts.Contains("12%") && texts.Contains("82%")
+                       && texts.Contains("CNY 48.6") && texts.Contains("1,200 / 2,000")
+                       && !texts.Any(t => t.Contains("另有", StringComparison.Ordinal) || t.Contains("点头像查看", StringComparison.Ordinal)),
+                    "chat avatar tooltip did not render integer-% quota rows cleanly without overflow/click hints: " + string.Join(" | ", texts));
                 Save(tip, screenshots, "friend-quota-chat-tip.png");
             }
             finally { tip.IsOpen = false; }
 
+            // Quota refresh failure renders a single warning row at the bottom of the hover card.
+            var failedFriend = ContractMapping.ToFriend(Agent() with
+            {
+                Quota = new AgentQuotaView
+                {
+                    Sources =
+                    [
+                        Source(connector, "Claude Code", new ReceiverQuotaSnapshot
+                        {
+                            ObservedAt = now.AddMinutes(-2),
+                            Meters = [Percent("weekly", "本周", "92.6", now.AddDays(2))],
+                            Error = new ReceiverQuotaError { Code = "rate_limited", At = now.AddMinutes(-1) }
+                        }, now)
+                    ]
+                }
+            });
             var panel = new OverviewPanel();
-            var hover = new ToolTip { Content = OverviewPanel.BuildHoverCard(group, friend, friend.AgentId!.Value), ContentTemplate = (DataTemplate)panel.FindResource("MemberRuntimeCardTemplate"), PlacementTarget = anchor };
+            var hover = new ToolTip { Content = OverviewPanel.BuildHoverCard(group, failedFriend, failedFriend.AgentId!.Value), ContentTemplate = (DataTemplate)panel.FindResource("MemberRuntimeCardTemplate"), PlacementTarget = anchor };
             hover.IsOpen = true;
             try
             {
                 Drain();
-                var texts = Descendants<TextBlock>(hover).Select(block => block.Text).ToArray();
-                Assert(texts.Contains("额度") && texts.Contains("5 小时") && (texts.Contains("2 小时 13 分后重置") || texts.Contains("2 小时 14 分后重置")),
-                    "overview avatar hover card lost the quota section: " + string.Join(" | ", texts));
+                var texts = Descendants<TextBlock>(hover).Where(block => block.IsVisible).Select(block => block.Text).ToArray();
+                Assert(texts.Contains("额度") && texts.Contains("本周") && texts.Contains("93%") && texts.Contains("额度刷新失败"),
+                    "overview avatar hover card lost rounded integer-% quota or bottom refresh-failure warning: " + string.Join(" | ", texts));
                 Save(hover, screenshots, "friend-quota-overview-hover.png");
             }
             finally { hover.IsOpen = false; }

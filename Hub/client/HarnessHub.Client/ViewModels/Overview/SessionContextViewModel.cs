@@ -84,6 +84,10 @@ public sealed class SessionContextViewModel : HarnessHub.Client.Behaviors.IStabl
         : Loc.T("Work.0096");
     /// <summary>The avatar card legend shows amounts whenever any breakdown was reported.</summary>
     public bool HasBreakdown => context?.Breakdown is not null;
+    public bool HasSystemTokens => Known(context?.Breakdown?.SystemTokens);
+    public bool HasToolsTokens => Known(context?.Breakdown?.ToolsTokens);
+    public bool HasMessageTokens => Known(context?.Breakdown?.MessageTokens);
+    public bool HasAnyKnownBreakdown => HasSystemTokens || HasToolsTokens || HasMessageTokens;
     /// <summary>Why the composition is missing or partial; null when all three parts are known.</summary>
     public string? CompositionGapText => context?.Breakdown is null ? Loc.T("Work.0094")
         : double.IsNaN(SystemShare) ? Loc.T("Work.0095")

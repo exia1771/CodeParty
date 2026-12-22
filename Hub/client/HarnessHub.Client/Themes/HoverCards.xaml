@@ -77,16 +77,15 @@
         </controls:LiquidBorder>
     </ControlTemplate>
 
-    <!-- 2026-11-08 共享完整卡的外壳：内容固定 300 宽，外壳 MaxWidth 336（300 + 左右内边距 28 + 细边 2 + 余量），
-         100 / 150 / 200% DPI 下都不裁切。左侧栏仍用原来的 HoverCardTemplate，避免改变它的大小。 -->
+    <!-- 2026-12-22 共享头像悬浮提示外壳：圆角 12、白底细边框，内容固定 300 宽，100/150/200% DPI 下均不裁切。 -->
     <ControlTemplate x:Key="RuntimeCardTemplate" TargetType="ToolTip">
-        <controls:LiquidBorder Margin="12" CornerRadius="16" Padding="14,12" MaxWidth="336" Background="{DynamicResource Brush.Tip}"
-                BorderBrush="{DynamicResource Brush.Liquid.Rim}" BorderThickness="1">
+        <Border Margin="12" CornerRadius="12" Padding="0" MaxWidth="328" Background="{DynamicResource Brush.Tip}"
+                BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}" BorderThickness="1">
             <Border.Effect>
-                <DropShadowEffect BlurRadius="20" ShadowDepth="4" Direction="270" Opacity="0.18" Color="{DynamicResource Color.Shadow}" />
+                <DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.16" Color="{DynamicResource Color.Shadow}" />
             </Border.Effect>
             <ContentPresenter />
-        </controls:LiquidBorder>
+        </Border>
     </ControlTemplate>
 
     <!-- 好友运行信息：DataContext = 好友（MemberViewModel） -->
@@ -148,71 +147,118 @@
         </StackPanel>
     </DataTemplate>
 
-    <!-- 聊天消息头像 + 全景坞头像共用的完整运行卡（2026-11-08）：同一份 MemberRuntimeCardViewModel、同一个固定 300 宽模板。
-         模型 / 缓存不受 HasRuns 影响；未知 / 不提供 / 输入为 0 只显示文字空态且不画 0% 命中；真实 0% 画空轨。 -->
+    <!-- 聊天消息头像 + 全景坞 / 成员活动头像共用的悬浮提示卡（2026-12-22 改版）：
+         固定 300 宽，头部「状态 · 模型 · 思考级别」（不写“（配置）”），当前步骤单行，三格汇总（缺失隐藏），
+         上下文单条堆叠条 + 图例（缺失隐藏），额度每项一行（百分比取整），刷新失败在底部一行警示色提示。 -->
     <DataTemplate x:Key="MemberRuntimeCardTemplate" DataType="{x:Type members:MemberRuntimeCardViewModel}">
         <StackPanel x:Name="RuntimeCardRoot" Width="300" TextElement.Foreground="{DynamicResource Brush.Text}"
                     AutomationProperties.Name="{Binding AccessibleText}">
-            <!-- 头部：头像（连接点 + 文字）、名字、连接 / 状态、演示 / 上次徽标 -->
-            <DockPanel>
-                <controls:Avatar Size="48" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
-                                 ImageSource="{Binding Member.AvatarImage}" Connection="{Binding Member.ConnectionDot}" ConnectionText="{Binding Member.ConnectionText}"
-                                 VerticalAlignment="Top" />
-                <StackPanel Margin="10,0,0,0" VerticalAlignment="Center" HorizontalAlignment="Left">
+            <!-- 头部：头像（工作中叠细进度环）、名字、状态行（工作中 · 模型 · 思考级别） -->
+            <DockPanel Margin="14,14,14,12">
+                <Grid DockPanel.Dock="Left" Width="46" Height="46" Margin="-3,-3,9,-3" VerticalAlignment="Center">
+                    <controls:RingGauge Width="46" Height="46" Thickness="3"
+                                        Value="{Binding AvatarProgressRatio}"
+                                        TrackBrush="{DynamicResource Brush.Meter.Track}"
+                                        FillBrush="{DynamicResource Brush.Presence.Working}"
+                                        Visibility="{Binding ShowWorkingRing, Converter={StaticResource HoverCard.VisibleWhen}}" />
+                    <controls:Avatar Size="40" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
+                                     ImageSource="{Binding Member.AvatarImage}"
+                                     Connection="{Binding Member.ConnectionDot}" ConnectionText="{Binding Member.ConnectionText}"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Grid>
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Stretch">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
-                        <TextBlock x:Name="NameText" Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                                   MaxWidth="180" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
-                        <Border CornerRadius="6" Padding="6,0" Margin="6,0,0,0" VerticalAlignment="Center" Background="{DynamicResource Brush.WarningSoft}"
+                        <TextBlock x:Name="NameText" Text="{Binding Name}" FontSize="14" FontWeight="SemiBold"
+                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxWidth="188"
+                                   HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
+                        <Border CornerRadius="6" Padding="5,0" Margin="6,0,0,0" VerticalAlignment="Center"
+                                Background="{DynamicResource Brush.WarningSoft}"
                                 Visibility="{Binding HasQuality, Converter={StaticResource HoverCard.VisibleWhen}}">
                             <TextBlock Text="{Binding QualityText}" FontSize="10.5" Foreground="{DynamicResource Brush.Warning}" />
                         </Border>
                     </StackPanel>
-                    <TextBlock x:Name="StatusLineText" Text="{Binding StatusLine}" FontSize="11.5" Margin="0,1,0,0" HorizontalAlignment="Left" MaxWidth="242" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                               Foreground="{DynamicResource Brush.TextMuted}"
-                               Visibility="{Binding HasStatusLine, Converter={StaticResource HoverCard.VisibleWhen}}" />
-                    <TextBlock Text="{Binding HistoricalRuntimeText}" FontSize="11.5" Margin="0,2,0,0" HorizontalAlignment="Left"
-                               Foreground="{DynamicResource Brush.Warning}"
-                               Visibility="{Binding HistoricalRuntimeText, Converter={StaticResource HoverCard.VisibleWhen}}" />
+                    <TextBlock x:Name="StatusLineText" Text="{Binding HoverStatusLine}" FontSize="12" Margin="0,2,0,0"
+                               HorizontalAlignment="Left" TextWrapping="Wrap"
+                               Foreground="{DynamicResource Brush.TextSubtle}"
+                               Visibility="{Binding HasHoverStatusLine, Converter={StaticResource HoverCard.VisibleWhen}}" />
                 </StackPanel>
             </DockPanel>
-            <Rectangle Height="1" Margin="0,9,0,8" Fill="{DynamicResource Brush.Border}" />
 
-            <!-- 模型与思考级别上下两行（2026-12-10 C04）：悬浮卡是 ToolTip，内部的 ToolTip / 跑马灯都不可靠，
-                 所以长模型名直接按字符换行显示全名，不再中间省略。思考级别徽标放第二行，可用整卡宽度；
-                 值仍只来自接收端上报的 reasoning，没上报写“未提供”、不支持写“不提供”，弱化颜色，不编造。 -->
-            <TextBlock x:Name="ModelNameText" Text="{Binding ModelText}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"
-                       Foreground="{DynamicResource Brush.Text}" AutomationProperties.Name="{Binding ModelToolTip}" />
-            <Border x:Name="ReasoningBadge" Margin="0,4,0,0" Padding="7,2" CornerRadius="6" HorizontalAlignment="Left" Background="{DynamicResource Brush.Hover}"
-                    AutomationProperties.Name="{Binding ReasoningAccessibleText}">
-                <TextBlock Text="{Binding ReasoningBadgeText}" Tag="{Binding ReasoningIsMissing}" Style="{StaticResource RuntimeCard.BadgeText}"
-                           MaxWidth="286" TextWrapping="Wrap" TextTrimming="None" />
+            <!-- 当前步骤（仅进行中且有确认步骤时显示） -->
+            <Border x:Name="CurrentStepStrip" Margin="14,0,14,0" Padding="10,7" CornerRadius="8"
+                    Background="{DynamicResource Brush.Surface.SelectedRow}"
+                    BorderBrush="{DynamicResource Brush.SelectedOutline}" BorderThickness="1"
+                    Visibility="{Binding HasCurrentStep, Converter={StaticResource HoverCard.VisibleWhen}}">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Left" Text="{Binding CurrentStepFraction}" FontSize="12" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,0,8,0"
+                               Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding CurrentStepTitle}" FontSize="12" Foreground="{DynamicResource Brush.Text}"
+                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
+                </DockPanel>
             </Border>
 
-            <!-- 缓存命中：优先会话累计，回退这一轮时同步显示作用域；只有真实比例才画条 -->
-            <DockPanel Margin="0,8,0,0">
-                <TextBlock DockPanel.Dock="Right" Text="{Binding CacheHitText}" Tag="{Binding CacheHitIsMissing}"
-                           Style="{StaticResource RuntimeCard.Metric}" VerticalAlignment="Bottom" Margin="8,0,0,0" />
-                <TextBlock Text="{Binding CacheHitLabel}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap"
-                           VerticalAlignment="Bottom" MaxWidth="150" />
-            </DockPanel>
-            <controls:QuotaBar x:Name="CacheHitBar" Height="5" Margin="0,5,0,0" Ratio="{Binding CacheHitBarRatio}"
-                               TrackBrush="{DynamicResource Brush.Meter.Track}" FillBrush="{DynamicResource Brush.Meter.Fill}" AutomationProperties.Name="{Binding CacheHitBarAccessibleText}"
-                               Visibility="{Binding HasCacheHitBar, Converter={StaticResource HoverCard.VisibleWhen}}" />
-            <TextBlock Text="{Binding CacheHitNote}" FontSize="11" TextWrapping="Wrap"
-                       Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,3,0,0" />
+            <!-- 三格汇总：缓存命中 / 会话 Token / 会话费用（缺失项自动隐藏，全部缺失时整块隐藏） -->
+            <Border x:Name="HoverSummaryStrip" Margin="14,10,14,0" CornerRadius="10"
+                    Background="{DynamicResource Brush.Surface.Card}"
+                    BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="1"
+                    Opacity="{Binding NumbersOpacity}"
+                    Visibility="{Binding HasSummaryMetrics, Converter={StaticResource HoverCard.VisibleWhen}}">
+                <ItemsControl ItemsSource="{Binding SummaryMetrics}" Focusable="False">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Rows="1" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Padding="10,8" BorderBrush="{DynamicResource Brush.BorderHairline}"
+                                    ToolTip="{Binding ToolTip}" AutomationProperties.Name="{Binding AccessibleName}">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="BorderThickness" Value="0" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding ShowLeftDivider}" Value="True">
+                                                <Setter Property="BorderThickness" Value="1,0,0,0" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Label}" FontSize="10.5" Foreground="{DynamicResource Brush.TextSubtle}"
+                                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                                    <DockPanel HorizontalAlignment="Left" Margin="0,2,0,0">
+                                        <TextBlock DockPanel.Dock="Right" Text="*" FontSize="14.5" FontWeight="Bold" Margin="1,0,0,0"
+                                                   Foreground="{DynamicResource Brush.Data.Partial}"
+                                                   Visibility="{Binding IsPartial, Converter={StaticResource HoverCard.VisibleWhen}}" />
+                                        <TextBlock Text="{Binding Value}" FontSize="14.5" FontWeight="SemiBold"
+                                                   Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Text}"
+                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                                    </DockPanel>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Border>
 
-            <Rectangle Height="1" Margin="0,9,0,8" Fill="{DynamicResource Brush.Border}" />
-
-            <!-- 上下文构成（2026-12-10 C02）：悬浮卡宿主是 ToolTip，任何按下都会关掉它，原“点条弹小卡”在实际入口看不住。
-                 现在构成条下方常驻一行三列图例（系统 / 工具 / 消息 + 大小），悬停或键盘聚焦打开卡片即可持续查看，
-                 不需要再点。接收端没报构成时只显示一行原因；部分上报时未知项写“未提供”并附原因，不显示为 0。 -->
-            <StackPanel x:Name="ContextComposition" Opacity="{Binding NumbersOpacity}" Margin="0,0,0,8">
-                <!-- 构成不完整时条只画已用占比：用中性的 Meter 色，避免和下方「系统」图例同色而被读成系统占比。 -->
-                <controls:ContextBar x:Name="ContextUsageBar" Height="22" FirstLabel="{loc:T Ui.0140}" FirstShare="{Binding ContextFirstShare}"
-                                     SecondShare="{Binding ContextSecondShare}" ThirdShare="{Binding ContextThirdShare}"
+            <!-- 上下文：单条堆叠条 + 系统 / 工具 / 消息图例（缺失上下文时整块隐藏，缺失子项不显示） -->
+            <StackPanel x:Name="ContextComposition" Margin="14,12,14,0" Opacity="{Binding NumbersOpacity}"
+                        Visibility="{Binding HasHoverContext, Converter={StaticResource HoverCard.VisibleWhen}}">
+                <DockPanel Margin="0,0,0,3">
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding Context.WindowText}" FontSize="11"
+                               Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}" />
+                    <TextBlock Text="{loc:T Ui.0143}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}" />
+                </DockPanel>
+                <controls:ContextBar x:Name="ContextUsageBar" Height="12" FirstLabel="{loc:T Ui.0140}"
+                                     FirstShare="{Binding ContextFirstShare}"
+                                     SecondShare="{Binding ContextSecondShare}"
+                                     ThirdShare="{Binding ContextThirdShare}"
                                      SecondBrush="{DynamicResource Brush.Usage.CacheRead}"
-                                     ThirdBrush="{DynamicResource Brush.Usage.Output}" TrackBrush="{DynamicResource Brush.Liquid.Track}"
-                                     SeparatorBrush="{DynamicResource Brush.Surface.Card}" ToolTipService.IsEnabled="False"
+                                     ThirdBrush="{DynamicResource Brush.Usage.Output}"
+                                     TrackBrush="{DynamicResource Brush.Meter.Track}"
+                                     SeparatorBrush="{DynamicResource Brush.Surface.Card}"
+                                     ToolTipService.IsEnabled="False"
                                      AutomationProperties.Name="{Binding Context.DetailText}">
                     <controls:ContextBar.Style>
                         <Style TargetType="controls:ContextBar">
@@ -225,86 +271,91 @@
                         </Style>
                     </controls:ContextBar.Style>
                 </controls:ContextBar>
-                <UniformGrid x:Name="ContextLegend" Rows="1" Columns="3" Margin="0,6,0,0" DataContext="{Binding Context}"
-                             Visibility="{Binding HasBreakdown, Converter={StaticResource HoverCard.VisibleWhen}}">
-                    <StackPanel Margin="0,0,6,0">
-                        <StackPanel Orientation="Horizontal">
-                            <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{DynamicResource Brush.Usage.CacheWrite}" VerticalAlignment="Center" />
-                            <TextBlock Text="{loc:T Ui.0142}" FontSize="11" Margin="5,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
-                        </StackPanel>
-                        <TextBlock Text="{Binding SystemAmount}" FontSize="12" FontWeight="SemiBold" Margin="0,1,0,0" TextWrapping="Wrap"
-                                   Foreground="{DynamicResource Brush.Text}" AutomationProperties.Name="{Binding SystemText}" />
+                <WrapPanel x:Name="ContextLegend" Margin="0,3,0,0" DataContext="{Binding Context}"
+                           Visibility="{Binding HasAnyKnownBreakdown, Converter={StaticResource HoverCard.VisibleWhen}}">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,12,2"
+                                Visibility="{Binding HasSystemTokens, Converter={StaticResource HoverCard.VisibleWhen}}">
+                        <Rectangle Width="7" Height="7" RadiusX="2" RadiusY="2" Fill="{DynamicResource Brush.Usage.CacheWrite}" VerticalAlignment="Center" Margin="0,0,4,0" />
+                        <TextBlock Text="{Binding SystemText}" FontSize="11.5" Typography.NumeralAlignment="Tabular"
+                                   Foreground="{DynamicResource Brush.TextMuted}" AutomationProperties.Name="{Binding SystemText}" />
                     </StackPanel>
-                    <StackPanel Margin="3,0">
-                        <StackPanel Orientation="Horizontal">
-                            <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{DynamicResource Brush.Usage.CacheRead}" VerticalAlignment="Center" />
-                            <TextBlock Text="{loc:T Ui.0010}" FontSize="11" Margin="5,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
-                        </StackPanel>
-                        <TextBlock Text="{Binding ToolsAmount}" FontSize="12" FontWeight="SemiBold" Margin="0,1,0,0" TextWrapping="Wrap"
-                                   Foreground="{DynamicResource Brush.Text}" AutomationProperties.Name="{Binding ToolsText}" />
+                    <StackPanel Orientation="Horizontal" Margin="0,0,12,2"
+                                Visibility="{Binding HasToolsTokens, Converter={StaticResource HoverCard.VisibleWhen}}">
+                        <Rectangle Width="7" Height="7" RadiusX="2" RadiusY="2" Fill="{DynamicResource Brush.Usage.CacheRead}" VerticalAlignment="Center" Margin="0,0,4,0" />
+                        <TextBlock Text="{Binding ToolsText}" FontSize="11.5" Typography.NumeralAlignment="Tabular"
+                                   Foreground="{DynamicResource Brush.TextMuted}" AutomationProperties.Name="{Binding ToolsText}" />
                     </StackPanel>
-                    <StackPanel Margin="6,0,0,0">
-                        <StackPanel Orientation="Horizontal">
-                            <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{DynamicResource Brush.Usage.Output}" VerticalAlignment="Center" />
-                            <TextBlock Text="{loc:T Ui.0011}" FontSize="11" Margin="5,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
-                        </StackPanel>
-                        <TextBlock Text="{Binding MessageAmount}" FontSize="12" FontWeight="SemiBold" Margin="0,1,0,0" TextWrapping="Wrap"
-                                   Foreground="{DynamicResource Brush.Text}" AutomationProperties.Name="{Binding MessageText}" />
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,2"
+                                Visibility="{Binding HasMessageTokens, Converter={StaticResource HoverCard.VisibleWhen}}">
+                        <Rectangle Width="7" Height="7" RadiusX="2" RadiusY="2" Fill="{DynamicResource Brush.Usage.Output}" VerticalAlignment="Center" Margin="0,0,4,0" />
+                        <TextBlock Text="{Binding MessageText}" FontSize="11.5" Typography.NumeralAlignment="Tabular"
+                                   Foreground="{DynamicResource Brush.TextMuted}" AutomationProperties.Name="{Binding MessageText}" />
                     </StackPanel>
-                </UniformGrid>
-                <TextBlock x:Name="ContextCompositionNote" DataContext="{Binding Context}" Text="{Binding CompositionGapText}" FontSize="11" Margin="0,5,0,0"
-                           TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextSubtle}"
-                           Visibility="{Binding CompositionGapText, Converter={StaticResource HoverCard.VisibleWhen}}" />
-            </StackPanel>
-            <StackPanel Opacity="{Binding NumbersOpacity}">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                    <TextBlock Text="{loc:T Ui.0143}" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,1,12,0" VerticalAlignment="Top" />
-                    <TextBlock Grid.Column="1" Text="{Binding ContextValue}" Tag="{Binding ContextIsMissing}" Style="{StaticResource RuntimeCard.Value}" />
-                    <TextBlock Grid.Row="1" Text="{loc:T Ui.0144}" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,5,12,0" VerticalAlignment="Top" />
-                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SessionTokensValue}" Tag="{Binding SessionTokensIsMissing}"
-                               Style="{StaticResource RuntimeCard.Value}" Margin="0,5,0,0"
-                               AutomationProperties.HelpText="{Binding SessionTokensToolTip}" />
-                    <TextBlock Grid.Row="2" Text="{Binding SessionCostLabel}" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,5,12,0" VerticalAlignment="Top" />
-                    <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding SessionCostValue}" Tag="{Binding SessionCostIsMissing}"
-                               Style="{StaticResource RuntimeCard.Value}" Margin="0,5,0,0"
-                               AutomationProperties.HelpText="{Binding SessionCostToolTip}" />
-                </Grid>
+                </WrapPanel>
             </StackPanel>
 
-            <!-- 当前 Step（2026-11-24）：只显示实际在执行的计划项；没有可确认 Step 时整块收起。
-                 原“当前任务（推断/声明）”块删除，避免和下方 Step 重复；序号、标题、状态沿用计划本身。 -->
-            <Border Margin="0,10,0,0" Padding="8,6" CornerRadius="9" Background="{DynamicResource Brush.AccentSoft}"
-                    Visibility="{Binding HasCurrentStep, Converter={StaticResource HoverCard.VisibleWhen}}">
-                <StackPanel>
-                    <TextBlock Text="{Binding CurrentStepMeta}" FontSize="10.5" Foreground="{DynamicResource Brush.AccentStrong}"
-                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Text="{Binding CurrentStepTitle}" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,0" MaxHeight="36"
-                               TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" />
+            <!-- 额度：每项一行，百分比取整；不显示“另有 N 项” -->
+            <StackPanel x:Name="HoverQuota" Margin="14,12,14,0"
+                        Visibility="{Binding HasHoverQuota, Converter={StaticResource HoverCard.VisibleWhen}}">
+                <TextBlock Text="{loc:T Member.0004}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,0,0,4" />
+                <ItemsControl ItemsSource="{Binding HoverQuotaMeters}" Focusable="False">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type members:QuotaMeterViewModel}">
+                            <Grid Height="24" AutomationProperties.Name="{Binding AccessibleText}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="114" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" MinWidth="38" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{Binding Label}" FontSize="12"
+                                           Foreground="{DynamicResource Brush.TextMuted}"
+                                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
+                                <controls:QuotaBar x:Name="HoverMeterBar" Grid.Column="1" Height="4" Margin="8,0"
+                                                   Ratio="{Binding Ratio}" VerticalAlignment="Center" IsHitTestVisible="False"
+                                                   TrackBrush="{DynamicResource Brush.Meter.Track}" FillBrush="{DynamicResource Brush.Meter.Fill}"
+                                                   Visibility="{Binding HasRatio, Converter={StaticResource HoverCard.VisibleWhen}}" />
+                                <TextBlock x:Name="HoverMeterValue" Grid.Column="2" Text="{Binding CompactValueText}"
+                                           FontSize="12" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"
+                                           HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
+                            </Grid>
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding Level}" Value="{x:Static members:QuotaLevel.Low}">
+                                    <Setter TargetName="HoverMeterBar" Property="FillBrush" Value="{DynamicResource Brush.Warning}" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Level}" Value="{x:Static members:QuotaLevel.Critical}">
+                                    <Setter TargetName="HoverMeterBar" Property="FillBrush" Value="{DynamicResource Brush.Danger}" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Level}" Value="{x:Static members:QuotaLevel.Exhausted}">
+                                    <Setter TargetName="HoverMeterBar" Property="FillBrush" Value="{DynamicResource Brush.Danger}" />
+                                    <Setter TargetName="HoverMeterValue" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsStale}" Value="True">
+                                    <Setter TargetName="HoverMeterBar" Property="Opacity" Value="0.45" />
+                                    <Setter TargetName="HoverMeterValue" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+
+            <!-- 底部警示行：仅额度刷新失败 / 离线 / 历史过期时出现 -->
+            <DockPanel x:Name="HoverFooterWarning" Margin="14,10,14,12"
+                       ToolTip="{Binding HoverFooterWarningTip}"
+                       Visibility="{Binding HasHoverFooterWarning, Converter={StaticResource HoverCard.VisibleWhen}}">
+                <TextBlock DockPanel.Dock="Right" Text="{Binding HoverFooterWarningTime}" FontSize="11.5"
+                           Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextFaint}"
+                           Margin="8,0,0,0" VerticalAlignment="Center"
+                           Visibility="{Binding HoverFooterWarningTime, Converter={StaticResource HoverCard.VisibleWhen}}" />
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <controls:HubIcon Kind="Warning" Width="13" Height="13" Margin="0,0,6,0"
+                                      Foreground="{DynamicResource Brush.Warning}" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding HoverFooterWarningText}" FontSize="11.5"
+                               Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" VerticalAlignment="Center" />
                 </StackPanel>
-            </Border>
+            </DockPanel>
 
-            <!-- 剩余额度槽位（receiver-quotas.md §5）：账号级，和聊天 / 执行无关；没有上报就整块不出现 -->
-            <StackPanel x:Name="HoverQuota" DataContext="{Binding Member.Quota}" Margin="0,10,0,0"
-                        Visibility="{Binding HasSources, Converter={StaticResource HoverCard.VisibleWhen}, FallbackValue=Collapsed}">
-                <Rectangle Height="1" Margin="0,0,0,8" Fill="{DynamicResource Brush.Border}" />
-                <ContentPresenter Content="{Binding}" ContentTemplate="{DynamicResource QuotaPreviewTemplate}" />
-            </StackPanel>
-
-            <!-- 页脚：更新于 / 数据可能已过期 · 更新于；离线时头部和最后数值保留，只淡化数字区 -->
-            <TextBlock Text="{Binding FreshnessText}" Tag="{Binding ShowStaleNotice}" Style="{StaticResource RuntimeCard.Footer}" Margin="0,9,0,0"
-                       Visibility="{Binding HistoricalRuntimeText, Converter={StaticResource HoverCard.CollapsedWhen}}" />
-            <TextBlock Text="{Binding (controls:HoverCard.Hint), RelativeSource={RelativeSource Self}}" FontSize="11.5"
-                       Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,2,0,0"
-                       Visibility="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource HoverCard.VisibleWhen}}" />
+            <Border Height="12" Visibility="{Binding HasHoverFooterWarning, Converter={StaticResource HoverCard.CollapsedWhen}}" />
         </StackPanel>
     </DataTemplate>
 </ResourceDictionary>

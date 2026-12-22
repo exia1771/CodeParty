@@ -41,15 +41,16 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
         var modelBasis = Runtime?.Runtime.Model?.Basis;
         modelName = Runtime?.RawModelName ?? ConfiguredModelName;
 
+        // 2026-12-22 Item 7: hover card no longer shows "（配置）"; only mark unconfirmed values on ModelText.
         ModelSuffix = modelBasis switch
         {
-            HarnessHub.Contracts.Telemetry.ModelBasis.Configured => Loc.T("Member.0280"),
             HarnessHub.Contracts.Telemetry.ModelBasis.Unknown when modelName is not null => Loc.T("Member.0279"),
             _ when Runtime is null && modelName is not null => Loc.T("Member.0279"),
             _ => string.Empty
         };
 
         CurrentStep = plan?.Current is { IsActive: true } step ? step : null;
+        SummaryMetrics = BuildSummaryMetrics();
     }
 
     public MemberViewModel Member { get; }
@@ -76,6 +77,48 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
     public ConnectionState? Connection => Member.ConnectionDot;
 
     public string StatusLine => Member.CompactStatusLine;
+
+    /// <summary>Clean hover header subtitle: "工作中 · model · reasoning", omitting any missing part and never writing "（配置）".</summary>
+    public string HoverStatusLine
+    {
+        get
+        {
+            var parts = new List<string>(3);
+            var state = HoverStateToken;
+            if (!string.IsNullOrWhiteSpace(state)) parts.Add(state);
+            if (!string.IsNullOrWhiteSpace(modelName)) parts.Add(modelName!);
+            if (!string.IsNullOrWhiteSpace(CleanReasoningEffort)) parts.Add(CleanReasoningEffort!);
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public bool HasHoverStatusLine => HoverStatusLine.Length > 0;
+
+    private string? HoverStateToken
+    {
+        get
+        {
+            if (IsOffline) return ConnectionText;
+            if (Member.IsBusy) return Member.ChatStatusText;
+            return !string.IsNullOrWhiteSpace(Member.ChatStatusText)
+                ? Member.ChatStatusText
+                : Member.CompactStatusLine;
+        }
+    }
+
+    /// <summary>Raw effort value without "（配置）" / "未提供" / "默认"; null when not available.</summary>
+    public string? CleanReasoningEffort
+    {
+        get
+        {
+            if (Runtime?.Runtime is not { } runtime) return ConfiguredReasoningRaw;
+            if (runtime.Reasoning is not { } reasoning) return null;
+            if (reasoning.Basis is HarnessHub.Contracts.Telemetry.ReasoningBasis.Unsupported
+                or HarnessHub.Contracts.Telemetry.ReasoningBasis.NotApplicable)
+                return null;
+            return string.IsNullOrWhiteSpace(reasoning.EffortRaw) ? null : reasoning.EffortRaw.Trim();
+        }
+    }
 
     /// <summary>Deduplicates dot-separated status tokens preserving order and caps at two items.</summary>
     internal static string FormatStatusLine(params string?[] sources)
@@ -184,7 +227,7 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
             HarnessHub.Contracts.Telemetry.ReasoningBasis.Unsupported => Loc.T("Usage.0026"),
             HarnessHub.Contracts.Telemetry.ReasoningBasis.NotApplicable => Loc.T("Usage.0020"),
             _ when string.IsNullOrWhiteSpace(reasoning.EffortRaw) => MissingReasoningValue,
-            HarnessHub.Contracts.Telemetry.ReasoningBasis.Configured => Loc.F("Usage.0028", reasoning.EffortRaw),
+            HarnessHub.Contracts.Telemetry.ReasoningBasis.Configured => reasoning.EffortRaw!,
             HarnessHub.Contracts.Telemetry.ReasoningBasis.Unknown => Loc.F("Usage.0029", reasoning.EffortRaw),
             _ => reasoning.EffortRaw!
         };
@@ -290,10 +333,117 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
 
     public bool HasCurrentStep => CurrentStep is not null;
 
+    /// <summary>Compact fraction for the hover current-step pill: "1/4".</summary>
+    public string CurrentStepFraction => CurrentStep is { } step
+        ? (step.Total > 0 ? $"{step.Index}/{step.Total}" : step.StepText)
+        : string.Empty;
+
+    /// <summary>Progress ring ratio for the hover avatar when actively working on a plan step.</summary>
+    public double AvatarProgressRatio => CurrentStep is { Total: > 0 } step
+        ? Math.Clamp((double)step.Index / step.Total, 0, 1)
+        : double.NaN;
+
+    public bool ShowWorkingRing => HasCurrentStep && !double.IsNaN(AvatarProgressRatio);
+
     /// <summary>"Step 3 of 8 · 进行中" using the plan's own index, total and status.</summary>
     public string CurrentStepMeta => CurrentStep is { } step ? $"{step.StepText} · {step.StatusLabel}" : string.Empty;
 
     public string CurrentStepTitle => CurrentStep?.Text ?? string.Empty;
+
+    /// <summary>Up to 3 hover summary tiles (Cache Hit, Session Tokens, Session Cost); missing items are omitted.</summary>
+    public IReadOnlyList<HoverMetricTile> SummaryMetrics { get; }
+
+    public bool HasSummaryMetrics => SummaryMetrics.Count > 0;
+
+    public bool HasHoverContext => Context.HasContext;
+
+    public bool HasHoverQuota => HoverQuotaMeters.Count > 0;
+
+    public IReadOnlyList<QuotaMeterViewModel> HoverQuotaMeters => Member.Quota?.Sources.FirstOrDefault()?.Meters ?? [];
+
+    public bool HasHoverFooterWarning => !string.IsNullOrEmpty(HoverFooterWarningText);
+
+    public string? HoverFooterWarningText
+    {
+        get
+        {
+            if (Member.Quota is { HasRefreshError: true } q) return q.RefreshFailedShortText;
+            if (Member.Quota is { PreviewNote: { Length: > 0 } note }) return note;
+            if (HistoricalRuntimeText is { Length: > 0 } hist) return hist;
+            if (ShowStaleNotice) return FreshnessText;
+            return null;
+        }
+    }
+
+    public string? HoverFooterWarningTime
+    {
+        get
+        {
+            if (Member.Quota is { HasRefreshError: true } q) return q.RefreshFailedTimeText;
+            if (Member.Quota is { PreviewNote: { Length: > 0 } }) return Member.Quota.UpdatedShortTimeText;
+            return null;
+        }
+    }
+
+    public string? HoverFooterWarningTip => Member.Quota is { HasRefreshError: true } q
+        ? q.RefreshFailedDetailText
+        : HoverFooterWarningText;
+
+    private IReadOnlyList<HoverMetricTile> BuildSummaryMetrics()
+    {
+        var tiles = new List<HoverMetricTile>(3);
+        if (HasCacheHitBar)
+        {
+            tiles.Add(new HoverMetricTile(
+                Label: Runtime?.CacheHitDetailLabel ?? Loc.T("Member.Card.CacheHit"),
+                Value: CacheHitText,
+                IsPartial: false,
+                ToolTip: CacheHitBarTip,
+                AccessibleName: CacheHitAccessibleText,
+                ShowLeftDivider: tiles.Count > 0));
+        }
+
+        if (FormatSessionTokensCompact(Runtime?.Runtime.SessionUsage) is { } tokensText)
+        {
+            tiles.Add(new HoverMetricTile(
+                Label: Loc.T("Ui.0144"),
+                Value: tokensText,
+                IsPartial: false,
+                ToolTip: SessionTokensToolTip,
+                AccessibleName: $"{Loc.T("Ui.0144")} {tokensText}",
+                ShowLeftDivider: tiles.Count > 0));
+        }
+
+        var sessionEstimate = Runtime?.Runtime.CostEstimates?.Session;
+        if (ReceiverCostText.CompactEstimate(sessionEstimate) is { } costText)
+        {
+            tiles.Add(new HoverMetricTile(
+                Label: Loc.T("Member.Card.SessionCost"),
+                Value: costText,
+                IsPartial: ReceiverCostText.IsPartial(sessionEstimate),
+                ToolTip: SessionCostToolTip,
+                AccessibleName: Runtime?.SessionCostLine ?? $"{Loc.T("Member.Card.SessionCost")} {costText}",
+                ShowLeftDivider: tiles.Count > 0));
+        }
+
+        return tiles;
+    }
+
+    internal static string? FormatSessionTokensCompact(ReceiverRuntimeUsage? usage)
+    {
+        if (usage is null || usage.Coverage == "unsupported") return null;
+        var hasIn = IsKnownCounter(usage.InputTokens);
+        var hasOut = IsKnownCounter(usage.OutputTokens);
+        if (!hasIn && !hasOut) return null;
+        long total = (hasIn ? usage.InputTokens.Value!.Value : 0L) + (hasOut ? usage.OutputTokens.Value!.Value : 0L);
+        var estimated = (hasIn && usage.InputTokens.Quality == HarnessHub.Contracts.Telemetry.MetricQuality.Estimated)
+            || (hasOut && usage.OutputTokens.Quality == HarnessHub.Contracts.Telemetry.MetricQuality.Estimated);
+        var formatted = MetricText.Readable(total);
+        return estimated ? Loc.F("Usage.0021", formatted) : formatted;
+    }
+
+    internal static bool IsKnownCounter(HarnessHub.Contracts.Telemetry.CounterValue? counter) =>
+        counter is { Value: >= 0, Quality: HarnessHub.Contracts.Telemetry.MetricQuality.Reported or HarnessHub.Contracts.Telemetry.MetricQuality.Estimated };
 
     /// <summary>One merged screen-reader sentence for the whole card.</summary>
     public string AccessibleText
@@ -318,3 +468,11 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
 
     public override string ToString() => AccessibleText;
 }
+
+public sealed record HoverMetricTile(
+    string Label,
+    string Value,
+    bool IsPartial,
+    string ToolTip,
+    string AccessibleName,
+    bool ShowLeftDivider);

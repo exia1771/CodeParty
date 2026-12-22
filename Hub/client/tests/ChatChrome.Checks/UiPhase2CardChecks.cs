@@ -185,10 +185,9 @@ internal static class UiPhase2CardChecks
         {
             window.UpdateLayout();
             Pump();
+            var contextSection = (FrameworkElement)content.FindName("ContextComposition");
             var legend = (FrameworkElement)content.FindName("ContextLegend");
-            var note = (TextBlock)content.FindName("ContextCompositionNote");
-            var modelText = (TextBlock)content.FindName("ModelNameText");
-            var badge = (FrameworkElement)content.FindName("ReasoningBadge");
+            var statusLine = (TextBlock)content.FindName("StatusLineText");
             var bar = (ContextBar)content.FindName("ContextUsageBar");
             Color Paint(string key) => ((SolidColorBrush)Application.Current.FindResource(key)).Color;
             Color[] categories = [Paint("Brush.Usage.CacheWrite"), Paint("Brush.Usage.CacheRead"), Paint("Brush.Usage.Output")];
@@ -197,8 +196,9 @@ internal static class UiPhase2CardChecks
             Assert(content.FindName("ContextCompositionToggle") is null && content.FindName("ContextCompositionPopup") is null
                 && !Descendants<System.Windows.Controls.Primitives.Popup>(content).Any(),
                 "the hover card still hides its composition behind a click that closes the ToolTip host");
-            Assert(!legend.IsVisible && note.IsVisible && note.Text == card.Context.CompositionNote,
-                "an unreported composition did not show its reason instead of a legend");
+            // 2026-12-22 Item 7: missing context hides the entire context block cleanly instead of showing a filler note.
+            Assert(!contextSection.IsVisible && !legend.IsVisible,
+                "an unreported context should hide ContextComposition cleanly on the hover card");
             Assert(NeutralUsage(), "an unknown composition painted occupancy in a category colour");
 
             const string longModel = "anthropic/claude-sonnet-4-5-20250929-thinking-extended-preview";
@@ -206,30 +206,32 @@ internal static class UiPhase2CardChecks
                 longModel, "xhigh-extended-budget");
             content.DataContext = known;
             Pump(); content.UpdateLayout();
-            var amounts = Descendants<TextBlock>(legend).Where(text => AutomationProperties.GetName(text) is { Length: > 0 }).ToArray();
-            Assert(legend.IsVisible && !note.IsVisible && amounts.Length == 3
-                && amounts.Select(text => text.Text).SequenceEqual(new[] { known.Context.SystemAmount, known.Context.ToolsAmount, known.Context.MessageAmount })
+            var amounts = Descendants<TextBlock>(legend).Where(text => text.IsVisible && AutomationProperties.GetName(text) is { Length: > 0 }).ToArray();
+            Assert(contextSection.IsVisible && legend.IsVisible && amounts.Length == 3
+                && amounts.Select(text => text.Text).SequenceEqual(new[] { known.Context.SystemText, known.Context.ToolsText, known.Context.MessageText })
                 && amounts.Select(AutomationProperties.GetName).SequenceEqual(new[] { known.Context.SystemText, known.Context.ToolsText, known.Context.MessageText }),
                 "the persistent legend lost a category, its amount or its full accessible name");
             AssertFits(content, amounts, "context legend amounts");
             Assert(bar.FirstBrush is SolidColorBrush { Color: var systemFill } && systemFill == categories[0],
                 "a complete composition no longer paints its system segment in the legend colour");
-            var lineHeight = modelText.FontSize * modelText.FontFamily.LineSpacing;
-            Assert(modelText.Text == longModel && modelText.ActualHeight > lineHeight * 1.5 && modelText.TextTrimming == TextTrimming.None,
-                "a long model name was trimmed instead of wrapping to its full text");
-            Assert(badge.TranslatePoint(new Point(), content).Y >= modelText.TranslatePoint(new Point(0, modelText.ActualHeight), content).Y - .5,
-                "the reasoning badge is not on its own line below the model name");
-            AssertFits(content, new[] { modelText }.Concat(Descendants<TextBlock>(badge)).ToArray(), "model / reasoning lines");
-            Console.WriteLine($"RUNTIME CARD width={content.ActualWidth:F1} DIP; model height={modelText.ActualHeight:F1}; legend={string.Join(",", amounts.Select(text => $"{text.ActualWidth:F1}"))}");
+            Assert(statusLine.Text.Contains(longModel, StringComparison.Ordinal)
+                && statusLine.Text.Contains("xhigh-extended-budget", StringComparison.Ordinal)
+                && !statusLine.Text.Contains("（配置）", StringComparison.Ordinal)
+                && statusLine.TextWrapping == TextWrapping.Wrap,
+                $"hover status line did not render full wrapped model/effort without （配置）: '{statusLine.Text}'");
+            AssertFits(content, [statusLine], "hover status line");
+            Console.WriteLine($"RUNTIME CARD width={content.ActualWidth:F1} DIP; status height={statusLine.ActualHeight:F1}; legend={string.Join(",", amounts.Select(text => $"{text.ActualWidth:F1}"))}");
             if (output is not null) SaveCardThemes(content, output, "avatar-runtime-card-composition");
 
             var partial = Card(new ReceiverContextBreakdown { SystemTokens = Estimate(698), ToolsTokens = new CounterValue { Quality = MetricQuality.Unknown }, MessageTokens = Estimate(484302) },
                 "gpt-5", "high");
             content.DataContext = partial;
             Pump(); content.UpdateLayout();
-            Assert(legend.IsVisible && note.IsVisible && note.Text == partial.Context.CompositionNote && !partial.Context.HasComposition
-                && !Descendants<TextBlock>(legend).Any(text => text.Text == "0"),
-                "a partial composition looked complete or turned an unknown part into zero");
+            var partialLegendItems = Descendants<TextBlock>(legend).Where(text => text.IsVisible && AutomationProperties.GetName(text) is { Length: > 0 }).ToArray();
+            Assert(contextSection.IsVisible && legend.IsVisible && !partial.Context.HasComposition
+                && partialLegendItems.Select(t => t.Text).SequenceEqual(new[] { partial.Context.SystemText, partial.Context.MessageText })
+                && !partialLegendItems.Any(text => text.Text.Contains("未提供", StringComparison.Ordinal) || text.Text == "0"),
+                "a partial composition did not hide unknown breakdown items cleanly");
             // The fallback bar is used / window only; it must not reuse the legend's 系统 colour (2026-12-10 round 2).
             Assert(NeutralUsage() && partial.ContextFirstShare == partial.Context.UsedShare && partial.ContextSecondShare == 0 && partial.ContextThirdShare == 0
                 && partial.Context.SystemAmount == known.Context.SystemAmount && partial.Context.ToolsAmount == "未提供" && partial.ContextValue == known.ContextValue,

@@ -222,7 +222,7 @@
                             ToolTipService.InitialShowDelay="250">
                         <Button.ToolTip>
                             <ToolTip Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0"
-                                     Template="{StaticResource RuntimeCardTemplate}" controls:HoverCard.Hint="{loc:T Chat.0589}"
+                                     Template="{StaticResource RuntimeCardTemplate}"
                                      Content="{Binding PlacementTarget.DataContext.Member.RuntimeCard, RelativeSource={RelativeSource Self}}"
                                      ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
                         </Button.ToolTip>

@@ -30,7 +30,7 @@ public sealed class MemberDetailPopupHost : IDisposable
     private const double CardMargin = 12;
     private const double ScreenEdge = 8;
     private const double AnchorGap = 6;
-    private const double PreferredWidth = 540;
+    private const double PreferredWidth = 408;
     private const double PreferredMaxHeight = 620;
 
     private static readonly List<MemberDetailPopupHost> ActiveHosts = [];
@@ -638,6 +638,8 @@ public sealed class MemberDetailPopupHost : IDisposable
         }
 
         public MemberViewModel DetailMember { get; }
+
+        public GroupViewModel? DetailGroup => group;
 
         public ICommand OpenContextFriendEditorCommand { get; }
 

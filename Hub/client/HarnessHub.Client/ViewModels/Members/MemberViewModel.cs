@@ -43,6 +43,7 @@ public sealed class MemberViewModel : ObservableObject
     private ReceiverHistoricalRuntime? historicalRuntime;
     private ChatRuntimeViewModel? runtimeCardSource;
     private MemberRuntimeCardViewModel? runtimeCard;
+    private Overview.Work.WorkPlanViewModel? currentPlan;
     private RouteModelSettingsView? routeModelSettings;
     private AgentLifetimeCostView? lifetimeCost;
     private AgentQuotaView? quotaSource;
@@ -78,6 +79,7 @@ public sealed class MemberViewModel : ObservableObject
             {
                 self.quota = FriendQuotaViewModel.From(source, self.ParticipationConnectorId, self.quotaBuiltAt);
             }
+            self.runtimeCard = null;
             self.OnPropertyChanged(string.Empty);
         });
     }
@@ -401,9 +403,32 @@ public sealed class MemberViewModel : ObservableObject
         OnPropertyChanged(nameof(RuntimeCard));
     }
 
+    /// <summary>Current conversation work plan for this member, when open in a group; null outside a group.</summary>
+    public Overview.Work.WorkPlanViewModel? CurrentPlan => currentPlan;
+
+    internal void UpdateCurrentPlan(Overview.Work.WorkPlanViewModel? value)
+    {
+        if (ReferenceEquals(currentPlan, value)) return;
+        var prevStep = currentPlan?.Current;
+        var nextStep = value?.Current;
+        var prevSame = prevStep?.Id == nextStep?.Id
+            && prevStep?.Text == nextStep?.Text
+            && prevStep?.Status == nextStep?.Status
+            && prevStep?.Index == nextStep?.Index
+            && prevStep?.Total == nextStep?.Total
+            && prevStep?.IsActive == nextStep?.IsActive;
+        currentPlan = value;
+        if (!prevSame)
+        {
+            runtimeCard = null;
+            OnPropertyChanged(nameof(CurrentPlan));
+            OnPropertyChanged(nameof(RuntimeCard));
+        }
+    }
+
     /// <summary>
     /// The shared avatar hover card for this friend (2026-11-08), built from the same current-branch chat
-    /// projection the chat header uses. The chat call site needs no overview / plan, so those blocks collapse.
+    /// projection the chat header uses. Includes the member's live work plan when open in a group.
     /// </summary>
     public MemberRuntimeCardViewModel RuntimeCard
     {
@@ -413,7 +438,7 @@ public sealed class MemberViewModel : ObservableObject
             if (runtimeCard is null || !ReferenceEquals(runtimeCardSource, runtime))
             {
                 runtimeCardSource = runtime;
-                runtimeCard = new MemberRuntimeCardViewModel(this, runtime);
+                runtimeCard = new MemberRuntimeCardViewModel(this, runtime, plan: currentPlan);
             }
 
             return runtimeCard;

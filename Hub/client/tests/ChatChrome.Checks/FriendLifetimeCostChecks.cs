@@ -89,11 +89,25 @@ internal static class FriendLifetimeCostChecks
         try
         {
             var value = (TextBlock)detail.FindName("MemberLifetimeCostValue");
-            Assert(value.IsVisible && value.Text == friend.LifetimeCostText && !friend.HasChatRuntime,
-                "member detail lifetime is tied to the runtime card");
+            var star = (FrameworkElement)detail.FindName("MemberLifetimeCostPartialStar");
+            Assert(value.IsVisible && value.Text == "$0.25" && star.IsVisible && !friend.HasChatRuntime,
+                $"member detail lifetime expected compact '$0.25' + partial star, got '{value.Text}' (visible={value.IsVisible}, star={star.IsVisible})");
             Assert(new TextBlockAutomationPeer(value).GetName().Contains("已冻结", StringComparison.Ordinal),
                 "member detail does not explain deletion freeze");
             Save(detail, screenshots, "member-lifetime-cost.png");
+        }
+        finally { window.Close(); }
+
+        // Missing / unknown lifetime cost must hide the cell cleanly rather than showing "0（未知）".
+        var unknownFriend = ContractMapping.ToFriend(Agent());
+        var unknownDetail = new MemberDetailView { DataContext = new ReceiverCostChecks.DetailFixture(unknownFriend) };
+        window = Show(unknownDetail);
+        try
+        {
+            var value = (TextBlock)unknownDetail.FindName("MemberLifetimeCostValue");
+            var summary = (FrameworkElement)unknownDetail.FindName("SummaryStatsCard");
+            Assert(!value.IsVisible && !summary.IsVisible,
+                "member detail showed lifetime cost or summary strip when all stats are missing");
         }
         finally { window.Close(); }
     }
