@@ -427,6 +427,11 @@
                         <TextBlock x:Name="OverflowName" Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
                                    Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
                                    MaxWidth="168" VerticalAlignment="Center" />
+                        <controls:HubIcon x:Name="OverflowModelSpeed" Kind="{Binding ModelSpeedIcon}"
+                                          Width="12" Height="12" Margin="4,0,0,0" VerticalAlignment="Center"
+                                          Foreground="{DynamicResource Brush.AccentStrong}"
+                                          ToolTip="{Binding ModelSpeedName}" AutomationProperties.Name="{Binding ModelSpeedName}"
+                                          Visibility="{Binding HasModelSpeed, Converter={StaticResource VisibleWhen}}" />
                         <TextBlock x:Name="IdleStatus" Text="{Binding IdleStatusText}" FontSize="12" Margin="8,0,0,0"
                                    Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
                                    TextWrapping="NoWrap" VerticalAlignment="Center" />
