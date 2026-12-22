@@ -190,6 +190,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private readonly ObservableCollection<BubbleHistoryEntryViewModel> historyEntries = [];
     private readonly ObservableCollection<InteractionCardViewModel> pendingInteractions = [];
     private readonly ObservableCollection<BackgroundTaskItemViewModel> backgroundTasks = [];
+    private readonly ObservableCollection<BackgroundTaskItemViewModel> subagentItems = [];
     private readonly ObservableCollection<PlanSegmentItem> planSegments = [];
     private readonly ObservableCollection<BubblePlanStepItem> detailPlanEntries = [];
     private readonly ObservableCollection<BubbleOperationItem> detailRecentOperations = [];
@@ -231,6 +232,10 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private Guid? unloadedAnchorMessageId;
     private string? actionId;
     private int realToolCount;
+    private int commandToolCount;
+    private int readToolCount;
+    private int editToolCount;
+    private int otherToolCount;
     private int realSubagentCount;
     private int realBackgroundCommandCount;
     private string processSummaryText = string.Empty;
@@ -722,7 +727,23 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         : [];
 
     public int RealToolCount => realToolCount;
+    public int CommandToolCount => commandToolCount;
+    public int ReadToolCount => readToolCount;
+    public int EditToolCount => editToolCount;
+    public int OtherToolCount => otherToolCount;
+    public bool HasCommandToolCount => commandToolCount > 0;
+    public bool HasReadToolCount => readToolCount > 0;
+    public bool HasEditToolCount => editToolCount > 0;
+    public bool HasOtherToolCount => otherToolCount > 0;
+    public bool HasSplitToolCounts => HasCommandToolCount || HasReadToolCount || HasEditToolCount;
     public int RealSubagentCount => realSubagentCount;
+    public string SubagentsBadgeText => realSubagentCount == 1
+        ? Loc.T("Members.Card.SubagentSingle")
+        : Loc.F("Members.Card.SubagentsCount", realSubagentCount);
+    public ObservableCollection<BackgroundTaskItemViewModel> SubagentItems => subagentItems;
+    public bool HasLeftMetrics => HasSubagents || HasTools || HasPendingInteractions;
+    public bool HasRightMetrics => HasLiveContext || HasLiveCacheHit || ShowsSpeedMetric;
+    public bool ShowMetricsDivider => HasLeftMetrics && HasRightMetrics;
     public int RealBackgroundCommandCount => realBackgroundCommandCount;
     public bool HasTools => realToolCount > 0;
     public bool HasSubagents => realSubagentCount > 0;
@@ -1266,6 +1287,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         RebuildProcessSummary();
         OnPropertyChanged(nameof(RealSubagentCount));
         OnPropertyChanged(nameof(HasSubagents));
+        OnPropertyChanged(nameof(SubagentsBadgeText));
+        OnPropertyChanged(nameof(HasLeftMetrics));
+        OnPropertyChanged(nameof(ShowMetricsDivider));
         OnPropertyChanged(nameof(SubagentsToolTip));
         OnPropertyChanged(nameof(SubagentsAccessibleName));
     }
@@ -1280,6 +1304,18 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             backgroundTasks.Add(task);
             if (task.IsSubagent) subagentTasks.Add(task);
             else backgroundCommandTasks.Add(task);
+        }
+
+        // Reconcile inline subagent rows in place so live ticks keep visual containers stable.
+        for (var i = subagentItems.Count - 1; i >= 0; i--)
+        {
+            if (!subagentTasks.Contains(subagentItems[i])) subagentItems.RemoveAt(i);
+        }
+        for (var i = 0; i < subagentTasks.Count; i++)
+        {
+            var at = subagentItems.IndexOf(subagentTasks[i]);
+            if (at < 0) subagentItems.Insert(i, subagentTasks[i]);
+            else if (at != i) subagentItems.Move(at, i);
         }
 
         realSubagentCount = subagentTasks.Count;
@@ -1406,10 +1442,26 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             }
         }
 
+        var cmdCount = 0;
+        var readCount = 0;
+        var editCount = 0;
+        var otherCount = 0;
+        void TallySubtype(string? subtype)
+        {
+            switch ((subtype ?? string.Empty).Trim().ToLowerInvariant())
+            {
+                case "command": cmdCount++; break;
+                case "read" or "search" or "fetch": readCount++; break;
+                case "edit": editCount++; break;
+                default: otherCount++; break;
+            }
+        }
+
         attributedTimelineActivities.Clear();
         foreach (var act in timelineTools.Values.OrderBy(a => a.StartedAt == default ? a.ObservedAt : a.StartedAt).ThenBy(a => a.Sequence))
         {
             attributedTimelineActivities.Add(act);
+            TallySubtype(act.Subtype);
             // Only copy the labels. This temporary row is never bound to a view.
             var row = new ChatListActivityRowViewModel(act, observeLanguage: false);
             var statusPart = FormatActivityStatus(act.Status);
@@ -1423,28 +1475,42 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             foreach (var item in FrozenTools())
             {
                 toolCount++;
+                TallySubtype(item.Kind);
                 recentOps.Add(new BubbleOperationItem(item.Title, item.KindIcon, item.StatusLabel, item.StartedAt));
             }
         }
         else if (!isHistoricalSnapshot && activePlan is not null)
         {
-            var seenTitles = new HashSet<string>(recentOps.Select(op => op.Title), StringComparer.Ordinal);
+            var seenIds = new HashSet<string>(StringComparer.Ordinal);
+            var timelineTitleCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var op in recentOps)
+                timelineTitleCounts[op.Title] = timelineTitleCounts.GetValueOrDefault(op.Title) + 1;
+
             void CollectWorkItems(IEnumerable<WorkItemViewModel> workItems)
             {
                 foreach (var item in workItems)
                 {
                     if (item.IsThought) continue;
-                    if (seenTitles.Add(item.Title))
+                    if (!string.IsNullOrEmpty(item.Id) && !seenIds.Add(item.Id)) continue;
+                    if (timelineTitleCounts.TryGetValue(item.Title, out var remaining) && remaining > 0)
                     {
-                        toolCount++;
-                        recentOps.Add(new BubbleOperationItem(item.Title, item.KindIcon, item.StatusLabel, item.StartedAt));
+                        timelineTitleCounts[item.Title] = remaining - 1;
+                        continue;
                     }
+                    toolCount++;
+                    TallySubtype(item.Kind);
+                    var display = !string.IsNullOrWhiteSpace(item.SummaryText) ? item.SummaryText : item.Title;
+                    recentOps.Add(new BubbleOperationItem(display, item.KindIcon, item.StatusLabel, item.StartedAt));
                 }
             }
             foreach (var entry in activePlan.Entries) CollectWorkItems(entry.Items);
             if (activePlan.UnplannedActivity is { } unplanned) CollectWorkItems(unplanned.Items);
         }
         realToolCount = toolCount;
+        commandToolCount = cmdCount;
+        readToolCount = readCount;
+        editToolCount = editCount;
+        otherToolCount = otherCount;
 
         detailRecentOperations.Clear();
         foreach (var op in recentOps.OrderBy(item => item.SortAt).TakeLast(12))

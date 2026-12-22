@@ -324,7 +324,7 @@ public static class OverviewRingChecks
                 tip.PlacementTarget = memberButton;
                 tip.IsOpen = true; Drain(); Pause(200);
                 var tipTexts = Descendants<TextBlock>(tip).Select(block => block.Text).ToArray();
-                Assert(tipTexts.Contains(a.Name) && tipTexts.Any(textValue => textValue.Contains("USD 0.123456789012", StringComparison.Ordinal)), "hover card did not render the friend's numbers");
+                Assert(tipTexts.Contains(a.Name) && tipTexts.Any(textValue => textValue.Contains("$0.123456789012", StringComparison.Ordinal)), "hover card did not render the friend's numbers");
                 // 2026-11-07 user: the card's right side was cut off — the tooltip's MaxWidth was narrower than card + padding + chrome.
                 var hoverBody = Descendants<StackPanel>(tip).First(panelElement => panelElement.Width == 300);
                 var cardHost = (FrameworkElement)VisualTreeHelper.GetParent(hoverBody);

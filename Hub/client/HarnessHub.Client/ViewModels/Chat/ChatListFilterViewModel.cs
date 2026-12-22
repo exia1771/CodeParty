@@ -32,6 +32,17 @@ public enum ChatListGranularity
     Expanded
 }
 
+/// <summary>
+/// Top-level quick scope in the trajectory run-summary header: all entries, key milestones/results,
+/// or failed entries only.
+/// </summary>
+public enum ChatListQuickFilter
+{
+    All,
+    Key,
+    Failed
+}
+
 public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
 {
     private readonly GroupViewModel group;
@@ -49,8 +60,9 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     private bool showTools = true;
     private bool showSkills = true;
     private bool showThoughts = true;
-    private bool showPlanChanges = true;
+    private bool showPlanChanges = false;
     private bool showSubagents = true;
+    private ChatListQuickFilter quickFilter = ChatListQuickFilter.All;
     private ChatListAggregation aggregation = ChatListAggregation.Phase;
     private ChatListGranularity granularity = ChatListGranularity.Aggregated;
     private int pendingCount;
@@ -252,8 +264,33 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         set { if (value) Aggregation = ChatListAggregation.None; }
     }
 
-    public bool HasFilters => mentionsMe || pendingOnly || !showMessages || !showCards || !showTasks || !showDecisions || !showSystem
-        || !showPhases || !showBackgroundTasks || !showTools || !showSkills || !showThoughts || !showSubagents || !showPlanChanges
+    public ChatListQuickFilter QuickFilter
+    {
+        get => quickFilter;
+        set => SetQuickFilter(value);
+    }
+
+    public bool IsQuickAll
+    {
+        get => quickFilter == ChatListQuickFilter.All;
+        set { if (value) QuickFilter = ChatListQuickFilter.All; }
+    }
+
+    public bool IsQuickKey
+    {
+        get => quickFilter == ChatListQuickFilter.Key;
+        set { if (value) QuickFilter = ChatListQuickFilter.Key; }
+    }
+
+    public bool IsQuickFailed
+    {
+        get => quickFilter == ChatListQuickFilter.Failed;
+        set { if (value) QuickFilter = ChatListQuickFilter.Failed; }
+    }
+
+    public bool HasFilters => mentionsMe || pendingOnly || quickFilter != ChatListQuickFilter.All
+        || !showMessages || !showCards || !showTasks || !showDecisions || !showSystem
+        || !showPhases || !showBackgroundTasks || !showTools || !showSkills || !showThoughts || !showSubagents || showPlanChanges
         || aggregation != ChatListAggregation.Phase || granularity != ChatListGranularity.Aggregated;
 
     /// <summary>
@@ -362,6 +399,8 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         get
         {
             var parts = new List<string>();
+            if (quickFilter == ChatListQuickFilter.Key) parts.Add(Loc.T("Trace.Filter.Key"));
+            else if (quickFilter == ChatListQuickFilter.Failed) parts.Add(Loc.T("Trace.Filter.Failed"));
             if (mentionsMe) parts.Add(Loc.T("Chat.List.MentionsMe"));
             if (pendingOnly) parts.Add(Loc.T("Chat.List.Pending"));
             if (!showMessages) parts.Add($"−{Loc.T("Chat.List.Messages")}");
@@ -375,7 +414,7 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
             if (!showThoughts) parts.Add($"−{Loc.T("Work.0168")}");
             if (!showSkills) parts.Add($"−{Loc.T("Chat.List.Skills")}");
             if (!showSubagents) parts.Add($"−{Loc.T("Chat.List.Subagents")}");
-            if (!showPlanChanges) parts.Add($"−{Loc.T("Chat.List.Plans")}");
+            if (showPlanChanges) parts.Add(Loc.T("Chat.List.Plans"));
             if (aggregation != ChatListAggregation.Phase) parts.Add(Loc.T(aggregation == ChatListAggregation.Day ? "Chat.List.ByDay" : "Chat.List.NoAggregation"));
             if (granularity != ChatListGranularity.Aggregated) parts.Add(Loc.T("Chat.List.Granularity.Expanded"));
             return string.Join(" · ", parts);
@@ -396,8 +435,9 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         showTools = true;
         showSkills = true;
         showThoughts = true;
-        showPlanChanges = true;
+        showPlanChanges = false;
         showSubagents = true;
+        quickFilter = ChatListQuickFilter.All;
         aggregation = ChatListAggregation.Phase;
         granularity = ChatListGranularity.Aggregated;
         myMessageIds = null;
@@ -583,6 +623,19 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(Granularity));
         OnPropertyChanged(nameof(IsAggregated));
         OnPropertyChanged(nameof(IsExpandedAll));
+        OnPropertyChanged(nameof(HasFilters));
+        OnPropertyChanged(nameof(Summary));
+        Changed?.Invoke();
+    }
+
+    private void SetQuickFilter(ChatListQuickFilter value)
+    {
+        if (quickFilter == value) return;
+        quickFilter = value;
+        OnPropertyChanged(nameof(QuickFilter));
+        OnPropertyChanged(nameof(IsQuickAll));
+        OnPropertyChanged(nameof(IsQuickKey));
+        OnPropertyChanged(nameof(IsQuickFailed));
         OnPropertyChanged(nameof(HasFilters));
         OnPropertyChanged(nameof(Summary));
         Changed?.Invoke();

@@ -261,6 +261,7 @@ public sealed partial class GroupViewModel : ObservableObject
                 CopyToClipboard(message.Body);
             }
         });
+        Work.Changed += _ => SyncMemberPlans();
     }
 
     /// <summary>Service identity; null for demo groups.</summary>
@@ -891,9 +892,18 @@ public sealed partial class GroupViewModel : ObservableObject
                 OnPropertyChanged(nameof(RailTipPeer));
                 OnPropertyChanged(nameof(HasModelPicker));
                 SetAvatarMembers(value);
+                SyncMemberPlans();
                 RaiseRailTip();
                 RefreshWorkspaceFailures();
             }
+        }
+    }
+
+    private void SyncMemberPlans()
+    {
+        foreach (var member in members)
+        {
+            member.UpdateCurrentPlan(member.AgentId is { } aid ? Work.FindPlan(aid) : null);
         }
     }
 

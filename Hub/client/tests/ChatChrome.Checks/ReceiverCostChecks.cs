@@ -2,18 +2,23 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Controls;
+using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Background;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Members;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Telemetry;
 
@@ -24,8 +29,9 @@ internal static class ReceiverCostChecks
         CheckQualityAndPrecision();
         CheckCacheScopes();
         CheckDetailAndTooltip(screenshots);
+        CheckDetailCardTurnHistoryAndAttribution(screenshots);
         CheckChatAvatarTipAndCacheBar(screenshots);
-        Console.WriteLine("PASS: receiver cost scopes, unknown/free/partial values, currency precision, stale details, cache-hit bar and tooltip bindings");
+        Console.WriteLine("PASS: receiver cost scopes, unknown/free/partial values, currency precision, avatar card turn history/attribution and redesigned hover card bindings");
     }
 
     private static void CheckQualityAndPrecision()
@@ -161,44 +167,52 @@ internal static class ReceiverCostChecks
         var detail = new MemberDetailView { DataContext = new DetailFixture(member) };
         var window = new Window
         {
-            Content = detail, Width = 650, Height = 800, ShowActivated = false, ShowInTaskbar = false,
+            Content = detail, Width = 432, Height = 640, ShowActivated = false, ShowInTaskbar = false,
             Title = "HarnessHub synthetic receiver cost check"
         };
         window.Show();
         try
         {
             Drain();
-            var latest = (TextBlock)detail.FindName("ChatCostValue");
-            var session = (TextBlock)detail.FindName("SessionCostValue");
-            var updated = (TextBlock)detail.FindName("CostUpdatedValue");
-            Assert(latest.Text == "估算 USD 0.012345（部分）" && session.Text == "估算 CNY 2.5 · USD 0.15（部分）",
-                "detail cost bindings lost scope, currencies or partial state");
-            Assert(new TextBlockAutomationPeer(latest).GetName() == "这一轮费用 " + latest.Text,
-                "detail estimate lacks an accessible scope");
-            Assert(updated.Text.Contains("最后一次估算", StringComparison.Ordinal), "expired estimate appeared live");
+            // 2026-12-22 Item 4: click-avatar card separates from hover card (no standalone ChatCostValue / CacheHitBar cards).
+            Assert(detail.FindName("ChatCostValue") is null && detail.FindName("CacheHitBar") is null,
+                "MemberDetailView should no longer duplicate hover-card standalone cost/cache cards");
             Assert(member.ChatRuntime?.SessionCacheWriteInputText == "7" && member.ChatRuntime.ChatCacheWriteInputText == "2",
                 "cache writes lost their turn/session scope");
-            var cacheBar = (QuotaBar)detail.FindName("CacheHitBar");
-            Assert(cacheBar.IsVisible && Math.Abs(cacheBar.Ratio - 0.4) < 0.001
-                && AutomationProperties.GetName(cacheBar).Contains("缓存命中", StringComparison.Ordinal),
-                "the session token card lost its cache-hit bar, ratio or accessible name");
-            session.BringIntoView();
+
+            var sessionTokens = (TextBlock)detail.FindName("MemberSessionTokensValue");
+            var turnCount = (TextBlock)detail.FindName("MemberTurnCountValue");
+            Assert(sessionTokens.IsVisible && sessionTokens.Text == "120"
+                && !turnCount.IsVisible,
+                $"detail summary strip expected session tokens '120' and hidden unsourced turn count, got '{sessionTokens.Text}' / turnCountVisible={turnCount.IsVisible}");
+            var turnTexts = Descendants<TextBlock>((DependencyObject)detail.FindName("MemberTurnsList"))
+                .Where(b => b.IsVisible).Select(b => b.Text).ToArray();
+            Assert(turnTexts.Contains("$0.012345") && turnTexts.Contains("*"),
+                "fallback turn row did not render exact partial USD cost: " + string.Join(" | ", turnTexts));
+
+            // Click the completed turn row to expand inline detail without inner scrollbar.
+            var turnButton = Descendants<Button>((DependencyObject)detail.FindName("MemberTurnsList"))
+                .Single(b => b.Name == "CompletedTurnButton" && b.IsVisible);
+            ((IInvokeProvider)new ButtonAutomationPeer(turnButton).GetPattern(PatternInterface.Invoke)!).Invoke();
             Drain();
+            var expandedTexts = Descendants<TextBlock>((DependencyObject)detail.FindName("MemberTurnsList"))
+                .Where(b => b.IsVisible).Select(b => b.Text).ToArray();
+            Assert(expandedTexts.Any(t => t.Contains("3", StringComparison.Ordinal)) && expandedTexts.Contains("20") && expandedTexts.Contains("4"),
+                "expanding completed turn did not reveal input/cached/output details: " + string.Join(" | ", expandedTexts));
             Save(detail, screenshots, "receiver-cost-estimates.png");
 
+            // Missing session usage must hide the session token cell cleanly instead of showing 0 / 未提供.
             Update(member, source with { SessionUsage = null }, live: true);
             Drain();
-            Assert(((TextBlock)detail.FindName("CacheHitScopeLabel")).Text == "缓存命中（这一轮）"
-                && Math.Abs(cacheBar.Ratio - 0.15) < 0.001
-                && AutomationProperties.GetName(cacheBar).StartsWith("这一轮", StringComparison.Ordinal),
-                "the session token card mislabeled the latest-turn fallback");
+            Assert(!sessionTokens.IsVisible, "detail summary strip did not hide missing session tokens");
 
-            // Replace the complete receiver picture as a real member refresh does. A new unknown
-            // snapshot must clear old known amounts, not keep the last amount as a current value.
+            // Replace the complete receiver picture: a new snapshot with complete $0 clears partial marker and unknown session cost.
             Update(member, source with { CostEstimates = new ReceiverCostEstimates { LatestTurn = Estimate("complete", ("USD", "0")) } }, live: true);
             Drain();
-            Assert(latest.Text == "估算 USD 0" && session.Text == "0（未知）" && !updated.Text.Contains("最后一次", StringComparison.Ordinal),
-                "receiver refresh retained a stale amount, stale scope or stale quality");
+            var updatedTurnTexts = Descendants<TextBlock>((DependencyObject)detail.FindName("MemberTurnsList"))
+                .Where(b => b.IsVisible).Select(b => b.Text).ToArray();
+            Assert(updatedTurnTexts.Contains("$0") && !updatedTurnTexts.Contains("*"),
+                "receiver refresh retained a stale amount or stale partial marker: " + string.Join(" | ", updatedTurnTexts));
 
             var chat = new ChatView { DataContext = new ChatFixture(new GroupViewModel("固定群", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [member], new Channel())) };
             var tip = (ToolTip)chat.Resources["RuntimeTip"];
@@ -208,11 +222,11 @@ internal static class ReceiverCostChecks
             try
             {
                 Drain();
-                var text = Descendants<TextBlock>(tip).Select(block => block.Text).ToArray();
-                Assert(text.Contains("本次会话费用") && text.Contains("0（未知）"),
-                    "chat tooltip does not expose the session estimate scope");
-                Assert(text.Contains("会话 Token") && text.Any(line => line.Contains("输入", StringComparison.Ordinal) && line.Contains("输出", StringComparison.Ordinal)),
-                    "chat tooltip omitted the current session token line");
+                var text = Descendants<TextBlock>(tip).Where(b => b.IsVisible).Select(block => block.Text).ToArray();
+                Assert(!text.Contains("0（未知）") && !text.Contains("会话费用"),
+                    "hover card showed missing session cost instead of hiding it: " + string.Join(" | ", text));
+                Assert(text.Contains("会话 Token") && text.Contains("120"),
+                    "hover card omitted compact session token tile: " + string.Join(" | ", text));
             }
             finally { tip.IsOpen = false; }
         }
@@ -220,8 +234,523 @@ internal static class ReceiverCostChecks
     }
 
     /// <summary>
-    /// 2026-11-08: hovering a friend's avatar inside the conversation shows the same runtime card as the rail (the message
-    /// header's RuntimeTip), and that card carries the session cache-hit bar.
+    /// 2026-12-22 Item 4 (post-review): click-avatar card converges to the current session's confirmed latest turn
+    /// (plus active live turn at top), hides unsourced total turn count, never mixes branch-cached turns or cross-turn
+    /// tools/subagents across native sessions, and updates rows in place so live refreshes preserve keyboard focus and
+    /// expanded state.
+    /// </summary>
+    private static void CheckDetailCardTurnHistoryAndAttribution(string? screenshots)
+    {
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.Empty;
+        var agentId = Guid.NewGuid();
+        var membershipId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+
+        var member = new MemberViewModel("Opus", "developer", Color.FromRgb(0xB0, 0x7A, 0x3B), Color.FromRgb(0x8C, 0x5C, 0x24), Presence.Working, "工作中", [])
+        {
+            AgentId = agentId,
+            MembershipId = membershipId
+        };
+        member.UpdateConnection(1, now, false);
+        member.UpdateLifetimeCost(new AgentLifetimeCostView
+        {
+            UpdatedAt = now,
+            Estimate = Estimate("partial", ("USD", "4.82"))
+        });
+
+        var throughput = new ReceiverOutputThroughput
+        {
+            SampleId = "t1",
+            TimingBasis = ReceiverTimingBases.TurnWall,
+            Scope = ReceiverThroughputScopes.Turn,
+            TokenBasis = ReceiverTokenBases.MainLoopOutput,
+            OutputTokens = Counter(1200),
+            ElapsedMs = Counter(4000)
+        };
+
+        var currentRuntime = new ReceiverRuntime
+        {
+            ObservedAt = now.AddSeconds(-30),
+            Usage = Usage(42_000, 1_800, 38_000, 200),
+            SessionUsage = Usage(124_000, 9_850, 86_800, 2_100),
+            Tools = new ReceiverTools
+            {
+                Calls = Counter(3),
+                Failed = Counter(0),
+                TotalMs = Counter(1200)
+            },
+            OutputThroughput = throughput,
+            CostEstimates = new ReceiverCostEstimates
+            {
+                LatestTurn = Estimate("partial", ("USD", "0.34")),
+                Session = Estimate("complete", ("USD", "1.67"))
+            }
+        };
+
+        member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActivitySince = now.AddSeconds(-42),
+            ActiveTurn = new ReceiverActiveTurn
+            {
+                ExecutionId = Guid.NewGuid(),
+                ActionId = "act-running",
+                StartedAt = now.AddSeconds(-42),
+                NativeProgressAt = now
+            },
+            Runtime = currentRuntime,
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+        member.UpdateQuota(new AgentQuotaView
+        {
+            Sources =
+            [
+                new ReceiverQuotaSourceView
+                {
+                    ConnectorId = Guid.NewGuid(),
+                    HarnessName = "Claude Code",
+                    Live = true,
+                    ReceivedAt = now,
+                    Snapshot = new ReceiverQuotaSnapshot
+                    {
+                        ObservedAt = now.AddMinutes(-1),
+                        Meters =
+                        [
+                            new ReceiverQuotaMeter { Id = "five_hour", Label = "5 小时", Kind = "window", Unit = "percent", Remaining = "72", ResetsAt = now.AddHours(3), WindowSeconds = 18000, Quality = "reported" },
+                            new ReceiverQuotaMeter { Id = "weekly", Label = "本周", Kind = "period", Unit = "percent", Remaining = "93", ResetsAt = now.AddDays(4), Quality = "reported" }
+                        ]
+                    }
+                }
+            ]
+        }, now);
+
+        var group = new GroupViewModel("头像卡测试群", "测试群", [Colors.CadetBlue, Colors.SteelBlue], [member], new Channel())
+        {
+            ProjectId = projectId
+        };
+
+        // Seed cached branch snapshots from earlier actions/sessions: they must NOT leak into the card or fabricate a turn count.
+        var attrOtherSession = new ActivityTurnAttribution(membershipId, agentId, "act-other-session", Guid.NewGuid(), null, null);
+        group.DefaultTurnAnchorResolver.ApplySnapshotPage(new ChatActivitySnapshotPage(
+            ProjectId: projectId,
+            BranchId: branchId,
+            Items:
+            [
+                new ChatActivitySnapshotView
+                {
+                    Attribution = attrOtherSession,
+                    Usage =
+                    [
+                        new ChatActivityUsageView(
+                            EntryId: "usage-other-1",
+                            OccurredAt: now.AddMinutes(-20),
+                            ObservedAt: now.AddMinutes(-20),
+                            Model: null,
+                            Usage: Usage(99_000, 4_000, 80_000, 0),
+                            TurnDurationMs: 25_000,
+                            OutputThroughput: null,
+                            Cost: Estimate("complete", ("USD", "9.99")))
+                    ]
+                }
+            ],
+            HasMore: false,
+            LatestSequence: 10));
+
+        var detail = new MemberDetailView { DataContext = new DetailGroupFixture(member, group) };
+        var window = new Window
+        {
+            Content = detail, Width = 432, Height = 640, ShowActivated = true, ShowInTaskbar = false,
+            Title = "HarnessHub synthetic member detail turns"
+        };
+        window.Show();
+        window.Activate();
+        try
+        {
+            Drain();
+            var card = detail.Card;
+            Assert(card.HasLifetimeCost && card.LifetimeCostCompactText == "$4.82" && card.IsLifetimeCostPartial,
+                "avatar card summary lost partial lifetime cost");
+            Assert(card.HasSessionTokens && card.SessionTokensCompactText == "134k",
+                $"avatar card summary lost session tokens (got '{card.SessionTokensCompactText}')");
+            Assert(!card.HasTurnCount && !((FrameworkElement)detail.FindName("MemberTurnCountValue")).IsVisible,
+                "avatar card must hide unsourced total turn count instead of using cached snapshot count");
+
+            // Only 2 rows: live active turn pinned at top + current session's confirmed latest turn (never the other-session snapshot!).
+            Assert(card.Turns.Count == 2 && card.Turns[0].IsRunning && !card.Turns[1].IsRunning,
+                $"expected active + latest turn only, got {card.Turns.Count}");
+            var latestTurn = card.Turns[1];
+            Assert(latestTurn.InputText == "42k" && latestTurn.OutputText == "1.8k"
+                && latestTurn.HasToolCount && latestTurn.ToolCountText == "3"
+                && latestTurn.HasCost && latestTurn.CostText == "$0.34" && latestTurn.IsCostPartial
+                && latestTurn.HasThroughput && latestTurn.ThroughputValue == "300",
+                "latest turn row lost confirmed current-session usage, per-turn tool count, throughput or partial cost");
+            Assert(!card.Turns.Any(t => t.CostText == "$9.99"),
+                "branch-cached snapshot from another session leaked into the avatar card");
+
+            // Keyboard focus + expand + live refresh MUST keep the same Button container, keyboard focus, and expanded state.
+            var turnButton = Descendants<Button>((DependencyObject)detail.FindName("MemberTurnsList"))
+                .Single(b => b.Name == "CompletedTurnButton" && b.IsVisible);
+            Keyboard.Focus(turnButton);
+            Drain();
+            Assert(turnButton.IsKeyboardFocused, "failed to move keyboard focus onto CompletedTurnButton");
+            ((IInvokeProvider)new ButtonAutomationPeer(turnButton).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            Assert(latestTurn.IsExpanded, "invoking focused CompletedTurnButton did not expand turn detail");
+
+            // Push a live refresh updating runtime values (cost, tokens, elapsed) and verify focus + container + expansion survive!
+            member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding,
+                ActivitySince = now.AddSeconds(-55),
+                ActiveTurn = new ReceiverActiveTurn
+                {
+                    ExecutionId = Guid.NewGuid(),
+                    ActionId = "act-running",
+                    StartedAt = now.AddSeconds(-55),
+                    NativeProgressAt = now.AddSeconds(1)
+                },
+                Runtime = currentRuntime with
+                {
+                    ObservedAt = now.AddSeconds(-5),
+                    CostEstimates = new ReceiverCostEstimates
+                    {
+                        LatestTurn = Estimate("complete", ("USD", "0.35")),
+                        Session = Estimate("complete", ("USD", "1.68"))
+                    }
+                },
+                ReportedAt = now.AddSeconds(1),
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now.AddSeconds(1)));
+            Drain();
+
+            var buttonAfterRefresh = Descendants<Button>((DependencyObject)detail.FindName("MemberTurnsList"))
+                .Single(b => b.Name == "CompletedTurnButton" && b.IsVisible);
+            Assert(ReferenceEquals(turnButton, buttonAfterRefresh),
+                "live refresh destroyed and recreated CompletedTurnButton instead of updating in place");
+            Assert(buttonAfterRefresh.IsKeyboardFocused,
+                "live refresh dropped keyboard focus from expanded CompletedTurnButton");
+            Assert(ReferenceEquals(latestTurn, card.Turns[1]) && latestTurn.IsExpanded
+                && latestTurn.CostText == "$0.35" && !latestTurn.IsCostPartial,
+                "live refresh lost expanded state or failed to update latest turn metrics in place");
+
+            Save(detail, screenshots, "member-detail-turns.png");
+        }
+        finally { window.Close(); }
+
+        // Probe boundary: busy member with ONLY live tools (no completed turn usage/cost/throughput) and
+        // single-sided session token counters (input-only or output-only) must NEVER fabricate a completed-looking
+        // latest turn row or mislabel one side as a session token total.
+        var probeMember = new MemberViewModel("Probe", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Working, "工作中", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid()
+        };
+        var inputOnlySession = new ReceiverRuntimeUsage
+        {
+            Coverage = "self",
+            InputTokens = Counter(124_000),
+            OutputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+            CachedInputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+            ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+        };
+        var outputOnlySession = new ReceiverRuntimeUsage
+        {
+            Coverage = "self",
+            InputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+            OutputTokens = Counter(9_850),
+            CachedInputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+            ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+        };
+        var liveToolsOnlyRuntime = new ReceiverRuntime
+        {
+            ObservedAt = now,
+            SessionUsage = inputOnlySession,
+            Tools = new ReceiverTools
+            {
+                Calls = Counter(3),
+                Failed = Counter(0),
+                TotalMs = Counter(800),
+                Active = new ReceiverToolActive { Kind = ReceiverToolKinds.Shell, Since = now.AddSeconds(-4) }
+            }
+        };
+        probeMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActivitySince = now.AddSeconds(-15),
+            ActiveTurn = new ReceiverActiveTurn
+            {
+                ExecutionId = Guid.NewGuid(),
+                ActionId = "act-probe",
+                StartedAt = now.AddSeconds(-15),
+                NativeProgressAt = now
+            },
+            Runtime = liveToolsOnlyRuntime,
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+
+        var probeDetail = new MemberDetailView { DataContext = new DetailGroupFixture(probeMember, group) };
+        var probeWindow = new Window
+        {
+            Content = probeDetail, Width = 432, Height = 520, ShowActivated = false, ShowInTaskbar = false,
+            Title = "HarnessHub synthetic member detail scope probe"
+        };
+        probeWindow.Show();
+        try
+        {
+            Drain();
+            var probeCard = probeDetail.Card;
+            var completedCount = probeCard.Turns.Count(t => !t.IsRunning);
+            Assert(probeCard.Turns.Count == 1 && probeCard.Turns[0].IsRunning && completedCount == 0,
+                $"busy member with live tools only must not produce completed-looking turn rows (got {completedCount})");
+            Assert(!Descendants<Button>((DependencyObject)probeDetail.FindName("MemberTurnsList"))
+                .Any(b => b.Name == "CompletedTurnButton" && b.IsVisible),
+                "busy member with live tools only rendered a visible CompletedTurnButton");
+            Assert(!probeCard.HasSessionTokens && string.IsNullOrEmpty(probeCard.SessionTokensCompactText),
+                $"input-only session counters must not be shown as session total (got '{probeCard.SessionTokensCompactText}')");
+
+            // Also verify hover card hides session total for input-only and output-only counters, and live tools without Active still stay out of completed turns.
+            var hoverInputOnly = new MemberRuntimeCardViewModel(probeMember, probeMember.ChatRuntime);
+            Assert(hoverInputOnly.SummaryMetrics.All(m => m.Label != HarnessHub.Client.Localization.Loc.T("Ui.0144")),
+                "hover card displayed input-only session usage as session token total");
+
+            probeMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding,
+                ActivitySince = now.AddSeconds(-18),
+                ActiveTurn = new ReceiverActiveTurn
+                {
+                    ExecutionId = Guid.NewGuid(),
+                    ActionId = "act-probe",
+                    StartedAt = now.AddSeconds(-18),
+                    NativeProgressAt = now.AddSeconds(2)
+                },
+                Runtime = liveToolsOnlyRuntime with
+                {
+                    ObservedAt = now.AddSeconds(2),
+                    SessionUsage = outputOnlySession,
+                    Tools = new ReceiverTools { Calls = Counter(4), Failed = Counter(0), TotalMs = Counter(900) }
+                },
+                ReportedAt = now.AddSeconds(2),
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now.AddSeconds(2)));
+            Drain();
+            Assert(probeCard.Turns.Count == 1 && probeCard.Turns[0].IsRunning,
+                "busy member with completed tool calls only (Active=null) must still not produce a completed-looking turn row");
+            Assert(!probeCard.HasSessionTokens && string.IsNullOrEmpty(probeCard.SessionTokensCompactText),
+                $"output-only session counters must not be shown as session total (got '{probeCard.SessionTokensCompactText}')");
+            var hoverOutputOnly = new MemberRuntimeCardViewModel(probeMember, probeMember.ChatRuntime);
+            Assert(hoverOutputOnly.SummaryMetrics.All(m => m.Label != HarnessHub.Client.Localization.Loc.T("Ui.0144")),
+                "hover card displayed output-only session usage as session token total");
+
+            // Busy member reporting live turn_elapsed / turn throughput ONLY (no Usage / Cost):
+            // must NOT fabricate an extra completed "最近一轮" row, and MUST render live throughput on the running turn row.
+            var liveThroughput = new ReceiverOutputThroughput
+            {
+                SampleId = "live-tp-probe",
+                TimingBasis = ReceiverTimingBases.TurnElapsed,
+                Scope = ReceiverThroughputScopes.Turn,
+                TokenBasis = ReceiverTokenBases.MainLoopOutput,
+                OutputTokens = Counter(850),
+                ElapsedMs = Counter(20_000)
+            };
+            probeMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding,
+                ActivitySince = now.AddSeconds(-20),
+                ActiveTurn = new ReceiverActiveTurn
+                {
+                    ExecutionId = Guid.NewGuid(),
+                    ActionId = "act-probe",
+                    StartedAt = now.AddSeconds(-20),
+                    NativeProgressAt = now.AddSeconds(4)
+                },
+                Runtime = new ReceiverRuntime
+                {
+                    ObservedAt = now.AddSeconds(4),
+                    OutputThroughput = liveThroughput
+                },
+                ReportedAt = now.AddSeconds(4),
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now.AddSeconds(4)));
+            Drain();
+            Assert(probeCard.Turns.Count == 1 && probeCard.Turns[0].IsRunning
+                && probeCard.Turns[0].HasThroughput && probeCard.Turns[0].ThroughputCompactText == "42.5 tok/s",
+                $"busy member with live turn_elapsed/turn throughput must keep 1 running row with throughput (count={probeCard.Turns.Count}, tp='{probeCard.Turns.FirstOrDefault()?.ThroughputCompactText}')");
+            Assert(!Descendants<Button>((DependencyObject)probeDetail.FindName("MemberTurnsList"))
+                .Any(b => b.Name == "CompletedTurnButton" && b.IsVisible),
+                "busy member with live turn_elapsed/turn throughput rendered an extra CompletedTurnButton");
+            var runningTpBlock = Descendants<TextBlock>((DependencyObject)probeDetail.FindName("MemberTurnsList"))
+                .Single(t => t.Name == "RunningThroughputText" && t.IsVisible);
+            Assert(runningTpBlock.Text == "42.5 tok/s",
+                $"RunningThroughputText did not display live throughput on the active turn row (got '{runningTpBlock.Text}')");
+
+            // Busy DSH-style member reporting live decode / call throughput ONLY (Turn = null, Usage = null):
+            // must ALSO keep only 1 running row, render live decode/call throughput on RunningTurnRow, and never fabricate a completed row.
+            var liveDecodeCall = new ReceiverOutputThroughput
+            {
+                SampleId = "live-decode-call-probe",
+                TimingBasis = ReceiverTimingBases.Decode,
+                Scope = ReceiverThroughputScopes.Call,
+                TokenBasis = ReceiverTokenBases.MainLoopOutput,
+                OutputTokens = Counter(60),
+                ElapsedMs = Counter(500)
+            };
+            probeMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding,
+                ActivitySince = now.AddSeconds(-21),
+                ActiveTurn = new ReceiverActiveTurn
+                {
+                    ExecutionId = Guid.NewGuid(),
+                    ActionId = "act-probe",
+                    StartedAt = now.AddSeconds(-21),
+                    NativeProgressAt = now.AddSeconds(5)
+                },
+                Runtime = new ReceiverRuntime
+                {
+                    ObservedAt = now.AddSeconds(5),
+                    Turn = null,
+                    Usage = null,
+                    OutputThroughput = liveDecodeCall
+                },
+                ReportedAt = now.AddSeconds(5),
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now.AddSeconds(5)));
+            Drain();
+            Assert(probeCard.Turns.Count == 1 && probeCard.Turns[0].IsRunning
+                && probeCard.Turns[0].HasThroughput && probeCard.Turns[0].ThroughputCompactText == "120 tok/s",
+                $"busy member with live decode/call throughput must keep 1 running row with throughput (count={probeCard.Turns.Count}, tp='{probeCard.Turns.FirstOrDefault()?.ThroughputCompactText}')");
+            Assert(!Descendants<Button>((DependencyObject)probeDetail.FindName("MemberTurnsList"))
+                .Any(b => b.Name == "CompletedTurnButton" && b.IsVisible),
+                "busy member with live decode/call throughput rendered an extra CompletedTurnButton");
+            var runningDecodeBlock = Descendants<TextBlock>((DependencyObject)probeDetail.FindName("MemberTurnsList"))
+                .Single(t => t.Name == "RunningThroughputText" && t.IsVisible);
+            Assert(runningDecodeBlock.Text == "120 tok/s",
+                $"RunningThroughputText did not display live decode/call throughput on the active turn row (got '{runningDecodeBlock.Text}')");
+
+            // Busy member with previous completed Usage + live decode/call throughput:
+            // live decode/call stays on the running row and is NOT duplicated onto the completed row.
+            probeMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding,
+                ActivitySince = now.AddSeconds(-21.5),
+                ActiveTurn = new ReceiverActiveTurn
+                {
+                    ExecutionId = Guid.NewGuid(),
+                    ActionId = "act-probe",
+                    StartedAt = now.AddSeconds(-21.5),
+                    NativeProgressAt = now.AddSeconds(5.5)
+                },
+                Runtime = new ReceiverRuntime
+                {
+                    ObservedAt = now.AddSeconds(5.5),
+                    Turn = null,
+                    Usage = new ReceiverRuntimeUsage
+                    {
+                        Coverage = "self",
+                        InputTokens = Counter(12_000),
+                        OutputTokens = Counter(1_600),
+                        CachedInputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+                        ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+                    },
+                    OutputThroughput = liveDecodeCall
+                },
+                ReportedAt = now.AddSeconds(5.5),
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now.AddSeconds(5.5)));
+            Drain();
+            Assert(probeCard.Turns.Count == 2 && probeCard.Turns[0].IsRunning
+                && probeCard.Turns[0].ThroughputCompactText == "120 tok/s"
+                && !probeCard.Turns[1].IsRunning && !probeCard.Turns[1].HasThroughput,
+                "live decode/call throughput must stay on the running row without leaking onto the completed row");
+
+            // Busy member with previous completed Usage + live turn_elapsed/turn throughput:
+            // live throughput stays on the running row and is NOT duplicated onto the completed latest-turn row.
+            probeMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding,
+                ActivitySince = now.AddSeconds(-22),
+                ActiveTurn = new ReceiverActiveTurn
+                {
+                    ExecutionId = Guid.NewGuid(),
+                    ActionId = "act-probe",
+                    StartedAt = now.AddSeconds(-22),
+                    NativeProgressAt = now.AddSeconds(6)
+                },
+                Runtime = new ReceiverRuntime
+                {
+                    ObservedAt = now.AddSeconds(6),
+                    Usage = new ReceiverRuntimeUsage
+                    {
+                        Coverage = "self",
+                        InputTokens = Counter(12_000),
+                        OutputTokens = Counter(1_600),
+                        CachedInputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+                        ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+                    },
+                    OutputThroughput = liveThroughput
+                },
+                ReportedAt = now.AddSeconds(6),
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now.AddSeconds(6)));
+            Drain();
+            Assert(probeCard.Turns.Count == 2 && probeCard.Turns[0].IsRunning
+                && probeCard.Turns[0].ThroughputCompactText == "42.5 tok/s"
+                && !probeCard.Turns[1].IsRunning && !probeCard.Turns[1].HasThroughput,
+                "live turn_elapsed/turn throughput must stay on the running row without leaking onto the completed row");
+
+            // Once the turn finishes (idle), the throughput belongs to the completed latest-turn row normally.
+            probeMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Idle,
+                Runtime = new ReceiverRuntime
+                {
+                    ObservedAt = now.AddSeconds(8),
+                    Usage = new ReceiverRuntimeUsage
+                    {
+                        Coverage = "self",
+                        InputTokens = Counter(12_000),
+                        OutputTokens = Counter(1_600),
+                        CachedInputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+                        ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+                    },
+                    OutputThroughput = liveThroughput
+                },
+                ReportedAt = now.AddSeconds(8),
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now.AddSeconds(8)));
+            Drain();
+            Assert(probeCard.Turns.Count == 1 && !probeCard.Turns[0].IsRunning
+                && probeCard.Turns[0].HasThroughput && probeCard.Turns[0].ThroughputCompactText == "42.5 tok/s",
+                "finished idle turn lost its throughput on the completed latest-turn row");
+        }
+        finally { probeWindow.Close(); }
+    }
+
+    /// <summary>
+    /// 2026-12-22 Item 7: hovering a friend's avatar inside the conversation renders the redesigned compact hover card
+    /// (3-cell summary hiding missing stats, honest session vs turn cache label, no click/overflow filler hints).
     /// </summary>
     private static void CheckChatAvatarTipAndCacheBar(string? screenshots)
     {
@@ -248,23 +777,19 @@ internal static class ReceiverCostChecks
             try
             {
                 Drain();
-                var text = Descendants<TextBlock>(tip).Select(block => block.Text).ToArray();
-                Assert(text.Contains("本次会话缓存命中") && text.Contains("40.0%"),
-                    "the chat avatar hover card did not show the session cache-hit text: " + string.Join(" | ", text));
-                var bar = Descendants<QuotaBar>(tip).SingleOrDefault(item => item.Name == "CacheHitBar");
-                Assert(bar is { IsVisible: true } && Math.Abs(bar.Ratio - 0.4) < 0.001
-                    && AutomationProperties.GetName(bar).Contains("缓存命中", StringComparison.Ordinal),
-                    "the chat avatar hover card lost its cache-hit bar, ratio or accessible name");
+                var text = Descendants<TextBlock>(tip).Where(b => b.IsVisible).Select(block => block.Text).ToArray();
+                Assert(text.Contains("缓存命中") && text.Contains("40.0%")
+                    && text.Contains("会话 Token") && text.Contains("120")
+                    && !text.Contains("会话费用")
+                    && !text.Any(t => t.Contains("点头像查看", StringComparison.Ordinal)),
+                    "the chat avatar hover card did not show compact cache/tokens tiles without missing-cost or click hints: " + string.Join(" | ", text));
                 Save(tip, screenshots, "chat-avatar-runtime-tip.png");
                 Update(member, Runtime() with { SessionUsage = null }, live: true);
                 Drain();
-                text = Descendants<TextBlock>(tip).Select(block => block.Text).ToArray();
-                bar = Descendants<QuotaBar>(tip).SingleOrDefault(item => item.Name == "CacheHitBar");
-                Assert(text.Contains("这一轮缓存命中") && text.Contains("15.0%")
-                    && !text.Contains("本次会话缓存命中") && bar is { IsVisible: true }
-                    && Math.Abs(bar.Ratio - 0.15) < 0.001
-                    && AutomationProperties.GetName(bar).StartsWith("这一轮", StringComparison.Ordinal),
-                    "the avatar hover card did not refresh the fallback scope, ratio and accessible text together");
+                text = Descendants<TextBlock>(tip).Where(b => b.IsVisible).Select(block => block.Text).ToArray();
+                Assert(text.Contains("缓存命中（这一轮）") && text.Contains("15.0%")
+                    && !text.Contains("会话 Token"),
+                    "the avatar hover card did not refresh to turn-fallback cache scope and hide missing session tokens: " + string.Join(" | ", text));
             }
             finally { tip.IsOpen = false; }
         }
@@ -330,6 +855,16 @@ internal static class ReceiverCostChecks
     public sealed class DetailFixture(MemberViewModel member)
     {
         public MemberViewModel DetailMember { get; } = member;
+        public ICommand CloseMemberCommand { get; } = new RelayCommand(() => { });
+        public ICommand RemoveFromGroupCommand => CloseMemberCommand;
+        public bool CanRemoveDetailMember => false;
+        public string? DetailError => null;
+    }
+
+    public sealed class DetailGroupFixture(MemberViewModel member, GroupViewModel group)
+    {
+        public MemberViewModel DetailMember { get; } = member;
+        public GroupViewModel DetailGroup { get; } = group;
         public ICommand CloseMemberCommand { get; } = new RelayCommand(() => { });
         public ICommand RemoveFromGroupCommand => CloseMemberCommand;
         public bool CanRemoveDetailMember => false;

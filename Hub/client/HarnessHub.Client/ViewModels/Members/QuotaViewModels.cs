@@ -68,6 +68,12 @@ public sealed class FriendQuotaViewModel
     /// <summary>When the first source has no meters: say so in the hover instead of drawing nothing.</summary>
     public string? PreviewEmptyText => HasSources && !HasPreview ? Sources[0].EmptyText : null;
     public string? PreviewNote => Sources.FirstOrDefault()?.StateNote;
+    public string? UpdatedShortTimeText => Sources.FirstOrDefault()?.UpdatedShortTimeText;
+    public bool HasRefreshError => Sources.Any(source => source.HasRefreshError);
+    public string? RefreshFailedShortText => Sources.FirstOrDefault(source => source.HasRefreshError)?.RefreshFailedShortText;
+    public string? RefreshFailedDetailText => Sources.FirstOrDefault(source => source.HasRefreshError)?.StateNote;
+    public string? RefreshFailedTimeText => Sources.FirstOrDefault(source => source.HasRefreshError)?.UpdatedShortTimeText;
+    public string? FirstWarningNote => Sources.FirstOrDefault(source => !string.IsNullOrEmpty(source.StateNote))?.StateNote;
 
     /// <summary>The tightest fresh meter across all sources; null when nothing fresh is reported.</summary>
     public QuotaMeterViewModel? Primary { get; }
@@ -95,7 +101,9 @@ public sealed class QuotaSourceViewModel
         IsLive = source.Live;
         var staleAfter = snapshot.StaleAfterSeconds is { } seconds and > 0 ? TimeSpan.FromSeconds(seconds) : DefaultStale;
         Meters = snapshot.Meters.Select(meter => new QuotaMeterViewModel(meter, snapshot.ObservedAt, staleAfter, source.Live, now)).ToArray();
-        UpdatedText = Loc.T("Member.0353") + QuotaText.When(snapshot.ObservedAt, now);
+        UpdatedShortTimeText = QuotaText.When(snapshot.ObservedAt, now);
+        UpdatedText = Loc.T("Member.0353") + UpdatedShortTimeText;
+        HasRefreshError = snapshot.Error is not null;
         ErrorText = snapshot.Error is { } error ? Loc.T("Member.0354") + QuotaText.Error(error.Code) : null;
         EmptyText = snapshot.Error?.Code == ReceiverQuotaErrorCodes.Unsupported
             ? Loc.T("Member.0355")
@@ -109,7 +117,10 @@ public sealed class QuotaSourceViewModel
     public IReadOnlyList<QuotaMeterViewModel> Meters { get; }
     public bool HasMeters => Meters.Count > 0;
     public string EmptyText { get; }
+    public string UpdatedShortTimeText { get; }
     public string UpdatedText { get; }
+    public bool HasRefreshError { get; }
+    public string? RefreshFailedShortText => HasRefreshError ? Loc.T("Member.Card.QuotaRefreshFailed") : null;
     public string? ErrorText { get; }
 
     /// <summary>"Claude Code · Max 套餐"; falls back to "接收端" so a header never shows an empty line.</summary>
@@ -151,7 +162,9 @@ public sealed class QuotaMeterViewModel
         IsStale = IsResetPassed || now - observed > staleAfter;
         IsOffline = !live;
         ValueText = QuotaText.Value(meter);
+        CompactValueText = QuotaText.CompactValue(meter);
         ResetText = QuotaText.Reset(meter, now);
+        CompactResetText = QuotaText.CompactReset(meter, now);
         LevelText = Level switch
         {
             QuotaLevel.Low => Loc.T("Member.0359"),
@@ -181,8 +194,13 @@ public sealed class QuotaMeterViewModel
 
     /// <summary>"剩 37%" / "CNY 12.5" / "1,200 / 2,000 积分" / "未知" — never a fabricated 0.</summary>
     public string ValueText { get; }
+    /// <summary>Compact display for avatar cards and hover tips: integer-rounded percent ("93%"), compact credits/currency.</summary>
+    public string CompactValueText { get; }
+    public bool IsExhausted => Level == QuotaLevel.Exhausted;
     public string ResetText { get; }
     public bool HasResetText => ResetText.Length > 0;
+    public string CompactResetText { get; }
+    public bool HasCompactResetText => CompactResetText.Length > 0;
     public string LevelText { get; }
     public bool HasLevelText => LevelText.Length > 0;
     public string StateText { get; }
@@ -300,6 +318,35 @@ public static class QuotaText
         if (string.IsNullOrWhiteSpace(unitLabel)) return Loc.T("Member.0375");
         var trimmed = unitLabel.Trim();
         return trimmed is "积分" or "credits" or "Credits" ? Loc.T("Member.0375") : trimmed;
+    }
+
+    public static string CompactValue(ReceiverQuotaMeter meter)
+    {
+        if (meter.Remaining is null) return Loc.T("Update.0057");
+        var remaining = meter.Remaining;
+        var limit = meter.Limit;
+        return meter.Unit switch
+        {
+            ReceiverQuotaUnits.Percent => Parse(remaining) is { } pct
+                ? Math.Round(pct, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture) + "%"
+                : Number(remaining, grouped: false) + "%",
+            ReceiverQuotaUnits.Currency => ReceiverCostText.CompactValue(meter.Currency ?? string.Empty, remaining)
+                + (limit is null ? string.Empty : $" / {Number(limit, grouped: false)}"),
+            ReceiverQuotaUnits.Tokens => Tokens(remaining) + (limit is null ? string.Empty : $" / {Tokens(limit)}"),
+            ReceiverQuotaUnits.Requests => Number(remaining) + (limit is null ? string.Empty : $" / {Number(limit)}"),
+            ReceiverQuotaUnits.Credits => Number(remaining) + (limit is null ? string.Empty : $" / {Number(limit)}"),
+            _ => Number(remaining) + (limit is null ? string.Empty : $" / {Number(limit)}")
+        };
+    }
+
+    public static string CompactReset(ReceiverQuotaMeter meter, DateTimeOffset now)
+    {
+        if (meter.ResetsAt is not { } reset) return string.Empty;
+        if (reset <= now) return Loc.T("Member.0377");
+        var left = reset - now;
+        if (left < TimeSpan.FromHours(24)) return Loc.F("Member.Card.ResetShortIn", Duration(left));
+        var local = reset.ToLocalTime();
+        return Loc.F("Member.Card.ResetShortDate", local.ToString("MM-dd", CultureInfo.InvariantCulture));
     }
 
     public static string Reset(ReceiverQuotaMeter meter, DateTimeOffset now)

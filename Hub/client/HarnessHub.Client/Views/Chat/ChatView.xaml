@@ -457,14 +457,11 @@
              已用 / 窗口 + 占用条；系统 / 工具 / 消息三段构成条 + 图例数值；未上报时写原因，不画 0。 -->
 
         <DataTemplate x:Key="MessageRuntimeContent">
-            <!-- 与全景坞头像共用同一份 MemberRuntimeCardViewModel / MemberRuntimeCardTemplate（Themes/HoverCards.xaml） -->
-            <StackPanel TextElement.Foreground="{DynamicResource Brush.Text}">
-                <TextBlock FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,0,6"><Run Text="{Binding AuthorName, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding TimeText, Mode=OneWay}"/></TextBlock>
-                <ContentPresenter Content="{Binding Author.RuntimeCard}" ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
-            </StackPanel>
+            <!-- 与全景坞 / 成员活动头像共用同一份 MemberRuntimeCardViewModel / MemberRuntimeCardTemplate（Themes/HoverCards.xaml） -->
+            <ContentPresenter Content="{Binding Author.RuntimeCard}" ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
         </DataTemplate>
         <ToolTip x:Key="RuntimeTip" x:Shared="False" Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0"
-                 Template="{StaticResource RuntimeCardTemplate}" controls:HoverCard.Hint="{loc:T Chat.0589}"
+                 Template="{StaticResource RuntimeCardTemplate}"
                  Content="{Binding}" ContentTemplate="{StaticResource MessageRuntimeContent}" />
 
         <Style x:Key="AvatarButton" TargetType="Button">

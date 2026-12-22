@@ -502,7 +502,7 @@ public partial class MainWindow : Window
                         var view = new Members.MemberDetailView();
                         return (view, (Action)view.FocusFirst);
                     },
-                    640, 680, 460, 420,
+                    432, 640, 360, 380,
                     modal: false,
                     canClose: null,
                     onUserClose: () => viewModel.DetailMember = null);

@@ -4,9 +4,11 @@
              xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
-             xmlns:views="clr-namespace:HarnessHub.Client.Views"
+             xmlns:chatViews="clr-namespace:HarnessHub.Client.Views.Chat"
+             xmlns:bg="clr-namespace:HarnessHub.Client.ViewModels.Background"
              x:Name="BubbleRoot">
     <UserControl.Resources>
+        <chatViews:NarrowRowConverter x:Key="NarrowRow" />
         <DataTemplate x:Key="TaskMenuHeader">
             <StackPanel Orientation="Horizontal">
                 <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource BackgroundTaskStatus}" />
@@ -15,45 +17,16 @@
             </StackPanel>
         </DataTemplate>
 
-        <!-- 第二行徽标里会变的数字：按“同形状、每位换成 9、至少 N 位”预留宽度，跨位数（9→10、99→100）时宽度不变；
-             没有数字时不预留，徽标只占图标本身（2026-12-13 用户反馈）。 -->
-        <views:DigitSlotConverter x:Key="DigitSlot" />
-        <Style x:Key="MetricValue" TargetType="TextBlock">
-            <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="MinWidth">
-                <Setter.Value>
-                    <MultiBinding Converter="{StaticResource DigitSlot}" ConverterParameter="3">
-                        <Binding Path="Text" RelativeSource="{RelativeSource Self}" />
-                        <Binding Path="FontFamily" RelativeSource="{RelativeSource Self}" />
-                        <Binding Path="FontSize" RelativeSource="{RelativeSource Self}" />
-                        <Binding Path="FontWeight" RelativeSource="{RelativeSource Self}" />
-                    </MultiBinding>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <!-- 耗时 / 速率这类只会到两位数的值：至少留两位。 -->
-        <Style x:Key="MetricValueCompact" TargetType="TextBlock" BasedOn="{StaticResource MetricValue}">
-            <Setter Property="MinWidth">
-                <Setter.Value>
-                    <MultiBinding Converter="{StaticResource DigitSlot}" ConverterParameter="2">
-                        <Binding Path="Text" RelativeSource="{RelativeSource Self}" />
-                        <Binding Path="FontFamily" RelativeSource="{RelativeSource Self}" />
-                        <Binding Path="FontSize" RelativeSource="{RelativeSource Self}" />
-                        <Binding Path="FontWeight" RelativeSource="{RelativeSource Self}" />
-                    </MultiBinding>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style x:Key="CountChipBtn" TargetType="Button">
-            <Setter Property="Height" Value="26" />
-            <Setter Property="Padding" Value="7,0" />
-            <Setter Property="Margin" Value="0,2,5,2" />
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+        <!-- 紧凑行内指标按钮（2026-12-22 改版）：静息无厚重胶囊框，悬停柔底、键盘焦点清晰。 -->
+        <Style x:Key="InlineMetricBtn" TargetType="Button">
+            <Setter Property="MinHeight" Value="22" />
+            <Setter Property="Padding" Value="3,1" />
+            <Setter Property="Margin" Value="0,1,5,1" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
             <Setter Property="FontSize" Value="12" />
-            <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="Template">
@@ -73,11 +46,10 @@
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
-                                <Setter TargetName="Face" Property="Opacity" Value="0.94" />
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Face" Property="Opacity" Value="0.82" />
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
@@ -88,159 +60,236 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style x:Key="MetricChipBtn" TargetType="Button" BasedOn="{StaticResource CountChipBtn}">
-            <Setter Property="FontWeight" Value="Normal" />
-        </Style>
-        <Style x:Key="SpeedMetricBtn" TargetType="Button" BasedOn="{StaticResource MetricChipBtn}">
-            <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
-        </Style>
-        <Style x:Key="Metric" TargetType="Border">
-            <Setter Property="CornerRadius" Value="6" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="Margin" Value="0,2,5,2" />
-            <Setter Property="Padding" Value="7,0" />
-            <Setter Property="Height" Value="26" />
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+
+        <Style x:Key="SubagentRowBtn" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.TextMuted}" />
-            <Setter Property="TextElement.FontSize" Value="12" />
-        </Style>
-        <Style x:Key="SpeedMetric" TargetType="Border" BasedOn="{StaticResource Metric}">
-            <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-        </Style>
-        <Style x:Key="MetricIcon" TargetType="controls:HubIcon">
-            <Setter Property="Width" Value="14" />
-            <Setter Property="Height" Value="14" />
-            <Setter Property="Margin" Value="0,0,4,0" />
-            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Padding" Value="4,4" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="Face" CornerRadius="6"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter VerticalAlignment="Center" />
+                            </Border>
+                            <Border x:Name="FocusBorder" CornerRadius="6" Background="Transparent"
+                                    BorderBrush="Transparent" BorderThickness="1.5" IsHitTestVisible="False"
+                                    Visibility="{Binding IsKeyboardNavigation, Source={x:Static behaviors:FocusCue.Current}, Converter={StaticResource VisibleWhen}}" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
+                                <Setter TargetName="FocusBorder" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
     </UserControl.Resources>
 
     <StackPanel>
-        <Button x:Name="StepButton" Style="{StaticResource CountChipBtn}" Click="OnStepClick"
-                HorizontalAlignment="Left" Height="28" Padding="8,0" Margin="0,1,4,4" FontSize="14"
-                Background="{DynamicResource Brush.AccentSoft}" Foreground="{DynamicResource Brush.AccentStrong}"
-                BorderBrush="{DynamicResource Brush.BorderStrong}"
-                ToolTip="{Binding StepBadge}" AutomationProperties.Name="{Binding StepAccessibleName}"
-                Visibility="{Binding HasStep, Converter={StaticResource VisibleWhen}}">
-            <DockPanel>
-                <TextBlock x:Name="StepNumberText" DockPanel.Dock="Left" Text="{Binding StepShortBadge}" VerticalAlignment="Center" />
-                <TextBlock x:Name="StepNameText" Text="{Binding StepName}" TextTrimming="CharacterEllipsis"
-                           VerticalAlignment="Center" Margin="7,0,0,0" FontWeight="Normal"
-                           Visibility="{Binding StepName, Converter={StaticResource VisibleWhen}}" />
-            </DockPanel>
-        </Button>
-        <WrapPanel x:Name="RoundMetrics" SizeChanged="OnMetricsSizeChanged">
-            <Button x:Name="LiveCacheHitMetric" Style="{StaticResource MetricChipBtn}"
-                    Background="{DynamicResource Brush.InfoSoft}" Foreground="{DynamicResource Brush.Info}"
-                    BorderBrush="{DynamicResource Brush.BorderStrong}"
-                    ToolTip="{loc:T Chat.Activity.CacheHitLabel}" AutomationProperties.Name="{Binding LiveCacheHitAccessibleText}"
-                    Click="OnCacheHitClick"
-                    Visibility="{Binding HasLiveCacheHit, Converter={StaticResource VisibleWhen}}">
-                <StackPanel Orientation="Horizontal">
-                    <controls:HubIcon Kind="Cache" Style="{StaticResource MetricIcon}" />
-                    <TextBlock Text="{Binding LiveCacheHitText}" Style="{StaticResource MetricValueCompact}" />
-                </StackPanel>
-            </Button>
-            <Button x:Name="ElapsedMetric" Style="{StaticResource MetricChipBtn}" ToolTip="{Binding ElapsedTip}"
-                    AutomationProperties.Name="{Binding ElapsedTip}"
-                    Click="OnElapsedClick"
-                    Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}">
-                <StackPanel Orientation="Horizontal">
-                    <controls:HubIcon Kind="Clock" Style="{StaticResource MetricIcon}" />
-                    <TextBlock Text="{Binding ElapsedText}" Style="{StaticResource MetricValueCompact}" />
-                </StackPanel>
-            </Button>
-            <Button x:Name="LiveThroughputMetric" Style="{StaticResource SpeedMetricBtn}"
-                    ToolTip="{loc:T Chat.Activity.SpeedLabel}" AutomationProperties.Name="{Binding LiveThroughputToolTip}"
-                    Click="OnThroughputClick"
-                    Visibility="{Binding ShowsSpeedMetric, Converter={StaticResource VisibleWhen}}">
-                <StackPanel Orientation="Horizontal">
-                    <controls:HubIcon x:Name="ModelSpeedIcon" Kind="{Binding ModelSpeedIcon}"
-                                      AutomationProperties.Name="{Binding ModelSpeedName}">
-                        <controls:HubIcon.Style>
-                            <Style TargetType="controls:HubIcon" BasedOn="{StaticResource MetricIcon}">
-                                <Style.Triggers>
-                                    <!-- 没有速率数字时只显示图标本身，不留右侧间距
-                                         （2026-12-13 用户：“闪电图标如果不显示数字，那么应该只显示图标自己，而不会有多出来的空白间距”）。 -->
-                                    <DataTrigger Binding="{Binding LiveThroughputText}" Value="{x:Null}">
-                                        <Setter Property="Margin" Value="0" />
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </controls:HubIcon.Style>
-                    </controls:HubIcon>
-                    <TextBlock Text="{Binding LiveThroughputText}" Style="{StaticResource MetricValueCompact}" />
-                </StackPanel>
-            </Button>
-            <Button x:Name="PendingButton" Style="{StaticResource CountChipBtn}" Click="OnPendingClick"
-                    ToolTip="{loc:T Member.0059}" AutomationProperties.Name="{loc:T Member.0059}"
-                    Background="{DynamicResource Brush.WarningSoft}" Foreground="{DynamicResource Brush.Warning}"
-                    BorderBrush="{DynamicResource Brush.BorderStrong}"
-                    Visibility="{Binding HasPendingInteractions, Converter={StaticResource VisibleWhen}}">
-                <StackPanel Orientation="Horizontal">
-                    <controls:HubIcon Kind="{Binding PendingKindIcon}" Style="{StaticResource MetricIcon}" />
-                    <TextBlock Text="{Binding PendingCount}" VerticalAlignment="Center" />
-                </StackPanel>
-            </Button>
-            <Button x:Name="ToolsCountButton" Style="{StaticResource CountChipBtn}"
-                    Click="OnToolsClick"
-                    ToolTip="{Binding ToolsToolTip}"
-                    AutomationProperties.Name="{Binding ToolsAccessibleName}"
-                    Visibility="{Binding HasTools, Converter={StaticResource VisibleWhen}}">
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <controls:HubIcon Kind="Terminal" Style="{StaticResource MetricIcon}" />
-                    <TextBlock Text="{Binding RealToolCount}" Style="{StaticResource MetricValue}" />
-                </StackPanel>
-            </Button>
-
-            <Button x:Name="SubagentsCountButton" Style="{StaticResource CountChipBtn}"
-                    Background="{DynamicResource Brush.Timeline.SubagentSoft}"
-                    Foreground="{DynamicResource Brush.Timeline.Subagent}"
-                    BorderBrush="{DynamicResource Brush.BorderStrong}"
-                    Click="OnSubagentsClick"
-                    ToolTip="{Binding SubagentsToolTip}"
+        <!-- 第三行：子代理数（高亮）、命令/读/编辑数、竖分割线、上下文、缓存命中、tok/s；缺失项不显示 -->
+        <WrapPanel x:Name="RoundMetrics" VerticalAlignment="Center">
+            <!-- 子代理数（高亮） -->
+            <Button x:Name="SubagentsCountButton" Style="{StaticResource InlineMetricBtn}"
+                    Foreground="{DynamicResource Brush.Timeline.Subagent}" FontWeight="SemiBold"
+                    Click="OnSubagentsClick" ToolTip="{Binding SubagentsToolTip}"
                     AutomationProperties.Name="{Binding SubagentsAccessibleName}"
                     Visibility="{Binding HasSubagents, Converter={StaticResource VisibleWhen}}">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <controls:HubIcon Kind="People" Style="{StaticResource MetricIcon}" />
-                    <TextBlock Text="{Binding RealSubagentCount}" Style="{StaticResource MetricValue}" />
+                    <controls:HubIcon Kind="Bot" Width="13" Height="13" Margin="0,0,4,0"
+                                      Foreground="{DynamicResource Brush.Timeline.Subagent}" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding SubagentsBadgeText}" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
                 </StackPanel>
             </Button>
-            <Grid x:Name="ContextSlot">
-                <Button x:Name="LiveContextMetric" Style="{StaticResource MetricChipBtn}"
-                        Background="{DynamicResource Brush.InfoSoft}" Foreground="{DynamicResource Brush.Info}"
-                        BorderBrush="{DynamicResource Brush.BorderStrong}"
-                        ToolTip="{loc:T Chat.Activity.ContextLabel}" AutomationProperties.Name="{Binding LiveContextAccessibleText}"
-                        Click="OnContextClick"
-                        Visibility="{Binding HasLiveContext, Converter={StaticResource VisibleWhen}}">
-                    <StackPanel Orientation="Horizontal">
-                        <controls:HubIcon Kind="Token" Style="{StaticResource MetricIcon}" />
-                        <TextBlock Text="{Binding LiveContextText}" Style="{StaticResource MetricValue}" />
+
+            <!-- 工具计数：有细分时按 命令 / 读取 / 编辑 分项显示，否则显示总工具数 -->
+            <Button x:Name="ToolsCountButton" Style="{StaticResource InlineMetricBtn}"
+                    Click="OnToolsClick" ToolTip="{Binding ToolsToolTip}"
+                    AutomationProperties.Name="{Binding ToolsAccessibleName}"
+                    Visibility="{Binding HasTools, Converter={StaticResource VisibleWhen}}">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                Visibility="{Binding HasSplitToolCounts, Converter={StaticResource VisibleWhen}}">
+                        <StackPanel Orientation="Horizontal" Margin="0,0,8,0" VerticalAlignment="Center"
+                                    Visibility="{Binding HasCommandToolCount, Converter={StaticResource VisibleWhen}}">
+                            <controls:HubIcon Kind="Terminal" Width="13" Height="13" Margin="0,0,3,0"
+                                              Foreground="{DynamicResource Brush.Timeline.Background}" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding CommandToolCount}" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,8,0" VerticalAlignment="Center"
+                                    Visibility="{Binding HasReadToolCount, Converter={StaticResource VisibleWhen}}">
+                            <controls:HubIcon Kind="File" Width="13" Height="13" Margin="0,0,3,0"
+                                              Foreground="{DynamicResource Brush.Info}" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding ReadToolCount}" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                    Visibility="{Binding HasEditToolCount, Converter={StaticResource VisibleWhen}}">
+                            <controls:HubIcon Kind="Edit" Width="13" Height="13" Margin="0,0,3,0"
+                                              Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding EditToolCount}" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                        </StackPanel>
                     </StackPanel>
-                </Button>
-            </Grid>
-            <Button x:Name="PendingModelSwitchBadge" Style="{StaticResource CountChipBtn}"
-                    Height="24" Padding="7,0" Margin="0,2,5,2"
-                    Background="{DynamicResource Brush.Timeline.SkillSoft}"
-                    Foreground="{DynamicResource Brush.Timeline.Skill}"
-                    BorderBrush="{DynamicResource Brush.BorderStrong}"
-                    ToolTip="{loc:T Chat.Activity.ModelSwitchLabel}"
-                    AutomationProperties.Name="{loc:T Chat.Activity.ModelSwitchLabel}"
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                Visibility="{Binding HasSplitToolCounts, Converter={StaticResource CollapsedWhen}}">
+                        <controls:HubIcon Kind="Terminal" Width="13" Height="13" Margin="0,0,4,0"
+                                          Foreground="{DynamicResource Brush.Timeline.Background}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding RealToolCount}" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                    </StackPanel>
+                </StackPanel>
+            </Button>
+
+            <!-- 待确认卡片提示 -->
+            <Button x:Name="PendingButton" Style="{StaticResource InlineMetricBtn}"
+                    Background="{DynamicResource Brush.WarningSoft}" Foreground="{DynamicResource Brush.Warning}"
+                    BorderBrush="{DynamicResource Brush.Warning}" Padding="6,1" FontWeight="SemiBold"
+                    Click="OnPendingClick" ToolTip="{loc:T Member.0059}" AutomationProperties.Name="{loc:T Member.0059}"
+                    Visibility="{Binding HasPendingInteractions, Converter={StaticResource VisibleWhen}}">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <controls:HubIcon Kind="{Binding PendingKindIcon}" Width="13" Height="13" Margin="0,0,4,0" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding PendingCount}" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+
+            <!-- 竖分割线 -->
+            <Border Width="1" Height="12" Margin="0,0,6,0" VerticalAlignment="Center"
+                    Background="{DynamicResource Brush.BorderStrong}"
+                    Visibility="{Binding ShowMetricsDivider, Converter={StaticResource VisibleWhen}}" />
+
+            <!-- 上下文 -->
+            <Button x:Name="LiveContextMetric" Style="{StaticResource InlineMetricBtn}"
+                    ToolTip="{loc:T Chat.Activity.ContextLabel}" AutomationProperties.Name="{Binding LiveContextAccessibleText}"
+                    Click="OnContextClick"
+                    Visibility="{Binding HasLiveContext, Converter={StaticResource VisibleWhen}}">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{loc:T Members.Card.ContextShort}" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,0,4,0" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding LiveContextText}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
+                               Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+
+            <!-- 缓存命中 -->
+            <Button x:Name="LiveCacheHitMetric" Style="{StaticResource InlineMetricBtn}"
+                    ToolTip="{loc:T Chat.Activity.CacheHitLabel}" AutomationProperties.Name="{Binding LiveCacheHitAccessibleText}"
+                    Click="OnCacheHitClick"
+                    Visibility="{Binding HasLiveCacheHit, Converter={StaticResource VisibleWhen}}">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{loc:T Members.Card.CacheShort}" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,0,4,0" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding LiveCacheHitText}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
+                               Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+
+            <!-- 输出吞吐 tok/s -->
+            <Button x:Name="LiveThroughputMetric" Style="{StaticResource InlineMetricBtn}"
+                    ToolTip="{loc:T Chat.Activity.SpeedLabel}" AutomationProperties.Name="{Binding LiveThroughputToolTip}"
+                    Click="OnThroughputClick"
+                    Visibility="{Binding ShowsSpeedMetric, Converter={StaticResource VisibleWhen}}">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <controls:HubIcon x:Name="ModelSpeedIcon" Kind="{Binding ModelSpeedIcon}" Width="12" Height="12" Margin="0,0,3,0"
+                                      Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center"
+                                      AutomationProperties.Name="{Binding ModelSpeedName}"
+                                      Visibility="{Binding HasModelSpeed, Converter={StaticResource VisibleWhen}}" />
+                    <TextBlock Text="{Binding LiveThroughputText}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
+                               Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"
+                               Visibility="{Binding LiveThroughputText, Converter={StaticResource VisibleWhen}}" />
+                </StackPanel>
+            </Button>
+
+            <!-- 待生效模型切换提醒 -->
+            <Button x:Name="PendingModelSwitchBadge" Style="{StaticResource InlineMetricBtn}"
+                    Background="{DynamicResource Brush.Timeline.SkillSoft}" Foreground="{DynamicResource Brush.Timeline.Skill}"
+                    Padding="6,1" FontSize="11" FontWeight="SemiBold"
+                    ToolTip="{loc:T Chat.Activity.ModelSwitchLabel}" AutomationProperties.Name="{loc:T Chat.Activity.ModelSwitchLabel}"
                     Click="OnPendingModelSwitchClick"
                     Visibility="{Binding HasPendingModelSwitch, Converter={StaticResource VisibleWhen}}">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <Ellipse Width="5.5" Height="5.5" Margin="0,0,4,0" VerticalAlignment="Center"
                              Fill="{DynamicResource Brush.Connection.PendingModelSwitch}" />
-                    <TextBlock Text="{loc:T Chat.Activity.ModelSwitchPending}" FontSize="10.5" FontWeight="SemiBold"
-                               Foreground="{DynamicResource Brush.Timeline.Skill}" />
+                    <TextBlock Text="{loc:T Chat.Activity.ModelSwitchPending}" VerticalAlignment="Center" />
                 </StackPanel>
             </Button>
         </WrapPanel>
+
+        <!-- 第四行：内联子代理列表（名称、当前命令或状态、步数与耗时、进行中圆环或完成勾） -->
+        <Border x:Name="SubagentInlineSection" Margin="0,6,0,0" Padding="0,6,0,0"
+                BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0"
+                Visibility="{Binding HasSubagents, Converter={StaticResource VisibleWhen}}">
+            <ItemsControl x:Name="SubagentInlineList" ItemsSource="{Binding SubagentItems}" Focusable="False">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type bg:BackgroundTaskItemViewModel}">
+                        <Button x:Name="SubagentInlineRowButton" Style="{StaticResource SubagentRowBtn}" Click="OnSubagentItemClick"
+                                AutomationProperties.Name="{Binding AccessibleName}">
+                            <DockPanel LastChildFill="True">
+                                <!-- 右侧状态圆环/完成勾固定在最右，窄窗也不被裁切 -->
+                                <Grid DockPanel.Dock="Right" Width="14" Height="14" VerticalAlignment="Center">
+                                    <Ellipse x:Name="SubagentSpinner" Width="11" Height="11" Stroke="{DynamicResource Brush.Presence.Working}"
+                                             StrokeThickness="2" Visibility="{Binding IsLiveRunning, Converter={StaticResource VisibleWhen}}" />
+                                    <controls:HubIcon Kind="Check" Width="12" Height="12" Foreground="{DynamicResource Brush.AccentStrong}"
+                                                      Visibility="{Binding IsCompletedStatus, Converter={StaticResource VisibleWhen}}" />
+                                    <controls:HubIcon Kind="Warning" Width="12" Height="12" Foreground="{DynamicResource Brush.Danger}"
+                                                      Visibility="{Binding IsFailedStatus, Converter={StaticResource VisibleWhen}}" />
+                                </Grid>
+                                <TextBlock x:Name="SubagentMetaText" DockPanel.Dock="Right" Text="{Binding InlineMetaText}" FontSize="11.5"
+                                           Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
+                                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="168"
+                                           Margin="6,0,7,0" VerticalAlignment="Center"
+                                           Visibility="{Binding HasInlineMeta, Converter={StaticResource VisibleWhen}}" />
+                                <Border DockPanel.Dock="Left" Width="18" Height="18" CornerRadius="5" Margin="0,0,7,0"
+                                        Background="{DynamicResource Brush.Timeline.SubagentSoft}" VerticalAlignment="Center">
+                                    <controls:HubIcon Kind="Bot" Width="11" Height="11"
+                                                      Foreground="{DynamicResource Brush.Timeline.Subagent}"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <TextBlock x:Name="SubagentTitleText" DockPanel.Dock="Left" Text="{Binding Title}" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Text}" MaxWidth="124"
+                                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                <TextBlock x:Name="SubagentActivityText" Text="{Binding InlineStatusLine}"
+                                           FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}"
+                                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding ActualWidth, ElementName=BubbleRoot, Converter={StaticResource NarrowRow}, ConverterParameter=380}" Value="True">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </DockPanel>
+                        </Button>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding InlineStatusIsCode}" Value="True">
+                                <Setter TargetName="SubagentActivityText" Property="FontFamily" Value="{StaticResource Font.Code}" />
+                                <Setter TargetName="SubagentActivityText" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsCompletedStatus}" Value="True">
+                                <Setter TargetName="SubagentActivityText" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsFailedStatus}" Value="True">
+                                <Setter TargetName="SubagentActivityText" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </Border>
     </StackPanel>
 </UserControl>

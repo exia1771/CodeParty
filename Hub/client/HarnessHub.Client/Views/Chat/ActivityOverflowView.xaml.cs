@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -52,6 +53,18 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     public static readonly DependencyProperty HeadingTextProperty = DependencyProperty.Register(
         nameof(HeadingText), typeof(string), typeof(ActivityOverflowView), new PropertyMetadata(Loc.T("Chat.0522")));
 
+    public static readonly DependencyProperty TurnFeedbackTextProperty = DependencyProperty.Register(
+        nameof(TurnFeedbackText), typeof(string), typeof(ActivityOverflowView), new PropertyMetadata(string.Empty));
+
+    public static readonly DependencyProperty HasTurnFeedbackProperty = DependencyProperty.Register(
+        nameof(HasTurnFeedback), typeof(bool), typeof(ActivityOverflowView), new PropertyMetadata(false));
+
+    public static readonly DependencyProperty IsTurnFeedbackErrorProperty = DependencyProperty.Register(
+        nameof(IsTurnFeedbackError), typeof(bool), typeof(ActivityOverflowView), new PropertyMetadata(false));
+
+    public static readonly DependencyProperty CanUndoPauseProperty = DependencyProperty.Register(
+        nameof(CanUndoPause), typeof(bool), typeof(ActivityOverflowView), new PropertyMetadata(false));
+
     public static readonly DependencyProperty MemberProfileCommandProperty = DependencyProperty.Register(
         nameof(MemberProfileCommand), typeof(ICommand), typeof(ActivityOverflowView), new PropertyMetadata(null));
 
@@ -81,6 +94,15 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     private INotifyPropertyChanged? observedLayout;
     private INotifyPropertyChanged? observedGroup;
     private INotifyCollectionChanged? observedRows;
+    private ReceiverTurnControlsViewModel? observedTurnControls;
+    private readonly HashSet<ActivityRowViewModel> watchedRows = [];
+    private readonly Dictionary<ActivityRowViewModel, bool> rowSectionState = [];
+    private readonly ObservableCollection<object> groupedMemberItems = [];
+    private readonly MemberSectionHeader workingHeader = new(Loc.T("Members.Section.Working"), 0, isFirst: true);
+    private readonly MemberSectionHeader idleHeader = new(Loc.T("Members.Section.Idle"), 0, isFirst: false);
+    private ActivityRowViewModel? trackedTurnRow;
+    private string? trackedTurnPendingAction;
+    private bool dismissedTurnError;
     private BackgroundTasksViewModel? observedBackground;
     private bool hostBackgroundAttached;
     private bool isShowingBackgroundTasks;
@@ -205,6 +227,32 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     {
         get => (string)GetValue(HeadingTextProperty);
         private set => SetValue(HeadingTextProperty, value);
+    }
+
+    public ObservableCollection<object> GroupedMemberItems => groupedMemberItems;
+
+    public string TurnFeedbackText
+    {
+        get => (string)GetValue(TurnFeedbackTextProperty);
+        private set => SetValue(TurnFeedbackTextProperty, value);
+    }
+
+    public bool HasTurnFeedback
+    {
+        get => (bool)GetValue(HasTurnFeedbackProperty);
+        private set => SetValue(HasTurnFeedbackProperty, value);
+    }
+
+    public bool IsTurnFeedbackError
+    {
+        get => (bool)GetValue(IsTurnFeedbackErrorProperty);
+        private set => SetValue(IsTurnFeedbackErrorProperty, value);
+    }
+
+    public bool CanUndoPause
+    {
+        get => (bool)GetValue(CanUndoPauseProperty);
+        private set => SetValue(CanUndoPauseProperty, value);
     }
 
     public ICommand? MemberProfileCommand
@@ -569,6 +617,19 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         }
     }
 
+    private void OnStepClick(object sender, RoutedEventArgs args)
+    {
+        CancelPendingProfile();
+        CloseMemberDetailPopup(restoreFocus: false);
+        if (sender is not FrameworkElement { DataContext: ActivityRowViewModel { LiveActivity: { } bubble } } anchor)
+            return;
+        if (ResolveChatView() is { } chat)
+        {
+            chat.ToggleBubbleActivityFlyout(bubble, ActivityFlyoutMode.Plan, anchor);
+            args.Handled = true;
+        }
+    }
+
     private void OnViewVisibilityChanged()
     {
         if (IsVisible)
@@ -670,7 +731,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             OverflowRoot.VerticalAlignment = VerticalAlignment.Stretch;
             OverflowRoot.Margin = new Thickness(0);
             OverflowScroll.MaxHeight = double.PositiveInfinity;
-            OverflowScroll.Margin = new Thickness(2, 2, 0, 0);
+            OverflowScroll.Margin = new Thickness(4, 4, 4, 6);
             OverflowScroll.VerticalAlignment = VerticalAlignment.Stretch;
             BackgroundTasksView.ListMaxHeight = double.PositiveInfinity;
             return;
@@ -703,6 +764,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         ObserveLayout(layout);
         ObserveGroup(group);
         ObserveWorkspaceSessions(group?.WorkspaceSessions);
+        ObserveTurnControls(group?.TurnControls);
 
         if (!ReferenceEquals(EffectiveHost, host))
         {
@@ -717,6 +779,10 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             CloseMemberDetailPopup(restoreFocus: false);
             ShowMembers(restoreFocus: false, animate: false);
             EffectiveGroup = group;
+            trackedTurnRow = null;
+            trackedTurnPendingAction = null;
+            dismissedTurnError = false;
+            UpdateTurnFeedback();
             if (SessionFeedback is not null) SessionFeedback.Visibility = Visibility.Collapsed;
             BackgroundTasksView.DataContext = null;
             SyncBackgroundAttachment();
@@ -736,7 +802,173 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             MemberRows = rows;
         }
 
+        RebuildGroupedItems(rows);
         UpdateHeadingAndTools(host, layout, group, rows);
+        UpdateTurnFeedback();
+    }
+
+    private void ObserveTurnControls(ReceiverTurnControlsViewModel? next)
+    {
+        if (ReferenceEquals(observedTurnControls, next)) return;
+        if (observedTurnControls is not null)
+            PropertyChangedEventManager.RemoveHandler(observedTurnControls, OnTurnControlsChanged, string.Empty);
+        observedTurnControls = next;
+        if (observedTurnControls is not null)
+            PropertyChangedEventManager.AddHandler(observedTurnControls, OnTurnControlsChanged, string.Empty);
+    }
+
+    private void OnTurnControlsChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(() => OnTurnControlsChanged(sender, args));
+            return;
+        }
+        if (args.PropertyName is null or "" or nameof(ReceiverTurnControlsViewModel.Error))
+            dismissedTurnError = false;
+        UpdateTurnFeedback();
+    }
+
+    private void RebuildGroupedItems(IEnumerable? source)
+    {
+        var all = source?.OfType<ActivityRowViewModel>().ToList() ?? [];
+        var currentSet = all.ToHashSet();
+        foreach (var stale in watchedRows.Where(r => !currentSet.Contains(r)).ToArray())
+        {
+            PropertyChangedEventManager.RemoveHandler(stale, OnMemberRowPropertyChanged, string.Empty);
+            watchedRows.Remove(stale);
+            rowSectionState.Remove(stale);
+        }
+        foreach (var row in all)
+        {
+            if (watchedRows.Add(row))
+                PropertyChangedEventManager.AddHandler(row, OnMemberRowPropertyChanged, string.Empty);
+        }
+
+        var working = all.Where(row => row.IsWorkingSection).ToList();
+        var idle = all.Where(row => !row.IsWorkingSection).ToList();
+
+        var desired = new List<object>(all.Count + 2);
+        if (working.Count > 0)
+        {
+            workingHeader.Update(Loc.T("Members.Section.Working"), working.Count, isFirst: true);
+            desired.Add(workingHeader);
+            desired.AddRange(working);
+        }
+        if (idle.Count > 0)
+        {
+            idleHeader.Update(Loc.T("Members.Section.Idle"), idle.Count, isFirst: working.Count == 0);
+            desired.Add(idleHeader);
+            desired.AddRange(idle);
+        }
+
+        // Remove items no longer present or whose Working/Idle section changed (so ItemTemplateSelector swaps templates cleanly).
+        var desiredSet = desired.ToHashSet(ReferenceEqualityComparer.Instance);
+        for (var i = groupedMemberItems.Count - 1; i >= 0; i--)
+        {
+            var item = groupedMemberItems[i];
+            if (!desiredSet.Contains(item)
+                || (item is ActivityRowViewModel r && rowSectionState.TryGetValue(r, out var prevWorking) && prevWorking != r.IsWorkingSection))
+            {
+                groupedMemberItems.RemoveAt(i);
+            }
+        }
+        for (var i = 0; i < desired.Count; i++)
+        {
+            if (desired[i] is ActivityRowViewModel r) rowSectionState[r] = r.IsWorkingSection;
+            if (i < groupedMemberItems.Count && ReferenceEquals(groupedMemberItems[i], desired[i])) continue;
+            var at = groupedMemberItems.IndexOf(desired[i]);
+            if (at >= 0) groupedMemberItems.Move(at, i);
+            else groupedMemberItems.Insert(i, desired[i]);
+        }
+    }
+
+    private void OnMemberRowPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(() => OnMemberRowPropertyChanged(sender, args));
+            return;
+        }
+        if (args.PropertyName is null or "" or nameof(ActivityRowViewModel.IsWorking) or nameof(ActivityRowViewModel.IsWorkingSection)
+            or nameof(ActivityRowViewModel.LiveActivity) or nameof(ActivityRowViewModel.HasWorkspaceWarning) or nameof(ActivityRowViewModel.HasTurn)
+            or nameof(ActivityRowViewModel.TurnAction) or nameof(ActivityRowViewModel.TurnEnabled))
+        {
+            RebuildGroupedItems(MemberRows);
+            UpdateTurnFeedback();
+        }
+    }
+
+    private void UpdateTurnFeedback()
+    {
+        var error = !dismissedTurnError ? EffectiveGroup?.TurnControls?.Error : null;
+        if (!string.IsNullOrWhiteSpace(error))
+        {
+            TurnFeedbackText = error;
+            IsTurnFeedbackError = true;
+            CanUndoPause = false;
+            HasTurnFeedback = true;
+            return;
+        }
+
+        if (trackedTurnRow is { } row)
+        {
+            if (row.TurnAction == "stopping" || (row.TurnAction == "stop" && trackedTurnPendingAction == "stop"))
+            {
+                if (row.TurnAction == "stopping") trackedTurnPendingAction = null;
+                TurnFeedbackText = Loc.F("Members.Turn.StopSent", row.Name);
+                IsTurnFeedbackError = false;
+                CanUndoPause = false;
+                HasTurnFeedback = true;
+                return;
+            }
+            if (row.TurnAction == "resume")
+            {
+                trackedTurnPendingAction = null;
+                TurnFeedbackText = Loc.F("Members.Turn.PausedUndo", row.Name);
+                IsTurnFeedbackError = false;
+                CanUndoPause = row.TurnEnabled;
+                HasTurnFeedback = true;
+                return;
+            }
+            if (row.TurnAction == "resuming" || trackedTurnPendingAction == "resume")
+            {
+                if (row.TurnAction == "resuming") trackedTurnPendingAction = null;
+                TurnFeedbackText = Loc.T("Chat.0071");
+                IsTurnFeedbackError = false;
+                CanUndoPause = false;
+                HasTurnFeedback = true;
+                return;
+            }
+            trackedTurnRow = null;
+            trackedTurnPendingAction = null;
+        }
+
+        TurnFeedbackText = string.Empty;
+        IsTurnFeedbackError = false;
+        CanUndoPause = false;
+        HasTurnFeedback = false;
+    }
+
+    private void OnUndoResumeClick(object sender, RoutedEventArgs args)
+    {
+        if (trackedTurnRow is not { TurnAction: "resume", TurnEnabled: true } row) return;
+        trackedTurnPendingAction = "resume";
+        if (TurnRequested is { } handler)
+            handler.Invoke(row);
+        else if (EffectiveGroup is { } group)
+            _ = group.Activity.ToggleTurnAsync(row);
+        UpdateTurnFeedback();
+        args.Handled = true;
+    }
+
+    private void OnDismissTurnFeedbackClick(object sender, RoutedEventArgs args)
+    {
+        trackedTurnRow = null;
+        trackedTurnPendingAction = null;
+        dismissedTurnError = true;
+        UpdateTurnFeedback();
+        args.Handled = true;
     }
 
     private void UpdateHeadingAndTools(object? host, ActivityBarLayout? layout, GroupViewModel? group, IReadOnlyCollection<ActivityRowViewModel>? rows)
@@ -839,7 +1071,12 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         ObserveLayout(null);
         ObserveGroup(null);
         ObserveWorkspaceSessions(null);
+        ObserveTurnControls(null);
         ObserveRows(null);
+        foreach (var row in watchedRows)
+            PropertyChangedEventManager.RemoveHandler(row, OnMemberRowPropertyChanged, string.Empty);
+        watchedRows.Clear();
+        rowSectionState.Clear();
     }
 
     private void OnHostPropertyChanged(object? sender, PropertyChangedEventArgs args)
@@ -871,6 +1108,11 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         {
             ObserveWorkspaceSessions(EffectiveGroup?.WorkspaceSessions);
         }
+        if (args.PropertyName is null or "" or nameof(GroupViewModel.TurnControls))
+        {
+            ObserveTurnControls(EffectiveGroup?.TurnControls);
+            UpdateTurnFeedback();
+        }
         if (args.PropertyName is null or "" or nameof(GroupViewModel.Members) or nameof(GroupViewModel.MemberSummary)
             or nameof(GroupViewModel.DirectFriend))
         {
@@ -880,6 +1122,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
     private void OnRowsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs args)
     {
+        RebuildGroupedItems(MemberRows);
         UpdateHeadingAndTools(EffectiveHost, Layout ?? DataContext as ActivityBarLayout, EffectiveGroup, MemberRows as IReadOnlyCollection<ActivityRowViewModel>);
     }
 
@@ -1038,6 +1281,9 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             return;
         }
 
+        trackedTurnRow = row;
+        trackedTurnPendingAction = row.TurnAction;
+        dismissedTurnError = false;
         if (TurnRequested is { } handler)
         {
             handler.Invoke(row);
@@ -1046,6 +1292,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         {
             _ = group.Activity.ToggleTurnAsync(row);
         }
+        UpdateTurnFeedback();
     }
 
     private void OnRowMenuOpened(object sender, RoutedEventArgs args)
@@ -1203,4 +1450,49 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
         return null;
     }
+}
+
+public sealed class MemberSectionHeader : Mvvm.ObservableObject
+{
+    private string title;
+    private int count;
+    private bool isFirst;
+
+    public MemberSectionHeader(string title, int count, bool isFirst)
+    {
+        this.title = title;
+        this.count = count;
+        this.isFirst = isFirst;
+    }
+
+    public string Title => title;
+    public int Count => count;
+    public Thickness TopMargin => isFirst ? new Thickness(8, 4, 8, 4) : new Thickness(8, 12, 8, 4);
+
+    public void Update(string title, int count, bool isFirst)
+    {
+        var changed = this.title != title || this.count != count || this.isFirst != isFirst;
+        if (!changed) return;
+        this.title = title;
+        this.count = count;
+        this.isFirst = isFirst;
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(Count));
+        OnPropertyChanged(nameof(TopMargin));
+    }
+}
+
+public sealed class MemberSectionTemplateSelector : DataTemplateSelector
+{
+    public DataTemplate? HeaderTemplate { get; set; }
+    public DataTemplate? WorkingTemplate { get; set; }
+    public DataTemplate? IdleTemplate { get; set; }
+
+    public override DataTemplate? SelectTemplate(object? item, DependencyObject container) => item switch
+    {
+        MemberSectionHeader => HeaderTemplate,
+        ActivityRowViewModel { IsWorkingSection: true } => WorkingTemplate,
+        ActivityRowViewModel => IdleTemplate,
+        _ => base.SelectTemplate(item, container)
+    };
 }

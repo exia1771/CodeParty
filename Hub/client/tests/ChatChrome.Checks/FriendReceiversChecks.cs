@@ -2600,8 +2600,10 @@ internal static class FriendReceiversChecks
 
             // Check right-side member list (ActivityOverflowView / FriendsList) renders same single status + unified context menu.
             var overflowRows = FindVisualChildren<Grid>(overflowView, g => ReferenceEquals(g.DataContext, bobRow)).ToArray();
-            var overflowActivity = FindVisualChildren<TextBlock>(overflowView, t => t.Name == "OverflowActivityText" && ReferenceEquals(t.DataContext, bobRow)).FirstOrDefault();
-            Assert(overflowRows.Length > 0 && overflowActivity is { IsVisible: true, Text: "需选择目录" },
+            var overflowWarning = FindVisualChildren<TextBlock>(overflowView, t => t.Name == "WorkspaceWarningLine" && ReferenceEquals(t.DataContext, bobRow)).FirstOrDefault();
+            var overflowRecover = FindVisualChildren<Button>(overflowView, b => b.Name == "RecoverWorkspace" && ReferenceEquals(b.DataContext, bobRow)).FirstOrDefault();
+            Assert(overflowRows.Length > 0 && overflowWarning is { IsVisible: true, Text: "需选择目录" }
+                && overflowRecover is { IsVisible: true, IsEnabled: true },
                 "Right-side member list (ActivityOverflowView) did not reflect the unified workspace warning state");
 
             var pillMenu = new ContextMenu { PlacementTarget = FindVisualChildren<Button>(overflowView, b => b.Name == "OverflowWho" && ReferenceEquals(b.DataContext, bobRow)).First() };
@@ -2691,11 +2693,11 @@ internal static class FriendReceiversChecks
             bob.UpdateReceiver(ReceiverStatusViewModel.NoInformation);
             Drain();
             var resolvedBobRow = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, bob));
-            var resolvedOverflowBobText = FindVisualChildren<TextBlock>(overflowView, t => t.Name == "OverflowActivityText" && ReferenceEquals(t.DataContext, resolvedBobRow)).FirstOrDefault();
+            var resolvedOverflowBobWarning = FindVisualChildren<TextBlock>(overflowView, t => t.Name == "WorkspaceWarningLine" && ReferenceEquals(t.DataContext, resolvedBobRow)).FirstOrDefault();
             Assert(group.WorkspaceFailures.Count == 0
                    && !resolvedBobRow.HasWorkspaceWarning
                    && resolvedBobRow.AvatarConnection != ConnectionState.Blocked
-                   && resolvedOverflowBobText is not { Text: "目录不可用" or "需选择目录" }
+                   && resolvedOverflowBobWarning is not { IsVisible: true }
                    && failedMsg.IsFailed
                    && failedMsg.RetryCommand!.CanExecute(null),
                 $"Resolving workspace failure did not clear pill/member warning or cleared unsent message's manual Retry (failures={group.WorkspaceFailures.Count}, warn={resolvedBobRow.HasWorkspaceWarning}, conn={resolvedBobRow.AvatarConnection}, failed={failedMsg.IsFailed})");

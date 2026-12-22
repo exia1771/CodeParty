@@ -34,7 +34,8 @@ internal static class MemberRuntimeCardChecks
         CheckRouteReaderSkipsMembersWithRuntime();
         CheckCurrentStepBlock();
         CheckStatusLineDedupCapAndLeftAlignment();
-        Console.WriteLine("PASS: shared member runtime card adapter keeps cache 0/100/99.9/unknown/zero-input distinct, shows empty members as dashes, keeps full model names, marks stale values, deduplicates/left-aligns hover status line and derives output throughput only from a complete sample");
+        CheckHoverCardRefreshLayoutAndLocale();
+        Console.WriteLine("PASS: shared member runtime card adapter keeps cache 0/100/99.9/unknown/zero-input distinct, hides missing stats on hover card, omits （配置）, left-aligns hover status line and derives output throughput only from a complete sample");
     }
 
     private static void CheckStatusLineDedupCapAndLeftAlignment()
@@ -124,6 +125,113 @@ internal static class MemberRuntimeCardChecks
             window.Close();
         }
         Console.WriteLine("PASS: hover card status line deduplicates tokens, caps at 2 items, and left-aligns with friend name");
+    }
+
+    private static void CheckHoverCardRefreshLayoutAndLocale()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var member = new MemberViewModel("Opus", "developer", Colors.SaddleBrown, Colors.Peru, Presence.Working, "工作中", [])
+        {
+            AgentId = Guid.NewGuid()
+        };
+        member.UpdateConnection(1, now, false);
+        member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn
+            {
+                ExecutionId = Guid.NewGuid(),
+                ActionId = "act-hover-1",
+                StartedAt = now.AddMinutes(-1),
+                NativeProgressAt = now
+            },
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5),
+            Runtime = new ReceiverRuntime
+            {
+                ObservedAt = now,
+                Model = new RuntimeModel { Id = "claude-opus-4-6", Basis = ModelBasis.Configured },
+                Reasoning = new RuntimeReasoning { EffortRaw = "high", Basis = ReasoningBasis.Configured },
+                SessionUsage = Usage(2_500_000, 320_000, 2_287_500, 0),
+                CostEstimates = new ReceiverCostEstimates
+                {
+                    Session = new ReceiverCostEstimate
+                    {
+                        Amounts = [new ReceiverCostAmount { Currency = "USD", Amount = "1.67" }],
+                        Quality = "estimated",
+                        Completeness = "complete",
+                        Source = "receiver.configured_prices"
+                    }
+                }
+            }
+        }, true, now));
+        member.UpdateQuota(new AgentQuotaView
+        {
+            Sources =
+            [
+                new ReceiverQuotaSourceView
+                {
+                    ConnectorId = Guid.NewGuid(),
+                    HarnessName = "Claude",
+                    Live = true,
+                    ReceivedAt = now,
+                    Snapshot = new ReceiverQuotaSnapshot
+                    {
+                        ObservedAt = now.AddMinutes(-1),
+                        Meters =
+                        [
+                            new ReceiverQuotaMeter { Id = "wk", Label = "Claude/GPT · 本周", Kind = "period", Unit = "percent", Remaining = "92.6", Quality = "reported" }
+                        ],
+                        Error = new ReceiverQuotaError { Code = "rate_limited", At = now }
+                    }
+                }
+            ]
+        }, now);
+
+        var card = new MemberRuntimeCardViewModel(member, member.ChatRuntime, null, Plan(ReceiverWorkPlanStatuses.InProgress));
+        Assert(card.HoverStatusLine == "工作中 · claude-opus-4-6 · high"
+            && !card.HoverStatusLine.Contains("（配置）", StringComparison.Ordinal),
+            $"unexpected hover status line: '{card.HoverStatusLine}'");
+        Assert(card.CurrentStepFraction == "1/1" && card.ShowWorkingRing, "working hover card lost step fraction or progress ring");
+        Assert(card.SummaryMetrics.Count == 3
+            && card.SummaryMetrics[0].Value == "91.5%"
+            && card.SummaryMetrics[1].Value == "2.82M"
+            && card.SummaryMetrics[2].Value == "$1.67",
+            "hover summary strip values mismatch: " + string.Join(" | ", card.SummaryMetrics.Select(m => $"{m.Label}={m.Value}")));
+        Assert(!card.HasHoverContext, "missing context should be hidden on hover card");
+        Assert(card.HasHoverQuota && card.HoverQuotaMeters.Single().CompactValueText == "93%",
+            "hover quota did not round percentage to integer");
+        Assert(card.HasHoverFooterWarning && card.HoverFooterWarningText == Loc.T("Member.Card.QuotaRefreshFailed"),
+            $"hover footer warning mismatch: '{card.HoverFooterWarningText}'");
+
+        // Missing stats collapse cleanly on an idle member with no runtime or quota.
+        var empty = new MemberViewModel("闲置好友", "developer", Colors.SlateGray, Colors.DimGray, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid()
+        };
+        var emptyCard = new MemberRuntimeCardViewModel(empty, null);
+        Assert(!emptyCard.HasCurrentStep && !emptyCard.HasSummaryMetrics && !emptyCard.HasHoverContext && !emptyCard.HasHoverQuota,
+            "idle member with missing stats did not hide empty hover card sections");
+
+        // Verify English localization on hover card labels.
+        var prevChoice = AppLocalization.Current.Choice;
+        try
+        {
+            AppLocalization.Current.Apply(LanguageChoice.EnUs);
+            var enCard = new MemberRuntimeCardViewModel(member, member.ChatRuntime, null, Plan(ReceiverWorkPlanStatuses.InProgress));
+            Assert(enCard.SummaryMetrics.Count == 3
+                && enCard.SummaryMetrics[0].Label == Loc.T("Member.0169")
+                && enCard.SummaryMetrics[2].Label == Loc.T("Member.Card.SessionCost")
+                && enCard.HoverFooterWarningText == "Quota refresh failed",
+                $"en-US hover card localization mismatch: labels=[{string.Join(", ", enCard.SummaryMetrics.Select(m => m.Label))}], footer='{enCard.HoverFooterWarningText}'");
+        }
+        finally
+        {
+            AppLocalization.Current.Apply(prevChoice);
+        }
+        Console.WriteLine("PASS: redesigned hover card omits （配置）, hides missing sections, rounds quota %, shows refresh failure footer and supports zh-CN/en-US");
     }
 
     private static T? FindNamed<T>(DependencyObject root, string name) where T : FrameworkElement
@@ -512,8 +620,9 @@ internal static class MemberRuntimeCardChecks
             "an unknown effort without a value read as a level instead of 默认");
         Assert(Effort(new RuntimeReasoning { Basis = ReasoningBasis.Unsupported }) is { ReasoningBadgeText: "思考级别 · 不提供", ReasoningIsMissing: true },
             "an unsupported effort was not marked 不提供");
-        Assert(Effort(new RuntimeReasoning { EffortRaw = "medium", Basis = ReasoningBasis.Configured }) is { ReasoningBadgeText: "思考级别 · medium（配置）", ReasoningIsMissing: false },
-            "a configured effort hid its basis");
+        Assert(Effort(new RuntimeReasoning { EffortRaw = "medium", Basis = ReasoningBasis.Configured }) is { ReasoningBadgeText: "思考级别 · medium", ReasoningIsMissing: false } configuredEffort
+            && !configuredEffort.HoverStatusLine.Contains("（配置）", StringComparison.Ordinal),
+            "configured effort should omit （配置） on hover card");
         Assert(Effort(new RuntimeReasoning { EffortRaw = "low", Basis = ReasoningBasis.Unknown }).ReasoningBadgeText == "思考级别 · low（未确认）",
             "an unconfirmed effort read as confirmed");
 
@@ -540,10 +649,11 @@ internal static class MemberRuntimeCardChecks
 
         var configured = new MemberRuntimeCardViewModel(member,
             new ChatRuntimeViewModel(Runtime(model: new RuntimeModel { Id = "claude-opus-4-20261101", Basis = ModelBasis.Configured }), true));
-        Assert(configured.ModelText.EndsWith("（配置）", StringComparison.Ordinal)
-            && !configured.ModelText.StartsWith("配置为", StringComparison.Ordinal)
+        Assert(configured.ModelText == "claude-opus-4-20261101"
+            && !configured.HoverStatusLine.Contains("（配置）", StringComparison.Ordinal)
+            && configured.HoverStatusLine.Contains("claude-opus-4-20261101", StringComparison.Ordinal)
             && configured.ModelToolTip.StartsWith("配置为 ", StringComparison.Ordinal),
-            "a configured model repeated its prefix or hid its basis");
+            "configured model should omit （配置） on hover card while keeping basis in tooltip");
 
         var stale = new MemberRuntimeCardViewModel(member,
             new ChatRuntimeViewModel(Runtime(observedAt: DateTimeOffset.UtcNow.AddMinutes(-5)), false));

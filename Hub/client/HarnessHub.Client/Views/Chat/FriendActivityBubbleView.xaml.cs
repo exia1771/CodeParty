@@ -73,10 +73,13 @@ public partial class FriendActivityBubbleView : UserControl
 
     private FriendActivityBubbleViewModel? Bubble => DataContext as FriendActivityBubbleViewModel;
 
-    private void OnMetricsSizeChanged(object sender, SizeChangedEventArgs args)
+    private void OnSubagentItemClick(object sender, RoutedEventArgs args)
     {
-        if (!args.WidthChanged) return;
-        ContextSlot.Visibility = args.NewSize.Width >= 340 ? Visibility.Visible : Visibility.Collapsed;
+        if (sender is FrameworkElement { DataContext: BackgroundTaskItemViewModel task } anchor)
+        {
+            RaiseEvent(new BackgroundTaskRoutedEventArgs(OpenSubagentRequestedEvent, task, anchor));
+            args.Handled = true;
+        }
     }
 
     private void OnPendingClick(object sender, RoutedEventArgs args)

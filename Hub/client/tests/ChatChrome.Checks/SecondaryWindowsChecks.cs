@@ -676,7 +676,7 @@ internal static class SecondaryWindowsChecks
         var shell = CreateShell(member);
         shell.OpenMemberCommand.Execute(member);
         var view = new MemberDetailView();
-        var host = new DialogHostWindow(null, "好友详情", view, shell, 640, 760, 460, 420)
+        var host = new DialogHostWindow(null, "好友详情", view, shell, 432, 640, 360, 380)
         {
             ShowActivated = false,
             ShowInTaskbar = false
@@ -686,39 +686,39 @@ internal static class SecondaryWindowsChecks
         {
             Drain();
             AssertCaption(host, "好友详情", "Person");
+            Assert(view.FindName("MemberBanner") is null, "MemberDetail must not show the retired gradient banner");
             var status = (TextBlock)view.FindName("CompactStatusLineText");
             Assert(status.IsVisible && status.TextWrapping == TextWrapping.NoWrap &&
                 status.Text == member.RuntimeCard.StatusLine && status.Text == Loc.T("Member.0222"),
                 "friend details did not use the single canonical connected/standby status");
             var edit = (Button)view.FindName("EditFriendButton");
-            var origin = edit.TranslatePoint(new Point(0, 0), view);
-            Assert(origin.Y >= 104 && origin.Y + edit.ActualHeight <= 150 && origin.X > view.ActualWidth * 0.6,
-                $"MemberDetail EditFriendButton geometry violated (x={origin.X:0.#}, y={origin.Y:0.#}, bottom={origin.Y + edit.ActualHeight:0.#})");
-            void AssertNameStatusGeometry()
+            void AssertHeaderGeometry()
             {
                 Rect Box(FrameworkElement element) => new(element.TranslatePoint(new Point(), view), element.RenderSize);
-                var banner = Box((Border)view.FindName("MemberBanner"));
-                var avatar = Box((Border)view.FindName("MemberAvatarFrame"));
+                var avatar = Box((FrameworkElement)view.FindName("MemberAvatar"));
                 var identity = Box((StackPanel)view.FindName("MemberNameStatusGroup"));
                 var name = Box((TextBlock)view.FindName("MemberNameText"));
                 var state = Box(status);
                 var action = Box(edit);
-                Assert(identity.Top >= banner.Bottom && identity.Top - banner.Bottom <= 12
-                    && name.Top >= banner.Bottom && state.Top >= name.Bottom - 0.5,
-                    $"name/status group not immediately below the banner (banner={banner.Bottom:0.#}, group={identity.Top:0.#})");
-                Assert(identity.Left >= avatar.Right + 10 && identity.Right <= action.Left + 0.5
-                    && state.Right <= action.Left + 0.5 && action.Top >= 104 && action.Bottom <= 150,
+                Assert(Math.Abs(avatar.Width - 56) <= 0.5 && Math.Abs(avatar.Height - 56) <= 0.5,
+                    $"avatar size expected 56x56 ({avatar})");
+                Assert(identity.Left >= avatar.Right + 8 && identity.Right <= action.Left + 0.5
+                    && state.Right <= action.Left + 0.5 && state.Top >= name.Bottom - 0.5,
                     $"name/status group overlaps avatar or edit action (group={identity}, avatar={avatar}, edit={action})");
-                Assert(Math.Abs(avatar.Width - 122) <= 0.5 && Math.Abs(avatar.Height - 122) <= 0.5
-                    && Math.Abs(avatar.Bottom - 144) <= 0.5,
-                    $"avatar size or baseline changed ({avatar})");
+                Assert(action.Top >= 0 && action.Bottom <= 92 && action.Left > view.ActualWidth * 0.6,
+                    $"MemberDetail EditFriendButton geometry violated ({action}, width={view.ActualWidth:0.#})");
             }
-            AssertNameStatusGeometry();
+            AssertHeaderGeometry();
+            var summary = (FrameworkElement)view.FindName("SummaryStatsCard");
             var lifetime = (TextBlock)view.FindName("MemberLifetimeCostValue");
-            var chatCost = (TextBlock)view.FindName("ChatCostValue");
-            var cacheBar = (QuotaBar)view.FindName("CacheHitBar");
-            Assert(lifetime.IsVisible && chatCost.IsVisible && cacheBar.IsVisible,
-                "MemberDetail key metric sections must be visible");
+            var sessionTokens = (TextBlock)view.FindName("MemberSessionTokensValue");
+            var turnCount = (TextBlock)view.FindName("MemberTurnCountValue");
+            var turns = (FrameworkElement)view.FindName("MemberTurnsSection");
+            Assert(summary.IsVisible && lifetime.IsVisible && lifetime.Text == "$18.42"
+                && sessionTokens.IsVisible && !turnCount.IsVisible && turns.IsVisible,
+                "MemberDetail summary (lifetime + session tokens, unsourced turn count hidden) and latest turn must be visible");
+            Assert(view.FindName("ChatCostValue") is null && view.FindName("CacheHitBar") is null,
+                "MemberDetail must not carry hover-card context/model/cache standalone cards");
             Save(host, screenshots, "member-detail-light.png");
 
             WithPalette("Dark", () =>
@@ -727,11 +727,11 @@ internal static class SecondaryWindowsChecks
                 Save(host, screenshots, "member-detail-dark.png");
             });
 
-            host.Width = 460;
-            host.Height = 680;
+            host.Width = 372;
+            host.Height = 600;
             Drain();
             Save(host, screenshots, "member-detail-narrow.png");
-            AssertNameStatusGeometry();
+            AssertHeaderGeometry();
             Assert(status.IsVisible && status.Text == member.CompactStatusLine && edit.IsVisible,
                 "narrow friend details lost access to status or Edit");
 
