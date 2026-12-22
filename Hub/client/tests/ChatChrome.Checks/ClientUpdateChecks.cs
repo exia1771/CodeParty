@@ -1761,46 +1761,49 @@ internal static class ClientUpdateChecks
             {
                 try
                 {
-                    var headersBuilder = new StringBuilder();
-                    var buffer = new byte[4096];
-                    var total = 0;
-                    var headerEnd = -1;
-                    while (headerEnd < 0 && total < 32768)
-                    {
-                        var read = await stream.ReadAsync(buffer.AsMemory(total, Math.Min(buffer.Length - total, 1024)), cts.Token);
-                        if (read == 0) return;
-                        total += read;
-                        var text = Encoding.ASCII.GetString(buffer, 0, total);
-                        headerEnd = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-                        if (headerEnd >= 0) headersBuilder.Append(text[..headerEnd]);
-                    }
-
-                    if (headerEnd < 0) return;
-                    var lines = headersBuilder.ToString().Split("\r\n");
-                    var requestParts = lines[0].Split(' ', 3);
+                    // ASCII maps each request byte to one character. Keep the same reader so bytes
+                    // buffered while reading the headers also count toward the request body.
+                    using var reader = new StreamReader(stream, Encoding.ASCII, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+                    var requestLine = await reader.ReadLineAsync(cts.Token);
+                    if (requestLine is null) return;
+                    var requestParts = requestLine.Split(' ', 3);
                     var rawTarget = requestParts.Length > 1 ? requestParts[1] : "/";
                     var qIndex = rawTarget.IndexOf('?');
                     var path = qIndex >= 0 ? rawTarget[..qIndex] : rawTarget;
 
                     var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var line in lines.Skip(1))
+                    var headerLength = requestLine.Length + 2;
+                    while (true)
                     {
+                        var line = await reader.ReadLineAsync(cts.Token);
+                        if (line is null) return;
+                        headerLength += line.Length + 2;
+                        if (headerLength > 32 * 1024) return;
+                        if (line.Length == 0) break;
                         var colon = line.IndexOf(':');
                         if (colon > 0) headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
                     }
 
-                    if (headers.TryGetValue("content-length", out var lenRaw) && int.TryParse(lenRaw, out var contentLen) && contentLen > 0)
+                    // JsonContent sends desktop RPC requests as chunked HTTP/1.1. Read through
+                    // the terminator before closing the socket so the response isn't reset.
+                    if (string.Equals(headers.GetValueOrDefault("Transfer-Encoding"), "chunked", StringComparison.OrdinalIgnoreCase))
                     {
-                        var already = total - (headerEnd + 4);
-                        var remaining = contentLen - already;
-                        var sink = new byte[Math.Min(remaining, 4096)];
-                        while (remaining > 0)
+                        while (true)
                         {
-                            var r = await stream.ReadAsync(sink.AsMemory(0, Math.Min(remaining, sink.Length)), cts.Token);
-                            if (r == 0) break;
-                            remaining -= r;
+                            var size = (await reader.ReadLineAsync(cts.Token))?.Split(';', 2)[0];
+                            if (!int.TryParse(size, System.Globalization.NumberStyles.AllowHexSpecifier,
+                                    System.Globalization.CultureInfo.InvariantCulture, out var chunkLength) || chunkLength < 0) return;
+                            if (chunkLength == 0)
+                            {
+                                while (await reader.ReadLineAsync(cts.Token) is { Length: > 0 }) { }
+                                break;
+                            }
+                            if (!await DrainBodyAsync(reader, chunkLength, cts.Token)
+                                || await reader.ReadLineAsync(cts.Token) != string.Empty) return;
                         }
                     }
+                    else if (int.TryParse(headers.GetValueOrDefault("Content-Length"), out var contentLength)
+                        && !await DrainBodyAsync(reader, contentLength, cts.Token)) return;
 
                     await handler(new HttpCtx(stream, path, headers));
                 }
@@ -1808,6 +1811,18 @@ internal static class ClientUpdateChecks
                 {
                 }
             }
+        }
+
+        private static async Task<bool> DrainBodyAsync(StreamReader reader, int length, CancellationToken cancellationToken)
+        {
+            var buffer = new char[Math.Min(Math.Max(length, 0), 4096)];
+            while (length > 0)
+            {
+                var read = await reader.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, length)), cancellationToken);
+                if (read == 0) return false;
+                length -= read;
+            }
+            return length == 0;
         }
 
         public async ValueTask DisposeAsync()
