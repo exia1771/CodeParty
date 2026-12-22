@@ -76,7 +76,16 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         group.WorkspaceFailuresChanged += Refresh;
         Watch(group.TurnControls, refresh: false);
         WatchMembers();
+        AppLocalization.Current.RegisterWeak(this, static target => ((ActivityBarViewModel)target).OnLanguageChanged());
         Refresh();
+    }
+
+    private void OnLanguageChanged()
+    {
+        if (disposed) return;
+        Refresh();
+        foreach (var row in AllRows)
+            row.NotifyLocalizationChanged();
     }
 
     public ObservableCollection<ActivityRowViewModel> Rows { get; } = [];
@@ -528,16 +537,21 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
             ? new ActivityLocateTarget(timeline.SessionKey, timeline.Id, running.Id)
             : null;
         string? stepBadge = step?.StepText;
+        string? stepFraction = step is { Total: > 0 } ? $"{step.Index}/{step.Total}" : null;
+        double avatarProgress = step is { Total: > 0 } ? Math.Clamp((double)step.Index / step.Total, 0, 1) : double.NaN;
         string? activity = running is null ? null
             : running.HasCommand ? FirstLine(running.Command!)
             : running.ActivityTitle ?? running.Title;
+        string? activityElapsed = running is null ? null
+            : running.IsRunning ? WorkText.Duration(now - running.StartedAt)
+            : running.DurationText;
         var elapsed = entry.Since is { } since ? WorkText.Duration(now - since) : string.Empty;
         var state = entry.Retrying ? Loc.T("Member.0077")
             : entry.ProgressConfirmed ? Loc.T("Usage.0033")
             : Loc.T("Member.TurnProcessingUnconfirmed");
         row.Set(member, member.Name, state, entry.Retrying,
             stepBadge, step is null ? null : $"Step {step.Index}", step?.Text, running?.KindIcon, activity, running?.HasCommand == true ? running.Command : running?.Title, elapsed,
-            entry.ProgressConfirmed ? "thinking" : "processing", target);
+            entry.ProgressConfirmed ? "thinking" : "processing", target, stepFraction, avatarProgress, activityElapsed);
     }
 
     /// <summary>While some chat view shows the bar it reads the work snapshots: record pills need them even when nobody works now.</summary>
@@ -607,7 +621,8 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     private bool retrying, stopped, record, idle, workspaceBlocked, turnEnabled, switchingModel;
     private MemberTurnAction turn;
     private DateTimeOffset? stoppedAt;
-    private string? stepBadge, stepShort, stepText, activityIcon, activityText, activityDetail;
+    private string? stepBadge, stepShort, stepText, stepFraction, activityIcon, activityText, activityDetail, activityElapsed;
+    private double avatarProgressRatio = double.NaN;
     private ActivityLocateTarget? activityTarget;
     private string activeStatus = "thinking";
     private bool recordIsLastKnown;
@@ -741,6 +756,24 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     public bool IsIdle => idle;
     /// <summary>A real friend working now (not a warning, stopped, recorded or idle row); views show these first when narrow.</summary>
     public bool IsWorking => HasMember && !stopped && !record && !idle && !workspaceBlocked;
+    /// <summary>Grouped under the "工作中" section of the member activity list (working, waiting on user approval, workspace-blocked, or holding a live stop/resume turn).</summary>
+    public bool IsWorkingSection => IsWorking || HasWorkspaceWarning || HasTurn || LiveActivity is { HasPendingInteractions: true };
+    /// <summary>Compact single-line status label for the "空闲" section, resolved dynamically so language switches update immediately.</summary>
+    public string IdleStatusText => member?.Receiver is { HasReport: true } receiver
+        ? (receiver.IsStopped ? Loc.T("Chat.0083")
+            : receiver.Tone == ReceiverTone.Lost ? Loc.T("Member.0212")
+            : receiver.IsLive && receiver.Tone == ReceiverTone.Ready ? Loc.T("Member.0246")
+            : !string.IsNullOrWhiteSpace(state) ? state : member.CompactStatusLine)
+        : (!string.IsNullOrWhiteSpace(state) ? state : member?.CompactStatusLine ?? Loc.T("Member.0246"));
+
+    internal void NotifyLocalizationChanged()
+    {
+        OnPropertyChanged(nameof(IdleStatusText));
+        OnPropertyChanged(nameof(TurnTip));
+        OnPropertyChanged(nameof(StepTip));
+        OnPropertyChanged(nameof(AccessibleName));
+    }
+    public bool IsOfflineDot => AvatarConnection is ConnectionState.Lost or ConnectionState.NotConnected or ConnectionState.NotSeen;
     public DateTimeOffset? StoppedAt => stoppedAt;
 
     /// <summary>Start of the execution this row currently represents; used only for stable tail ordering.</summary>
@@ -752,7 +785,13 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     /// <summary>What the step segment shows when the pill is crowded: “Step 3”.</summary>
     public string? StepShortBadge => stepShort ?? stepBadge;
     public string? StepText => stepText;
+    public string? StepFraction => stepFraction;
+    public bool HasStepFraction => !string.IsNullOrEmpty(stepFraction);
+    public double AvatarProgressRatio => avatarProgressRatio;
+    public bool ShowWorkingRing => IsWorking && !double.IsNaN(avatarProgressRatio);
     public bool HasStep => stepBadge is not null;
+    public string? ActivityElapsedText => activityElapsed;
+    public bool HasActivityElapsed => !string.IsNullOrEmpty(activityElapsed);
     /// <summary>The step segment opens this friend's task list in place.</summary>
     public string StepTip => StepBadge + (stepText is null ? string.Empty : "：" + stepText) + Loc.T("Chat.0079");
     public string ActivityIcon => activityIcon ?? "Activity";
@@ -864,7 +903,8 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         workspaceFailure = failure;
         name = nextName;
         state = nextState;
-        stepBadge = stepShort = stepText = activityIcon = activityText = activityDetail = null;
+        stepBadge = stepShort = stepText = stepFraction = activityIcon = activityText = activityDetail = activityElapsed = null;
+        avatarProgressRatio = double.NaN;
         activityTarget = null;
         elapsed = string.Empty;
         if (changed) OnPropertyChanged(string.Empty);
@@ -910,7 +950,8 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         this.member = member;
         name = nextName;
         state = nextState;
-        stepBadge = stepShort = stepText = activityIcon = activityText = activityDetail = null;
+        stepBadge = stepShort = stepText = stepFraction = activityIcon = activityText = activityDetail = activityElapsed = null;
+        avatarProgressRatio = double.NaN;
         activityTarget = null;
         elapsed = string.Empty;
         OnPropertyChanged(string.Empty);
@@ -1051,11 +1092,13 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
 
     internal void Set(MemberViewModel? member, string name, string state, bool retrying, string? stepBadge, string? stepShort, string? stepText,
         string? activityIcon, string? activityText, string? activityDetail, string elapsed, string status = "thinking",
-        ActivityLocateTarget? activityTarget = null)
+        ActivityLocateTarget? activityTarget = null, string? stepFraction = null, double avatarProgressRatio = double.NaN, string? activityElapsed = null)
     {
         var changed = workspaceBlocked || idle || stopped || record || !ReferenceEquals(this.member, member) || this.name != name || this.state != state || this.retrying != retrying
             || this.activeStatus != status
-            || this.stepBadge != stepBadge || this.stepShort != stepShort || this.stepText != stepText || this.activityIcon != activityIcon
+            || this.stepBadge != stepBadge || this.stepShort != stepShort || this.stepText != stepText || this.stepFraction != stepFraction
+            || !NullableEquals(this.avatarProgressRatio, avatarProgressRatio)
+            || this.activityIcon != activityIcon
             || this.activityText != activityText || this.activityDetail != activityDetail || this.activityTarget != activityTarget;
         workspaceBlocked = false;
         idle = false;
@@ -1071,18 +1114,26 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         this.stepBadge = stepBadge;
         this.stepShort = stepShort;
         this.stepText = stepText;
+        this.stepFraction = stepFraction;
+        this.avatarProgressRatio = avatarProgressRatio;
         this.activityIcon = activityIcon;
         this.activityText = activityText;
         this.activityDetail = activityDetail;
         this.activityTarget = activityTarget;
-        var ticked = this.elapsed != elapsed;
+        var ticked = this.elapsed != elapsed || this.activityElapsed != activityElapsed;
         this.elapsed = elapsed;
+        this.activityElapsed = activityElapsed;
         if (changed) OnPropertyChanged(string.Empty);
         else if (ticked)
         {
             OnPropertyChanged(nameof(ElapsedText));
             OnPropertyChanged(nameof(HasElapsed));
+            OnPropertyChanged(nameof(ActivityElapsedText));
+            OnPropertyChanged(nameof(HasActivityElapsed));
             OnPropertyChanged(nameof(TipText));
         }
     }
+
+    private static bool NullableEquals(double a, double b) =>
+        (double.IsNaN(a) && double.IsNaN(b)) || Math.Abs(a - b) < 1e-6;
 }

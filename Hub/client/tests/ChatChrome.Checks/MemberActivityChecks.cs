@@ -121,16 +121,17 @@ internal static partial class ConversationBranchChecks
                 && !Descendants<Button>(panel).Any(b => b.Name is "OverflowRemoveMember" or "OverflowRowDetail" or "LocateInChatButton"),
                 "old all-task, removal, pop-out or chat shortcut remained");
             var metric = Metrics();
-            var step = (Button)metric.FindName("StepButton");
-            var number = (TextBlock)metric.FindName("StepNumberText");
-            var title = (TextBlock)metric.FindName("StepNameText");
+            var step = Descendants<Button>(panel).Single(b => b.Name == "StepButton" && b.DataContext == row);
+            var number = Descendants<TextBlock>(step).Single(t => t.Name == "StepNumberText");
+            var title = Descendants<TextBlock>(step).Single(t => t.Name == "StepNameText");
             var metrics = (WrapPanel)metric.FindName("RoundMetrics");
             var surface = Descendants<Border>(panel).Single(b => b.Name == "MemberSurface" && b.DataContext == row);
-            var wash = Descendants<Border>(panel).Single(b => b.Name == "OverflowWash" && b.DataContext == row);
-            var summary = Descendants<TextBlock>(panel).Single(t => t.Name == "OverflowActivityText" && t.DataContext == row);
-            var other = Descendants<FriendActivityBubbleView>(panel).Single(v =>
-                v.DataContext is FriendActivityBubbleViewModel activity && activity.Member == fixture.Bob);
-            Assert(!((Button)other.FindName("StepButton")).IsVisible, "member without a plan reserved a step row");
+            Assert(!Descendants<Border>(panel).Any(b => b.Name == "OverflowWash"),
+                "old gradient OverflowWash remained after Item 6 refresh");
+            var summary = Descendants<TextBlock>(panel).SingleOrDefault(t => t.Name == "OverflowActivityText" && t.DataContext == row);
+            var bobRowRef = group.Activity.AllRows.Single(r => r.Member == fixture.Bob);
+            Assert(!Descendants<Button>(panel).Any(b => b.Name == "StepButton" && b.DataContext == bobRowRef && b.IsVisible),
+                "idle or plan-free member reserved a step row");
             var tiles = Descendants<OverviewTileLayout>(fixture.Window).Single(t => t.IsAncestorOf(panel));
             var who = Descendants<Button>(panel).Single(b => b.Name == "OverflowWho" && b.DataContext == row);
             var avatar = Descendants<Avatar>(who).Single();
@@ -176,55 +177,50 @@ internal static partial class ConversationBranchChecks
                 Rect Bounds(FrameworkElement element) =>
                     element.TransformToAncestor(panel).TransformBounds(new Rect(element.RenderSize));
                 Assert(surface.Background is SolidColorBrush light && light.Color == Colors.White
-                    && surface.ActualHeight >= 76
-                    && Bounds(wash).Left == Bounds(surface).Left && wash.ActualWidth <= 100
-                    && wash.OpacityMask is LinearGradientBrush fade && fade.GradientStops.Last().Color.A == 0,
-                    $"member tint extended beyond the avatar or row height was too cramped at {width} (height={surface.ActualHeight:0.#})");
+                    && surface.ActualHeight >= 68,
+                    $"working member card surface lost clean card styling at {width} (height={surface.ActualHeight:0.#})");
                 Assert(step.IsVisible && number.IsVisible && title.IsVisible && title.ActualWidth > 0
-                    && number.Text == row.LiveActivity!.StepShortBadge && !string.IsNullOrEmpty(title.Text)
-                    && title.Text == row.LiveActivity.StepName && Bounds(number).Right <= Bounds(title).Left
-                    && number.FontSize == 14 && title.FontSize == 14
-                    && Equals(step.Background, step.FindResource("Brush.AccentSoft"))
+                    && !string.IsNullOrEmpty(number.Text) && !string.IsNullOrEmpty(title.Text)
+                    && title.Text == row.LiveActivity!.StepName && Bounds(number).Right <= Bounds(title).Left + 1
                     && Bounds(number).Top < Bounds(title).Bottom && Bounds(title).Top < Bounds(number).Bottom
-                    && Bounds(title).Right <= Bounds(step).Right && Bounds(step).Bottom <= Bounds(metrics).Top
-                    && (!summary.IsVisible || summary.Text != title.Text), $"step label missing, duplicated or misplaced at {width}");
-                Assert(avatar.Size == 40 && name.FontSize == 14 && turn.IsVisible && turn.ActualHeight == 38
-                    && Math.Abs(Bounds(turn).Top + turn.ActualHeight / 2 - (Bounds(surface).Top + surface.ActualHeight / 2)) <= 1,
-                    $"member avatar, name or turn button did not keep its size and alignment at {width}");
-                var badges = new[] { "LiveCacheHitMetric", "ElapsedMetric", "LiveThroughputMetric" }
-                    .Select(name => (Button)metric.FindName(name)).ToArray();
+                    && Bounds(title).Right <= Bounds(step).Right + 1 && Bounds(step).Bottom <= Bounds(metrics).Top + 1
+                    && (summary is null || !summary.IsVisible || summary.Text != title.Text), $"step label missing, duplicated or misplaced at {width}");
+                Assert(avatar.Size == 36 && name.FontSize >= 13 && turn.IsVisible && turn.ActualWidth == 28 && turn.ActualHeight == 28,
+                    $"member avatar, name or stop button did not keep its Item 6 size at {width} (avatar={avatar.Size}, turn={turn.ActualWidth}x{turn.ActualHeight})");
+                var badges = new[] { "LiveCacheHitMetric", "LiveThroughputMetric" }
+                    .Select(n => (Button)metric.FindName(n)).ToArray();
                 foreach (var badge in badges)
                 {
                     var bounds = badge.TransformToAncestor(panel).TransformBounds(new Rect(badge.RenderSize));
-                    Assert(badge.IsVisible && bounds.Width > 0 && bounds.Left >= 0 && bounds.Right <= panel.ActualWidth
+                    Assert(badge.IsVisible && bounds.Width > 0 && bounds.Left >= 0 && bounds.Right <= panel.ActualWidth + 0.5
                         && bounds.Bottom <= Bounds(surface).Bottom + 0.5
                         && Descendants<TextBlock>(badge).Any(t => !string.IsNullOrEmpty(t.Text)),
                         $"missing or clipped {badge.Name} at {width} ({bounds}, panel {panel.ActualWidth})");
-                    AssertMemberButtonBorderAndFocus(badge);
+                    AssertInlineActionAndFocus(badge);
                 }
-                Assert(((Button)metric.FindName("LiveContextMetric")).IsVisible == (metric.ActualWidth >= 340),
-                    "secondary context failed to adapt to width");
+                Assert(((Button)metric.FindName("LiveContextMetric")).IsVisible,
+                    "context metric should stay visible when reported");
 
                 if (width == 320)
                 {
-                    // Narrow window: badges wrap cleanly onto multiple rows and remain clickable via keyboard/invoke.
+                    // Narrow window: inline metrics wrap cleanly without clipping and remain keyboard-activatable.
                     var visibleBadges = metrics.Children.OfType<FrameworkElement>()
                         .SelectMany(child => child is Button b ? new[] { b } : Descendants<Button>(child))
                         .Where(b => b.IsVisible && b.ActualWidth > 0)
                         .ToArray();
                     var wrappedRows = visibleBadges.Select(b => Math.Round(Bounds(b).Top / 10.0)).Distinct().Count();
-                    Assert(wrappedRows >= 2, $"narrow member row badges did not wrap at {width} (rows={wrappedRows})");
+                    Assert(wrappedRows >= 2, $"narrow member row metrics did not wrap at {width} (rows={wrappedRows})");
                     foreach (var chip in visibleBadges)
                     {
                         var chipBounds = Bounds(chip);
                         Assert(chipBounds.Left >= 0 && chipBounds.Right <= panel.ActualWidth + 0.5
                             && chipBounds.Bottom <= Bounds(surface).Bottom + 0.5,
-                            $"wrapped badge {chip.Name} clipped in narrow width {width} ({chipBounds})");
+                            $"wrapped metric {chip.Name} clipped in narrow width {width} ({chipBounds})");
                     }
-                    var elapsedBadge = (Button)metric.FindName("ElapsedMetric");
-                    Invoke(elapsedBadge);
+                    var cacheBadge = (Button)metric.FindName("LiveCacheHitMetric");
+                    Invoke(cacheBadge);
                     WaitFor(() => MetricPopupOf(metric) is { IsOpen: true }, "open wrapped metric popup at narrow width");
-                    Invoke(elapsedBadge);
+                    Invoke(cacheBadge);
                     WaitFor(() => MetricPopupOf(metric) is not { IsOpen: true }, "toggle wrapped metric popup closed at narrow width");
                 }
                 Phase1MainWindowFixture.SaveElement(panel, output, $"member-live-{width}.png");
@@ -232,26 +228,22 @@ internal static partial class ConversationBranchChecks
             tiles.CancelInteraction(OverviewTileRole.Friends);
             Phase1MainWindowFixture.Drain();
 
-            // Verify avatar, header icons (+/×) and row-end stop/resume button stay borderless at rest
-            // while keeping keyboard focus cues, and keep visible default borders on pill/chip controls.
+            // Verify avatar, header icons (+/×), inline metrics, and 28x28 rounded-square stop/resume button keep keyboard focus cues.
             AssertBorderlessMemberChromeAndFocus(who);
-            AssertBorderlessMemberChromeAndFocus(turn);
-            var turnDisc = Descendants<System.Windows.Shapes.Ellipse>(turn).Single(e => e.Name == "TurnDisc");
-            Assert(turnDisc.StrokeThickness > 0 && turnDisc.Stroke is SolidColorBrush discStroke && discStroke.Color.A > 0,
-                "row-end stop button lost its circular TurnDisc stroke");
+            AssertInlineActionAndFocus(turn);
+            var stopSquare = Descendants<Border>(turn).Single(b => b.Name == "TurnStopSquare");
+            Assert(stopSquare.IsVisible, "working member stop button did not display red square glyph");
             row.SetTurn((MemberTurnAction.Resume, true));
             Phase1MainWindowFixture.Drain();
-            Assert(row.TurnAction == "resume" && Descendants<HubIcon>(turn).Single(i => i.Name == "TurnIcon").Kind == "Play",
+            Assert(row.TurnAction == "resume" && Descendants<HubIcon>(turn).Single(i => i.Name == "TurnResumeIcon").IsVisible,
                 "row-end turn button did not switch to resume play glyph");
-            AssertBorderlessMemberChromeAndFocus(turn);
-            Assert(turnDisc.StrokeThickness > 0 && turnDisc.Stroke is SolidColorBrush resumeDiscStroke && resumeDiscStroke.Color.A > 0,
-                "row-end resume button lost its circular TurnDisc stroke");
+            AssertInlineActionAndFocus(turn);
             Phase1MainWindowFixture.SaveElement(panel, output, "member-live-resume.png");
             row.SetTurn((MemberTurnAction.Stop, true));
             Phase1MainWindowFixture.Drain();
-            AssertMemberButtonBorderAndFocus(step);
-            AssertMemberButtonBorderAndFocus((Button)metric.FindName("ToolsCountButton"));
-            AssertMemberButtonBorderAndFocus((Button)metric.FindName("SubagentsCountButton"));
+            AssertInlineActionAndFocus(step);
+            AssertInlineActionAndFocus((Button)metric.FindName("ToolsCountButton"));
+            AssertInlineActionAndFocus((Button)metric.FindName("SubagentsCountButton"));
             AssertBorderlessMemberChromeAndFocus((Button)panel.FindName("OverflowClose"));
             if (panel.FindName("InviteButton") is Button { IsVisible: true } inviteBtn)
             {
@@ -282,7 +274,8 @@ internal static partial class ConversationBranchChecks
             var bobWho = Descendants<Button>(panel).Single(b => b.Name == "OverflowWho" && b.DataContext == bobRow);
             void AssertMemberDetailPopupOpen(MemberViewModel expectedMember, Button expectedAnchor, string context)
             {
-                WaitFor(() => panel.MemberDetailPopup.IsOpen && panel.MemberDetailPopup.DetailContent is not null, context);
+                WaitFor(() => panel.MemberDetailPopup.IsOpen && panel.MemberDetailPopup.DetailContent is not null
+                    && ReferenceEquals(panel.MemberDetailPopup.Member, expectedMember), context);
                 Assert(!fixture.Shell.IsMemberDetailOpen
                     && !fixture.Window.OwnedWindows.OfType<DialogHostWindow>().Any()
                     && ReferenceEquals(panel.MemberDetailPopup.Member, expectedMember)
@@ -441,7 +434,19 @@ internal static partial class ConversationBranchChecks
             "branch switch retained live data, controls or timer");
         CheckCurrentActivityLocateAndBranchSwitch(output);
         CheckDelayedRemovePopupIsolation();
-        Console.WriteLine("PASS: member activity, current-activity duplicate-text & branch-switch locate, delayed-remove popup isolation, borders/focus/row-height/narrow-wrap, primary metrics, tools, plan, timeline navigation, pending cards, final message and branch reset");
+        CheckItem6GroupedMembersSubagentsAndStopFeedback(output);
+        Console.WriteLine("PASS: member activity, Item 6 grouped working/idle/subagents/stop-feedback, current-activity duplicate-text & branch-switch locate, delayed-remove popup isolation, borders/focus/row-height/narrow-wrap, primary metrics, tools, plan, timeline navigation, pending cards, final message and branch reset");
+    }
+
+    private static void AssertInlineActionAndFocus(Button button)
+    {
+        Assert(button.IsVisible && button.Focusable && button.IsTabStop,
+            $"inline action {button.Name} is not keyboard focusable");
+        Assert(button.FocusVisualStyle is not null, $"inline action {button.Name} has no FocusVisualStyle");
+        button.Focus();
+        Phase1MainWindowFixture.Drain();
+        Assert(ReferenceEquals(Keyboard.FocusedElement, button),
+            $"inline action {button.Name} failed to take keyboard focus");
     }
 
     private static Popup? MetricPopupOf(FriendActivityBubbleView view) =>
@@ -543,7 +548,7 @@ internal static partial class ConversationBranchChecks
             var row = group.Activity.AllRows.Single(r => r.Member == fixture.Alice);
             WaitFor(() => row.CanLocateActivity && row.ActivityTarget?.ItemId == "dup-2", "alice duplicate-command target dup-2");
             var summaryBtn = Descendants<Button>(panel).Single(b => b.Name == "CurrentSummaryButton" && b.DataContext == row);
-            AssertMemberButtonBorderAndFocus(summaryBtn);
+            AssertInlineActionAndFocus(summaryBtn);
 
             Invoke(summaryBtn);
             WaitFor(() => chat.ActivityFlyoutModel is { IsActivityMode: true, LocatedItem.Id: "dup-2" }, "locate dup-2 by ID");
@@ -885,6 +890,487 @@ internal static partial class ConversationBranchChecks
         }
         finally
         {
+            win.Close();
+        }
+    }
+
+    /// <summary>
+    /// 2026-12-22 Item 6 acceptance: 2 working members (1 with 2 subagents [running + completed],
+    /// 1 without subagents & missing throughput hidden), 3 idle + 1 offline members;
+    /// verify working/idle section headers with counts, compact 1-line idle rows (no card/gradient),
+    /// 4-line working card with split tool counts + inline subagent rows + keyboard stop & confirmation/undo/error feedback,
+    /// plus Light / Dark / HighContrast / narrow en-US real WPF captures.
+    /// </summary>
+    private static void CheckItem6GroupedMembersSubagentsAndStopFeedback(string? output)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var opus = WorkPanelChecks.Friend("Opus", Color.FromRgb(0xB0, 0x7A, 0x3B), Color.FromRgb(0x8C, 0x5C, 0x24));
+        var hakimi = WorkPanelChecks.Friend("哈基米", Color.FromRgb(0x6E, 0x7F, 0xD1), Color.FromRgb(0x4E, 0x5F, 0xB1));
+        var astra = WorkPanelChecks.Friend("Astra", Color.FromRgb(0x9B, 0x83, 0xD6), Color.FromRgb(0x7B, 0x63, 0xB6));
+        var dafeiyu = WorkPanelChecks.Friend("大肥鱼", Color.FromRgb(0x3F, 0x88, 0xB5), Color.FromRgb(0x2B, 0x68, 0x90));
+        var xiaohailuo = WorkPanelChecks.Friend("小海螺", Color.FromRgb(0xD0, 0x8B, 0x5B), Color.FromRgb(0xB0, 0x6B, 0x3B));
+        var offline = WorkPanelChecks.Friend("Claude Code", Color.FromRgb(0x8A, 0x97, 0xA8), Color.FromRgb(0x6A, 0x77, 0x88));
+
+        static HarnessHub.Contracts.Telemetry.CounterValue C(long v) => new()
+        {
+            Value = v,
+            Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Reported,
+            Source = "item6.test"
+        };
+
+        var opusExec = Guid.NewGuid();
+        opus.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActivitySince = now.AddSeconds(-134),
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = opusExec, ActionId = "act-opus", StartedAt = now.AddSeconds(-134), NativeProgressAt = now.AddSeconds(-134) },
+            Runtime = new ReceiverRuntime
+            {
+                ObservedAt = now,
+                Context = new ReceiverRuntimeContext
+                {
+                    UsedTokens = C(123_000),
+                    WindowTokens = new HarnessHub.Contracts.Telemetry.WindowValue { Value = 1_000_000, Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Reported, Source = "item6.test" },
+                    Basis = HarnessHub.Contracts.Telemetry.ContextBasis.EstimatedWindow
+                },
+                SessionUsage = new ReceiverRuntimeUsage
+                {
+                    Coverage = "self",
+                    InputTokens = C(1_000_000),
+                    OutputTokens = C(120_000),
+                    CachedInputTokens = C(915_000),
+                    ReasoningOutputTokens = C(0)
+                },
+                OutputThroughput = new ReceiverOutputThroughput
+                {
+                    SampleId = "tp-opus",
+                    TimingBasis = ReceiverTimingBases.TurnElapsed,
+                    Scope = ReceiverThroughputScopes.Turn,
+                    TokenBasis = ReceiverTokenBases.MainLoopOutput,
+                    OutputTokens = C(273),
+                    ElapsedMs = C(100_000)
+                }
+            },
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+
+        var hakimiExec = Guid.NewGuid();
+        hakimi.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActivitySince = now.AddSeconds(-302),
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = hakimiExec, ActionId = "act-hakimi", StartedAt = now.AddSeconds(-302), NativeProgressAt = now.AddSeconds(-302) },
+            Runtime = new ReceiverRuntime
+            {
+                ObservedAt = now,
+                Context = new ReceiverRuntimeContext
+                {
+                    UsedTokens = C(48_000),
+                    WindowTokens = new HarnessHub.Contracts.Telemetry.WindowValue { Value = 1_000_000, Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Reported, Source = "item6.test" },
+                    Basis = HarnessHub.Contracts.Telemetry.ContextBasis.EstimatedWindow
+                },
+                SessionUsage = new ReceiverRuntimeUsage
+                {
+                    Coverage = "self",
+                    InputTokens = C(100_000),
+                    OutputTokens = C(12_000),
+                    CachedInputTokens = C(88_000),
+                    ReasoningOutputTokens = C(0)
+                }
+                // Deliberately omit OutputThroughput to verify missing stats stay hidden!
+            },
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+
+        foreach (var idle in new[] { astra, dafeiyu, xiaohailuo })
+        {
+            idle.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Idle,
+                ReportedAt = now,
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now));
+        }
+
+        offline.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Expired,
+            Session = ReceiverSessionStates.None,
+            Activity = ReceiverActivities.Idle,
+            ReportedAt = now.AddMinutes(-15),
+            ExpiresAt = now.AddMinutes(-10)
+        }, true, now));
+
+        var group = new GroupViewModel("成员活动测试群", "", [Colors.Teal],
+            [opus, hakimi, astra, dafeiyu, xiaohailuo, offline], new Channel())
+        {
+            ProjectId = projectId
+        };
+
+        var owners = new Dictionary<Guid, WorkOwner>
+        {
+            [opus.AgentId!.Value] = new(opus.AgentId!.Value, opus.Name, opus.Initial, opus.StartColor, opus.EndColor, null, true),
+            [hakimi.AgentId!.Value] = new(hakimi.AgentId!.Value, hakimi.Name, hakimi.Initial, hakimi.StartColor, hakimi.EndColor, null, true)
+        };
+
+        var opusItems = new List<ReceiverWorkItem>();
+        for (var i = 0; i < 11; i++)
+            opusItems.Add(new ReceiverWorkItem { Id = $"op-cmd-{i}", Kind = ReceiverWorkItemKinds.Command, Command = $"echo cmd-{i}", Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddSeconds(-120 + i * 2), EndedAt = now.AddSeconds(-119 + i * 2) });
+        opusItems.Add(new ReceiverWorkItem { Id = "op-cmd-live", Kind = ReceiverWorkItemKinds.Command, Command = "sed -n '1,400p' docs/design/source/list-mode.html", Status = ReceiverWorkItemStatuses.Running, StartedAt = now.AddSeconds(-14) });
+        for (var i = 0; i < 9; i++)
+            opusItems.Add(new ReceiverWorkItem { Id = $"op-read-{i}", Kind = ReceiverWorkItemKinds.Read, Title = $"read-{i}.cs", Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddSeconds(-100 + i), EndedAt = now.AddSeconds(-99 + i) });
+        for (var i = 0; i < 2; i++)
+            opusItems.Add(new ReceiverWorkItem { Id = $"op-edit-{i}", Kind = ReceiverWorkItemKinds.Edit, Title = $"edit-{i}.xaml", Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddSeconds(-80 + i), EndedAt = now.AddSeconds(-79 + i) });
+
+        var hakimiItems = new List<ReceiverWorkItem>();
+        for (var i = 0; i < 4; i++)
+            hakimiItems.Add(new ReceiverWorkItem { Id = $"hk-cmd-{i}", Kind = ReceiverWorkItemKinds.Command, Command = $"npm test {i}", Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddSeconds(-200 + i * 5), EndedAt = now.AddSeconds(-196 + i * 5) });
+        hakimiItems.Add(new ReceiverWorkItem { Id = "hk-cmd-live", Kind = ReceiverWorkItemKinds.Command, Command = "npm test -- ui/test/timeline", Status = ReceiverWorkItemStatuses.Running, StartedAt = now.AddSeconds(-41) });
+        for (var i = 0; i < 3; i++)
+            hakimiItems.Add(new ReceiverWorkItem { Id = $"hk-read-{i}", Kind = ReceiverWorkItemKinds.Read, Title = $"timeline-{i}.ts", Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddSeconds(-150 + i), EndedAt = now.AddSeconds(-149 + i) });
+
+        group.Work.Apply(
+            new ReceiverWorkListView
+            {
+                ProjectId = projectId,
+                Items =
+                [
+                    new ReceiverWorkView
+                    {
+                        AgentId = opus.AgentId!.Value, AgentName = opus.Name, MembershipId = opus.MembershipId!.Value,
+                        BranchId = branchId, SessionKey = "sess-opus", Revision = 1, ReceivedAt = now, Current = true,
+                        Snapshot = new ReceiverWorkSnapshot
+                        {
+                            UpdatedAt = now, Files = [],
+                            Plan =
+                            [
+                                new ReceiverWorkPlanEntry { Id = "s1", Text = "查看现有轨迹设计稿与截图", Status = ReceiverWorkPlanStatuses.InProgress, StartedAt = now.AddSeconds(-134) },
+                                new ReceiverWorkPlanEntry { Id = "s2", Text = "设计成员活动卡片", Status = ReceiverWorkPlanStatuses.Pending },
+                                new ReceiverWorkPlanEntry { Id = "s3", Text = "核对窄窗与主题", Status = ReceiverWorkPlanStatuses.Pending },
+                                new ReceiverWorkPlanEntry { Id = "s4", Text = "运行验证并截图", Status = ReceiverWorkPlanStatuses.Pending }
+                            ],
+                            Steps = [new ReceiverWorkStep { PlanEntryId = "s1", Items = opusItems }]
+                        }
+                    },
+                    new ReceiverWorkView
+                    {
+                        AgentId = hakimi.AgentId!.Value, AgentName = hakimi.Name, MembershipId = hakimi.MembershipId!.Value,
+                        BranchId = branchId, SessionKey = "sess-hakimi", Revision = 1, ReceivedAt = now, Current = true,
+                        Snapshot = new ReceiverWorkSnapshot
+                        {
+                            UpdatedAt = now, Files = [],
+                            Plan =
+                            [
+                                new ReceiverWorkPlanEntry { Id = "h1", Text = "核实基线", Status = ReceiverWorkPlanStatuses.Completed, StartedAt = now.AddMinutes(-8), CompletedAt = now.AddMinutes(-5) },
+                                new ReceiverWorkPlanEntry { Id = "h2", Text = "跑 Receiver 时间线测试", Status = ReceiverWorkPlanStatuses.InProgress, StartedAt = now.AddSeconds(-302) },
+                                new ReceiverWorkPlanEntry { Id = "h3", Text = "整理回归报告", Status = ReceiverWorkPlanStatuses.Pending }
+                            ],
+                            Steps = [new ReceiverWorkStep { PlanEntryId = "h2", Items = hakimiItems }]
+                        }
+                    }
+                ]
+            },
+            owners);
+
+        var bgViews = new BackgroundTaskView[]
+        {
+            new()
+            {
+                AgentId = opus.AgentId!.Value, AgentName = opus.Name, MembershipId = opus.MembershipId!.Value,
+                BranchId = Guid.Empty, SessionKey = "sess-opus", ReceivedAt = now, Live = true,
+                Task = new ReceiverBackgroundTask
+                {
+                    Id = "sub-research", Kind = ReceiverBackgroundTaskKinds.Subagent, Title = "research",
+                    Detail = "rg -n \"TimelineRow\" Hub/client", Status = ReceiverWorkItemStatuses.Running,
+                    ActivityCount = 9, StartedAt = now.AddSeconds(-108), UpdatedAt = now
+                }
+            },
+            new()
+            {
+                AgentId = opus.AgentId!.Value, AgentName = opus.Name, MembershipId = opus.MembershipId!.Value,
+                BranchId = Guid.Empty, SessionKey = "sess-opus", ReceivedAt = now, Live = true,
+                Task = new ReceiverBackgroundTask
+                {
+                    Id = "sub-reviewer", Kind = ReceiverBackgroundTaskKinds.Subagent, Title = "reviewer",
+                    Status = ReceiverWorkItemStatuses.Completed, ActivityCount = 4,
+                    StartedAt = now.AddSeconds(-130), EndedAt = now.AddSeconds(-98), UpdatedAt = now.AddSeconds(-98)
+                }
+            }
+        };
+        group.DefaultTurnAnchorResolver.SetBackgroundTaskAttribution(
+            branchId: null, membershipId: opus.MembershipId!.Value, sessionKey: "sess-opus",
+            taskId: "sub-research", agentId: opus.AgentId!.Value, actionId: "act-opus",
+            sourceMessageId: null, anchorMessageId: null);
+        group.DefaultTurnAnchorResolver.SetBackgroundTaskAttribution(
+            branchId: null, membershipId: opus.MembershipId!.Value, sessionKey: "sess-opus",
+            taskId: "sub-reviewer", agentId: opus.AgentId!.Value, actionId: "act-opus",
+            sourceMessageId: null, anchorMessageId: null);
+        var bgRows = bgViews.Select(v => HarnessHub.Client.ViewModels.Background.BackgroundTaskRow.Create(v, owners[v.AgentId], now)).ToArray();
+        group.Background.Apply(bgViews, bgRows);
+
+        // Wire real ReceiverTurnControlsViewModel via ServiceGateway stub so Stop -> Pause -> Undo Resume & Error feedback run end-to-end.
+        var pauseCalls = 0;
+        var resumeCalls = 0;
+        var failNextPause = false;
+        var opusConnector = Guid.NewGuid();
+        var hakimiConnector = Guid.NewGuid();
+        var opusInstance = Guid.NewGuid();
+        var hakimiInstance = Guid.NewGuid();
+        var opusStopReceipt = (ReceiverTurnStopView?)null;
+        var opusPausedConfirmed = false;
+
+        ReceiverTurnTargetView MakeTarget(MemberViewModel m, Guid execId, string actionId, DateTimeOffset start, Guid connId, Guid instId) => new()
+        {
+            ProjectId = projectId, ProjectName = group.Name, AgentId = m.AgentId!.Value, AgentName = m.Name,
+            MembershipId = m.MembershipId!.Value, ConnectorId = connId, ReceiverInstanceId = instId, Generation = 1,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = execId, ActionId = actionId, StartedAt = start, NativeProgressAt = now },
+            CanStop = true
+        };
+
+        HarnessHub.Contracts.Queries.MemberView[] SnapshotMembers()
+        {
+            var opusWs = new ReceiverWorkspaceReport { Generation = 1, RequestId = opus.MembershipId!.Value, State = "ready" };
+            var hakimiWs = new ReceiverWorkspaceReport { Generation = 1, RequestId = hakimi.MembershipId!.Value, State = "ready" };
+            return
+            [
+                new HarnessHub.Contracts.Queries.MemberView
+                {
+                    AgentId = opus.AgentId!.Value, MembershipId = opus.MembershipId!.Value, ParticipationConnectorId = opusConnector,
+                    Name = opus.Name, Role = "developer", Responsibilities = "", Permissions = [], Archived = false, Version = 1, ActiveRunCount = 0,
+                    Workspace = new ReceiverWorkspaceView { Generation = 1, RequestId = opus.MembershipId!.Value, HistoryAfterEventSeq = 0, State = "ready", Applied = opusWs },
+                    Receiver = new ReceiverStatusView
+                    {
+                        Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready,
+                        Activity = opusPausedConfirmed ? ReceiverActivities.Idle : ReceiverActivities.Responding,
+                        ActivitySince = now.AddSeconds(-134),
+                        ActiveTurn = opusPausedConfirmed ? null : new ReceiverActiveTurn { ExecutionId = opusExec, ActionId = "act-opus", StartedAt = now.AddSeconds(-134), NativeProgressAt = now.AddSeconds(-134) },
+                        ReceiverInstanceId = opusInstance,
+                        TurnStop = opusStopReceipt,
+                        Workspace = opusWs,
+                        LastOutcome = opusPausedConfirmed ? new ReceiverOutcome { EventId = Guid.NewGuid(), ActionId = "act-opus", Outcome = ReceiverOutcomes.NoPublicReply, At = DateTimeOffset.UtcNow } : null,
+                        Queue = new ReceiverQueueCounts { Queued = 0, InFlight = opusPausedConfirmed ? 0 : 1, WaitingUser = 0, Failed = 0, Unknown = 0 },
+                        ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+                        Capabilities = new Dictionary<string, ReceiverCapability> { [ReceiverCapabilityKeys.TurnControls] = new() { State = ReceiverCapabilityStates.Supported } }
+                    }
+                },
+                new HarnessHub.Contracts.Queries.MemberView
+                {
+                    AgentId = hakimi.AgentId!.Value, MembershipId = hakimi.MembershipId!.Value, ParticipationConnectorId = hakimiConnector,
+                    Name = hakimi.Name, Role = "developer", Responsibilities = "", Permissions = [], Archived = false, Version = 1, ActiveRunCount = 0,
+                    Workspace = new ReceiverWorkspaceView { Generation = 1, RequestId = hakimi.MembershipId!.Value, HistoryAfterEventSeq = 0, State = "ready", Applied = hakimiWs },
+                    Receiver = new ReceiverStatusView
+                    {
+                        Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+                        ActivitySince = now.AddSeconds(-302),
+                        ActiveTurn = new ReceiverActiveTurn { ExecutionId = hakimiExec, ActionId = "act-hakimi", StartedAt = now.AddSeconds(-302), NativeProgressAt = now.AddSeconds(-302) },
+                        ReceiverInstanceId = hakimiInstance,
+                        Workspace = hakimiWs,
+                        Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 1, WaitingUser = 0, Failed = 0, Unknown = 0 },
+                        ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+                        Capabilities = new Dictionary<string, ReceiverCapability> { [ReceiverCapabilityKeys.TurnControls] = new() { State = ReceiverCapabilityStates.Supported } }
+                    }
+                }
+            ];
+        }
+
+        ReceiverTurnControlsViewModel? controls = null;
+        void SyncControls()
+        {
+            var targets = new List<ReceiverTurnTargetView>();
+            if (!opusPausedConfirmed)
+                targets.Add(MakeTarget(opus, opusExec, "act-opus", now.AddSeconds(-134), opusConnector, opusInstance));
+            targets.Add(MakeTarget(hakimi, hakimiExec, "act-hakimi", now.AddSeconds(-302), hakimiConnector, hakimiInstance));
+            controls!.ApplySnapshot(targets.ToArray(), SnapshotMembers());
+        }
+
+        var turnQuery = SearchChecksProxy.Make<HarnessHub.Contracts.IQueryService>((m, _) =>
+        {
+            if (m.Name == nameof(HarnessHub.Contracts.IQueryService.GetMembersAsync))
+                return Task.FromResult(new HarnessHub.Contracts.Queries.MembersResult { Members = SnapshotMembers() });
+            throw new NotSupportedException(m.Name);
+        });
+        var turnCmds = SearchChecksProxy.Make<HarnessHub.Contracts.ICommandService>((m, _) => throw new NotSupportedException(m.Name));
+        var turnEvents = SearchChecksProxy.Make<HarnessHub.Contracts.Events.IEventStreamService>((m, _) => throw new NotSupportedException(m.Name));
+        var turnAdmin = SearchChecksProxy.Make<HarnessHub.Contracts.IAdminService>((m, args) =>
+        {
+            if (m.Name == nameof(HarnessHub.Contracts.IAdminService.RequestReceiverTurnStopAsync))
+            {
+                pauseCalls++;
+                if (failNextPause)
+                    return Task.FromException<HarnessHub.Contracts.Commands.CommandResult<ReceiverTurnStopView>>(new System.IO.IOException("synthetic pause rejected"));
+                var cmd = (HarnessHub.Contracts.Receivers.RequestReceiverTurnStopCommand)args![1]!;
+                opusStopReceipt = new ReceiverTurnStopView
+                {
+                    RequestId = Guid.NewGuid(), MembershipId = cmd.MembershipId, ConnectorId = cmd.ExpectedConnectorId,
+                    ReceiverInstanceId = cmd.ExpectedReceiverInstanceId, Generation = cmd.ExpectedGeneration,
+                    ExecutionId = cmd.ExpectedExecutionId, ActionId = cmd.ExpectedActionId, State = "requested",
+                    RequestedAt = DateTimeOffset.UtcNow, CanResume = false
+                };
+                return Task.FromResult(new HarnessHub.Contracts.Commands.CommandResult<ReceiverTurnStopView>
+                {
+                    RequestId = "item6-stop", CommandId = Guid.NewGuid(), Data = opusStopReceipt
+                });
+            }
+            if (m.Name == nameof(HarnessHub.Contracts.IAdminService.ResumeReceiverTurnAsync))
+            {
+                resumeCalls++;
+                var msgId = Guid.NewGuid();
+                opusStopReceipt = opusStopReceipt! with { CanResume = false, ResumeMessageId = msgId };
+                return Task.FromResult(new HarnessHub.Contracts.Commands.CommandResult<HarnessHub.Contracts.Commands.SendMessageResult>
+                {
+                    RequestId = "item6-resume", CommandId = Guid.NewGuid(), EventCursor = 10,
+                    Data = new HarnessHub.Contracts.Commands.SendMessageResult { MessageId = msgId, ThreadId = msgId, CreatedAt = DateTimeOffset.UtcNow }
+                });
+            }
+            throw new NotSupportedException(m.Name);
+        });
+        var turnGateway = new ServiceGateway(turnQuery, turnCmds, turnAdmin, turnEvents);
+        controls = new ReceiverTurnControlsViewModel(turnGateway, projectId)
+        {
+            Refresh = () => { SyncControls(); return Task.CompletedTask; }
+        };
+        group.SetTurnControls(controls);
+        SyncControls();
+
+        group.Thinking.Update(group.Members);
+        var host = new SimpleChatHost(group);
+        var panel = new ActivityOverflowView { Host = host, Group = group, FillsHost = true, ShowsClose = true, Width = 560 };
+        var win = new Window { Content = panel, Width = 584, Height = 760, ShowActivated = true, ShowInTaskbar = false, Title = "Item 6 synthetic member list" };
+        win.Show();
+        win.Activate();
+        try
+        {
+            Phase1MainWindowFixture.Drain();
+
+            // 1. Working / Idle section headers with counts.
+            var headers = Descendants<TextBlock>(panel).Where(t => t.Name is "SectionHeaderTitle" or "SectionHeaderCount" && t.IsVisible).Select(t => t.Text).ToArray();
+            Assert(headers.Contains(Loc.T("Members.Section.Working")) && headers.Contains("2")
+                && headers.Contains(Loc.T("Members.Section.Idle")) && headers.Contains("4"),
+                $"Item 6 working/idle section headers mismatch: {string.Join(" | ", headers)}");
+
+            // 2. Working cards = 2, Idle 1-line rows = 4 (no cards/gradients on idle rows!).
+            var workingCards = Descendants<Border>(panel).Where(b => b.Name == "MemberSurface" && b.IsVisible).ToArray();
+            var idleRows = Descendants<Border>(panel).Where(b => b.Name == "IdleMemberSurface" && b.IsVisible).ToArray();
+            Assert(workingCards.Length == 2 && idleRows.Length == 4,
+                $"expected 2 working cards + 4 compact idle rows, got {workingCards.Length} + {idleRows.Length}");
+            Assert(idleRows.All(r => r.ActualHeight is >= 36 and <= 52),
+                "idle member row exceeded compact 1-line height");
+
+            // 3. Opus has 2 inline subagents (research running + reviewer completed), split tool counts (12/9/2), throughput visible;
+            //    Hakimi has 0 subagents (SubagentInlineList collapsed) and missing throughput hidden!
+            var opusRow = group.Activity.AllRows.Single(r => r.Member == opus);
+            var hakimiRow = group.Activity.AllRows.Single(r => r.Member == hakimi);
+            var opusMetric = Descendants<FriendActivityBubbleView>(panel).Single(v => v.DataContext == opusRow.LiveActivity);
+            var hakimiMetric = Descendants<FriendActivityBubbleView>(panel).Single(v => v.DataContext == hakimiRow.LiveActivity);
+
+            Assert(opusRow.LiveActivity!.CommandToolCount == 12 && opusRow.LiveActivity.ReadToolCount == 9 && opusRow.LiveActivity.EditToolCount == 2
+                && opusRow.LiveActivity.SubagentItems.Count == 2
+                && ((ItemsControl)opusMetric.FindName("SubagentInlineList")).IsVisible
+                && ((Button)opusMetric.FindName("LiveThroughputMetric")).IsVisible,
+                $"Opus working card lost split tool counts, inline subagents or throughput (cmd={opusRow.LiveActivity!.CommandToolCount}, read={opusRow.LiveActivity.ReadToolCount}, edit={opusRow.LiveActivity.EditToolCount}, sub={opusRow.LiveActivity.SubagentItems.Count}, subVis={((ItemsControl)opusMetric.FindName("SubagentInlineList")).IsVisible}, tpVis={((Button)opusMetric.FindName("LiveThroughputMetric")).IsVisible})");
+
+            Assert(hakimiRow.LiveActivity!.CommandToolCount == 5 && hakimiRow.LiveActivity.ReadToolCount == 3 && hakimiRow.LiveActivity.EditToolCount == 0
+                && hakimiRow.LiveActivity.SubagentItems.Count == 0
+                && !((ItemsControl)hakimiMetric.FindName("SubagentInlineList")).IsVisible
+                && !((Button)hakimiMetric.FindName("SubagentsCountButton")).IsVisible
+                && !((Button)hakimiMetric.FindName("LiveThroughputMetric")).IsVisible,
+                "Hakimi working card showed phantom subagents or missing throughput");
+
+            // Clicking an inline subagent row opens in-place TaskDetailPopup.
+            var firstSubBtn = Descendants<Button>(opusMetric).First(b => b.Name == "SubagentInlineRowButton" && b.IsVisible);
+            Invoke(firstSubBtn);
+            WaitFor(() => panel.TaskDetailPopup.IsOpen && panel.TaskDetailPopup.SubagentContent is not null,
+                "clicking inline subagent row opens in-place detail popup");
+            panel.CloseTaskDetailPopup(restoreFocus: false);
+            WaitFor(() => !panel.TaskDetailPopup.IsOpen, "close inline subagent popup");
+
+            // Save Light / Dark / HighContrast / Narrow en-US real WPF captures before mutating turn state.
+            Phase1MainWindowFixture.SaveElement(panel, output, "item6-members-light.png");
+
+            var originalLang = AppLocalization.Current.Choice;
+            var darkDict = new ResourceDictionary { Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Palette.Dark.xaml") };
+            var hcDict = new ResourceDictionary { Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Palette.HighContrast.xaml") };
+            try
+            {
+                Application.Current.Resources.MergedDictionaries.Add(darkDict);
+                Phase1MainWindowFixture.Drain();
+                Phase1MainWindowFixture.SaveElement(panel, output, "item6-members-dark.png");
+                Application.Current.Resources.MergedDictionaries.Remove(darkDict);
+
+                Application.Current.Resources.MergedDictionaries.Add(hcDict);
+                Phase1MainWindowFixture.Drain();
+                Phase1MainWindowFixture.SaveElement(panel, output, "item6-members-hc.png");
+                Application.Current.Resources.MergedDictionaries.Remove(hcDict);
+
+                AppLocalization.Current.Apply(LanguageChoice.EnUs);
+                win.Width = 384;
+                panel.Width = 360;
+                Phase1MainWindowFixture.Drain();
+                panel.UpdateLayout();
+                // Verify offline idle row updates dynamically to English and subagent spinner stays inside narrow bounds.
+                var offlineRow = group.Activity.AllRows.Single(r => r.Member == offline);
+                Assert(offlineRow.IdleStatusText == Loc.T("Member.0212") && offlineRow.IdleStatusText != "失联",
+                    $"offline idle row did not localize dynamically on language switch: '{offlineRow.IdleStatusText}'");
+                var subSpin = Descendants<System.Windows.Shapes.Ellipse>(opusMetric).Single(e => e.Name == "SubagentSpinner" && e.IsVisible);
+                var spinBounds = subSpin.TransformToAncestor(panel).TransformBounds(new Rect(subSpin.RenderSize));
+                Assert(spinBounds.Right <= panel.ActualWidth - 4,
+                    $"narrow member subagent spinner clipped at right edge (bounds={spinBounds}, panelW={panel.ActualWidth})");
+                Phase1MainWindowFixture.SaveElement(panel, output, "item6-members-narrow-en.png");
+            }
+            finally
+            {
+                Application.Current.Resources.MergedDictionaries.Remove(darkDict);
+                Application.Current.Resources.MergedDictionaries.Remove(hcDict);
+                AppLocalization.Current.Apply(originalLang);
+                win.Width = 584;
+                panel.Width = 560;
+                Phase1MainWindowFixture.Drain();
+            }
+
+            // 4. Keyboard-triggered Stop -> confirmation banner -> confirmed pause -> inline undo "继续" -> error feedback!
+            var opusStop = Descendants<Button>(panel).Single(b => b.Name == "OverflowRowTurn" && b.DataContext == opusRow);
+            opusStop.Focus();
+            Phase1MainWindowFixture.Drain();
+            Assert(ReferenceEquals(Keyboard.FocusedElement, opusStop), "Stop button did not take keyboard focus");
+            Invoke(opusStop);
+            WaitFor(() => pauseCalls == 1 && panel.HasTurnFeedback
+                && panel.TurnFeedbackText.Contains("Opus", StringComparison.Ordinal),
+                "keyboard Stop did not send pause request or display confirmation feedback");
+
+            // Receiver confirms turn interrupted with CanResume -> banner updates to paused + undo "继续" button becomes visible & keyboard-activatable.
+            opusPausedConfirmed = true;
+            opusStopReceipt = opusStopReceipt! with { State = "interrupted", CompletedAt = DateTimeOffset.UtcNow, CanResume = true };
+            SyncControls();
+            Phase1MainWindowFixture.Drain();
+            WaitFor(() => panel.CanUndoPause && ((Button)panel.FindName("TurnUndoResumeButton")).IsVisible,
+                "confirmed pause did not show inline undo Resume feedback button");
+            var undoResumeBtn = (Button)panel.FindName("TurnUndoResumeButton");
+            undoResumeBtn.Focus();
+            Phase1MainWindowFixture.Drain();
+            Invoke(undoResumeBtn);
+            WaitFor(() => resumeCalls == 1, "keyboard undo Resume button did not trigger resume request");
+
+            // Failure feedback: next pause fails -> TurnFeedbackBanner displays error state & message.
+            failNextPause = true;
+            var hakimiStop = Descendants<Button>(panel).Single(b => b.Name == "OverflowRowTurn" && b.DataContext == hakimiRow);
+            Invoke(hakimiStop);
+            WaitFor(() => panel.HasTurnFeedback && panel.IsTurnFeedbackError
+                && panel.TurnFeedbackText.Contains("哈基米", StringComparison.Ordinal),
+                "failed Stop request did not show error feedback banner");
+        }
+        finally
+        {
+            controls.Dispose();
             win.Close();
         }
     }

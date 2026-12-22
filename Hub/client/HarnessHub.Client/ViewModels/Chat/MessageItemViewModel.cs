@@ -291,11 +291,57 @@ public sealed class MessageItemViewModel : ChatItemViewModel
 
     private IReadOnlyList<MessageAttachmentViewModel>? bubbleAttachments;
     private IReadOnlyList<MessageAttachmentViewModel>? webAttachments;
+    private IReadOnlyList<MessageAttachmentViewModel>? listImageAttachments;
+    private IReadOnlyList<MessageAttachmentViewModel>? listFileAttachments;
+    private bool showOwnerName = true;
 
     /// <summary>Images and files the service stored with the message, in order (acp-participation §16).</summary>
     public IReadOnlyList<MessageAttachmentViewModel> Attachments { get; init; } = [];
 
     public bool HasAttachments => Attachments.Count > 0;
+
+    /// <summary>Suppresses repeated consecutive friend names in trajectory rows.</summary>
+    public bool ShowOwnerName
+    {
+        get => showOwnerName;
+        internal set => SetProperty(ref showOwnerName, value);
+    }
+
+    /// <summary>Friend-authored sent message highlighted as a key result row in trajectory view.</summary>
+    public bool IsKeyResult => !IsMine && !IsFailed;
+
+    /// <summary>Image attachments for the trajectory row's right-side compact icon and hover preview.</summary>
+    public IReadOnlyList<MessageAttachmentViewModel> ListImageAttachments =>
+        listImageAttachments ??= Attachments.Where(attachment => attachment.IsImage).ToArray();
+
+    /// <summary>Non-image file/artifact attachments for the trajectory row's right-side compact icon.</summary>
+    public IReadOnlyList<MessageAttachmentViewModel> ListFileAttachments =>
+        listFileAttachments ??= Attachments.Where(attachment => !attachment.IsImage).ToArray();
+
+    public int ListImageAttachmentCount => ListImageAttachments.Count;
+
+    public bool HasListImageAttachments => ListImageAttachments.Count > 0;
+
+    public int ListFileAttachmentCount => ListFileAttachments.Count;
+
+    public bool HasListFileAttachments => ListFileAttachments.Count > 0;
+
+    public string ListFileBadgeText => ListFileAttachments.Count == 1
+        ? ListFileAttachments[0].Name
+        : ListFileAttachments.Count.ToString();
+
+    public IReadOnlyList<MessageAttachmentViewModel> ListImagePreviewStrip =>
+        ListImageAttachments.Count <= 3 ? ListImageAttachments : ListImageAttachments.Take(3).ToArray();
+
+    public string ListImagesPreviewCaption => Loc.F("Trace.Attachment.ImagesSummary", ListImageAttachmentCount);
+
+    public string ListImagesNamesPreview => string.Join(" · ", ListImageAttachments.Take(4).Select(a => a.Name));
+
+    public string ListFilesPreviewCaption => ListFileAttachmentCount == 1
+        ? $"{ListFileAttachments[0].Name} · {Loc.T("Trace.Attachment.ClickToView")}"
+        : Loc.F("Trace.Attachment.FilesSummary", ListFileAttachmentCount);
+
+    public string ListFilesNamesPreview => string.Join(" · ", ListFileAttachments.Take(4).Select(a => a.Name));
 
     /// <summary>Compact list metadata: only counts, never attachment names or paths.</summary>
     public string? ListAttachmentText
@@ -303,8 +349,8 @@ public sealed class MessageItemViewModel : ChatItemViewModel
         get
         {
             if (!HasAttachments) return null;
-            var images = Attachments.Count(attachment => attachment.IsImage);
-            var files = Attachments.Count - images;
+            var images = ListImageAttachmentCount;
+            var files = ListFileAttachmentCount;
             var parts = new List<string>(2);
             if (images > 0) parts.Add(Loc.F("Chat.0330", images));
             if (files > 0) parts.Add(Loc.F("Background.0003", files));

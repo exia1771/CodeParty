@@ -6,7 +6,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:chat="clr-namespace:HarnessHub.Client.Views.Chat"
         Title="{Binding HeadingText, ElementName=OverflowView}"
-        Width="520" Height="660" MinWidth="340" MinHeight="320"
+        Width="560" Height="660" MinWidth="340" MinHeight="320"
         WindowStartupLocation="Manual" ShowInTaskbar="True" Style="{StaticResource MemberPanelWindow}">
     <chat:ActivityOverflowView x:Name="OverflowView" FillsHost="True" KeepOpenOnNavigation="True" />
 </Window>

@@ -230,6 +230,8 @@ public sealed class BackgroundTaskItemViewModel : ObservableObject
         nameof(StatusKey), nameof(StatusText), nameof(StatusIcon), nameof(IsLive), nameof(IsLastKnown), nameof(IsLiveRunning),
         nameof(IsUnconfirmed), nameof(StatusNote), nameof(HasStatusNote), nameof(Model), nameof(HasModel), nameof(ActivityText),
         nameof(HasActivityCount), nameof(LatestActivity), nameof(HasLatestActivity), nameof(HasActivityLine), nameof(HasActivityEmpty), nameof(ActivityEmptyText), nameof(UpdatedText), nameof(Detail),
+        nameof(InlineStatusLine), nameof(InlineStatusIsCode), nameof(InlineMetaText), nameof(HasInlineMeta),
+        nameof(IsCompletedStatus), nameof(IsFailedStatus),
         nameof(HasDetail), nameof(DetailLabel), nameof(Result), nameof(HasResult), nameof(ResultTruncated), nameof(TimesText),
         nameof(ExitCodeText), nameof(HasExitCode), nameof(IsExitFailure), nameof(AgentLabel), nameof(HasAgentLabel),
         nameof(HasHistorySection), nameof(HasNoExtraDetails), nameof(AccessibleName), nameof(StartedText), nameof(WindowTitle)
@@ -295,7 +297,13 @@ public sealed class BackgroundTaskItemViewModel : ObservableObject
     /// <summary>"上次": the record is no longer the route's live receiver / session; nothing about it is confirmed now.</summary>
     public bool IsLastKnown => !IsLive;
     public bool IsLiveRunning => StatusKey == ReceiverWorkItemStatuses.Running;
+    public bool IsCompletedStatus => StatusKey == ReceiverWorkItemStatuses.Completed;
+    public bool IsFailedStatus => StatusKey == ReceiverWorkItemStatuses.Failed;
     public bool IsUnconfirmed => StatusKey == BackgroundTaskText.Unconfirmed;
+    public string InlineStatusLine => IsLiveRunning && HasLatestActivity ? LatestActivity! : StatusText;
+    public bool InlineStatusIsCode => IsLiveRunning && HasLatestActivity;
+    public string InlineMetaText => string.Join(" · ", new[] { ActivityText, ElapsedText }.Where(part => !string.IsNullOrWhiteSpace(part)));
+    public bool HasInlineMeta => InlineMetaText.Length > 0;
     public string? StatusNote => IsUnconfirmed ? Loc.T("Background.0007") : null;
     public bool HasStatusNote => StatusNote is not null;
 

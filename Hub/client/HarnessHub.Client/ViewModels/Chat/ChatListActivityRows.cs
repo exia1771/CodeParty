@@ -1,6 +1,9 @@
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Globalization;
+using System.IO;
+using System.Text.RegularExpressions;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
@@ -9,6 +12,245 @@ using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Contracts.Receivers;
 
 namespace HarnessHub.Client.ViewModels.Chat;
+
+/// <summary>Shared trajectory formatting, span duration, failure detection, and compact icon+count helpers.</summary>
+internal static class ChatListTimeFormat
+{
+    internal static string? FormatSpanDuration(TimeSpan span)
+    {
+        if (span <= TimeSpan.Zero) return null;
+        return FormatMsDuration((long)Math.Round(span.TotalMilliseconds));
+    }
+
+    internal static string FormatMsDuration(long ms)
+    {
+        if (ms < 0) ms = 0;
+        if (ms < 1000) return $"{ms}ms";
+        if (ms < 60_000) return string.Create(CultureInfo.InvariantCulture, $"{ms / 1000.0:0.0}s");
+        var totalSeconds = (long)Math.Round(ms / 1000.0);
+        if (totalSeconds < 3600)
+        {
+            var minutes = totalSeconds / 60;
+            var seconds = totalSeconds % 60;
+            return string.Create(CultureInfo.InvariantCulture, $"{minutes}m {seconds:00}s");
+        }
+
+        var hours = totalSeconds / 3600;
+        var remMinutes = (totalSeconds % 3600) / 60;
+        return string.Create(CultureInfo.InvariantCulture, $"{hours}h {remMinutes:00}m");
+    }
+
+    internal static bool IsFailedRow(object row) => row switch
+    {
+        ChatListActivityRowViewModel activity => activity.IsFailed,
+        ChatListBackgroundRowViewModel background => background.IsFailed,
+        ChatListThoughtRowViewModel thought => thought.IsFailed,
+        MessageItemViewModel message => message.IsFailed,
+        InteractionCardViewModel interaction => interaction.IsDeliveryProblem,
+        ChatListActivityGroupViewModel group => group.HasFailures,
+        _ => false
+    };
+
+    internal static bool IsRunningRow(object row) => row switch
+    {
+        ChatListPhaseRowViewModel phase => phase.IsActive,
+        ChatListActivityRowViewModel activity => activity.IsRunning,
+        ChatListBackgroundRowViewModel background => background.IsRunning,
+        ChatListThoughtRowViewModel thought => thought.StatusIconKind == "Play",
+        ChatListActivityGroupViewModel group => group.StatusIconKind == "Play",
+        _ => false
+    };
+
+    internal static (DateTimeOffset? MinStart, DateTimeOffset? MaxEnd) ComputeTimeSpan(IEnumerable<object> source)
+    {
+        DateTimeOffset? minStart = null;
+        DateTimeOffset? maxEnd = null;
+        foreach (var row in source)
+        {
+            var (start, end) = BoundsOf(row);
+            if (start is null) continue;
+            if (minStart is null || start < minStart) minStart = start;
+            var resolvedEnd = end is not null && end >= start ? end : start;
+            if (maxEnd is null || resolvedEnd > maxEnd) maxEnd = resolvedEnd;
+        }
+        return (minStart, maxEnd);
+    }
+
+    internal static (DateTimeOffset? Start, DateTimeOffset? End) BoundsOf(object row) => row switch
+    {
+        ChatListActivityRowViewModel activity => (
+            activity.StartedAt == default ? null : activity.StartedAt,
+            activity.View.EndedAt is { } ended && ended != default
+                ? ended
+                : activity.View.DurationMs is > 0 and var ms && activity.StartedAt != default
+                    ? activity.StartedAt + TimeSpan.FromMilliseconds(ms)
+                    : activity.StartedAt == default ? null : activity.StartedAt),
+        ChatListBackgroundRowViewModel bg => (
+            bg.StartedAt == default ? null : bg.StartedAt,
+            bg.Item.Row.Source.Task.EndedAt is { } bgEnd && bgEnd != default
+                ? bgEnd
+                : bg.Item.Row.Source.Task.UpdatedAt != default ? bg.Item.Row.Source.Task.UpdatedAt : bg.StartedAt),
+        ChatListThoughtRowViewModel thought => (
+            thought.StartedAt == default ? null : thought.StartedAt,
+            thought.StartedAt == default ? null : thought.StartedAt),
+        MessageItemViewModel msg => (msg.CreatedAt == default ? null : msg.CreatedAt, msg.CreatedAt == default ? null : msg.CreatedAt),
+        InteractionCardViewModel card => (card.CreatedAt == default ? null : card.CreatedAt, card.CreatedAt == default ? null : card.CreatedAt),
+        ApprovalRunViewModel { Cards.Count: > 0 } run => (run.Cards[0].CreatedAt, run.Cards[^1].CreatedAt),
+        DecisionCardViewModel dec => (dec.CreatedAt == default ? null : dec.CreatedAt, dec.CreatedAt == default ? null : dec.CreatedAt),
+        TaskCardViewModel task => (task.CreatedAt == default ? null : task.CreatedAt, task.CreatedAt == default ? null : task.CreatedAt),
+        ChatListPhaseRowViewModel phase => (
+            phase.StartedAt == default ? null : phase.StartedAt,
+            phase.Task.EndedAt is { } pEnd && pEnd != default ? pEnd : phase.StartedAt),
+        _ => (null, null)
+    };
+
+    internal static ChatListActivityTag[] BuildCompactTags(IEnumerable<object> source) =>
+        source
+            .Where(row => row is ChatListActivityRowViewModel { IsPlan: false }
+                or ChatListThoughtRowViewModel
+                or ChatListBackgroundRowViewModel
+                or MessageItemViewModel)
+            .Select(row => row switch
+            {
+                ChatListActivityRowViewModel tool => (tool.IconKind, tool.KindLabel),
+                ChatListThoughtRowViewModel thought => (thought.IconKind, thought.KindLabel),
+                ChatListBackgroundRowViewModel background => (background.TagIcon, background.KindLabel),
+                MessageItemViewModel { ReplyToMessageId: not null } => ("PaperPlane", Loc.T("Chat.0063")),
+                MessageItemViewModel { IsReply: true } => ("PaperPlane", Loc.T("Chat.0174")),
+                _ => ("PaperPlane", Loc.T("Chat.List.Messages"))
+            })
+            .CountBy(category => category)
+            .Select(pair => new ChatListActivityTag(pair.Key.Item1, pair.Key.Item2, pair.Value))
+            .ToArray();
+}
+
+/// <summary>
+/// Single top run-summary header for the trajectory view (2026-12-22 Item 5):
+/// actor/title, status pill, start–end time, wall-clock total duration, activity count, failure count,
+/// step progress bars, and counts feeding the inline All / Key / Failed segmented filter.
+/// Missing values are omitted rather than fabricated as zeroes.
+/// </summary>
+public sealed class ChatListRunSummaryViewModel : ObservableObject
+{
+    private bool hasContent;
+    private MemberViewModel? actor;
+    private string title = string.Empty;
+    private bool showStatusPill;
+    private bool isRunning;
+    private DateTimeOffset? minStart;
+    private DateTimeOffset? maxEnd;
+    private int activityCount;
+    private int failureCount;
+    private int stepsCompleted;
+    private int stepsTotal;
+    private IReadOnlyList<ChatListPhaseSegment> segments = [];
+
+    public ChatListRunSummaryViewModel()
+    {
+        AppLocalization.Current.RegisterWeak(this, static target => ((ChatListRunSummaryViewModel)target).OnPropertyChanged(string.Empty));
+    }
+
+    public bool HasContent => hasContent;
+    public MemberViewModel? Actor => actor;
+    public bool HasActorAvatar => actor is not null;
+    public string Title => title;
+    public bool ShowStatusPill => showStatusPill;
+    public bool IsRunning => isRunning;
+    public string StatusPillText => isRunning ? Loc.T("Trace.Header.Running") : Loc.T("Trace.Header.Completed");
+    public int ActivityCount => activityCount;
+    public int FailureCount => failureCount;
+    public bool HasFailures => failureCount > 0;
+    public string FailedFilterCountText => failureCount.ToString(CultureInfo.InvariantCulture);
+
+    public string SubtitlePrefixText
+    {
+        get
+        {
+            var parts = new List<string>(3);
+            if (minStart is { } start)
+            {
+                var startText = start.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
+                if (maxEnd is { } end && end > start)
+                {
+                    var endText = end.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
+                    parts.Add(string.Equals(startText, endText, StringComparison.Ordinal)
+                        ? startText
+                        : $"{startText} – {endText}");
+                    if (ChatListTimeFormat.FormatSpanDuration(end - start) is { Length: > 0 } span)
+                        parts.Add(span);
+                }
+                else
+                {
+                    parts.Add(startText);
+                }
+            }
+
+            if (activityCount > 0)
+                parts.Add(Loc.F("Trace.Header.ActivitiesCount", activityCount));
+
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public bool HasSubtitleBeforeFailure => !string.IsNullOrEmpty(SubtitlePrefixText);
+    public string FailureSubtitleText => HasFailures ? Loc.F("Trace.Header.FailuresCount", failureCount) : string.Empty;
+    public bool HasSubtitle => HasSubtitleBeforeFailure || HasFailures;
+
+    public IReadOnlyList<ChatListPhaseSegment> Segments => segments;
+    public bool HasSteps => stepsTotal > 0;
+    public string StepsFractionText => HasSteps ? Loc.F("Trace.Header.StepsFraction", stepsCompleted, stepsTotal) : string.Empty;
+
+    public string AccessibleText => HasFailures
+        ? $"{Title} · {SubtitlePrefixText} · {FailureSubtitleText}"
+        : $"{Title} · {SubtitlePrefixText}";
+
+    internal void Update(
+        bool nextHasContent,
+        MemberViewModel? nextActor,
+        string nextTitle,
+        bool nextShowStatusPill,
+        bool nextIsRunning,
+        DateTimeOffset? nextMinStart,
+        DateTimeOffset? nextMaxEnd,
+        int nextActivityCount,
+        int nextFailureCount,
+        int nextStepsCompleted,
+        int nextStepsTotal,
+        IReadOnlyList<ChatListPhaseSegment> nextSegments)
+    {
+        if (hasContent == nextHasContent
+            && ReferenceEquals(actor, nextActor)
+            && string.Equals(title, nextTitle, StringComparison.Ordinal)
+            && showStatusPill == nextShowStatusPill
+            && isRunning == nextIsRunning
+            && minStart == nextMinStart
+            && maxEnd == nextMaxEnd
+            && activityCount == nextActivityCount
+            && failureCount == nextFailureCount
+            && stepsCompleted == nextStepsCompleted
+            && stepsTotal == nextStepsTotal
+            && segments.SequenceEqual(nextSegments))
+        {
+            return;
+        }
+
+        hasContent = nextHasContent;
+        actor = nextActor;
+        title = nextTitle;
+        showStatusPill = nextShowStatusPill;
+        isRunning = nextIsRunning;
+        minStart = nextMinStart;
+        maxEnd = nextMaxEnd;
+        activityCount = nextActivityCount;
+        failureCount = nextFailureCount;
+        stepsCompleted = nextStepsCompleted;
+        stepsTotal = nextStepsTotal;
+        segments = nextSegments;
+        OnPropertyChanged(string.Empty);
+    }
+
+    internal void Clear() => Update(false, null, string.Empty, false, false, null, null, 0, 0, 0, 0, []);
+}
 
 /// <summary>
 /// A phase header in the list, backed by the authoritative SessionTask. The title, range, step counts
@@ -19,6 +261,10 @@ public sealed class ChatListPhaseRowViewModel : ObservableObject
     private const int MaxSegments = 12;
     private SessionTaskViewModel task;
     private IReadOnlyList<ChatListPhaseSegment> segments;
+    private int itemCount;
+    private int failureCount;
+    private TimeSpan? boundSpan;
+    private IReadOnlyList<ChatListActivityTag> collapsedTags = [];
 
     public ChatListPhaseRowViewModel(SessionTaskViewModel task)
     {
@@ -49,7 +295,15 @@ public sealed class ChatListPhaseRowViewModel : ObservableObject
 
     public bool IsCompleted => Task.IsCompleted;
 
+    public int ItemCount => itemCount;
+
+    public int FailureCount => failureCount;
+
+    public bool HasFailures => failureCount > 0;
+
     public string IconKind => IsActive ? "Play" : "Check";
+
+    public string HeaderIconKind => HasFailures ? "Warning" : IconKind;
 
     public string? StepsText => Task.HasSteps ? Task.StepsText : null;
 
@@ -73,7 +327,59 @@ public sealed class ChatListPhaseRowViewModel : ObservableObject
 
     public bool HasDuration => Task.DurationText is not null;
 
-    public string AccessibleText => Loc.F("Chat.List.PhaseAccessible", Title, TimeText, OriginText);
+    public string? DisplayDurationText => Task.DurationText
+        ?? (Task.EndedAt is { } ended && ended > Task.StartedAt ? ChatListTimeFormat.FormatSpanDuration(ended - Task.StartedAt) : null)
+        ?? (boundSpan is { } span ? ChatListTimeFormat.FormatSpanDuration(span) : null);
+
+    public string MetaText
+    {
+        get
+        {
+            var parts = new List<string>(2);
+            if (!string.IsNullOrWhiteSpace(DisplayDurationText)) parts.Add(DisplayDurationText!);
+            if (itemCount > 0) parts.Add(Loc.F("Trace.Phase.ItemsCount", itemCount));
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public bool HasMetaText => !string.IsNullOrEmpty(MetaText);
+
+    public string? FailureMetaText => HasFailures ? Loc.F("Trace.Header.FailuresCount", failureCount) : null;
+
+    public bool HasFailureMetaSeparator => HasMetaText && HasFailures;
+
+    public IReadOnlyList<ChatListActivityTag> CollapsedTags => collapsedTags;
+
+    public string AccessibleText => HasFailures
+        ? $"{Loc.F("Chat.List.PhaseAccessible", Title, TimeText, OriginText)} · {FailureMetaText}"
+        : Loc.F("Chat.List.PhaseAccessible", Title, TimeText, OriginText);
+
+    internal void UpdateStats(int nextItemCount, int nextFailureCount, TimeSpan? nextSpan, IReadOnlyList<ChatListActivityTag> nextTags)
+    {
+        if (itemCount == nextItemCount
+            && failureCount == nextFailureCount
+            && boundSpan == nextSpan
+            && collapsedTags.SequenceEqual(nextTags))
+        {
+            return;
+        }
+
+        itemCount = nextItemCount;
+        failureCount = nextFailureCount;
+        boundSpan = nextSpan;
+        collapsedTags = nextTags;
+        OnPropertyChanged(nameof(ItemCount));
+        OnPropertyChanged(nameof(FailureCount));
+        OnPropertyChanged(nameof(HasFailures));
+        OnPropertyChanged(nameof(HeaderIconKind));
+        OnPropertyChanged(nameof(DisplayDurationText));
+        OnPropertyChanged(nameof(MetaText));
+        OnPropertyChanged(nameof(HasMetaText));
+        OnPropertyChanged(nameof(FailureMetaText));
+        OnPropertyChanged(nameof(HasFailureMetaSeparator));
+        OnPropertyChanged(nameof(CollapsedTags));
+        OnPropertyChanged(nameof(AccessibleText));
+    }
 
     /// <summary>
     /// Refreshes the backing task in place so unchanged phases retain their row identity and WPF container,
@@ -115,8 +421,8 @@ public sealed class ChatListPhaseRowViewModel : ObservableObject
     }
 }
 
-/// <summary>One piece of a phase progress bar: finished, running now, or not started.</summary>
-public sealed record ChatListPhaseSegment(bool IsDone, bool IsCurrent);
+/// <summary>One piece of a phase progress bar: finished, running now, failed, or not started.</summary>
+public sealed record ChatListPhaseSegment(bool IsDone, bool IsCurrent, bool IsFailed = false);
 
 /// <summary>
 /// A background command / subagent row. It wraps the existing authoritative card so status, owner,
@@ -187,6 +493,17 @@ public sealed class ChatListBackgroundRowViewModel : ObservableObject
 
     public bool IsRunning => Item.IsLiveRunning;
 
+    public bool IsFailed => string.Equals(Item.StatusKey, ReceiverWorkItemStatuses.Failed, StringComparison.OrdinalIgnoreCase);
+
+    public bool ShowStatusIcon => !string.Equals(Item.StatusKey, ReceiverWorkItemStatuses.Completed, StringComparison.OrdinalIgnoreCase);
+
+    private bool showOwnerName = true;
+    public bool ShowOwnerName
+    {
+        get => showOwnerName;
+        internal set => SetProperty(ref showOwnerName, value);
+    }
+
     public string AccessibleText => Item.AccessibleName;
 
     /// <summary>The real reference this row can be queried by: member, session and task id.</summary>
@@ -220,8 +537,19 @@ public sealed record ChatListPlanStep(string Text, string Status, int OperationC
 /// </summary>
 public sealed class ChatListActivityRowViewModel : ObservableObject
 {
+    private static readonly Regex ErrorCodePattern = new(
+        @"(?:\b(?<code1>[A-Z][A-Z0-9]{1,}(?:_[A-Z0-9]+)+)\b|\b(?<code2>(?:E[A-Z]{3,12}|ERR_[A-Z0-9_]+|HTTP_[45]\d\d))\b)",
+        RegexOptions.Compiled);
+
+    private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"
+    };
+
     private string? snapshotSummary;
     private string? snapshotDetail;
+    private IReadOnlyList<string>? snapshotPaths;
+    private bool showOwnerName = true;
 
     public ChatListActivityRowViewModel(TimelineActivityView view) : this(view, observeLanguage: true) { }
 
@@ -284,17 +612,27 @@ public sealed class ChatListActivityRowViewModel : ObservableObject
         }
     }
 
-    internal void AttachSnapshotSummary(string? value, string? detail = null)
+    internal void AttachSnapshotSummary(string? value, string? detail = null, IReadOnlyList<string>? paths = null)
     {
         var normalized = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
         var normalizedDetail = string.IsNullOrWhiteSpace(detail) ? null : detail.TrimEnd('\r', '\n');
+        var normalizedPaths = paths is { Count: > 0 } ? paths : null;
+        var samePaths = (snapshotPaths is null && normalizedPaths is null)
+            || (snapshotPaths is not null && normalizedPaths is not null && snapshotPaths.SequenceEqual(normalizedPaths, StringComparer.Ordinal));
         if (string.Equals(snapshotSummary, normalized, StringComparison.Ordinal)
-            && string.Equals(snapshotDetail, normalizedDetail, StringComparison.Ordinal))
+            && string.Equals(snapshotDetail, normalizedDetail, StringComparison.Ordinal)
+            && samePaths)
         {
             return;
         }
         snapshotSummary = normalized;
         snapshotDetail = normalizedDetail;
+        snapshotPaths = normalizedPaths;
+        NotifyPresentationChanged();
+    }
+
+    private void NotifyPresentationChanged()
+    {
         OnPropertyChanged(nameof(HasExplicitSummary));
         OnPropertyChanged(nameof(Preview));
         OnPropertyChanged(nameof(PreviewTip));
@@ -302,6 +640,21 @@ public sealed class ChatListActivityRowViewModel : ObservableObject
         OnPropertyChanged(nameof(CopyText));
         OnPropertyChanged(nameof(HasCopyText));
         OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(DisplayTitle));
+        OnPropertyChanged(nameof(HasDisplayTitle));
+        OnPropertyChanged(nameof(MutedPathText));
+        OnPropertyChanged(nameof(HasMutedPathText));
+        OnPropertyChanged(nameof(ErrorCode));
+        OnPropertyChanged(nameof(HasErrorCode));
+        OnPropertyChanged(nameof(ErrorHeadline));
+        OnPropertyChanged(nameof(HasErrorHeadline));
+        OnPropertyChanged(nameof(ErrorDetailBody));
+        OnPropertyChanged(nameof(HasErrorDetailBody));
+        OnPropertyChanged(nameof(IsMonoSummary));
+        OnPropertyChanged(nameof(HasArtifactBadge));
+        OnPropertyChanged(nameof(ArtifactBadgeIcon));
+        OnPropertyChanged(nameof(ArtifactBadgeText));
+        OnPropertyChanged(nameof(ArtifactToolTip));
         OnPropertyChanged(nameof(AccessibleText));
     }
 
@@ -312,14 +665,7 @@ public sealed class ChatListActivityRowViewModel : ObservableObject
         OnPropertyChanged(nameof(StepsText));
         OnPropertyChanged(nameof(Timing));
         OnPropertyChanged(nameof(MetaText));
-        OnPropertyChanged(nameof(HasExplicitSummary));
-        OnPropertyChanged(nameof(Preview));
-        OnPropertyChanged(nameof(PreviewTip));
-        OnPropertyChanged(nameof(DetailSummary));
-        OnPropertyChanged(nameof(CopyText));
-        OnPropertyChanged(nameof(HasCopyText));
-        OnPropertyChanged(nameof(Title));
-        OnPropertyChanged(nameof(AccessibleText));
+        NotifyPresentationChanged();
     }
 
     internal void RefreshPlanSteps(IReadOnlyList<ReceiverWorkPlanEntry> entries, IEnumerable<ChatListActivityRowViewModel> loaded)
@@ -348,6 +694,19 @@ public sealed class ChatListActivityRowViewModel : ObservableObject
     }
 
     public string? OwnerName => Owner?.Name;
+
+    /// <summary>False when immediately preceded by another visible row from the same friend.</summary>
+    public bool ShowOwnerName
+    {
+        get => showOwnerName;
+        internal set => SetProperty(ref showOwnerName, value);
+    }
+
+    public bool ShowKindTag => IsPlan || IsSkill;
+
+    public bool HasFailures => false;
+
+    public string FailedBadgeText => string.Empty;
 
     private bool isExpanded;
     public bool IsExpanded
@@ -380,9 +739,10 @@ public sealed class ChatListActivityRowViewModel : ObservableObject
         {
             "command" => "Terminal",
             "edit" => "Edit",
-            "read" or "search" => "Search",
+            "read" => "File",
+            "search" => "Search",
             "fetch" => "Globe",
-            _ => "Activity"
+            _ => "Plug"
         };
 
     public string KindLabel => KindLabelFor(View);
@@ -426,11 +786,10 @@ public sealed class ChatListActivityRowViewModel : ObservableObject
 
     private string BuildFallbackSummary(bool includeSteps)
     {
-        var parts = new List<string>(4) { KindLabel };
-        if (includeSteps && View.StepsTotal is > 0 && StepsText is { Length: > 0 } steps) parts.Add(steps);
-        if (!string.IsNullOrWhiteSpace(StatusText)) parts.Add(StatusText);
-        if (DurationText is { Length: > 0 } duration) parts.Add(duration);
-        return string.Join(" · ", parts);
+        // Status and duration live in their dedicated columns; never duplicate them into summary text.
+        if (includeSteps && View.StepsTotal is > 0 && StepsText is { Length: > 0 } steps)
+            return $"{KindLabel} · {steps}";
+        return KindLabel;
     }
 
     private static string OneLine(string text)
@@ -486,6 +845,11 @@ public sealed class ChatListActivityRowViewModel : ObservableObject
 
     public bool IsRunning => string.Equals(View.Status, ReceiverWorkItemStatuses.Running, StringComparison.OrdinalIgnoreCase);
 
+    public bool IsFailed => string.Equals(View.Status, ReceiverWorkItemStatuses.Failed, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Success rows omit the green check mark; only failure, running, cancelled, or observed states show a status icon.</summary>
+    public bool ShowStatusIcon => !IsCompleted;
+
     public string StatusIconKind => View.Status switch
     {
         "observed" => "Info",
@@ -494,13 +858,145 @@ public sealed class ChatListActivityRowViewModel : ObservableObject
         _ => IsCompleted ? "Check" : IsRunning ? "Play" : "More"
     };
 
+    /// <summary>Compact visual glyph: red cross for failures, preserving <see cref="StatusIconKind"/> semantics.</summary>
+    public string DisplayStatusIconKind => IsFailed ? "Close" : StatusIconKind;
+
     public string StatusText => Loc.T($"Chat.List.Status.{StatusIconKind}");
 
     public string? DurationText => View.DurationMs is { } duration
-        ? duration < 1000 ? $"{duration}ms" : $"{duration / 1000.0:0.0}s"
-        : null;
+        ? ChatListTimeFormat.FormatMsDuration(duration)
+        : View.EndedAt is { } ended && StartedAt != default && ended > StartedAt
+            ? ChatListTimeFormat.FormatSpanDuration(ended - StartedAt)
+            : null;
 
     public bool HasDuration => DurationText is not null;
+
+    public bool IsMonoSummary => IsCommand || (!IsFailed && HasMutedPathText);
+
+    /// <summary>Explicit error code token extracted from a failed observation's summary/detail when present; never invented.</summary>
+    public string? ErrorCode
+    {
+        get
+        {
+            if (!IsFailed) return null;
+            var source = ExplicitSummary ?? DetailSummary;
+            if (string.IsNullOrWhiteSpace(source)) return null;
+            var match = ErrorCodePattern.Match(source);
+            if (!match.Success) return null;
+            var token = match.Groups["code1"].Success ? match.Groups["code1"].Value : match.Groups["code2"].Value;
+            return token.Length is >= 4 and <= 48 ? token : null;
+        }
+    }
+
+    public bool HasErrorCode => !string.IsNullOrEmpty(ErrorCode);
+
+    private (string Headline, string? MutedDir) SplitTitleAndPath()
+    {
+        var raw = Preview ?? KindLabel;
+        if (IsPlan) return (raw, null);
+
+        // When a failed row carries an explicit error code, split cleanly into:
+        //   DisplayTitle (short tool/subject before the code, red) + ErrorCodePill + MutedPathText (error details after).
+        if (ErrorCode is { Length: > 0 } code)
+        {
+            var idx = raw.IndexOf(code, StringComparison.Ordinal);
+            if (idx >= 0)
+            {
+                var before = raw[..idx].Trim(' ', ':', '：', '-', '·', '|', '[', ']');
+                var after = raw[(idx + code.Length)..].Trim(' ', ':', '：', '-', '·', '|', '[', ']');
+                if (before.Length > 0 && before.Length <= 48)
+                    return (before, after.Length > 0 ? after : null);
+                if (before.Length == 0 && after.Length > 0)
+                    return (string.Empty, after);
+                var combined = $"{before} {after}".Trim();
+                return (combined.Length > 0 ? combined : KindLabel, null);
+            }
+        }
+
+        // For file/edit/read tools whose text looks like a path, show filename prominently + muted directory behind it.
+        if (!IsCommand && (View.Subtype is "edit" or "read" or "search" or "tool" || snapshotPaths is { Count: 1 }))
+        {
+            var candidate = snapshotPaths is { Count: 1 } && !HasOwnSummary ? snapshotPaths[0] : raw;
+            if (TrySplitFilePath(candidate, out var fileName, out var directory))
+                return (fileName, directory);
+        }
+
+        return (raw, null);
+    }
+
+    private static bool TrySplitFilePath(string text, out string fileName, out string directory)
+    {
+        fileName = string.Empty;
+        directory = string.Empty;
+        if (string.IsNullOrWhiteSpace(text) || text.Contains('\n') || text.Contains(" · ", StringComparison.Ordinal))
+            return false;
+
+        var trimmed = text.Trim();
+        var sep = Math.Max(trimmed.LastIndexOf('/'), trimmed.LastIndexOf('\\'));
+        if (sep <= 0 || sep >= trimmed.Length - 1) return false;
+        // Avoid splitting shell commands or prose sentences that just happen to contain a slash.
+        var head = trimmed[..sep];
+        var tail = trimmed[(sep + 1)..];
+        if (tail.Contains(' ') || head.Contains("  ", StringComparison.Ordinal) || tail.Length > 80) return false;
+        if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        fileName = tail;
+        directory = head;
+        return true;
+    }
+
+    public string DisplayTitle => SplitTitleAndPath().Headline;
+
+    public bool HasDisplayTitle => !string.IsNullOrEmpty(DisplayTitle);
+
+    public string? MutedPathText => SplitTitleAndPath().MutedDir;
+
+    public bool HasMutedPathText => !string.IsNullOrEmpty(MutedPathText);
+
+    public string? ErrorHeadline
+    {
+        get
+        {
+            if (!IsFailed || string.IsNullOrWhiteSpace(DetailSummary)) return null;
+            var text = DetailSummary!;
+            var idx = text.IndexOfAny(['\r', '\n']);
+            return idx >= 0 ? text[..idx].Trim() : text;
+        }
+    }
+
+    public bool HasErrorHeadline => !string.IsNullOrEmpty(ErrorHeadline);
+
+    public string? ErrorDetailBody
+    {
+        get
+        {
+            if (!IsFailed || string.IsNullOrWhiteSpace(DetailSummary)) return null;
+            var text = DetailSummary!;
+            var idx = text.IndexOfAny(['\r', '\n']);
+            if (idx < 0) return null;
+            var rest = text[(idx + 1)..].TrimStart('\r', '\n');
+            return string.IsNullOrWhiteSpace(rest) ? null : rest;
+        }
+    }
+
+    public bool HasErrorDetailBody => !string.IsNullOrEmpty(ErrorDetailBody);
+
+    public bool HasArtifactBadge => !IsPlan && !IsFailed && snapshotPaths is { Count: > 0 } && View.Subtype is "edit" or "tool";
+
+    public string ArtifactBadgeIcon => snapshotPaths is { Count: > 0 } paths
+        && paths.Any(path => ImageExtensions.Contains(Path.GetExtension(path)))
+        ? "Image"
+        : "File";
+
+    public string ArtifactBadgeText => snapshotPaths is { Count: > 1 } paths
+        ? paths.Count.ToString(CultureInfo.InvariantCulture)
+        : string.Empty;
+
+    public string? ArtifactToolTip => snapshotPaths is { Count: > 0 } paths
+        ? string.Join(" · ", paths.Take(4).Select(path => Path.GetFileName(path) is { Length: > 0 } name ? name : path))
+        : null;
 
     public string? StepsText => IsPlan && View.StepsTotal is { } total && View.StepsCompleted is { } completed
         ? Loc.F("Work.0159", completed, total)
@@ -531,10 +1027,33 @@ public sealed class ChatListThoughtRowViewModel(MemberViewModel owner, string ke
     private WorkItemViewModel? item;
     private bool expanded;
     private bool lastKnown;
+    private bool showOwnerName = true;
 
     public MemberViewModel Owner { get; } = owner;
     public string Key { get; } = key;
     public string OwnerName => Owner.Name;
+    public bool ShowOwnerName
+    {
+        get => showOwnerName;
+        internal set => SetProperty(ref showOwnerName, value);
+    }
+    public bool ShowKindTag => false;
+    public bool IsFailed => StatusIconKind == "Warning";
+    public bool ShowStatusIcon => StatusIconKind != "Check";
+    public string DisplayStatusIconKind => IsFailed ? "Close" : StatusIconKind;
+    public bool HasErrorCode => false;
+    public string? ErrorCode => null;
+    public bool HasMutedPathText => false;
+    public string? MutedPathText => null;
+    public bool IsMonoSummary => false;
+    public bool HasArtifactBadge => false;
+    public string ArtifactBadgeIcon => "File";
+    public string ArtifactBadgeText => string.Empty;
+    public string? ArtifactToolTip => null;
+    public string DisplayTitle => Preview ?? KindLabel;
+    public bool HasDisplayTitle => !string.IsNullOrEmpty(DisplayTitle);
+    public bool HasFailures => false;
+    public string FailedBadgeText => string.Empty;
     public DateTimeOffset StartedAt => item?.StartedAt ?? default;
     public string TimeText => StartedAt.ToLocalTime().ToString("HH:mm");
     public string KindLabel => Loc.T("Work.0168");
@@ -595,18 +1114,26 @@ public sealed class ChatListThoughtRowViewModel(MemberViewModel owner, string ke
 public sealed record ChatListActivityTag(string IconKind, string Label, int Count)
 {
     public string Text => Count > 1 ? $"{Label} ×{Count}" : Label;
+    public string CountText => Count.ToString(CultureInfo.InvariantCulture);
+    public string ToolTipText => Count > 1 ? $"{Label} ×{Count}" : Label;
 }
 
 /// <summary>One consecutive friend run. Keep the original row objects for expansion and locating.</summary>
 public sealed class ChatListActivityGroupViewModel : ObservableObject
 {
+    public const int InitialVisibleLimit = 8;
+
     private readonly ObservableCollection<object> items;
+    private readonly ObservableCollection<object> visibleItems = [];
     private bool isExpanded;
+    private bool showAllItems;
+    private bool showOwnerName = true;
 
     public ChatListActivityGroupViewModel(string key, IReadOnlyList<object> initialItems)
     {
         Key = key;
         items = new ObservableCollection<object>(initialItems);
+        SyncVisibleItems();
         Tags = BuildTags();
         AppLocalization.Current.RegisterWeak(this, static target => ((ChatListActivityGroupViewModel)target).RefreshLabels());
         foreach (var row in items) Subscribe(row);
@@ -615,8 +1142,74 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
 
     public string Key { get; private set; }
     public IReadOnlyList<object> Items => items;
+    public ObservableCollection<object> VisibleItems => visibleItems;
+    public bool ShowAllItems
+    {
+        get => showAllItems;
+        set
+        {
+            if (!SetProperty(ref showAllItems, value)) return;
+            SyncVisibleItems();
+        }
+    }
+    public int HiddenItemCount => Math.Max(0, items.Count - visibleItems.Count);
+    public bool HasHiddenItems => HiddenItemCount > 0;
+    public string ShowRemainingText => HasHiddenItems ? Loc.F("Trace.Group.ShowRemaining", HiddenItemCount) : string.Empty;
+
+    public void RevealChild(object child)
+    {
+        var idx = items.IndexOf(child);
+        if (idx >= visibleItems.Count && !showAllItems)
+            ShowAllItems = true;
+    }
+
+    private void SyncVisibleItems()
+    {
+        var limit = showAllItems ? items.Count : Math.Min(InitialVisibleLimit, items.Count);
+        for (var i = visibleItems.Count - 1; i >= limit; i--)
+            visibleItems.RemoveAt(i);
+        for (var i = 0; i < limit; i++)
+        {
+            if (i < visibleItems.Count)
+            {
+                if (!ReferenceEquals(visibleItems[i], items[i]))
+                    visibleItems[i] = items[i];
+            }
+            else
+            {
+                visibleItems.Add(items[i]);
+            }
+        }
+        OnPropertyChanged(nameof(HiddenItemCount));
+        OnPropertyChanged(nameof(HasHiddenItems));
+        OnPropertyChanged(nameof(ShowRemainingText));
+    }
+
     public MemberViewModel? Owner { get; private set; }
     public string? OwnerName => Owner?.Name ?? Items.OfType<ChatListBackgroundRowViewModel>().FirstOrDefault()?.Item.Owner.Name;
+    public bool ShowOwnerName
+    {
+        get => showOwnerName;
+        internal set => SetProperty(ref showOwnerName, value);
+    }
+    public bool ShowKindTag => true;
+    public bool IsFailed => false;
+    public bool HasErrorCode => false;
+    public string? ErrorCode => null;
+    public bool HasMutedPathText => false;
+    public string? MutedPathText => null;
+    public bool IsMonoSummary => false;
+    public bool HasArtifactBadge => false;
+    public string ArtifactBadgeIcon => "File";
+    public string ArtifactBadgeText => string.Empty;
+    public string? ArtifactToolTip => null;
+    public string DisplayTitle => Title;
+    public bool HasDisplayTitle => !string.IsNullOrEmpty(DisplayTitle);
+    public int FailureCount { get; private set; }
+    public bool HasFailures => FailureCount > 0;
+    public string FailedBadgeText => HasFailures ? Loc.F("Trace.Group.FailedBadge", FailureCount) : string.Empty;
+    public bool ShowStatusIcon => StatusIconKind is not "Check" and not "Warning";
+    public string DisplayStatusIconKind => StatusIconKind == "Warning" ? "Close" : StatusIconKind;
     public string TimeText => items.Count == 0 ? string.Empty : items[0] switch
     {
         ChatListActivityRowViewModel tool => tool.TimeText,
@@ -686,19 +1279,26 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
             }
         }
 
+        SyncVisibleItems();
         RecomputeMetadata();
         OnPropertyChanged(nameof(Owner));
         OnPropertyChanged(nameof(OwnerName));
         OnPropertyChanged(nameof(TimeText));
         OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(DisplayTitle));
         OnPropertyChanged(nameof(KindLabel));
         OnPropertyChanged(nameof(CompactCount));
         OnPropertyChanged(nameof(DurationText));
         OnPropertyChanged(nameof(HasDuration));
         OnPropertyChanged(nameof(HasPartialDuration));
         OnPropertyChanged(nameof(Timing));
+        OnPropertyChanged(nameof(FailureCount));
+        OnPropertyChanged(nameof(HasFailures));
+        OnPropertyChanged(nameof(FailedBadgeText));
         RefreshTags();
         OnPropertyChanged(nameof(StatusIconKind));
+        OnPropertyChanged(nameof(DisplayStatusIconKind));
+        OnPropertyChanged(nameof(ShowStatusIcon));
         OnPropertyChanged(nameof(StatusText));
         OnPropertyChanged(nameof(SummaryPreview));
         OnPropertyChanged(nameof(HasSummaryPreview));
@@ -748,16 +1348,24 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
             _ => null
         }).FirstOrDefault(member => member is not null);
 
-        var durations = items.OfType<ChatListActivityRowViewModel>().Select(item => item.View.DurationMs).ToList();
-        if (durations.Count == items.Count && durations.Any(duration => duration.HasValue))
+        FailureCount = items.Count(ChatListTimeFormat.IsFailedRow);
+
+        // Group duration is the wall-clock span from the first item's start to the last item's end — never the sum.
+        var (minStart, maxEnd) = ChatListTimeFormat.ComputeTimeSpan(items);
+        if (minStart is { } start && maxEnd is { } end && end > start)
         {
-            var total = durations.Sum() ?? 0;
-            DurationText = total < 1000 ? $"{total}ms" : $"{total / 1000.0:0.0}s";
-            HasPartialDuration = durations.Any(duration => duration is null);
+            DurationText = ChatListTimeFormat.FormatSpanDuration(end - start);
+            HasPartialDuration = false;
         }
         else
         {
-            DurationText = null;
+            long? maxMs = null;
+            foreach (var item in items.OfType<ChatListActivityRowViewModel>())
+            {
+                if (item.View.DurationMs is > 0 and var ms && (maxMs is null || ms > maxMs))
+                    maxMs = ms;
+            }
+            DurationText = maxMs is { } fallbackMs ? ChatListTimeFormat.FormatMsDuration(fallbackMs) : null;
             HasPartialDuration = false;
         }
     }
@@ -771,11 +1379,16 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
             OnPropertyChanged(nameof(HasDuration));
             OnPropertyChanged(nameof(HasPartialDuration));
             OnPropertyChanged(nameof(Timing));
+            OnPropertyChanged(nameof(FailureCount));
+            OnPropertyChanged(nameof(HasFailures));
+            OnPropertyChanged(nameof(FailedBadgeText));
         }
         OnPropertyChanged(nameof(OwnerName));
         OnPropertyChanged(nameof(TimeText));
         RefreshTags();
         OnPropertyChanged(nameof(StatusIconKind));
+        OnPropertyChanged(nameof(DisplayStatusIconKind));
+        OnPropertyChanged(nameof(ShowStatusIcon));
         OnPropertyChanged(nameof(StatusText));
         OnPropertyChanged(nameof(SummaryPreview));
         OnPropertyChanged(nameof(HasSummaryPreview));
@@ -787,8 +1400,11 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
     {
         RefreshTags();
         OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(DisplayTitle));
         OnPropertyChanged(nameof(KindLabel));
         OnPropertyChanged(nameof(CompactCount));
+        OnPropertyChanged(nameof(FailedBadgeText));
+        OnPropertyChanged(nameof(ShowRemainingText));
         OnPropertyChanged(nameof(SummaryPreview));
         OnPropertyChanged(nameof(HasSummaryPreview));
         OnPropertyChanged(nameof(PreviewTip));
@@ -834,11 +1450,6 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
                 if (item is ChatListActivityRowViewModel activity && activity.HasExplicitSummary && !string.IsNullOrWhiteSpace(activity.Preview))
                     return activity.Preview;
             }
-            if (Items.Any(item => item is ChatListActivityRowViewModel))
-            {
-                var suffix = DurationText ?? Timing;
-                return string.IsNullOrWhiteSpace(suffix) ? StatusText : $"{StatusText} · {suffix}";
-            }
             return null;
         }
     }
@@ -849,16 +1460,7 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
     public IReadOnlyList<ChatListActivityTag> Tags { get; private set; }
 
     // Count by category in first-occurrence order. The original Items stay in chronological order.
-    private ChatListActivityTag[] BuildTags() => Items.Select(row => row switch
-    {
-        ChatListActivityRowViewModel tool => (tool.IconKind, tool.KindLabel),
-        ChatListThoughtRowViewModel thought => (thought.IconKind, thought.KindLabel),
-        ChatListBackgroundRowViewModel background => (background.TagIcon, background.KindLabel),
-        MessageItemViewModel { ReplyToMessageId: not null } => ("Reply", Loc.T("Chat.0063")),
-        MessageItemViewModel { IsReply: true } => ("Reply", Loc.T("Chat.0174")),
-        _ => ("Chat", Loc.T("Chat.List.Messages"))
-    }).CountBy(category => category)
-      .Select(pair => new ChatListActivityTag(pair.Key.Item1, pair.Key.Item2, pair.Value)).ToArray();
+    private ChatListActivityTag[] BuildTags() => ChatListTimeFormat.BuildCompactTags(Items);
 
     public string? DurationText { get; private set; }
     public bool HasDuration => DurationText is not null;
@@ -896,7 +1498,11 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
     public bool IsExpanded
     {
         get => isExpanded;
-        set => SetProperty(ref isExpanded, value);
+        set
+        {
+            if (!SetProperty(ref isExpanded, value)) return;
+            if (!value && showAllItems) ShowAllItems = false;
+        }
     }
     public string AccessibleText => $"{OwnerName} {Title} {Preview} {TimeText} {StatusText} {DurationText}";
 }
@@ -914,6 +1520,8 @@ public sealed class ChatListCollapsedPhaseViewModel : ObservableObject
     private string? lastDurationText;
     private int messageCount;
     private int activityCount;
+    private int failureCount;
+    private IReadOnlyList<ChatListActivityTag> tags;
 
     public ChatListCollapsedPhaseViewModel(ChatListPhaseRowViewModel phase, IReadOnlyList<object> rows)
     {
@@ -921,9 +1529,11 @@ public sealed class ChatListCollapsedPhaseViewModel : ObservableObject
         this.rows = rows;
         lastTitle = phase.Title;
         lastTimeText = phase.TimeText;
-        lastDurationText = phase.DurationText;
+        lastDurationText = phase.DisplayDurationText;
         messageCount = CountMessages(rows);
         activityCount = CountActivities(rows);
+        failureCount = rows.Count(ChatListTimeFormat.IsFailedRow);
+        tags = ChatListTimeFormat.BuildCompactTags(rows);
         AppLocalization.Current.RegisterWeak(this, static target => ((ChatListCollapsedPhaseViewModel)target).RefreshLabels());
     }
 
@@ -940,13 +1550,29 @@ public sealed class ChatListCollapsedPhaseViewModel : ObservableObject
 
     public int ActivityCount => activityCount;
 
+    public int FailureCount => failureCount;
+
+    public bool HasFailures => failureCount > 0;
+
+    public string HeaderIconKind => HasFailures ? "Warning" : "Check";
+
     public string SummaryText => Loc.F("Chat.List.PhaseCollapsedSummary", MessageCount, ActivityCount);
 
-    public bool HasDuration => Phase.HasDuration;
+    public string MetaText => !string.IsNullOrEmpty(Phase.MetaText) ? Phase.MetaText : SummaryText;
 
-    public string? DurationText => Phase.DurationText;
+    public string? FailureMetaText => HasFailures ? Loc.F("Trace.Header.FailuresCount", failureCount) : null;
 
-    public string AccessibleText => $"{Title}，{TimeText}，{SummaryText}";
+    public bool HasFailureMetaSeparator => !string.IsNullOrEmpty(MetaText) && HasFailures;
+
+    public IReadOnlyList<ChatListActivityTag> Tags => tags;
+
+    public bool HasDuration => Phase.DisplayDurationText is not null;
+
+    public string? DurationText => Phase.DisplayDurationText;
+
+    public string AccessibleText => HasFailures
+        ? $"{Title}，{TimeText}，{MetaText}，{FailureMetaText}"
+        : $"{Title}，{TimeText}，{SummaryText}";
 
     internal void Update(ChatListPhaseRowViewModel nextPhase, IReadOnlyList<object> nextRows)
     {
@@ -956,16 +1582,20 @@ public sealed class ChatListCollapsedPhaseViewModel : ObservableObject
 
         var nextTitle = nextPhase.Title;
         var nextTimeText = nextPhase.TimeText;
-        var nextDurationText = nextPhase.DurationText;
+        var nextDurationText = nextPhase.DisplayDurationText;
         var nextMessages = CountMessages(nextRows);
         var nextActivities = CountActivities(nextRows);
+        var nextFailures = nextRows.Count(ChatListTimeFormat.IsFailedRow);
+        var nextTags = ChatListTimeFormat.BuildCompactTags(nextRows);
 
         if (ReferenceEquals(previousPhase, nextPhase)
             && string.Equals(lastTitle, nextTitle, StringComparison.Ordinal)
             && string.Equals(lastTimeText, nextTimeText, StringComparison.Ordinal)
             && string.Equals(lastDurationText, nextDurationText, StringComparison.Ordinal)
             && messageCount == nextMessages
-            && activityCount == nextActivities)
+            && activityCount == nextActivities
+            && failureCount == nextFailures
+            && tags.SequenceEqual(nextTags))
         {
             return;
         }
@@ -975,6 +1605,8 @@ public sealed class ChatListCollapsedPhaseViewModel : ObservableObject
         lastDurationText = nextDurationText;
         messageCount = nextMessages;
         activityCount = nextActivities;
+        failureCount = nextFailures;
+        tags = nextTags;
         OnPropertyChanged(string.Empty);
     }
 
