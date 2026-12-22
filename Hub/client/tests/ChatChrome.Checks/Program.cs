@@ -462,6 +462,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--member-turn-history-only"))
+            {
+                MemberTurnHistoryChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--receiver-cost-only"))
             {
                 ReceiverCostChecks.Run(output);
@@ -750,6 +756,7 @@ internal static class Program
             ConversationExtensionChecks.Run(output);
             FriendConversationMenuChecks.Run();
             ReceiverCostChecks.Run(output);
+            MemberTurnHistoryChecks.Run(output);
             MemberRuntimeCardChecks.Run(output);
             FriendLifetimeCostChecks.Run(output);
             FriendQuotaChecks.Run(output);

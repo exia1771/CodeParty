@@ -728,6 +728,11 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     private readonly Dictionary<Guid, long> clearedAfter = [];
 
+    // The list carries clears that predate this window; a live event can be ahead of that list.
+    internal long ViewedHistoryClearedAfterSeq => ViewedBranchId is { } id
+        ? Math.Max(clearedAfter.GetValueOrDefault(id), ViewedBranch?.HistoryClearedAfterSeq ?? 0)
+        : 0;
+
     /// <summary>Raised with the branch id when that branch's history was cleared (C5); the connection reloads it if shown.</summary>
     public event Action<Guid>? HistoryCleared;
 
@@ -1761,6 +1766,7 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     }
 
     public Guid BranchId => view.BranchId;
+    internal long HistoryClearedAfterSeq => view.HistoryClearedAfterSeq;
     public Guid? SideQuestionSourceBranchId => view.SideQuestionSourceBranchId;
     public Guid? SideQuestionSourceMessageId => view.SideQuestionSourceMessageId;
     internal static bool IsSide(ConversationBranchView branch) =>

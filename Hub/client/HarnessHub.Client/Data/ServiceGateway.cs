@@ -92,6 +92,8 @@ public sealed class ServiceGateway
     public bool SupportsActivityAttributions => (connection is null && fixedEntries is null)
         || (connection?.Meta?.Entries ?? fixedEntries) is { ActivityAttributions: true };
 
+    public bool SupportsMemberTurnHistory => (connection?.Meta?.Entries ?? fixedEntries) is { MemberTurnHistory: true };
+
     /// <summary>Model request-level usage ledger query (<c>GetRequestUsageAsync</c>) advertised in Hub meta.</summary>
     public bool SupportsRequestUsage => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverRequestUsage: true };
