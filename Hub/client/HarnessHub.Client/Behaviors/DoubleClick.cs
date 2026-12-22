@@ -52,7 +52,7 @@ public static class DoubleClick
             return;
         }
 
-        var parameter = element.ReadLocalValue(ParameterProperty) == DependencyProperty.UnsetValue
+        var parameter = DependencyPropertyHelper.GetValueSource(element, ParameterProperty).BaseValueSource == BaseValueSource.Default
             ? element.DataContext
             : GetParameter(element);
         if (command.CanExecute(parameter))

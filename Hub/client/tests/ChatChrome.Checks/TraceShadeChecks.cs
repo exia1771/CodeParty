@@ -69,6 +69,7 @@ internal static class TraceShadeChecks
             var handleContainer = (FrameworkElement)chat.FindName("TraceShadeHandleContainer");
             var handleChrome = (TrapezoidChrome)chat.FindName("TraceShadeHandleChrome");
             var toggle = (ToggleButton)chat.FindName("TraceShadeToggle");
+            var label = (TextBlock)chat.FindName("TraceShadeLabel");
             var filter = (ToggleButton)chat.FindName("ListFilterButton");
             var shadePanel = (Grid)chat.FindName("TraceShadePanel");
             var listSurface = (ChatListView)chat.FindName("ListSurface");
@@ -77,8 +78,20 @@ internal static class TraceShadeChecks
 
             Assert(!headerTools.Children.Contains(filter) && handleContainer.IsAncestorOf(filter) && handleContainer.IsAncestorOf(toggle),
                 "ListFilterButton was not moved onto the trapezoid handle");
-            Assert(handleChrome.ActualWidth > 60 && handleChrome.ActualHeight >= 24 && shadePanel.Visibility == Visibility.Collapsed,
+            Assert(handleChrome.ActualWidth > 60 && handleChrome.ActualHeight >= 24 && shadePanel.Visibility == Visibility.Collapsed && !filter.IsVisible,
                 $"closed trapezoid handle or panel state unexpected: chrome={handleChrome.RenderSize}, panel={shadePanel.Visibility}");
+            var compactHandleWidth = handleChrome.ActualWidth;
+            void CheckHandleLabel()
+            {
+                var bounds = label.TransformToAncestor(handleChrome).TransformBounds(new Rect(label.RenderSize));
+                Assert(bounds.Left >= 12 && Math.Abs(bounds.Left - (handleChrome.ActualWidth - bounds.Right)) <= 1
+                    && Math.Abs(handleChrome.ActualWidth - compactHandleWidth) <= 1,
+                    $"trace label was not centered in the same compact handle: label={bounds}, width={handleChrome.ActualWidth:F1}");
+                if (filter.IsVisible)
+                    Assert(filter.TranslatePoint(default, handleChrome).X >= bounds.Right,
+                        "the filter covered the centered trace label");
+            }
+            CheckHandleLabel();
             var closedHandleTop = handleContainer.TranslatePoint(default, reading).Y;
             var closedHandleBottom = handleContainer.TranslatePoint(new Point(0, handleContainer.ActualHeight), reading).Y;
             var historyTop = history.TranslatePoint(default, reading).Y;
@@ -109,6 +122,7 @@ internal static class TraceShadeChecks
             InvokeToggle(toggle);
             Assert(chat.IsListMode && shadePanel.Visibility == Visibility.Visible && shadePanel.ActualHeight >= ChatView.TraceShadeMinHeight - 1,
                 $"clicking trapezoid handle did not open trace shade: open={chat.IsListMode}, height={shadePanel.ActualHeight:F1}");
+            CheckHandleLabel();
             Assert(Math.Abs(history.ActualHeight - baselineHistoryHeight) <= 0.5,
                 $"opening trace shade changed MessageHistory height: before={baselineHistoryHeight:F1}, after={history.ActualHeight:F1}");
             Assert(Math.Abs(chatScroll.VerticalOffset - baselineOffset) <= 0.5,
@@ -121,6 +135,12 @@ internal static class TraceShadeChecks
             var traceScroll = Descendants<ScrollViewer>(traceRows).First();
             traceScroll.ScrollToTop();
             Drain();
+            var traceContent = Descendants<ScrollContentPresenter>(traceScroll).First();
+            var traceBar = Descendants<ScrollBar>(traceScroll).First(bar => bar.Name == "PART_VerticalScrollBar");
+            var contentRight = traceContent.TranslatePoint(new Point(traceContent.ActualWidth, 0), traceScroll).X;
+            var scrollbarLeft = traceBar.TranslatePoint(default, traceScroll).X;
+            Assert(traceBar.IsVisible && scrollbarLeft - contentRight >= 6,
+                $"trace content overlapped the scrollbar or left insufficient clearance ({scrollbarLeft - contentRight:F1} DIP)");
             Assert(Math.Abs(chatScroll.VerticalOffset - baselineOffset) <= 0.5,
                 $"scrolling inside trace shade moved chat scroll: before={baselineOffset:F1}, after={chatScroll.VerticalOffset:F1}");
 
@@ -194,13 +214,19 @@ internal static class TraceShadeChecks
             Assert(Math.Abs(chatScroll.VerticalOffset - baselineOffset) <= 0.5,
                 $"drag open/close moved chat scroll: before={baselineOffset:F1}, after={chatScroll.VerticalOffset:F1}");
 
-            // 6. Clicking filter button on closed handle auto-opens shade & opens ListFilterPopup attached to filter button.
+            // 6. The filter is only available when the shade is open.
             var popup = (Popup)chat.FindName("ListFilterPopup");
+            Assert(!filter.IsVisible && !popup.IsOpen, "the closed trace shade exposed a filter action");
             filter.IsChecked = true;
             filter.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Drain();
-            Assert(chat.IsListMode && popup.IsOpen && popup.PlacementTarget == filter,
-                $"clicking handle filter while closed did not open shade and filter popup: list={chat.IsListMode}, popup={popup.IsOpen}");
+            Assert(!chat.IsListMode && !popup.IsOpen, "the hidden filter could open the trace shade");
+            InvokeToggle(toggle);
+            Assert(filter.IsVisible, "open trace shade did not expose its filter");
+            filter.IsChecked = true;
+            filter.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Drain();
+            Assert(popup.IsOpen && popup.PlacementTarget == filter, "filter popup did not open from the open shade handle");
             FlatShellChecks.Save(window, screenshots, "trace-shade-filter-open.png");
 
             // Escape closes popup first without closing shade; second Escape on open shade closes shade.
@@ -216,7 +242,7 @@ internal static class TraceShadeChecks
                 RoutedEvent = Keyboard.KeyDownEvent
             });
             Drain();
-            Assert(!chat.IsListMode, "Escape on open trace shade did not roll shade shut");
+            Assert(!chat.IsListMode && !filter.IsVisible, "Escape did not close the trace shade and hide its filter");
 
             // 7. NavigateToList opens shade and reveals target message; NavigateFromList closes shade and locates message.
             chat.NavigateToList(new ChatNavigationTarget(MessageId: targetMessage.MessageId));

@@ -415,7 +415,7 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
         }
 
         var sessionEstimate = Runtime?.Runtime.CostEstimates?.Session;
-        if (ReceiverCostText.CompactEstimate(sessionEstimate) is { } costText)
+        if (ReceiverCostText.CompactEstimate(sessionEstimate, roundToCents: true) is { } costText)
         {
             tiles.Add(new HoverMetricTile(
                 Label: Loc.T("Member.Card.SessionCost"),

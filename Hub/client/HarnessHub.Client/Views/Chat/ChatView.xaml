@@ -23,7 +23,7 @@
             <Setter Property="FontFamily" Value="{DynamicResource Font.Ui}" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Height" Value="28" />
-            <Setter Property="Padding" Value="14,0,8,0" />
+            <Setter Property="Padding" Value="32,0" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
@@ -31,7 +31,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ToggleButton">
                         <Grid Background="Transparent">
-                            <Border x:Name="Face" Margin="8,3,1,3" CornerRadius="6" Background="{TemplateBinding Background}" />
+                            <Border x:Name="Face" Margin="6,3" CornerRadius="6" Background="{TemplateBinding Background}" />
                             <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Grid>
                         <ControlTemplate.Triggers>
@@ -460,7 +460,7 @@
             <!-- 与全景坞 / 成员活动头像共用同一份 MemberRuntimeCardViewModel / MemberRuntimeCardTemplate（Themes/HoverCards.xaml） -->
             <ContentPresenter Content="{Binding Author.RuntimeCard}" ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
         </DataTemplate>
-        <ToolTip x:Key="RuntimeTip" x:Shared="False" Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0"
+        <ToolTip x:Key="RuntimeTip" x:Shared="False" Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0" MaxWidth="380"
                  Template="{StaticResource RuntimeCardTemplate}"
                  Content="{Binding}" ContentTemplate="{StaticResource MessageRuntimeContent}" />
 
@@ -2075,7 +2075,7 @@
                             <controls:TrapezoidChrome x:Name="TraceShadeHandleChrome" Height="28" Slope="12" CornerRadius="7"
                                                       Background="{DynamicResource Brush.Surface.Card}"
                                                       BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                <Grid VerticalAlignment="Center">
                                     <ToggleButton x:Name="TraceShadeToggle" Style="{StaticResource TraceShadeHandleToggle}"
                                                   Checked="OnTraceShadeToggleChecked"
                                                   Unchecked="OnTraceShadeToggleUnchecked"
@@ -2084,21 +2084,21 @@
                                                   PreviewMouseLeftButtonUp="OnTraceShadeHandleMouseUp"
                                                   LostMouseCapture="OnTraceShadeHandleLostCapture"
                                                   AutomationProperties.Name="{loc:T Chat.Header.TabList}">
-                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <controls:HubIcon x:Name="TraceShadeChevron" Kind="ChevronDown" Width="12" Height="12"
-                                                              Margin="0,0,5,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
-                                                <controls:HubIcon.RenderTransform>
-                                                    <RotateTransform x:Name="TraceShadeChevronRotate" Angle="0" />
-                                                </controls:HubIcon.RenderTransform>
-                                            </controls:HubIcon>
-                                            <TextBlock x:Name="TraceShadeLabel" Text="{loc:T Chat.Header.TabList}"
-                                                       FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                        </StackPanel>
+                                        <TextBlock x:Name="TraceShadeLabel" Text="{loc:T Chat.Header.TabList}"
+                                                   FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
                                     </ToggleButton>
-                                    <Rectangle Width="1" Height="12" Margin="2,0,3,0" VerticalAlignment="Center"
-                                               Fill="{DynamicResource Brush.Border}" IsHitTestVisible="False" />
+                                    <controls:HubIcon x:Name="TraceShadeChevron" Kind="ChevronDown" Width="12" Height="12"
+                                                      Margin="14,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                      Foreground="{Binding Foreground, ElementName=TraceShadeToggle}"
+                                                      IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
+                                        <controls:HubIcon.RenderTransform>
+                                            <RotateTransform x:Name="TraceShadeChevronRotate" Angle="0" />
+                                        </controls:HubIcon.RenderTransform>
+                                    </controls:HubIcon>
                                     <ToggleButton x:Name="ListFilterButton" Style="{StaticResource TraceShadeFilterButton}"
-                                                  Width="24" Height="22" Margin="0,0,12,0"
+                                                  Width="22" Height="20" Margin="0,0,9,0"
+                                                  HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                  Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource VisibleWhen}}"
                                                   PreviewKeyDown="OnListFilterKeyDown"
                                                   Click="OnListFilterClick"
                                                   ToolTip="{loc:T Chat.List.Filter}"
@@ -2124,7 +2124,7 @@
                                             </Ellipse>
                                         </Grid>
                                     </ToggleButton>
-                                </StackPanel>
+                                </Grid>
                             </controls:TrapezoidChrome>
 
                             <!-- 轨迹筛选弹窗：唯一入口，锚定在把手过滤按钮，托管 ChatListFilterPanel -->

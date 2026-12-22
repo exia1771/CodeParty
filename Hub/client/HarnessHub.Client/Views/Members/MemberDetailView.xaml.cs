@@ -1,11 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
-using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using HarnessHub.Client.Controls;
-using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview.Work;
@@ -127,35 +123,6 @@ public partial class MemberDetailView : UserControl
         }
     }
 
-    private void OnMoreActionsClick(object sender, RoutedEventArgs args)
-    {
-        if (sender is not Button button) return;
-        var canRemove = ResolveCanRemove(DataContext);
-        var removeCommand = ResolveRemoveCommand(DataContext);
-        var member = ResolveDetailMember(DataContext);
-        if (!canRemove || removeCommand is null || member is null) return;
-
-        var menu = button.ContextMenu ?? new ContextMenu();
-        menu.Items.Clear();
-
-        var removeItem = new MenuItem
-        {
-            Header = Loc.T("Member.0562"),
-            Command = removeCommand,
-            CommandParameter = member,
-            Icon = new HubIcon { Kind = "Trash", Width = 14, Height = 14 }
-        };
-        removeItem.SetResourceReference(ForegroundProperty, "Brush.Danger");
-        AutomationProperties.SetName(removeItem, Loc.T("Member.0563"));
-        menu.Items.Add(removeItem);
-
-        button.ContextMenu = menu;
-        menu.PlacementTarget = button;
-        menu.Placement = PlacementMode.Bottom;
-        menu.IsOpen = true;
-        args.Handled = true;
-    }
-
     private static MemberViewModel? ResolveDetailMember(object? host) => host switch
     {
         null => null,
@@ -170,21 +137,5 @@ public partial class MemberDetailView : UserControl
         IChatHost chatHost => chatHost.SelectedGroup,
         _ => TypeDescriptor.GetProperties(host)["DetailGroup"]?.GetValue(host) as GroupViewModel
             ?? TypeDescriptor.GetProperties(host)["SelectedGroup"]?.GetValue(host) as GroupViewModel
-    };
-
-    private static bool ResolveCanRemove(object? host) => host switch
-    {
-        null => false,
-        MainWindowViewModel main => main.CanRemoveDetailMember,
-        ChatWindowViewModel chat => chat.CanRemoveDetailMember,
-        _ => TypeDescriptor.GetProperties(host)["CanRemoveDetailMember"]?.GetValue(host) is true
-    };
-
-    private static ICommand? ResolveRemoveCommand(object? host) => host switch
-    {
-        null => null,
-        MainWindowViewModel main => main.RemoveFromGroupCommand,
-        ChatWindowViewModel chat => chat.RemoveFromGroupCommand,
-        _ => TypeDescriptor.GetProperties(host)["RemoveFromGroupCommand"]?.GetValue(host) as ICommand
     };
 }

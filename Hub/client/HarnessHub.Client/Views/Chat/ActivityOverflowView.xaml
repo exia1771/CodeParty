@@ -91,37 +91,34 @@
             </Setter>
         </Style>
 
-        <!-- 停止/继续按钮：28×28 圆角 8 方框，停止为红方块，暂停后切为绿色继续图标；支持键盘聚焦与激活 -->
+        <!-- 停止和继续为头像下方的小圆按钮，获得焦点时显示描边。 -->
         <Style x:Key="OverflowTurnButton" TargetType="Button">
-            <Setter Property="Width" Value="28" />
-            <Setter Property="Height" Value="28" />
+            <Setter Property="Width" Value="22" />
+            <Setter Property="Height" Value="22" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+            <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Padding" Value="0" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Grid>
-                            <Border x:Name="Face" CornerRadius="8" Background="{TemplateBinding Background}"
+                            <Border x:Name="Face" CornerRadius="11" Background="{TemplateBinding Background}"
                                     BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
                                     SnapsToDevicePixels="True" />
-                            <Border x:Name="FocusBorder" CornerRadius="8" Background="Transparent"
-                                    BorderBrush="Transparent" BorderThickness="1.5" IsHitTestVisible="False"
-                                    Visibility="{Binding IsKeyboardNavigation, Source={x:Static behaviors:FocusCue.Current}, Converter={StaticResource VisibleWhen}}" />
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="Face" Property="Opacity" Value="0.82" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="FocusBorder" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.45" />
@@ -217,79 +214,79 @@
             </StackPanel>
         </DataTemplate>
 
-        <!-- 工作中成员卡片：无渐变底；4 行结构（名字/步骤/目标/耗时/停止、当前命令及耗时、子代理与工具/指标、内联子代理） -->
+        <!-- 工作中成员卡片：无渐变底；4 行结构（名字/步骤/目标/耗时、当前命令及耗时、子代理与工具/指标、内联子代理） -->
         <DataTemplate x:Key="WorkingMemberTemplate" DataType="{x:Type chat:ActivityRowViewModel}">
             <Border x:Name="MemberSurface" Margin="2,4" CornerRadius="12" Padding="10,10"
                     Background="{DynamicResource Brush.Surface.Card}"
                     BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}" BorderThickness="1">
                 <DockPanel ContextMenu="{StaticResource OverflowMemberMenu}">
-                    <!-- 左侧 36px 头像 + 步骤细进度环（切换模型时展示 ContextRing 动画） -->
-                    <Button x:Name="OverflowWho" DockPanel.Dock="Left" Style="{StaticResource OverflowAvatarButton}"
-                            Margin="-2,-2,8,0" VerticalAlignment="Top"
-                            CommandParameter="{Binding Member}"
-                            PreviewMouseLeftButtonDown="OnAvatarPreviewMouseDown"
-                            behaviors:DoubleClick.Command="{Binding PopOutMemberCommand, ElementName=Root}"
-                            behaviors:DoubleClick.Parameter="{Binding Member}"
-                            ContextMenu="{StaticResource OverflowMemberMenu}"
-                            AutomationProperties.Name="{Binding AccessibleName}"
-                            AutomationProperties.HelpText="{loc:T Chat.0517}"
-                            ToolTipService.InitialShowDelay="250">
-                        <Button.ToolTip>
-                            <ToolTip Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0"
-                                     Template="{StaticResource RuntimeCardTemplate}"
-                                     Content="{Binding PlacementTarget.DataContext.Member.RuntimeCard, RelativeSource={RelativeSource Self}}"
-                                     ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
-                        </Button.ToolTip>
-                        <Button.Command>
-                            <Binding Path="ProfileClickCommand" ElementName="Root" />
-                        </Button.Command>
-                        <Grid Width="42" Height="42" behaviors:AvatarHover.IsEnabled="True">
-                            <controls:RingGauge Width="42" Height="42" Thickness="3"
-                                                Value="{Binding AvatarProgressRatio}"
-                                                TrackBrush="{DynamicResource Brush.Meter.Track}"
-                                                FillBrush="{DynamicResource Brush.Presence.Working}"
-                                                Visibility="{Binding ShowWorkingRing, Converter={StaticResource VisibleWhen}}" />
-                            <controls:ContextRing Thickness="3" Width="42" Height="42" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                  Value="{Binding Member.ChatRuntime.ContextRingValue, FallbackValue=NaN}"
-                                                  TrackBrush="{DynamicResource Brush.Ring.Track}"
-                                                  IsSwitchingModel="{Binding IsSwitchingModel}" SwitchBrush="{DynamicResource Brush.AccentStrong}"
-                                                  AutomationProperties.ItemStatus="{Binding ModelSwitchStatus}"
-                                                  Visibility="{Binding IsSwitchingModel, Converter={StaticResource VisibleWhen}}" />
-                            <controls:Avatar Size="36" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
-                                             ImageSource="{Binding Member.AvatarImage}"
-                                             Connection="{Binding AvatarConnection}" ConnectionText="{Binding AvatarConnectionText}"
-                                             HasPendingModelSwitch="{Binding HasPendingModelSwitch}"
-                                             HorizontalAlignment="Center" VerticalAlignment="Center"
-                                             Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
-                        </Grid>
-                    </Button>
-
-                    <!-- 最右：停止 / 继续按钮 -->
-                    <Button x:Name="OverflowRowTurn" DockPanel.Dock="Right" Style="{StaticResource OverflowTurnButton}"
-                            Margin="6,0,0,0" VerticalAlignment="Top" Click="OnRowTurnClick"
-                            IsEnabled="{Binding TurnEnabled}" ToolTip="{Binding TurnTip}" ToolTipService.ShowOnDisabled="True"
-                            AutomationProperties.Name="{Binding TurnTip}"
-                            Visibility="{Binding HasTurn, Converter={StaticResource VisibleWhen}}">
-                        <Grid Width="14" Height="14">
-                            <Border x:Name="TurnStopSquare" Width="9" Height="9" CornerRadius="2"
-                                    Background="{DynamicResource Brush.Danger}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            <controls:HubIcon x:Name="TurnResumeIcon" Kind="Play" Width="12" Height="12"
-                                              Foreground="{DynamicResource Brush.Presence.Working}" Visibility="Collapsed"
-                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Grid>
-                    </Button>
+                    <Grid DockPanel.Dock="Left" Width="44" Margin="-2,0,8,0" VerticalAlignment="Top">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Button x:Name="OverflowWho" Grid.Row="0" Style="{StaticResource OverflowAvatarButton}"
+                                Margin="0,-2,0,0" HorizontalAlignment="Center"
+                                Click="OnAvatarClick"
+                                behaviors:DoubleClick.Command="{Binding PopOutMemberCommand, ElementName=Root}"
+                                behaviors:DoubleClick.Parameter="{Binding Member}"
+                                ContextMenu="{StaticResource OverflowMemberMenu}"
+                                AutomationProperties.Name="{Binding AccessibleName}"
+                                AutomationProperties.HelpText="{loc:T Chat.0517}"
+                                ToolTipService.InitialShowDelay="250">
+                            <Button.ToolTip>
+                                <ToolTip Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0" MaxWidth="380"
+                                         Template="{StaticResource RuntimeCardTemplate}"
+                                         Content="{Binding PlacementTarget.DataContext.Member.RuntimeCard, RelativeSource={RelativeSource Self}}"
+                                         ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
+                            </Button.ToolTip>
+                            <Grid Width="42" Height="42" behaviors:AvatarHover.IsEnabled="True">
+                                <controls:RingGauge Width="42" Height="42" Thickness="3"
+                                                    Value="{Binding AvatarProgressRatio}"
+                                                    TrackBrush="{DynamicResource Brush.Meter.Track}"
+                                                    FillBrush="{DynamicResource Brush.Presence.Working}"
+                                                    Visibility="{Binding ShowWorkingRing, Converter={StaticResource VisibleWhen}}" />
+                                <controls:ContextRing Thickness="3" Width="42" Height="42" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Value="{Binding Member.ChatRuntime.ContextRingValue, FallbackValue=NaN}"
+                                                      TrackBrush="{DynamicResource Brush.Ring.Track}"
+                                                      IsSwitchingModel="{Binding IsSwitchingModel}" SwitchBrush="{DynamicResource Brush.AccentStrong}"
+                                                      AutomationProperties.ItemStatus="{Binding ModelSwitchStatus}"
+                                                      Visibility="{Binding IsSwitchingModel, Converter={StaticResource VisibleWhen}}" />
+                                <controls:Avatar Size="36" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
+                                                 ImageSource="{Binding Member.AvatarImage}"
+                                                 Connection="{Binding AvatarConnection}" ConnectionText="{Binding AvatarConnectionText}"
+                                                 HasPendingModelSwitch="{Binding HasPendingModelSwitch}"
+                                                 HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                 Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
+                            </Grid>
+                        </Button>
+                        <Button x:Name="OverflowRowTurn" Grid.Row="1" Style="{StaticResource OverflowTurnButton}"
+                                Margin="0,5,0,0" HorizontalAlignment="Center" Click="OnRowTurnClick"
+                                IsEnabled="{Binding TurnEnabled}" ToolTip="{Binding TurnTip}" ToolTipService.ShowOnDisabled="True"
+                                AutomationProperties.Name="{Binding TurnTip}"
+                                Visibility="{Binding HasTurn, Converter={StaticResource VisibleWhen}}">
+                            <Grid Width="12" Height="12" UseLayoutRounding="False">
+                                <Border x:Name="TurnStopSquare" Width="8" Height="8" CornerRadius="1.5"
+                                        Background="{DynamicResource Brush.Danger}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <controls:HubIcon x:Name="TurnResumeIcon" Kind="Play" Width="10" Height="10"
+                                                  Foreground="{DynamicResource Brush.Presence.Working}" Visibility="Collapsed"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Grid>
+                        </Button>
+                        <Button x:Name="RecoverWorkspace" Grid.Row="2" Style="{StaticResource OverflowIconButton}"
+                                BorderBrush="{DynamicResource Brush.Warning}" Margin="0,5,0,0" HorizontalAlignment="Center"
+                                Click="OnRecoverWorkspaceClick" ToolTip="{Binding InlineText}"
+                                AutomationProperties.Name="{Binding InlineText}"
+                                Visibility="{Binding HasWorkspaceWarning, Converter={StaticResource VisibleWhen}}">
+                            <controls:HubIcon Kind="Warning" Width="15" Height="15" Foreground="{DynamicResource Brush.Warning}" />
+                        </Button>
+                    </Grid>
 
                     <!-- 中间四行主体 -->
                     <StackPanel VerticalAlignment="Top">
-                        <!-- 第一行：名字、步骤（1/4 + 目标，可点击展开计划）、工作区恢复、右侧总耗时 -->
+                        <!-- 第一行：名字、步骤（1/4 + 目标，可点击展开计划）、右侧总耗时 -->
                         <DockPanel LastChildFill="True">
-                            <Button x:Name="RecoverWorkspace" DockPanel.Dock="Right" Style="{StaticResource OverflowIconButton}"
-                                    BorderBrush="{DynamicResource Brush.Warning}" Margin="6,0,0,0"
-                                    Click="OnRecoverWorkspaceClick" ToolTip="{Binding InlineText}"
-                                    AutomationProperties.Name="{Binding InlineText}"
-                                    Visibility="{Binding HasWorkspaceWarning, Converter={StaticResource VisibleWhen}}">
-                                <controls:HubIcon Kind="Warning" Width="15" Height="15" Foreground="{DynamicResource Brush.Warning}" />
-                            </Button>
                             <TextBlock x:Name="OverflowElapsed" DockPanel.Dock="Right" Text="{Binding ElapsedText}"
                                        FontSize="12" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
                                        Margin="6,0,0,0" VerticalAlignment="Center"
@@ -373,12 +370,12 @@
                     <Setter TargetName="OverflowActivityText" Property="FontFamily" Value="{StaticResource Font.Code}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding TurnAction}" Value="resume">
-                    <Setter TargetName="OverflowRowTurn" Property="BorderBrush" Value="{DynamicResource Brush.Presence.Working}" />
+                    <Setter TargetName="OverflowRowTurn" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
                     <Setter TargetName="TurnStopSquare" Property="Visibility" Value="Collapsed" />
                     <Setter TargetName="TurnResumeIcon" Property="Visibility" Value="Visible" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
-                    <Setter TargetName="OverflowRowTurn" Property="BorderBrush" Value="{DynamicResource Brush.Presence.Working}" />
+                    <Setter TargetName="OverflowRowTurn" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
                     <Setter TargetName="TurnStopSquare" Property="Visibility" Value="Collapsed" />
                     <Setter TargetName="TurnResumeIcon" Property="Visibility" Value="Visible" />
                 </DataTrigger>
@@ -399,8 +396,7 @@
                 <DockPanel x:Name="IdleMemberRow" VerticalAlignment="Center">
                     <Button x:Name="OverflowWho" DockPanel.Dock="Left" Style="{StaticResource OverflowAvatarButton}"
                             Width="38" Height="38" Margin="0,0,8,0" VerticalAlignment="Center"
-                            CommandParameter="{Binding Member}"
-                            PreviewMouseLeftButtonDown="OnAvatarPreviewMouseDown"
+                            Click="OnAvatarClick"
                             behaviors:DoubleClick.Command="{Binding PopOutMemberCommand, ElementName=Root}"
                             behaviors:DoubleClick.Parameter="{Binding Member}"
                             ContextMenu="{StaticResource OverflowMemberMenu}"
@@ -408,14 +404,11 @@
                             AutomationProperties.HelpText="{loc:T Chat.0517}"
                             ToolTipService.InitialShowDelay="250">
                         <Button.ToolTip>
-                            <ToolTip Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0"
+                            <ToolTip Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0" MaxWidth="380"
                                      Template="{StaticResource RuntimeCardTemplate}"
                                      Content="{Binding PlacementTarget.DataContext.Member.RuntimeCard, RelativeSource={RelativeSource Self}}"
                                      ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
                         </Button.ToolTip>
-                        <Button.Command>
-                            <Binding Path="ProfileClickCommand" ElementName="Root" />
-                        </Button.Command>
                         <controls:Avatar Size="32" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
                                          ImageSource="{Binding Member.AvatarImage}"
                                          Connection="{Binding AvatarConnection}" ConnectionText="{Binding AvatarConnectionText}"

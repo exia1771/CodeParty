@@ -17,7 +17,7 @@
             </StackPanel>
         </DataTemplate>
 
-        <!-- 紧凑行内指标按钮（2026-12-22 改版）：静息无厚重胶囊框，悬停柔底、键盘焦点清晰。 -->
+        <!-- 行内指标仅在获得焦点时显示描边。 -->
         <Style x:Key="InlineMetricBtn" TargetType="Button">
             <Setter Property="MinHeight" Value="22" />
             <Setter Property="Padding" Value="3,1" />
@@ -28,22 +28,17 @@
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Grid>
-                            <Border x:Name="Face" CornerRadius="6"
-                                    Background="{TemplateBinding Background}"
-                                    BorderBrush="{TemplateBinding BorderBrush}"
-                                    BorderThickness="{TemplateBinding BorderThickness}"
-                                    Padding="{TemplateBinding Padding}">
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <Border x:Name="FocusBorder" CornerRadius="6" Background="Transparent"
-                                    BorderBrush="Transparent" BorderThickness="1.5" IsHitTestVisible="False"
-                                    Visibility="{Binding IsKeyboardNavigation, Source={x:Static behaviors:FocusCue.Current}, Converter={StaticResource VisibleWhen}}" />
-                        </Grid>
+                        <Border x:Name="Face" CornerRadius="6"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
@@ -53,7 +48,6 @@
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
-                                <Setter TargetName="FocusBorder" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -157,7 +151,7 @@
             <!-- 待确认卡片提示 -->
             <Button x:Name="PendingButton" Style="{StaticResource InlineMetricBtn}"
                     Background="{DynamicResource Brush.WarningSoft}" Foreground="{DynamicResource Brush.Warning}"
-                    BorderBrush="{DynamicResource Brush.Warning}" Padding="6,1" FontWeight="SemiBold"
+                    Padding="6,1" FontWeight="SemiBold"
                     Click="OnPendingClick" ToolTip="{loc:T Member.0059}" AutomationProperties.Name="{loc:T Member.0059}"
                     Visibility="{Binding HasPendingInteractions, Converter={StaticResource VisibleWhen}}">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">

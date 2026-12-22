@@ -64,7 +64,9 @@ public sealed class MemberDetailPopupHost : IDisposable
             AllowsTransparency = true,
             PopupAnimation = PopupAnimation.None,
             Placement = PlacementMode.Custom,
-            StaysOpen = false
+            // Keep the mouse routed to the host so a second avatar click can still open the direct chat.
+            // The host handlers dismiss the card on outside clicks and deactivation.
+            StaysOpen = true
         };
         popup.Closed += OnPopupClosed;
         hostPreviewMouseDownHandler = OnHostPreviewMouseDown;
@@ -225,7 +227,6 @@ public sealed class MemberDetailPopupHost : IDisposable
         popup.CustomPopupPlacementCallback = PlacePopup;
         popup.HorizontalOffset = 0;
         popup.VerticalOffset = 0;
-        popup.StaysOpen = false;
 
         sessionActive = true;
         focusReady = false;
@@ -480,13 +481,6 @@ public sealed class MemberDetailPopupHost : IDisposable
     private void OnPopupClosed(object? sender, EventArgs args)
     {
         if (closingInternally || popup.IsOpen) return;
-        if (sessionActive && member is { } current
-            && Mouse.RightButton != MouseButtonState.Pressed
-            && (anchor?.IsMouseOver == true || IsWithin(anchor, Mouse.DirectlyOver as DependencyObject)))
-        {
-            suppressedAnchorMember = current;
-            suppressedAtUtc = DateTime.UtcNow;
-        }
         if (sessionActive) CleanupActive();
     }
 

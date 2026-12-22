@@ -281,8 +281,8 @@ internal static class FlatShellChecks
         var toggle = (ToggleButton)chat.FindName("TraceShadeToggle");
         var filter = (ToggleButton)chat.FindName("ListFilterButton");
         Assert(chat.FindName("PresentationTabs") is null && chat.FindName("BubbleTab") is null && chat.FindName("ListTab") is null
-            && !tools.Children.Contains(filter) && handle.IsAncestorOf(filter) && handle.IsAncestorOf(toggle) && filter.IsVisible,
-            "dual tabs were not removed or trace filter is not mounted on the trapezoid handle");
+            && !tools.Children.Contains(filter) && handle.IsAncestorOf(filter) && handle.IsAncestorOf(toggle) && !filter.IsVisible,
+            "closed trace shade did not keep its filter hidden on the trapezoid handle");
         AssertHeaderHitTargets(window, chat);
         Save(window, screenshots, "popout-conversation.png");
         var members = (Button)chat.FindName("MembersAndTasksButton");
@@ -307,7 +307,7 @@ internal static class FlatShellChecks
         popup.IsOpen = false;
         Drain();
         Click(toggle);
-        Assert(!chat.IsListMode && toggle.IsChecked == false && filter.IsVisible, "trace shade handle did not close cleanly");
+        Assert(!chat.IsListMode && toggle.IsChecked == false && !filter.IsVisible, "trace shade did not close and hide the filter");
     }
 
     internal static void AssertCompactHeading(ChatView chat)

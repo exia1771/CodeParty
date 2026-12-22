@@ -2,7 +2,6 @@ using System.Collections;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -113,10 +112,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     private bool dragging;
     private Point dragOrigin;
     private FrameworkElement? dragHeader;
-    private DispatcherTimer? profileTimer;
-    private FrameworkElement? lastAvatarMouseDownAnchor;
-    private DateTime lastAvatarMouseDownAtUtc;
-    private ICommand? profileClickCommand;
     private ICommand? popOutMemberCommand;
 
     public ActivityOverflowView()
@@ -138,7 +133,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         HookHeaderDrag(OverflowHeader);
         HookHeaderDrag(BackgroundTasksView.HeaderBar);
         BackgroundTasksView.BackRequested += () => ShowMembers(restoreFocus: true);
-        BackgroundTasksView.CloseRequested += () => { CancelPendingProfile(); CloseTaskDetailPopup(restoreFocus: false); CloseMemberDetailPopup(restoreFocus: false); CloseRequested?.Invoke(); };
+        BackgroundTasksView.CloseRequested += () => { CloseTaskDetailPopup(restoreFocus: false); CloseMemberDetailPopup(restoreFocus: false); CloseRequested?.Invoke(); };
         BackgroundTasksView.SubagentAnchorRequested += OnSubagentAnchorRequested;
         BackgroundTasksView.CommandAnchorRequested += OnCommandAnchorRequested;
         DataContextChanged += (_, _) => SyncContext();
@@ -151,7 +146,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         Unloaded += (_, _) =>
         {
             AppLocalization.Current.LanguageChanged -= OnLanguageChanged;
-            CancelPendingProfile();
             CloseTaskDetailPopup(restoreFocus: false);
             CloseMemberDetailPopup(restoreFocus: false);
             ShowMembers(restoreFocus: false, animate: false);
@@ -289,12 +283,10 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         System.Windows.Automation.AutomationProperties.SetName(OverflowClose, Loc.T("Chat.0527"));
     }
 
-    public ICommand ProfileClickCommand => profileClickCommand ??= new Mvvm.RelayCommand(QueueProfile,
-        member => member is ViewModels.Members.MemberViewModel);
-
     public ICommand PopOutMemberCommand => popOutMemberCommand ??= new Mvvm.RelayCommand(member =>
     {
-        CancelPendingProfile();
+        if (member is ViewModels.Members.MemberViewModel target)
+            memberDetailHost.ConsumeAnchorCloseSuppression(target);
         CloseMemberDetailPopup(restoreFocus: false);
         if (ResolvePopOutCommand() is { } command && command.CanExecute(member))
         {
@@ -369,7 +361,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         if (observedBackground is not { IsAvailable: true } background) return;
         BackgroundTasksView.DataContext = background;
         BackgroundTasksView.FilterByFriend(agentId);
-        CancelPendingProfile();
         CloseMemberDetailPopup(restoreFocus: false);
         if (isShowingBackgroundTasks)
         {
@@ -606,7 +597,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
     private void OnCurrentActivityClick(object sender, RoutedEventArgs args)
     {
-        CancelPendingProfile();
         CloseMemberDetailPopup(restoreFocus: false);
         if (sender is not FrameworkElement { DataContext: ActivityRowViewModel { CanLocateActivity: true, ActivityTarget: { } target } row } anchor)
             return;
@@ -619,7 +609,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
     private void OnStepClick(object sender, RoutedEventArgs args)
     {
-        CancelPendingProfile();
         CloseMemberDetailPopup(restoreFocus: false);
         if (sender is not FrameworkElement { DataContext: ActivityRowViewModel { LiveActivity: { } bubble } } anchor)
             return;
@@ -768,13 +757,11 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
         if (!ReferenceEquals(EffectiveHost, host))
         {
-            CancelPendingProfile();
             EffectiveHost = host;
         }
 
         if (!ReferenceEquals(EffectiveGroup, group))
         {
-            CancelPendingProfile();
             CloseTaskDetailPopup(restoreFocus: false);
             CloseMemberDetailPopup(restoreFocus: false);
             ShowMembers(restoreFocus: false, animate: false);
@@ -1137,7 +1124,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
     private void OnCloseClick(object sender, RoutedEventArgs args)
     {
-        CancelPendingProfile();
         CloseTaskDetailPopup(restoreFocus: false);
         CloseMemberDetailPopup(restoreFocus: false);
         CloseRequested?.Invoke();
@@ -1151,54 +1137,14 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         _ => null
     };
 
-    private void OnAvatarPreviewMouseDown(object sender, MouseButtonEventArgs args)
+    private void OnAvatarClick(object sender, RoutedEventArgs args)
     {
-        if (args.ClickCount == 1 && sender is FrameworkElement element)
-        {
-            lastAvatarMouseDownAnchor = element;
-            lastAvatarMouseDownAtUtc = DateTime.UtcNow;
-        }
-    }
-
-    private void QueueProfile(object? parameter)
-    {
-        CancelPendingProfile();
-        if (parameter is not ViewModels.Members.MemberViewModel member) return;
-
-        var mouseAnchor = lastAvatarMouseDownAnchor;
-        var fromRecentMouse = mouseAnchor is not null && (DateTime.UtcNow - lastAvatarMouseDownAtUtc).TotalMilliseconds < 1500;
-        lastAvatarMouseDownAnchor = null;
-
-        var anchor = ResolveMemberAnchor(member, fromRecentMouse ? mouseAnchor : null);
-        var resolved = EffectiveGroup?.FindCurrentMember(member) ?? member;
-        if (memberDetailHost.ConsumeAnchorCloseSuppression(resolved))
-            return;
-
-        if (!fromRecentMouse || !PopOutMemberCommand.CanExecute(member))
-        {
-            OpenMemberDetailPopup(resolved, anchor, allowToggleClose: true);
-            return;
-        }
-
-        var group = EffectiveGroup;
-        // Keep the avatar interactive until the OS double-click interval expires so a real mouse
-        // double-click can still pop out the friend's direct conversation without the popup intercepting click 2.
-        profileTimer = new DispatcherTimer
-        {
-            Interval = TimeSpan.FromMilliseconds(GetDoubleClickTime())
-        };
-        profileTimer.Tick += (_, _) =>
-        {
-            CancelPendingProfile();
-            if (!IsLoaded || !IsVisible || !ReferenceEquals(group, EffectiveGroup)) return;
-            OpenMemberDetailPopup(resolved, ResolveMemberAnchor(resolved, anchor), allowToggleClose: true);
-        };
-        profileTimer.Start();
+        if (sender is Button { DataContext: ActivityRowViewModel { Member: { } member } } avatar)
+            OpenMemberDetailPopup(member, avatar, allowToggleClose: true);
     }
 
     private void OpenMemberDetailFromMenu(ContextMenu menu, ViewModels.Members.MemberViewModel member, FrameworkElement anchor)
     {
-        CancelPendingProfile();
         menu.IsOpen = false;
         var group = EffectiveGroup;
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
@@ -1246,15 +1192,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         return false;
     }
 
-    private void CancelPendingProfile()
-    {
-        profileTimer?.Stop();
-        profileTimer = null;
-    }
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern uint GetDoubleClickTime();
-
     private void OnInviteClick(object sender, RoutedEventArgs args)
     {
         CloseMemberDetailPopup(restoreFocus: false);
@@ -1274,7 +1211,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     }
     private void OnRowTurnClick(object sender, RoutedEventArgs args)
     {
-        CancelPendingProfile();
         CloseMemberDetailPopup(restoreFocus: false);
         if (sender is not FrameworkElement { DataContext: ActivityRowViewModel row })
         {
@@ -1347,7 +1283,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
         if (KeepOpenOnNavigation && EnsureHostVisible is null) return;
 
-        CancelPendingProfile();
         CloseRequested?.Invoke();
         args.Handled = true;
     }

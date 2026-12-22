@@ -1961,8 +1961,8 @@
             </Border>
         </StackPanel>
 
-        <!-- 唯一滚动区 -->
-        <ListBox x:Name="Rows" Grid.Row="1" Style="{StaticResource ChatList}" Padding="0,8,0,24"
+        <!-- 右侧留白给悬浮滚动条，行内按钮和滚动条之间保持间距。 -->
+        <ListBox x:Name="Rows" Grid.Row="1" Style="{StaticResource ChatList}" Padding="0,8,20,24"
                  KeyboardNavigation.TabNavigation="Continue" IsTabStop="False"
                  VirtualizingPanel.CacheLength="0" VirtualizingPanel.CacheLengthUnit="Page"
                  ItemsSource="{Binding VisibleRows, ElementName=Root}"

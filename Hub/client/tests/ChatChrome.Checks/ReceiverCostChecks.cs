@@ -790,6 +790,25 @@ internal static class ReceiverCostChecks
                 Assert(text.Contains("缓存命中（这一轮）") && text.Contains("15.0%")
                     && !text.Contains("会话 Token"),
                     "the avatar hover card did not refresh to turn-fallback cache scope and hide missing session tokens: " + string.Join(" | ", text));
+
+                tip.IsOpen = false;
+                window.Width = 440;
+                Update(member, Runtime(new ReceiverCostEstimates
+                {
+                    Session = Estimate("partial", ("USD", "14.345678901234"))
+                }), live: true);
+                Drain();
+                tip.IsOpen = true;
+                Drain();
+                var amount = Descendants<TextBlock>(tip).Single(block => block.IsVisible && block.Text == "$14.35");
+                var untrimmed = new TextBlock { Text = amount.Text, FontFamily = amount.FontFamily, FontSize = amount.FontSize, FontWeight = amount.FontWeight };
+                untrimmed.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                var root = Descendants<FrameworkElement>(tip).Single(element => element.Name == "RuntimeCardRoot");
+                var contentRight = root.TranslatePoint(new Point(root.ActualWidth, 0), tip).X;
+                Assert(tip.ActualWidth >= 360 && contentRight <= tip.ActualWidth + 1
+                    && amount.ActualWidth >= untrimmed.DesiredSize.Width - 1,
+                    $"the rounded session cost was clipped in the narrow chat avatar hover card (width={tip.ActualWidth}, content right={contentRight}, limit={tip.MaxWidth})");
+                Save(tip, screenshots, "chat-avatar-rounded-cost-narrow.png");
             }
             finally { tip.IsOpen = false; }
         }

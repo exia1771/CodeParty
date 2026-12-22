@@ -1,5 +1,5 @@
 <!-- 点击头像的卡片（2026-12-22 改版）：
-     去掉渐变横幅与说明段落；头部为头像、名字、状态及「编辑好友」「更多」图标（移出群放进更多）；
+     头部为头像、名字、状态及「编辑好友」「移出这个群」操作；
      主体为三格汇总（累计费用、本会话 Token、轮次）、剩余额度细进度条与可展开的逐轮记录；
      统计缺失时自动隐藏，无数据时仅保留头部与额度；外层单滚动条，全量使用语义动态画刷适配三主题。 -->
 <UserControl x:Class="HarnessHub.Client.Views.Members.MemberDetailView"
@@ -312,11 +312,14 @@
                                 Visibility="{Binding DetailMember.AgentId, Converter={StaticResource VisibleWhen}}">
                             <controls:HubIcon Kind="Edit" Width="16" Height="16" />
                         </Button>
-                        <Button x:Name="MoreActionsButton" Style="{StaticResource ProfileIconActionButton}" Margin="2,0,0,0"
-                                Click="OnMoreActionsClick"
-                                ToolTip="{loc:T Member.Card.More}" AutomationProperties.Name="{loc:T Member.Card.More}"
+                        <Button x:Name="RemoveFromGroupButton" Style="{StaticResource DangerGhostButton}" Margin="2,0,0,0"
+                                Command="{Binding RemoveFromGroupCommand}" CommandParameter="{Binding DetailMember}"
+                                ToolTip="{loc:T Member.0563}" AutomationProperties.Name="{loc:T Member.0562}"
                                 Visibility="{Binding CanRemoveDetailMember, Converter={StaticResource VisibleWhen}}">
-                            <controls:HubIcon Kind="More" Width="16" Height="16" />
+                            <StackPanel Orientation="Horizontal">
+                                <controls:HubIcon Kind="Trash" Width="14" Height="14" Margin="0,0,5,0" />
+                                <TextBlock Text="{loc:T Member.0562}" VerticalAlignment="Center" />
+                            </StackPanel>
                         </Button>
                     </StackPanel>
                 </Grid>

@@ -159,7 +159,7 @@ internal static class MemberRuntimeCardChecks
                 {
                     Session = new ReceiverCostEstimate
                     {
-                        Amounts = [new ReceiverCostAmount { Currency = "USD", Amount = "1.67" }],
+                        Amounts = [new ReceiverCostAmount { Currency = "USD", Amount = "14.345678901234" }],
                         Quality = "estimated",
                         Completeness = "complete",
                         Source = "receiver.configured_prices"
@@ -198,7 +198,7 @@ internal static class MemberRuntimeCardChecks
         Assert(card.SummaryMetrics.Count == 3
             && card.SummaryMetrics[0].Value == "91.5%"
             && card.SummaryMetrics[1].Value == "2.82M"
-            && card.SummaryMetrics[2].Value == "$1.67",
+            && card.SummaryMetrics[2].Value == "$14.35",
             "hover summary strip values mismatch: " + string.Join(" | ", card.SummaryMetrics.Select(m => $"{m.Label}={m.Value}")));
         Assert(!card.HasHoverContext, "missing context should be hidden on hover card");
         Assert(card.HasHoverQuota && card.HoverQuotaMeters.Single().CompactValueText == "93%",

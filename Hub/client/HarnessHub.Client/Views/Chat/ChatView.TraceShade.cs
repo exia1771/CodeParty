@@ -40,7 +40,6 @@ public partial class ChatView
     private double handleDragStartY;
     private double handleDragStartHeight;
     private bool openingFromDrag;
-    private bool keepFilterPopupOnOpen;
     private bool animateNextToggle;
     private bool syncingTraceShadeToggle;
     private bool traceShadeResizing;
@@ -448,11 +447,11 @@ public partial class ChatView
     private void ApplyListMode()
     {
         if (TraceShadePanel is null || TraceShadeToggle is null) return;
-        var shouldAnimate = animateNextToggle && !openingFromDrag && !keepFilterPopupOnOpen && IsLoaded && !Motion.IsReduced;
+        var shouldAnimate = animateNextToggle && !openingFromDrag && IsLoaded && !Motion.IsReduced;
         animateNextToggle = false;
         openingFromDrag = false;
 
-        if (!keepFilterPopupOnOpen) ListFilterPopup.IsOpen = false;
+        ListFilterPopup.IsOpen = false;
         CloseActivityFlyout(restoreFocus: false);
         CompleteTraceShadeTransition();
 
@@ -847,24 +846,15 @@ public partial class ChatView
 
     private void OnListFilterClick(object sender, RoutedEventArgs args)
     {
-        if (ListFilterButton.IsChecked != true || ListSurface.Filter is null)
+        if (!IsListMode || ListFilterButton.IsChecked != true || ListSurface.Filter is null)
         {
+            ListFilterButton.IsChecked = false;
             ListFilterPopup.IsOpen = false;
             return;
         }
 
-        if (!IsListMode)
-        {
-            keepFilterPopupOnOpen = true;
-            try { SetListMode(true); }
-            finally { keepFilterPopupOnOpen = false; }
-            UpdateLayout();
-        }
-        else
-        {
-            CompleteTraceShadeTransition();
-            UpdateLayout();
-        }
+        CompleteTraceShadeTransition();
+        UpdateLayout();
 
         SearchPalette.Close(restoreFocus: false);
         (DataContext as IChatHost)?.HideMembersTile();

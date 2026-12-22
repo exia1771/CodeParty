@@ -367,8 +367,8 @@ internal static class ChatListModeChecks
             ChatSwitchCoverChecks.WaitReady(history);
             var filterButton = (ToggleButton)view.FindName("ListFilterButton");
             var handleContainer = (FrameworkElement)view.FindName("TraceShadeHandleContainer");
-            Assert(handleContainer.IsAncestorOf(filterButton) && filterButton.Visibility == Visibility.Visible,
-                "filter button was not mounted on the trapezoid handle");
+            Assert(handleContainer.IsAncestorOf(filterButton) && filterButton.Visibility == Visibility.Collapsed,
+                "the trace handle exposed its filter before opening");
             view.SetListMode(true);
             Pause(350);
             Assert(filterButton.Visibility == Visibility.Visible, "filter button did not stay visible with trace shade open");
@@ -1321,7 +1321,8 @@ internal static class ChatListModeChecks
                 QuoteMessage(outOfPageTargetId, projectId, branchId, null, "Exia", "我的页外消息")
             ]);
             surface.UseQuoteTargetSource(quoteSource, projectId, branchId);
-            Pause(500);
+            WaitFor(() => surface.QuoteTargets.For(outOfPageTargetId) is { IsKnown: true }
+                && surface.QuoteTargets.For(invisibleTargetId) is { IsKnown: false }, "the initial quote target page did not arrive");
             var askedTargets = quoteSource.Calls.SelectMany(call => call.Ids).ToHashSet();
             Assert(askedTargets.Contains(outOfPageTargetId) && askedTargets.Contains(invisibleTargetId),
                 "the query did not use the rows' real ReplyToMessageId values");
@@ -1345,18 +1346,15 @@ internal static class ChatListModeChecks
             Pause(300);
             var late = new ControllableQuoteTargetSource();
             surface.UseQuoteTargetSource(late, projectId, branchId);
-            Pause(300);
-            Assert(late.Calls.Count >= 1, "the out-of-page query did not start");
+            WaitFor(() => late.Calls.Count >= 1, "the out-of-page query did not start");
             surface.UseQuoteTargetSource(late, projectId, branchId);
-            Pause(300);
-            Assert(late.Calls.Count >= 2, "the scope reset did not ask again");
+            WaitFor(() => late.Calls.Count >= 2, "the scope reset did not ask again");
             late.Complete(0, [QuoteMessage(lateTargetId, projectId, branchId, null, "Exia", "旧范围的页外消息")]);
             Pause(300);
             Assert(surface.QuoteTargets.For(lateTargetId) is null,
                 "a late page from the previous scope was applied to the new scope");
             late.Complete(1, [QuoteMessage(lateTargetId, projectId, branchId, null, "Exia", "新范围的页外消息")]);
-            Pause(300);
-            Assert(surface.QuoteTargets.For(lateTargetId) is { IsKnown: true },
+            WaitFor(() => surface.QuoteTargets.For(lateTargetId) is { IsKnown: true },
                 "the page of the current scope was not applied");
 
             // 超过服务端单批上限的页外目标：按 50 分批读完，逐批保留代际检查，不把后面的目标截成未知。
@@ -1377,7 +1375,8 @@ internal static class ChatListModeChecks
             Pause(500);
             var bulkQuotes = new MapQuoteTargetSource(bulkTargets);
             surface.UseQuoteTargetSource(bulkQuotes, projectId, branchId);
-            Pause(1200);
+            WaitFor(() => bulkTargets.Keys.All(id => surface.QuoteTargets.For(id) is { IsKnown: true }),
+                "the out-of-page quote target batches did not finish");
             Assert(bulkQuotes.Calls.Count >= 3 && bulkQuotes.Calls.All(call => call.Ids.Count <= 50),
                 "the out-of-page targets were not read in batches within the server's per-call limit");
             Assert(bulkTargets.Keys.All(bulkQuotes.Calls.SelectMany(call => call.Ids).ToHashSet().Contains),
@@ -3487,6 +3486,13 @@ internal static class ChatListModeChecks
         timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
         timer.Start();
         Dispatcher.PushFrame(frame);
+    }
+
+    private static void WaitFor(Func<bool> condition, string message)
+    {
+        var deadline = Environment.TickCount64 + 5000;
+        while (!condition() && Environment.TickCount64 < deadline) Pause(50);
+        Assert(condition(), message);
     }
 
     private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject

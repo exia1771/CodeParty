@@ -2,7 +2,7 @@
   头像悬浮卡（2026-11-07 抽出，2026-11-08 拆成两套数据源）：
   - 左侧栏 / 群列表仍用 MemberRuntimeTipTemplate（DataContext = MemberViewModel），保持原有“有执行 → 执行报告 /
     没有执行 → 最近一轮聊天 / 有上报 → 额度”的内容和外壳 HoverCardTemplate 不变。
-  - 聊天消息头像与全景坞头像改用 MemberRuntimeCardViewModel + MemberRuntimeCardTemplate：同一份完整卡、固定 300 宽，
+  - 聊天消息头像与全景坞头像改用 MemberRuntimeCardViewModel + MemberRuntimeCardTemplate：同一份完整卡，
     模型 / 缓存 / 上下文 / 会话 Token 与费用 / 当前 Step / 更新时间和过期态在两边一致；外壳用 RuntimeCardTemplate。
   未知字段沿用视图模型给出的文字（不显示为 0）。controls:HoverCard.Hint 设在 ToolTip 上，会继承到卡片末尾的提示行。
 -->
@@ -77,9 +77,9 @@
         </controls:LiquidBorder>
     </ControlTemplate>
 
-    <!-- 2026-12-22 共享头像悬浮提示外壳：圆角 12、白底细边框，内容固定 300 宽，100/150/200% DPI 下均不裁切。 -->
+    <!-- 共享头像悬浮提示外壳：圆角 12、白底细边框。 -->
     <ControlTemplate x:Key="RuntimeCardTemplate" TargetType="ToolTip">
-        <Border Margin="12" CornerRadius="12" Padding="0" MaxWidth="328" Background="{DynamicResource Brush.Tip}"
+        <Border Margin="12" CornerRadius="12" Padding="0" MaxWidth="376" Background="{DynamicResource Brush.Tip}"
                 BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}" BorderThickness="1">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.16" Color="{DynamicResource Color.Shadow}" />
@@ -148,10 +148,10 @@
     </DataTemplate>
 
     <!-- 聊天消息头像 + 全景坞 / 成员活动头像共用的悬浮提示卡（2026-12-22 改版）：
-         固定 300 宽，头部「状态 · 模型 · 思考级别」（不写“（配置）”），当前步骤单行，三格汇总（缺失隐藏），
+         头部「状态 · 模型 · 思考级别」，当前步骤单行，三格汇总（缺失隐藏），
          上下文单条堆叠条 + 图例（缺失隐藏），额度每项一行（百分比取整），刷新失败在底部一行警示色提示。 -->
     <DataTemplate x:Key="MemberRuntimeCardTemplate" DataType="{x:Type members:MemberRuntimeCardViewModel}">
-        <StackPanel x:Name="RuntimeCardRoot" Width="300" TextElement.Foreground="{DynamicResource Brush.Text}"
+        <StackPanel x:Name="RuntimeCardRoot" Width="348" TextElement.Foreground="{DynamicResource Brush.Text}"
                     AutomationProperties.Name="{Binding AccessibleText}">
             <!-- 头部：头像（工作中叠细进度环）、名字、状态行（工作中 · 模型 · 思考级别） -->
             <DockPanel Margin="14,14,14,12">

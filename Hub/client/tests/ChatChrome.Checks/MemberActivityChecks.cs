@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
@@ -137,6 +138,7 @@ internal static partial class ConversationBranchChecks
             var avatar = Descendants<Avatar>(who).Single();
             var name = Descendants<TextBlock>(panel).Single(t => t.Name == "OverflowName" && t.DataContext == row);
             var turn = Descendants<Button>(panel).Single(b => b.Name == "OverflowRowTurn" && b.DataContext == row);
+            var stopSquare = Descendants<Border>(turn).Single(b => b.Name == "TurnStopSquare");
             var runtimeTip = (ToolTip)who.ToolTip;
             runtimeTip.PlacementTarget = who;
             runtimeTip.IsOpen = true;
@@ -185,8 +187,18 @@ internal static partial class ConversationBranchChecks
                     && Bounds(number).Top < Bounds(title).Bottom && Bounds(title).Top < Bounds(number).Bottom
                     && Bounds(title).Right <= Bounds(step).Right + 1 && Bounds(step).Bottom <= Bounds(metrics).Top + 1
                     && (summary is null || !summary.IsVisible || summary.Text != title.Text), $"step label missing, duplicated or misplaced at {width}");
-                Assert(avatar.Size == 36 && name.FontSize >= 13 && turn.IsVisible && turn.ActualWidth == 28 && turn.ActualHeight == 28,
-                    $"member avatar, name or stop button did not keep its Item 6 size at {width} (avatar={avatar.Size}, turn={turn.ActualWidth}x{turn.ActualHeight})");
+                var turnFace = (Border)turn.Template.FindName("Face", turn);
+                Assert(avatar.Size == 36 && name.FontSize >= 13 && turn.IsVisible
+                    && turn.ActualWidth == 22 && turn.ActualHeight == 22 && turnFace.CornerRadius == new CornerRadius(11),
+                    $"member activity did not show the compact round control at {width} (avatar={avatar.Size}, turn={turn.ActualWidth}x{turn.ActualHeight})");
+                Point Center(Rect bounds) => new(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+                var avatarBounds = Bounds(avatar);
+                var turnBounds = Bounds(turnFace);
+                Assert(turnBounds.Top >= avatarBounds.Bottom && Math.Abs(Center(turnBounds).X - Center(avatarBounds).X) <= 0.5,
+                    $"round control was not centered under the visible avatar at {width}");
+                Assert((Center(Bounds(stopSquare)) - Center(turnBounds)).Length <= 0.25,
+                    $"stop glyph was not centered on its circular face at {width}");
+                AssertRestingOutline(turn);
                 var badges = new[] { "LiveCacheHitMetric", "LiveThroughputMetric" }
                     .Select(n => (Button)metric.FindName(n)).ToArray();
                 foreach (var badge in badges)
@@ -196,7 +208,7 @@ internal static partial class ConversationBranchChecks
                         && bounds.Bottom <= Bounds(surface).Bottom + 0.5
                         && Descendants<TextBlock>(badge).Any(t => !string.IsNullOrEmpty(t.Text)),
                         $"missing or clipped {badge.Name} at {width} ({bounds}, panel {panel.ActualWidth})");
-                    AssertInlineActionAndFocus(badge);
+                    AssertInlineActionAndFocus(badge, focusOutlineOnly: true);
                 }
                 Assert(((Button)metric.FindName("LiveContextMetric")).IsVisible,
                     "context metric should stay visible when reported");
@@ -223,27 +235,33 @@ internal static partial class ConversationBranchChecks
                     Invoke(cacheBadge);
                     WaitFor(() => MetricPopupOf(metric) is not { IsOpen: true }, "toggle wrapped metric popup closed at narrow width");
                 }
+                if (width == 420)
+                    Phase1MainWindowFixture.SaveElement(panel, output, "member-live-metric-focused.png");
+                // Report the normal appearance after focus leaves the metric controls.
+                Assert(who.Focus(), "the avatar did not take focus from the metric controls");
+                Phase1MainWindowFixture.Drain();
+                foreach (var badge in badges) AssertRestingOutline(badge);
                 Phase1MainWindowFixture.SaveElement(panel, output, $"member-live-{width}.png");
             }
             tiles.CancelInteraction(OverviewTileRole.Friends);
             Phase1MainWindowFixture.Drain();
 
-            // Verify avatar, header icons (+/×), inline metrics, and 28x28 rounded-square stop/resume button keep keyboard focus cues.
+            // Verify avatar, header actions, metrics and the circular turn button keep keyboard focus cues.
             AssertBorderlessMemberChromeAndFocus(who);
-            AssertInlineActionAndFocus(turn);
-            var stopSquare = Descendants<Border>(turn).Single(b => b.Name == "TurnStopSquare");
+            AssertInlineActionAndFocus(turn, focusOutlineOnly: true);
             Assert(stopSquare.IsVisible, "working member stop button did not display red square glyph");
             row.SetTurn((MemberTurnAction.Resume, true));
             Phase1MainWindowFixture.Drain();
             Assert(row.TurnAction == "resume" && Descendants<HubIcon>(turn).Single(i => i.Name == "TurnResumeIcon").IsVisible,
-                "row-end turn button did not switch to resume play glyph");
-            AssertInlineActionAndFocus(turn);
+                "the turn button under the avatar did not switch to the resume glyph");
+            AssertInlineActionAndFocus(turn, focusOutlineOnly: true);
             Phase1MainWindowFixture.SaveElement(panel, output, "member-live-resume.png");
             row.SetTurn((MemberTurnAction.Stop, true));
             Phase1MainWindowFixture.Drain();
             AssertInlineActionAndFocus(step);
-            AssertInlineActionAndFocus((Button)metric.FindName("ToolsCountButton"));
-            AssertInlineActionAndFocus((Button)metric.FindName("SubagentsCountButton"));
+            AssertRestingOutline(turn);
+            AssertInlineActionAndFocus((Button)metric.FindName("ToolsCountButton"), focusOutlineOnly: true);
+            AssertInlineActionAndFocus((Button)metric.FindName("SubagentsCountButton"), focusOutlineOnly: true);
             AssertBorderlessMemberChromeAndFocus((Button)panel.FindName("OverflowClose"));
             if (panel.FindName("InviteButton") is Button { IsVisible: true } inviteBtn)
             {
@@ -438,15 +456,31 @@ internal static partial class ConversationBranchChecks
         Console.WriteLine("PASS: member activity, Item 6 grouped working/idle/subagents/stop-feedback, current-activity duplicate-text & branch-switch locate, delayed-remove popup isolation, borders/focus/row-height/narrow-wrap, primary metrics, tools, plan, timeline navigation, pending cards, final message and branch reset");
     }
 
-    private static void AssertInlineActionAndFocus(Button button)
+    private static void AssertInlineActionAndFocus(Button button, bool focusOutlineOnly = false)
     {
         Assert(button.IsVisible && button.Focusable && button.IsTabStop,
             $"inline action {button.Name} is not keyboard focusable");
-        Assert(button.FocusVisualStyle is not null, $"inline action {button.Name} has no FocusVisualStyle");
         button.Focus();
         Phase1MainWindowFixture.Drain();
         Assert(ReferenceEquals(Keyboard.FocusedElement, button),
             $"inline action {button.Name} failed to take keyboard focus");
+        if (focusOutlineOnly)
+        {
+            var face = (Border)button.Template.FindName("Face", button);
+            Assert(button.FocusVisualStyle is null && Equals(face.BorderBrush, button.FindResource("Brush.FocusRing")),
+                $"inline action {button.Name} did not use a single template outline for focus");
+        }
+        else
+        {
+            Assert(button.FocusVisualStyle is not null, $"inline action {button.Name} has no FocusVisualStyle");
+        }
+    }
+
+    private static void AssertRestingOutline(Button button)
+    {
+        var face = (Border)button.Template.FindName("Face", button);
+        Assert(!button.IsKeyboardFocused && face.BorderBrush is SolidColorBrush { Color.A: 0 },
+            $"{button.Name} kept a visible outline without focus");
     }
 
     private static Popup? MetricPopupOf(FriendActivityBubbleView view) =>
@@ -745,11 +779,10 @@ internal static partial class ConversationBranchChecks
                 Descendants<Button>(popFriends).Single(b => b.Name == "OverflowWho" && b.DataContext is ActivityRowViewModel r && ReferenceEquals(r.Member, target));
             void InvokePopRemove()
             {
-                var more = Descendants<Button>(popFriends.MemberDetailPopup.DetailContent!).Single(b => b.Name == "MoreActionsButton");
-                Invoke(more);
-                Phase1MainWindowFixture.Drain();
-                var item = more.ContextMenu!.Items.OfType<MenuItem>().Single(m => Equals(m.Header, Loc.T("Member.0562")));
-                ((IInvokeProvider)new MenuItemAutomationPeer(item).GetPattern(PatternInterface.Invoke)!).Invoke();
+                var remove = Descendants<Button>(popFriends.MemberDetailPopup.DetailContent!).Single(b => b.Name == "RemoveFromGroupButton");
+                Assert(remove.IsVisible && remove.IsEnabled && AutomationProperties.GetName(remove) == Loc.T("Member.0562"),
+                    "pop-out group removal was not directly accessible");
+                Invoke(remove);
             }
 
             // 1. Pop-out window removal failure MUST keep the in-place popup open and display the error in place.
@@ -833,11 +866,9 @@ internal static partial class ConversationBranchChecks
                 Descendants<Button>(overflow).Single(b => b.Name == "OverflowWho" && b.DataContext is ActivityRowViewModel row && ReferenceEquals(row.Member, target));
             void InvokeRemoveInPopup()
             {
-                var more = Descendants<Button>(overflow.MemberDetailPopup.DetailContent!).Single(b => b.Name == "MoreActionsButton");
-                Invoke(more);
-                Phase1MainWindowFixture.Drain();
-                var item = more.ContextMenu!.Items.OfType<MenuItem>().Single(m => Equals(m.Header, Loc.T("Member.0562")));
-                ((IInvokeProvider)new MenuItemAutomationPeer(item).GetPattern(PatternInterface.Invoke)!).Invoke();
+                var remove = Descendants<Button>(overflow.MemberDetailPopup.DetailContent!).Single(b => b.Name == "RemoveFromGroupButton");
+                Assert(remove.IsVisible && remove.IsEnabled, "group removal was not directly accessible");
+                Invoke(remove);
             }
 
             // 1. Open A's detail popup and trigger "移出这个群" while receipt is still in flight.
