@@ -193,6 +193,10 @@ public sealed class MemberDetailCardViewModel : ObservableObject
             var plan = ownerGroup is not null && target.AgentId is { } aid ? ownerGroup.Work.FindPlan(aid) : target.CurrentPlan;
             var runningSummary = ResolveRunningSummary(target, plan);
             var elapsed = startedAt is { } start ? FormatCompactElapsed(now - start) : string.Empty;
+            var rawThroughput = target.ChatRuntime?.Runtime.OutputThroughput;
+            var (runningThroughputValue, runningThroughputUnit) = IsLiveTurnThroughput(rawThroughput, isRunning)
+                ? FormatThroughputParts(rawThroughput)
+                : (null, null);
             list.Add(new TurnSnapshot(
                 Key: ActiveTurnKey,
                 TimeText: startedAt?.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture) ?? string.Empty,
@@ -203,8 +207,8 @@ public sealed class MemberDetailCardViewModel : ObservableObject
                 OutputText: null,
                 CachedText: null,
                 ReasoningText: null,
-                ThroughputValue: null,
-                ThroughputUnit: null,
+                ThroughputValue: runningThroughputValue,
+                ThroughputUnit: runningThroughputUnit,
                 ToolCount: null,
                 CostText: null,
                 IsCostPartial: false));
@@ -274,6 +278,15 @@ public sealed class MemberDetailCardViewModel : ObservableObject
             : Loc.T("Member.Card.TurnRunning");
     }
 
+    /// <summary>
+    /// Live in-progress throughput reported via <c>turn_elapsed / turn</c> while a turn is running belongs
+    /// to the active running turn row and must not fabricate or leak onto a completed "latest turn" row.
+    /// </summary>
+    private static bool IsLiveTurnThroughput(ReceiverOutputThroughput? sample, bool isRunning) =>
+        isRunning && sample is not null
+        && string.Equals(sample.TimingBasis, ReceiverTimingBases.TurnElapsed, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(sample.Scope, ReceiverThroughputScopes.Turn, StringComparison.OrdinalIgnoreCase);
+
     private static TurnSnapshot? BuildLatestTurnFromChatRuntime(ChatRuntimeViewModel runtime, bool isRunning)
     {
         var raw = runtime.Runtime;
@@ -284,11 +297,13 @@ public sealed class MemberDetailCardViewModel : ObservableObject
                 || MemberRuntimeCardViewModel.IsKnownCounter(raw.Usage.ReasoningOutputTokens));
         var costText = ReceiverCostText.CompactEstimate(raw.CostEstimates?.LatestTurn);
         var isCostPartial = ReceiverCostText.IsPartial(raw.CostEstimates?.LatestTurn);
-        var (throughputValue, throughputUnit) = FormatThroughputParts(raw.OutputThroughput);
+        var (throughputValue, throughputUnit) = IsLiveTurnThroughput(raw.OutputThroughput, isRunning)
+            ? (null, null)
+            : FormatThroughputParts(raw.OutputThroughput);
 
-        // While a turn is actively running, live tool counters alone belong to the active turn and must not
-        // fabricate a separate completed-looking "latest turn" row. Also avoid attributing an actively executing
-        // tool counter onto a previous completed turn row.
+        // While a turn is actively running, live tool counters or live turn_elapsed/turn throughput alone belong
+        // to the active turn and must not fabricate a separate completed-looking "latest turn" row. Also avoid
+        // attributing an actively executing tool counter onto a previous completed turn row.
         var hasCompletedTurnEvidence = hasUsage || costText is not null || throughputValue is not null;
         if (isRunning && !hasCompletedTurnEvidence) return null;
 
@@ -422,6 +437,7 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
     public string? ThroughputValue => throughputValue;
     public string? ThroughputUnit => throughputUnit;
     public bool HasThroughput => !string.IsNullOrEmpty(throughputValue);
+    public string ThroughputCompactText => HasThroughput ? $"{throughputValue} {throughputUnit}" : string.Empty;
 
     public string? ToolCountText => toolCountText;
     public bool HasToolCount => !string.IsNullOrEmpty(toolCountText);
@@ -459,6 +475,7 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
             if (isRunning)
             {
                 if (!string.IsNullOrEmpty(runningSummary)) parts.Add(runningSummary);
+                if (HasThroughput) parts.Add(ThroughputCompactText);
                 if (HasElapsed) parts.Add(elapsedText);
             }
             else

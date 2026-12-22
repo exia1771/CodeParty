@@ -164,15 +164,21 @@
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="{Binding TimeText}" FontSize="12" Typography.NumeralAlignment="Tabular"
                                    Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,8,0">
-                            <Ellipse Width="10" Height="10" Stroke="{DynamicResource Brush.Presence.Working}" StrokeThickness="2"
+                        <DockPanel Grid.Column="1" LastChildFill="True" VerticalAlignment="Center" Margin="2,0,8,0">
+                            <Ellipse DockPanel.Dock="Left" Width="10" Height="10" Stroke="{DynamicResource Brush.Presence.Working}" StrokeThickness="2"
                                      Margin="0,0,7,0" VerticalAlignment="Center" />
                             <TextBlock Text="{Binding RunningSummary}" FontSize="12" Foreground="{DynamicResource Brush.Text}"
                                        TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="RunningThroughputText" Text="{Binding ThroughputCompactText}" FontSize="11.5"
+                                       FontWeight="Medium" Typography.NumeralAlignment="Tabular"
+                                       Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
+                                       Visibility="{Binding HasThroughput, Converter={StaticResource VisibleWhen}}" />
+                            <TextBlock x:Name="RunningElapsedText" Text="{Binding ElapsedText}" FontSize="12" Typography.NumeralAlignment="Tabular"
+                                       Foreground="{DynamicResource Brush.TextSubtle}" Margin="8,0,0,0" VerticalAlignment="Center"
+                                       Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}" />
                         </StackPanel>
-                        <TextBlock Grid.Column="2" Text="{Binding ElapsedText}" FontSize="12" Typography.NumeralAlignment="Tabular"
-                                   Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center"
-                                   Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}" />
                     </Grid>
 
                     <!-- 当前会话最近一轮 -->

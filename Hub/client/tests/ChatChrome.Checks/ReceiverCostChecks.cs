@@ -552,6 +552,114 @@ internal static class ReceiverCostChecks
             var hoverOutputOnly = new MemberRuntimeCardViewModel(probeMember, probeMember.ChatRuntime);
             Assert(hoverOutputOnly.SummaryMetrics.All(m => m.Label != HarnessHub.Client.Localization.Loc.T("Ui.0144")),
                 "hover card displayed output-only session usage as session token total");
+
+            // Busy member reporting live turn_elapsed / turn throughput ONLY (no Usage / Cost):
+            // must NOT fabricate an extra completed "最近一轮" row, and MUST render live throughput on the running turn row.
+            var liveThroughput = new ReceiverOutputThroughput
+            {
+                SampleId = "live-tp-probe",
+                TimingBasis = ReceiverTimingBases.TurnElapsed,
+                Scope = ReceiverThroughputScopes.Turn,
+                TokenBasis = ReceiverTokenBases.MainLoopOutput,
+                OutputTokens = Counter(850),
+                ElapsedMs = Counter(20_000)
+            };
+            probeMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding,
+                ActivitySince = now.AddSeconds(-20),
+                ActiveTurn = new ReceiverActiveTurn
+                {
+                    ExecutionId = Guid.NewGuid(),
+                    ActionId = "act-probe",
+                    StartedAt = now.AddSeconds(-20),
+                    NativeProgressAt = now.AddSeconds(4)
+                },
+                Runtime = new ReceiverRuntime
+                {
+                    ObservedAt = now.AddSeconds(4),
+                    OutputThroughput = liveThroughput
+                },
+                ReportedAt = now.AddSeconds(4),
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now.AddSeconds(4)));
+            Drain();
+            Assert(probeCard.Turns.Count == 1 && probeCard.Turns[0].IsRunning
+                && probeCard.Turns[0].HasThroughput && probeCard.Turns[0].ThroughputCompactText == "42.5 tok/s",
+                $"busy member with live turn_elapsed/turn throughput must keep 1 running row with throughput (count={probeCard.Turns.Count}, tp='{probeCard.Turns.FirstOrDefault()?.ThroughputCompactText}')");
+            Assert(!Descendants<Button>((DependencyObject)probeDetail.FindName("MemberTurnsList"))
+                .Any(b => b.Name == "CompletedTurnButton" && b.IsVisible),
+                "busy member with live turn_elapsed/turn throughput rendered an extra CompletedTurnButton");
+            var runningTpBlock = Descendants<TextBlock>((DependencyObject)probeDetail.FindName("MemberTurnsList"))
+                .Single(t => t.Name == "RunningThroughputText" && t.IsVisible);
+            Assert(runningTpBlock.Text == "42.5 tok/s",
+                $"RunningThroughputText did not display live throughput on the active turn row (got '{runningTpBlock.Text}')");
+
+            // Busy member with previous completed Usage + live turn_elapsed/turn throughput:
+            // live throughput stays on the running row and is NOT duplicated onto the completed latest-turn row.
+            probeMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding,
+                ActivitySince = now.AddSeconds(-22),
+                ActiveTurn = new ReceiverActiveTurn
+                {
+                    ExecutionId = Guid.NewGuid(),
+                    ActionId = "act-probe",
+                    StartedAt = now.AddSeconds(-22),
+                    NativeProgressAt = now.AddSeconds(6)
+                },
+                Runtime = new ReceiverRuntime
+                {
+                    ObservedAt = now.AddSeconds(6),
+                    Usage = new ReceiverRuntimeUsage
+                    {
+                        Coverage = "self",
+                        InputTokens = Counter(12_000),
+                        OutputTokens = Counter(1_600),
+                        CachedInputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+                        ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+                    },
+                    OutputThroughput = liveThroughput
+                },
+                ReportedAt = now.AddSeconds(6),
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now.AddSeconds(6)));
+            Drain();
+            Assert(probeCard.Turns.Count == 2 && probeCard.Turns[0].IsRunning
+                && probeCard.Turns[0].ThroughputCompactText == "42.5 tok/s"
+                && !probeCard.Turns[1].IsRunning && !probeCard.Turns[1].HasThroughput,
+                "live turn_elapsed/turn throughput must stay on the running row without leaking onto the completed row");
+
+            // Once the turn finishes (idle), the throughput belongs to the completed latest-turn row normally.
+            probeMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Idle,
+                Runtime = new ReceiverRuntime
+                {
+                    ObservedAt = now.AddSeconds(8),
+                    Usage = new ReceiverRuntimeUsage
+                    {
+                        Coverage = "self",
+                        InputTokens = Counter(12_000),
+                        OutputTokens = Counter(1_600),
+                        CachedInputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+                        ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+                    },
+                    OutputThroughput = liveThroughput
+                },
+                ReportedAt = now.AddSeconds(8),
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now.AddSeconds(8)));
+            Drain();
+            Assert(probeCard.Turns.Count == 1 && !probeCard.Turns[0].IsRunning
+                && probeCard.Turns[0].HasThroughput && probeCard.Turns[0].ThroughputCompactText == "42.5 tok/s",
+                "finished idle turn lost its throughput on the completed latest-turn row");
         }
         finally { probeWindow.Close(); }
     }
