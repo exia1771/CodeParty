@@ -319,6 +319,10 @@ public sealed record MetaEntriesView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ActivityAttributions { get; init; }
 
+    [JsonPropertyName("member_turn_history")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MemberTurnHistory { get; init; }
+
     [JsonPropertyName("chat_activity_snapshots")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ChatActivitySnapshots { get; init; }

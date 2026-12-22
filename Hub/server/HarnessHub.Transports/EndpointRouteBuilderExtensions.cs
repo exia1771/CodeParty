@@ -108,6 +108,8 @@ public static class EndpointRouteBuilderExtensions
                     view = view with { Entries = view.Entries with { UsageCacheHits = false } };
                 if (context.Request.Headers[DesktopProtocol.RequestUsageHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { ReceiverRequestUsage = false } };
+                if (context.Request.Headers[DesktopProtocol.MemberTurnHistoryHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { MemberTurnHistory = false } };
                 if (context.Request.Headers[DesktopProtocol.ChatActivitySnapshotsHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { ChatActivitySnapshots = false } };
                 if (context.Request.Headers[DesktopProtocol.ChatActivitySnapshotContextHeader] != DesktopProtocol.Version)

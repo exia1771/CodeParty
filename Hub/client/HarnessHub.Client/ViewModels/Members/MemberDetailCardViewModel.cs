@@ -9,15 +9,8 @@ using HarnessHub.Contracts.Telemetry;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
-/// <summary>
-/// Presentation model for the click-avatar profile card (<c>MemberDetailView</c>, 2026-12-22 refresh).
-/// Separates click-card presentation from the hover card (<see cref="MemberRuntimeCardViewModel"/>):
-/// omits context, model config, and turn duration; hides missing stats instead of fabricating zeroes;
-/// keeps total turn count hidden when no authoritative native-session total exists; shows only the
-/// current session's confirmed latest turn (plus live in-progress turn at top when running); and
-/// reconciles rows in place by key so live refreshes preserve keyboard focus and expanded state.
-/// </summary>
-public sealed class MemberDetailCardViewModel : ObservableObject
+/// <summary>Click-avatar card. Native session totals and the branch's reported turns have separate scopes.</summary>
+public sealed partial class MemberDetailCardViewModel : ObservableObject
 {
     private const string ActiveTurnKey = "active";
     private const string LatestTurnKey = "latest";
@@ -28,7 +21,14 @@ public sealed class MemberDetailCardViewModel : ObservableObject
 
     public MemberDetailCardViewModel()
     {
-        ObserveLanguage<MemberDetailCardViewModel>(static self => self.Refresh(self.member, self.group));
+        ToggleHistoryCommand = new RelayCommand(ToggleHistory);
+        MoreHistoryCommand = new RelayCommand(() => { if (CanLoadMore) _ = ReadHistoryAsync(nextCursor); });
+        RetryHistoryCommand = new RelayCommand(() => _ = ReadHistoryAsync(retryCursor));
+        ObserveLanguage<MemberDetailCardViewModel>(static self =>
+        {
+            self.Refresh(self.member, self.group, self.historyScope is not null);
+            self.NotifyHistoryChanged();
+        });
     }
 
     // ---- Summary strip (hidden per cell when missing; unsourced total turn count stays hidden) ----
@@ -61,22 +61,17 @@ public sealed class MemberDetailCardViewModel : ObservableObject
     public string? QuotaWarningNote { get; private set; }
     public string QuotaAccessibleText { get; private set; } = string.Empty;
 
-    // ---- Current session latest turn (+ live running turn at top) ----
+    // ---- Live turn and reported history ----
 
     public ObservableCollection<MemberDetailTurnViewModel> Turns { get; } = [];
     public bool HasTurns => Turns.Count > 0;
 
-    public void Refresh(MemberViewModel? nextMember, GroupViewModel? nextGroup)
+    public void Refresh(MemberViewModel? nextMember, GroupViewModel? nextGroup, bool loadHistory = false)
     {
-        var memberChanged = !ReferenceEquals(member, nextMember);
-        if (memberChanged)
-        {
-            expandedTurnKeys.Clear();
-            Turns.Clear();
-        }
-
+        var identityChanged = !ReferenceEquals(member, nextMember) || !ReferenceEquals(group, nextGroup);
         member = nextMember;
         group = nextGroup;
+        UpdateHistoryScope(loadHistory, identityChanged);
 
         if (member is null)
         {
@@ -106,10 +101,8 @@ public sealed class MemberDetailCardViewModel : ObservableObject
         QuotaWarningNote = member.Quota?.FirstWarningNote;
         QuotaAccessibleText = member.QuotaAccessibleText;
 
-        // 4. Current-session turns (active live turn pinned at top, followed by confirmed latest turn).
         // Reconcile in place by stable key so live refreshes never rebuild WPF containers or drop keyboard focus.
-        var desired = BuildTurnSnapshots(member, group);
-        ReconcileTurnsInPlace(desired);
+        RefreshTurns();
 
         NotifySummaryAndSectionsChanged();
     }
@@ -141,6 +134,7 @@ public sealed class MemberDetailCardViewModel : ObservableObject
         QuotaAccessibleText = string.Empty;
 
         Turns.Clear();
+        OnPropertyChanged(nameof(HasTurns));
         NotifySummaryAndSectionsChanged();
     }
 
@@ -166,7 +160,8 @@ public sealed class MemberDetailCardViewModel : ObservableObject
         OnPropertyChanged(nameof(HasMultipleQuotaSources));
         OnPropertyChanged(nameof(QuotaWarningNote));
         OnPropertyChanged(nameof(QuotaAccessibleText));
-        OnPropertyChanged(nameof(HasTurns));
+        OnPropertyChanged(nameof(ShowTurnSection));
+        OnPropertyChanged(nameof(HistoryCaption));
     }
 
     private static string BuildLifetimeCostToolTip(MemberViewModel target)
@@ -179,7 +174,14 @@ public sealed class MemberDetailCardViewModel : ObservableObject
         return string.Join("\n", parts);
     }
 
-    private static List<TurnSnapshot> BuildTurnSnapshots(MemberViewModel target, GroupViewModel? ownerGroup)
+    private void RefreshTurns()
+    {
+        if (member is null) return;
+        ReconcileTurnsInPlace(BuildTurnSnapshots(member, group));
+        OnPropertyChanged(nameof(HasTurns));
+    }
+
+    private List<TurnSnapshot> BuildTurnSnapshots(MemberViewModel target, GroupViewModel? ownerGroup)
     {
         var now = DateTimeOffset.Now;
         var list = new List<TurnSnapshot>(2);
@@ -214,8 +216,12 @@ public sealed class MemberDetailCardViewModel : ObservableObject
                 IsCostPartial: false));
         }
 
-        // Confirmed latest turn of the current native session only (from ChatRuntime; never mixed across sessions).
-        if (target.ChatRuntime is { } runtime && BuildLatestTurnFromChatRuntime(runtime, isRunning) is { } latest)
+        // Runtime has no ledger entry identifier. Never infer a match from time, costs or token counts.
+        if (history.Count > 0)
+        {
+            list.AddRange(historyExpanded ? history : history.Take(CollapsedTurnLimit));
+        }
+        else if (target.ChatRuntime is { } runtime && BuildLatestTurnFromChatRuntime(runtime, isRunning) is { } latest)
         {
             list.Add(latest);
         }
@@ -238,7 +244,7 @@ public sealed class MemberDetailCardViewModel : ObservableObject
         {
             var snapshot = desired[i];
             var showTopDivider = i > 0;
-            var existingIndex = FindTurnIndexByKey(snapshot.Key);
+            var existingIndex = i < Turns.Count && Turns[i].Key == snapshot.Key ? i : FindTurnIndexByKey(snapshot.Key, i);
             if (existingIndex >= 0)
             {
                 if (existingIndex != i)
@@ -259,9 +265,9 @@ public sealed class MemberDetailCardViewModel : ObservableObject
         }
     }
 
-    private int FindTurnIndexByKey(string key)
+    private int FindTurnIndexByKey(string key, int start)
     {
-        for (var i = 0; i < Turns.Count; i++)
+        for (var i = start; i < Turns.Count; i++)
         {
             if (string.Equals(Turns[i].Key, key, StringComparison.Ordinal)) return i;
         }
@@ -301,7 +307,7 @@ public sealed class MemberDetailCardViewModel : ObservableObject
                 || MemberRuntimeCardViewModel.IsKnownCounter(raw.Usage.OutputTokens)
                 || MemberRuntimeCardViewModel.IsKnownCounter(raw.Usage.CachedInputTokens)
                 || MemberRuntimeCardViewModel.IsKnownCounter(raw.Usage.ReasoningOutputTokens));
-        var costText = ReceiverCostText.CompactEstimate(raw.CostEstimates?.LatestTurn);
+        var costText = FormatTurnCost(raw.CostEstimates?.LatestTurn);
         var isCostPartial = ReceiverCostText.IsPartial(raw.CostEstimates?.LatestTurn);
         var (throughputValue, throughputUnit) = IsLiveTurnThroughput(raw.OutputThroughput, isRunning)
             ? (null, null)
@@ -310,7 +316,7 @@ public sealed class MemberDetailCardViewModel : ObservableObject
         // While a turn is actively running, live tool counters or live turn_elapsed/turn throughput alone belong
         // to the active turn and must not fabricate a separate completed-looking "latest turn" row. Also avoid
         // attributing an actively executing tool counter onto a previous completed turn row.
-        var hasCompletedTurnEvidence = hasUsage || costText is not null || throughputValue is not null;
+        var hasCompletedTurnEvidence = hasUsage || costText is not null || throughputValue is not null || raw.Turn is not null;
         if (isRunning && !hasCompletedTurnEvidence) return null;
 
         var toolCount = !(isRunning && raw.Tools?.Active is not null)
@@ -322,19 +328,21 @@ public sealed class MemberDetailCardViewModel : ObservableObject
 
         return new TurnSnapshot(
             Key: LatestTurnKey,
-            TimeText: raw.ObservedAt.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture),
+            TimeText: (raw.Turn?.EndedAt ?? raw.ObservedAt).ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture),
             IsRunning: false,
             RunningSummary: string.Empty,
-            ElapsedText: string.Empty,
-            InputText: FormatKnownTokens(raw.Usage?.InputTokens),
-            OutputText: FormatKnownTokens(raw.Usage?.OutputTokens),
-            CachedText: FormatKnownTokens(raw.Usage?.CachedInputTokens),
-            ReasoningText: FormatKnownTokens(raw.Usage?.ReasoningOutputTokens),
+            ElapsedText: raw.Turn is { } turn ? MetricText.ReadableDuration(turn.DurationMs) : string.Empty,
+            InputText: hasUsage ? FormatKnownTokens(raw.Usage?.InputTokens) : null,
+            OutputText: hasUsage ? FormatKnownTokens(raw.Usage?.OutputTokens) : null,
+            CachedText: hasUsage ? FormatKnownTokens(raw.Usage?.CachedInputTokens) : null,
+            ReasoningText: hasUsage ? FormatKnownTokens(raw.Usage?.ReasoningOutputTokens) : null,
             ThroughputValue: throughputValue,
             ThroughputUnit: throughputUnit,
             ToolCount: toolCount,
             CostText: costText,
-            IsCostPartial: isCostPartial);
+            IsCostPartial: isCostPartial,
+            ExactInput: hasUsage ? ExactTokens(raw.Usage?.InputTokens) : null,
+            ExactOutput: hasUsage ? ExactTokens(raw.Usage?.OutputTokens) : null);
     }
 
     private static string FormatCompactElapsed(TimeSpan span)
@@ -350,7 +358,7 @@ public sealed class MemberDetailCardViewModel : ObservableObject
     private static string? FormatKnownTokens(CounterValue? counter)
     {
         if (!MemberRuntimeCardViewModel.IsKnownCounter(counter)) return null;
-        return MetricText.Readable(counter!.Value!.Value);
+        return (counter!.Quality == MetricQuality.Estimated ? "≈" : "") + MetricText.Readable(counter.Value!.Value);
     }
 
     private static (string? Value, string? Unit) FormatThroughputParts(ReceiverOutputThroughput? sample)
@@ -391,11 +399,15 @@ public sealed class MemberDetailCardViewModel : ObservableObject
         string? ThroughputUnit,
         int? ToolCount,
         string? CostText,
-        bool IsCostPartial);
+        bool IsCostPartial,
+        string? ExactInput = null,
+        string? ExactOutput = null,
+        string? Timestamp = null);
 }
 
 public sealed class MemberDetailTurnViewModel : ObservableObject
 {
+    private MemberDetailCardViewModel.TurnSnapshot lastSnapshot;
     private bool isExpanded;
     private bool showTopDivider;
     private string timeText = string.Empty;
@@ -433,6 +445,8 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
     public bool HasOutput => !string.IsNullOrEmpty(outputText);
 
     public string? CachedText => cachedText;
+    public bool HasInputDetail => HasInput || HasCached;
+    public bool HasOutputDetail => HasOutput || HasReasoning;
     public bool HasCached => !string.IsNullOrEmpty(cachedText);
     public string CachedSuffixText => HasCached ? Loc.F("Member.Card.CacheShort", cachedText!) : string.Empty;
 
@@ -452,8 +466,11 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
     public bool HasCost => !string.IsNullOrEmpty(costText);
     public bool IsCostPartial => isCostPartial;
 
-    public bool HasDetailMetrics => HasInput || HasOutput || HasThroughput;
-    public bool CanExpand => !isRunning && (HasCached || HasReasoning || HasThroughput);
+    public string? Timestamp => lastSnapshot.Timestamp;
+    public string? ExactInput => lastSnapshot.ExactInput ?? InputText;
+    public string? ExactOutput => lastSnapshot.ExactOutput ?? OutputText;
+    public bool HasDetailMetrics => HasInput || HasOutput || HasThroughput || HasCached || HasReasoning;
+    public bool CanExpand => !isRunning && (HasDetailMetrics || Timestamp is not null);
 
     public bool IsExpanded
     {
@@ -476,8 +493,10 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
     {
         get
         {
-            var parts = new List<string>(6) { isRunning ? Loc.T("Member.Card.TurnRunning") : Loc.T("Member.Card.LatestTurn") };
-            if (!string.IsNullOrEmpty(timeText)) parts.Add(timeText);
+            var parts = new List<string>(6);
+            if (isRunning) parts.Add(Loc.T("Member.Card.TurnRunning"));
+            else if (Timestamp is null) parts.Add(Loc.T("Member.Card.LatestTurn"));
+            if (!string.IsNullOrEmpty(timeText)) parts.Add(Timestamp ?? timeText);
             if (isRunning)
             {
                 if (!string.IsNullOrEmpty(runningSummary)) parts.Add(runningSummary);
@@ -486,6 +505,7 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
             }
             else
             {
+                if (HasElapsed) parts.Add($"{Loc.T("Usage.0321")} {elapsedText}");
                 if (HasInput) parts.Add($"{Loc.T("Usage.0002")} {inputText}");
                 if (HasOutput) parts.Add($"{Loc.T("Usage.0003")} {outputText}");
                 if (HasToolCount) parts.Add($"{Loc.T("Ui.0010")} {toolCountText}");
@@ -497,6 +517,8 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
 
     internal void Apply(MemberDetailCardViewModel.TurnSnapshot snapshot, bool nextShowTopDivider, bool nextExpanded, bool notify = true)
     {
+        if (notify && snapshot == lastSnapshot && nextShowTopDivider == showTopDivider && nextExpanded == isExpanded) return;
+        lastSnapshot = snapshot;
         var nextToolCountText = snapshot.ToolCount is > 0 ? snapshot.ToolCount.Value.ToString(CultureInfo.InvariantCulture) : null;
         var nextRunningSummary = snapshot.RunningSummary ?? string.Empty;
         var nextElapsedText = snapshot.ElapsedText ?? string.Empty;

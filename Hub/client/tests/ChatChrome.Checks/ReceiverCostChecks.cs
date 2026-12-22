@@ -187,8 +187,8 @@ internal static class ReceiverCostChecks
                 $"detail summary strip expected session tokens '120' and hidden unsourced turn count, got '{sessionTokens.Text}' / turnCountVisible={turnCount.IsVisible}");
             var turnTexts = Descendants<TextBlock>((DependencyObject)detail.FindName("MemberTurnsList"))
                 .Where(b => b.IsVisible).Select(b => b.Text).ToArray();
-            Assert(turnTexts.Contains("$0.012345") && turnTexts.Contains("*"),
-                "fallback turn row did not render exact partial USD cost: " + string.Join(" | ", turnTexts));
+            Assert(turnTexts.Contains("$0.01") && turnTexts.Contains("*"),
+                "fallback turn row did not render two-decimal partial USD cost: " + string.Join(" | ", turnTexts));
 
             // Click the completed turn row to expand inline detail without inner scrollbar.
             var turnButton = Descendants<Button>((DependencyObject)detail.FindName("MemberTurnsList"))
@@ -211,7 +211,7 @@ internal static class ReceiverCostChecks
             Drain();
             var updatedTurnTexts = Descendants<TextBlock>((DependencyObject)detail.FindName("MemberTurnsList"))
                 .Where(b => b.IsVisible).Select(b => b.Text).ToArray();
-            Assert(updatedTurnTexts.Contains("$0") && !updatedTurnTexts.Contains("*"),
+            Assert(updatedTurnTexts.Contains("$0.00") && !updatedTurnTexts.Contains("*"),
                 "receiver refresh retained a stale amount or stale partial marker: " + string.Join(" | ", updatedTurnTexts));
 
             var chat = new ChatView { DataContext = new ChatFixture(new GroupViewModel("固定群", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [member], new Channel())) };

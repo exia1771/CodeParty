@@ -1,0 +1,354 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
+using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Branches;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Views.Chat;
+using HarnessHub.Client.Views.Members;
+using HarnessHub.Client.Views.Shell;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Telemetry;
+using static Phase1MainWindowFixture;
+
+internal static class MemberTurnHistoryChecks
+{
+    public static void Run(string? screenshots)
+    {
+        CheckPages(screenshots);
+        CheckLateReads();
+        CheckPopup(screenshots);
+        CheckFallback();
+        CheckClearedAndRetry();
+        Console.WriteLine("PASS: member turn history, paging, partial totals, member and branch fences, live and legacy fallback");
+    }
+
+    private static void CheckPages(string? screenshots)
+    {
+        using var f = new Fixture();
+        var card = f.View.Card;
+        var first = f.NextRead();
+        Assert(card.IsReadingHistory && card.Turns.Count == 2 && card.Turns[0].IsRunning && card.Turns[1].InputText == "101",
+            "the pending request hid live and latest metrics");
+        var connector = Guid.NewGuid();
+        var rows = Enumerable.Range(1, 20).Select(n => Entry(connector, n)).ToArray();
+        first.Result.SetResult(new MemberTurnHistoryPage { Items = rows, TotalCount = 22, NextCursor = "page-2" });
+        Until(() => card.HistoryCount == 22 && card.Turns.Count == 4, "first page did not collapse to three completed turns plus the live row");
+        var toggle = (Button)f.View.FindName("ToggleTurnHistoryButton");
+        var more = (Button)f.View.FindName("LoadMoreTurnsButton");
+        var caption = (TextBlock)f.View.FindName("TurnHistoryCaption");
+        Assert(!card.HasTurnCount && card.Turns[0].IsRunning && !card.Turns.Skip(1).Any(t => t.IsRunning)
+            && card.Turns[1].Key.Contains(rows[0].Turn.EntryId) && card.Turns[3].Key.Contains(rows[2].Turn.EntryId)
+            && toggle.IsVisible && !more.IsVisible && caption.IsVisible && caption.Text.Contains("20/22"),
+            "collapsed history, live row or scoped count is incorrect");
+        Assert(card.SessionTokensCompactText == "35k" && card.HistorySummary.Contains("↑ 2k")
+            && card.HistorySummary.Contains("↓ 200") && card.HistorySummary.Contains("25 s")
+            && !card.HistorySummary.Contains('*'), "the summary did not cover the entire loaded page");
+        var latest = card.Turns[1];
+        Assert(latest.CostText == "$0.48" && card.Turns[2].CostText == "$0.10"
+            && latest.HasElapsed && latest.InputText == "100" && latest.OutputText == "10",
+            "completed row mixed in live metrics, lost the duration or did not show two decimal places");
+        ModelPickerWindowChecks.Save(f.Window, screenshots, "member-turn-history-collapsed.png");
+
+        var rowButton = Program.Descendants<Button>(f.View).Single(b => b.Name == "CompletedTurnButton" && b.DataContext == latest);
+        Invoke(rowButton);
+        Assert(latest.IsExpanded, "the completed turn did not open inline");
+        Invoke(toggle);
+        Assert(card.Turns.Count == 21 && more.IsVisible && f.Reads.IsEmpty
+            && ReferenceEquals(latest, card.Turns[1]) && latest.IsExpanded, "expanding lost the selected row or fetched another page");
+        ModelPickerWindowChecks.Save(f.Window, screenshots, "member-turn-history-expanded.png");
+
+        more.BringIntoView();
+        Drain();
+        Invoke(more);
+        var failed = f.NextRead("page-2");
+        failed.Result.SetException(new InvalidOperationException("synthetic page failure"));
+        Until(() => card.HistoryError is not null && !card.IsReadingHistory, "next page failure did not offer a retry");
+        Assert(card.Turns.Count == 21 && latest.IsExpanded && card.HistoryCount == 22,
+            "a failed request for older turns discarded the first page");
+        card.RetryHistoryCommand.Execute(null);
+        var next = f.NextRead("page-2");
+        // One overlapping row, the same EntryId at another connector, and one partial sample.
+        var other = Entry(Guid.NewGuid(), 1);
+        var partial = Entry(connector, 22, partial: true);
+        next.Result.SetResult(new MemberTurnHistoryPage { Items = [rows[^1], other, partial], TotalCount = 22 });
+        Until(() => card.Turns.Count == 23 && !more.IsVisible, "paging did not deduplicate by connector and entry ID");
+        Assert(card.Turns.Select(t => t.Key).Distinct().Count() == 23 && card.Turns[^1].Key.Contains(partial.Turn.EntryId)
+            && !card.Turns[^1].HasInput && !card.Turns[^1].HasElapsed && card.Turns[^1].OutputText == "10",
+            "partial sample was dropped or unknown fields were shown as zero");
+        Assert(card.HistoryCount == 22 && caption.Text.Contains("22") && !caption.Text.Contains('/')
+            && !card.HasTurnCount && card.SessionTokensCompactText == "35k"
+            && card.HistorySummary.Contains("↑ 2.1k*") && card.HistorySummary.Contains("↓ 220")
+            && card.HistorySummary.Contains("26.3 s*"), "partial ledger totals were treated as session totals or included duplicates");
+        Invoke(toggle);
+        Assert(card.Turns.Count == 4 && card.HistoryCount == 22 && card.HistorySummary.Contains("↓ 220"),
+            "collapsing discarded loaded history");
+        Invoke(toggle);
+        Assert(card.Turns.Count == 23 && f.Reads.IsEmpty && latest.IsExpanded, "reopening refetched history or lost row state");
+    }
+
+    private static void CheckLateReads()
+    {
+        using var f = new Fixture();
+        var previousMember = f.NextRead();
+        f.DetailMember = f.DetailGroup.Members[1];
+        var connector = Guid.NewGuid();
+        var firstPage = Enumerable.Range(1, 20).Select(i => Entry(connector, i)).ToArray();
+        f.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = firstPage, TotalCount = 21, NextCursor = "older" });
+        Until(() => f.View.Card.CanToggleHistory, "second member did not load");
+        f.View.Card.ToggleHistoryCommand.Execute(null);
+        f.View.Card.MoreHistoryCommand.Execute(null);
+        var previousBranch = f.NextRead("older");
+        Assert(previousMember.Token.IsCancellationRequested, "switching member left the previous request active");
+        PumpTask(f.Branches.RequestSwitchToAsync(f.Hub.B2));
+        Assert(f.Branches.ViewedBranchId == f.Hub.B2 && previousBranch.Token.IsCancellationRequested,
+            "switching the viewed branch left the old read active");
+        var current = f.NextRead();
+        var only = Entry(Guid.NewGuid(), 42, partial: true);
+        current.Result.SetResult(new MemberTurnHistoryPage { Items = [only], TotalCount = 1 });
+        var card = f.View.Card;
+        Until(() => card.HistoryCount == 1 && card.Turns.Count == 1, "the new member's branch history did not load");
+        previousBranch.Result.SetResult(new MemberTurnHistoryPage { Items = [Entry(Guid.NewGuid(), 43)], TotalCount = 1 });
+        previousMember.Result.SetResult(new MemberTurnHistoryPage { Items = [Entry(Guid.NewGuid(), 44)], TotalCount = 1 });
+        Drain();
+        Assert(card.Turns.Single().Key.Contains(only.Turn.EntryId) && card.HistorySummary.Trim() == "↓ 10",
+            "late results crossed scope or missing input and duration appeared as zero");
+
+        f.DetailMember = ContractMapping.ToMember(f.Hub.MemberOf("小岚") with { MembershipId = Guid.NewGuid() }, []);
+        Drain();
+        Assert(!card.IsReadingHistory && f.Reads.IsEmpty && card.HistoryCount == 0,
+            "the same agent under a stale membership could read this group's history");
+        f.DetailMember = f.DetailGroup.Members[0];
+        var closing = f.NextRead();
+        Assert(!card.Turns.Any(t => t.Key.Contains(only.Turn.EntryId)), "previous member's row remained while loading");
+        f.Window.ForceClose();
+        Drain();
+        Assert(closing.Token.IsCancellationRequested, "unloading the card left the history read active");
+        closing.Result.SetResult(new MemberTurnHistoryPage { Items = [only], TotalCount = 1 });
+        Drain();
+        Assert(!card.Turns.Any(t => t.Key.Contains(only.Turn.EntryId)), "a closed card accepted a late result");
+    }
+
+    private static void CheckPopup(string? screenshots)
+    {
+        using var f = new Fixture();
+        f.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = [], TotalCount = 0 });
+        Until(() => !f.View.Card.IsReadingHistory, "fixture header did not settle");
+        f.Window.Activate();
+        Drain();
+        using var popup = new MemberDetailPopupHost();
+        var anchor = (FrameworkElement)f.View.FindName("MemberNameText");
+        Assert(popup.Open(f.Window, f, f.DetailGroup, f.DetailMember, anchor), "could not open member popup");
+        var view = popup.DetailContent!;
+        var connector = Guid.NewGuid();
+        var entries = Enumerable.Range(1, 5).Select(i => Entry(connector, i, partial: i == 2)).ToArray();
+        f.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = entries, TotalCount = entries.Length });
+        Until(() => view.Card.CanToggleHistory, "avatar popup history did not load");
+        var toggle = (Button)view.FindName("ToggleTurnHistoryButton");
+        toggle.BringIntoView();
+        Drain();
+        Keyboard.Focus(toggle);
+        Assert(toggle.IsKeyboardFocusWithin,
+            $"history toggle could not receive keyboard focus (open={popup.IsOpen}, active={f.Window.IsActive}, visible={toggle.IsVisible}, enabled={toggle.IsEnabled}, focusable={toggle.Focusable})");
+        Invoke(toggle);
+        Assert(popup.IsOpen && view.Card.Turns.Count == 6 && !view.Card.Turns[2].HasElapsed &&
+            Program.Descendants<ScrollViewer>(view).Count(item => item.IsVisible) == 1,
+            "history expansion closed the avatar popup, invented elapsed time or added scrolling");
+        SaveElement(popup.ContentElement!, screenshots, "member-turns-popup.png");
+        var previous = AppLocalization.Current.Choice;
+        var palette = new ResourceDictionary
+        {
+            Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Palette.Dark.xaml")
+        };
+        Application.Current.Resources.MergedDictionaries.Add(palette);
+        try
+        {
+            AppLocalization.Current.Apply(LanguageChoice.EnUs);
+            Drain();
+            Assert(view.Card.HistoryCaption.Contains("branch", StringComparison.OrdinalIgnoreCase)
+                && view.Card.HistoryCount == 5 && view.Card.Turns.Count == 6 && f.Reads.IsEmpty,
+                "language switch reloaded the ledger, lost expansion or did not translate the caption");
+            SaveElement(popup.ContentElement!, screenshots, "member-turns-popup-dark-en.png");
+        }
+        finally
+        {
+            AppLocalization.Current.Apply(previous);
+            Application.Current.Resources.MergedDictionaries.Remove(palette);
+            popup.Close(restoreFocus: false);
+        }
+    }
+
+    private static void CheckClearedAndRetry()
+    {
+        using var f = new Fixture();
+        var card = f.View.Card;
+        var row = Entry(Guid.NewGuid(), 5);
+        f.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = [row], TotalCount = 1 });
+        Until(() => card.HistoryCount == 1, "first history read failed");
+        f.Branches.NoteHistoryCleared(f.Hub.B2, 10);
+        Assert(f.Reads.IsEmpty && card.HistoryCount == 1, "an unrelated history clear reset the current branch");
+        f.Branches.NoteHistoryCleared(f.Hub.B1, 12);
+        var refresh = f.NextRead();
+        Assert(card.HistoryCount == 0 && card.Turns.All(t => !t.Key.Contains(row.Turn.EntryId)),
+            "cleared rows remained visible during reload");
+        refresh.Result.SetException(new InvalidOperationException("synthetic fixed failure"));
+        Until(() => card.HistoryError is not null && !card.IsReadingHistory, "read failure did not offer retry");
+        card.RetryHistoryCommand.Execute(null);
+        var missing = row with { Turn = row.Turn with { Cost = null, TurnDurationMs = null } };
+        f.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = [missing], TotalCount = 1 });
+        Until(() => card.HistoryCount == 1 && card.HistoryError is null, "retry did not restore the card");
+        Assert(!card.Turns[^1].HasCost && !card.Turns[^1].HasElapsed && card.HistorySummary == "↑ 100   ↓ 10",
+            "missing cost or duration was rendered as zero");
+    }
+
+    private static void CheckFallback()
+    {
+        using var legacy = new Fixture(supported: false);
+        var card = legacy.View.Card;
+        Assert(legacy.Reads.IsEmpty && !card.HasTurnCount && card.Turns.Count == 2 && card.Turns[0].IsRunning
+            && card.Turns[1].InputText == "101" && card.SessionTokensCompactText == "35k",
+            "legacy Hub was queried or lost live/latest fallback");
+        using var empty = new Fixture();
+        empty.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = [], TotalCount = 0 });
+        Until(() => !empty.View.Card.IsReadingHistory, "empty history stayed pending");
+        Assert(empty.View.Card.Turns.Count == 2 && empty.View.Card.Turns[1].InputText == "101"
+            && !((Button)empty.View.FindName("ToggleTurnHistoryButton")).IsVisible,
+            "empty history should retain the real latest turn without paging controls");
+    }
+
+    private static MemberTurnUsageView Entry(Guid connector, int index, bool partial = false)
+    {
+        var at = DateTimeOffset.UtcNow.AddMinutes(-index);
+        var cost = new ReceiverCostEstimate
+        {
+            Amounts = [new ReceiverCostAmount { Currency = "USD", Amount = index == 1 ? "0.476" : "0.100" }],
+            Completeness = "complete", Quality = "estimated", Source = "receiver.configured_prices"
+        };
+        return new MemberTurnUsageView(connector, new ChatActivityUsageView(index.ToString("x64"), at, at, null,
+            Usage(partial ? null : 100, 10), partial ? null : 1250, null, cost));
+    }
+
+    private static ReceiverRuntimeUsage Usage(long? input, long output) => new()
+    {
+        Coverage = "self", InputTokens = Counter(input), OutputTokens = Counter(output),
+        CachedInputTokens = Counter(input is null ? null : 30), ReasoningOutputTokens = Counter(2)
+    };
+
+    private static CounterValue Counter(long? value) => new()
+    {
+        Value = value, Quality = value is null ? MetricQuality.Unknown : MetricQuality.Reported, Source = "synthetic"
+    };
+
+    private sealed record Read(Guid ProjectId, Guid BranchId, Guid MembershipId, MemberTurnHistoryQuery Query, CancellationToken Token)
+    {
+        // Ignore cancellation in the fake service so stale responses reach the client's completion path.
+        public TaskCompletionSource<MemberTurnHistoryPage> Result { get; } = new();
+    }
+
+    private sealed class Fixture : ObservableObject, IDisposable
+    {
+        public ConversationBranchChecks.BranchHub Hub { get; } = new();
+        public ConcurrentQueue<Read> Reads { get; } = new();
+        public ConversationBranchesViewModel Branches { get; }
+        public GroupViewModel DetailGroup { get; }
+        public MemberDetailView View { get; } = new();
+        public DialogHostWindow Window { get; }
+        public bool CanRemoveDetailMember => false;
+        public string? DetailError => null;
+        public ICommand OpenContextFriendEditorCommand { get; } = new RelayCommand(() => { });
+        private MemberViewModel member;
+        public MemberViewModel DetailMember { get => member; set => SetProperty(ref member, value); }
+
+        public Fixture(bool supported = true)
+        {
+            var admin = ModelSettingsServiceProxy.Make<IAdminService>((method, args) =>
+            {
+                if (method.Name != nameof(IAdminService.GetMemberTurnHistoryAsync)) return method.Invoke(Hub.Admin, args);
+                var read = new Read((Guid)args![0]!, (Guid)args[1]!, (Guid)args[2]!, (MemberTurnHistoryQuery)args[3]!, (CancellationToken)args[4]!);
+                Reads.Enqueue(read);
+                return read.Result.Task;
+            });
+            var gateway = new ServiceGateway(Hub.Queries, Hub.Commands, admin, Hub.Events, entries: new MetaEntriesView
+            {
+                Http = true, Mcp = true, A2a = false, EventStream = true, ConversationBranches = true, MemberTurnHistory = supported
+            });
+            member = ContractMapping.ToMember(Hub.MemberOf("小岚"), []);
+            var other = ContractMapping.ToMember(Hub.MemberOf("阿澈"), []);
+            var now = DateTimeOffset.UtcNow;
+            member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+                ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "active", StartedAt = now.AddSeconds(-15) },
+                Runtime = new ReceiverRuntime { Usage = Usage(101, 17), SessionUsage = Usage(33_000, 2_000), ObservedAt = now },
+                ReportedAt = now, ExpiresAt = now.AddMinutes(5)
+            }, true, now));
+            DetailGroup = new GroupViewModel("合成会话", "", [Colors.Teal], [member, other], new ProjectMessageChannel(gateway, Hub.ProjectId))
+            {
+                ProjectId = Hub.ProjectId
+            };
+            Branches = new ConversationBranchesViewModel(gateway, Hub.ProjectId, DetailGroup);
+            DetailGroup.SetBranches(Branches);
+            Branches.ApplyProject(Hub.B1, Hub.Revision);
+            PumpTask(Branches.EnsureListAsync());
+            Assert(Branches.ViewedBranchId == Hub.B1 && Reads.IsEmpty, "history was fetched before the card opened");
+            Window = new DialogHostWindow(null, Loc.T("Shell.0119"), View, this, 432, 640, 360, 380)
+            {
+                ShowInTaskbar = false, ShowActivated = false
+            };
+            Window.Show();
+            Drain();
+        }
+
+        public Read NextRead(string? cursor = null)
+        {
+            Until(() => !Reads.IsEmpty, "missing desktop history request");
+            if (!Reads.TryDequeue(out var read)) throw new InvalidOperationException("missing history request");
+            Assert(read.ProjectId == Hub.ProjectId && read.BranchId == Branches.ViewedBranchId
+                && read.MembershipId == DetailMember.MembershipId && read.Query.Limit == 20 && read.Query.Before == cursor,
+                "history request used the wrong member, branch or page");
+            return read;
+        }
+
+        public void Dispose()
+        {
+            Window.ForceClose();
+            DetailGroup.SetBranches(null);
+            Branches.Dispose();
+            Hub.Dispose();
+            Drain();
+        }
+    }
+
+    private static void Invoke(Button button)
+    {
+        Assert(button.IsEnabled && button.IsVisible, $"{button.Name} is unavailable");
+        ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+        Drain();
+    }
+
+    private static void Until(Func<bool> condition, string reason)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (clock.Elapsed > TimeSpan.FromSeconds(6)) throw new TimeoutException(reason);
+            Drain();
+            Thread.Sleep(1);
+        }
+        Drain();
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}

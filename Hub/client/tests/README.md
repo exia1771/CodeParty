@@ -30,6 +30,8 @@
 
 `FriendModelSettingsChecks.CheckApplyDisablesImmediately`验证真实按钮提交期间立即禁用、待回执/已应用选择不重复提交、改选/失败可重试；`FriendConversationMenuChecks`打开实际ContextMenu并经UIA调用，验证“选中甲、右键乙”目标隔离、最新资料版本与群聊/无身份/演示隐藏。
 
+头像详情轮次用 `ChatChrome.Checks -- --member-turn-history-only` 验证真实弹层、分页展开、部分统计、切换好友与分支、清除历史、失败重读和旧服务回退。加 `--screenshots <绝对目录>` 导出合成数据的折叠、展开及中英文弹层截图。`--receiver-cost-only` 另验最近一轮与实时数据的区分和金额格式。
+
 好友模型设置用 `ChatChrome.Checks -- --friend-model-only` 检查资料保存、取消、部分失败重试、外部改名冲突、接收端选择、空目录、级别联动和延后回执。加 `--screenshots <绝对目录>` 导出合成数据的编辑窗口和模型面板。
 
 会话模型选择器用 `--model-picker-save-only` 检查多好友自动保存、忙碌延期、失败回退和分支隔离。用 `--model-picker-window-only` 检查实窗焦点、拖动、搜索、头像栏和分段选择。用 `--model-picker-track-only` 和 `--model-speed-only` 验证快速模式动效、减少动态效果和原生速度回执。均可加 `--screenshots <绝对目录>` 导出合成截图。

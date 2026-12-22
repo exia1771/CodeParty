@@ -226,6 +226,11 @@ public interface IAdminService
     /// <summary>Latest receivers.work snapshot of every friend in this conversation (receiver-work.md); desktop only.</summary>
     Task<ReceiverWorkListView> GetReceiverWorkAsync(Guid projectId, CancellationToken cancellationToken = default);
 
+    /// <summary>Completed receiver turns for a single member of a conversation branch. Desktop only.</summary>
+    Task<MemberTurnHistoryPage> GetMemberTurnHistoryAsync(Guid projectId, Guid branchId, Guid membershipId,
+        MemberTurnHistoryQuery query, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Member turn history is unavailable.");
+
     Task<ChatActivitySnapshotPage> GetChatActivitySnapshotsAsync(Guid projectId, Guid branchId, ChatActivitySnapshotQuery query, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("Historical chat activity snapshots are not supported by this server.");
 

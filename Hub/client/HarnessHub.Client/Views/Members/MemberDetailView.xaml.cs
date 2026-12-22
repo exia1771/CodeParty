@@ -39,7 +39,6 @@ public partial class MemberDetailView : UserControl
         else
         {
             DetachAll();
-            Card.Refresh(null, null);
         }
     }
 
@@ -70,7 +69,7 @@ public partial class MemberDetailView : UserControl
             AttachGroupListeners();
         }
 
-        Card.Refresh(observedMember, observedGroup);
+        Card.Refresh(observedMember, observedGroup, IsLoaded);
     }
 
     private void DetachAll()
@@ -89,12 +88,15 @@ public partial class MemberDetailView : UserControl
 
         DetachGroupListeners();
         observedGroup = null;
+        Card.Refresh(null, null);
     }
 
     private void AttachGroupListeners()
     {
         if (observedGroup is null) return;
         observedGroup.Work.Changed += OnWorkChanged;
+        observedGroup.ViewedBranchChanged += OnBranchChanged;
+        observedGroup.PropertyChanged += OnGroupChanged;
     }
 
     private void DetachGroupListeners()
@@ -102,7 +104,17 @@ public partial class MemberDetailView : UserControl
         if (observedGroup is not null)
         {
             observedGroup.Work.Changed -= OnWorkChanged;
+            observedGroup.ViewedBranchChanged -= OnBranchChanged;
+            observedGroup.PropertyChanged -= OnGroupChanged;
         }
+    }
+
+    private void OnBranchChanged() => Card.Refresh(observedMember, observedGroup, IsLoaded);
+
+    private void OnGroupChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(GroupViewModel.Members) or nameof(GroupViewModel.Branches))
+            OnBranchChanged();
     }
 
     private void OnHostPropertyChanged(object? sender, PropertyChangedEventArgs args)
@@ -114,9 +126,9 @@ public partial class MemberDetailView : UserControl
     }
 
     private void OnMemberPropertyChanged(object? sender, PropertyChangedEventArgs args) =>
-        Card.Refresh(observedMember, observedGroup);
+        Card.Refresh(observedMember, observedGroup, IsLoaded);
 
-    private void OnWorkChanged(WorkChange _) => Card.Refresh(observedMember, observedGroup);
+    private void OnWorkChanged(WorkChange _) => Card.Refresh(observedMember, observedGroup, IsLoaded);
 
     private void OnTurnRowClick(object sender, RoutedEventArgs args)
     {

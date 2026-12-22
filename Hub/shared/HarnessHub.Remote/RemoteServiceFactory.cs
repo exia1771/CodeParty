@@ -387,6 +387,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         request.Headers.Add(DesktopProtocol.RequestUsageHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.TimelineActivitiesHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.ActivityAttributionsHeader, DesktopProtocol.Version);
+        request.Headers.Add(DesktopProtocol.MemberTurnHistoryHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.ChatActivitySnapshotsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.ChatActivitySnapshotContextHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.ChatDisplayAnchorHeader, DesktopProtocol.Version);

@@ -181,7 +181,7 @@
                         </StackPanel>
                     </Grid>
 
-                    <!-- 当前会话最近一轮 -->
+                    <!-- 已完成轮次 -->
                     <Grid Visibility="{Binding IsRunning, Converter={StaticResource CollapsedWhen}}">
                         <Button x:Name="CompletedTurnButton" Style="{StaticResource TurnRowButton}" Click="OnTurnRowClick"
                                 ToolTip="{Binding ToggleToolTip}" AutomationProperties.Name="{Binding AccessibleText}">
@@ -189,11 +189,11 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="42" />
                                     <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" MaxWidth="108" />
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="{Binding TimeText}" FontSize="12" Typography.NumeralAlignment="Tabular"
                                            Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,8,0">
+                                <WrapPanel Grid.Column="1" VerticalAlignment="Center" Margin="2,4,4,4">
                                     <StackPanel Orientation="Horizontal" Margin="0,0,10,0" VerticalAlignment="Center"
                                                 Visibility="{Binding HasInput, Converter={StaticResource VisibleWhen}}">
                                         <controls:HubIcon Kind="ArrowUp" Width="12" Height="12" Foreground="{DynamicResource Brush.TextSubtle}"
@@ -208,14 +208,18 @@
                                         <TextBlock Text="{Binding OutputText}" FontSize="12" Typography.NumeralAlignment="Tabular"
                                                    Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
                                     </StackPanel>
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,10,0" VerticalAlignment="Center"
                                                 Visibility="{Binding HasToolCount, Converter={StaticResource VisibleWhen}}">
                                         <controls:HubIcon Kind="Wrench" Width="12" Height="12" Foreground="{DynamicResource Brush.TextSubtle}"
                                                           Margin="0,0,3,0" VerticalAlignment="Center" />
                                         <TextBlock Text="{Binding ToolCountText}" FontSize="12" Typography.NumeralAlignment="Tabular"
                                                    Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
                                     </StackPanel>
-                                </StackPanel>
+                                    <TextBlock x:Name="CompletedElapsedText" Text="{Binding ElapsedText}" FontSize="12"
+                                               Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center"
+                                               Typography.NumeralAlignment="Tabular" ToolTip="{loc:T Usage.0321}"
+                                               Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}" />
+                                </WrapPanel>
                                 <DockPanel Grid.Column="2" VerticalAlignment="Center"
                                            Visibility="{Binding HasCost, Converter={StaticResource VisibleWhen}}">
                                     <TextBlock DockPanel.Dock="Right" Text="*" FontSize="12" FontWeight="Bold" Margin="1,0,0,0"
@@ -223,7 +227,7 @@
                                                Visibility="{Binding IsCostPartial, Converter={StaticResource VisibleWhen}}" />
                                     <TextBlock Text="{Binding CostText}" FontSize="12" FontWeight="SemiBold"
                                                Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Text}"
-                                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                                               TextWrapping="Wrap" />
                                 </DockPanel>
                             </Grid>
                         </Button>
@@ -235,37 +239,41 @@
                     <Border x:Name="TurnDetailBody" BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0"
                             Background="{DynamicResource Brush.Surface.ReadingSolid}" Padding="54,10,12,10"
                             Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
-                        <WrapPanel Visibility="{Binding HasDetailMetrics, Converter={StaticResource VisibleWhen}}">
-                            <StackPanel Margin="0,0,18,4" Visibility="{Binding HasInput, Converter={StaticResource VisibleWhen}}">
-                                <TextBlock Text="{loc:T Usage.0002}" FontSize="10.5" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                <StackPanel Orientation="Horizontal" Margin="0,1,0,0">
-                                    <TextBlock Text="{Binding InputText}" FontSize="13" FontWeight="SemiBold"
-                                               Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Text}" />
-                                    <TextBlock Text="{Binding CachedSuffixText}" FontSize="11" Margin="5,0,0,0" VerticalAlignment="Bottom"
-                                               Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
-                                               Visibility="{Binding HasCached, Converter={StaticResource VisibleWhen}}" />
+                        <StackPanel>
+                            <TextBlock Text="{Binding Timestamp}" Style="{StaticResource CardCaption}" Margin="0,0,0,6"
+                                       Visibility="{Binding Timestamp, Converter={StaticResource VisibleWhen}}" />
+                            <WrapPanel Visibility="{Binding HasDetailMetrics, Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Margin="0,0,18,4" Visibility="{Binding HasInputDetail, Converter={StaticResource VisibleWhen}}">
+                                    <TextBlock Text="{loc:T Usage.0002}" FontSize="10.5" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,1,0,0">
+                                        <TextBlock Text="{Binding ExactInput}" FontSize="13" FontWeight="SemiBold"
+                                                   Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Text}" />
+                                        <TextBlock Text="{Binding CachedSuffixText}" FontSize="11" Margin="5,0,0,0" VerticalAlignment="Bottom"
+                                                   Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
+                                                   Visibility="{Binding HasCached, Converter={StaticResource VisibleWhen}}" />
+                                    </StackPanel>
                                 </StackPanel>
-                            </StackPanel>
-                            <StackPanel Margin="0,0,18,4" Visibility="{Binding HasOutput, Converter={StaticResource VisibleWhen}}">
-                                <TextBlock Text="{loc:T Usage.0003}" FontSize="10.5" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                <StackPanel Orientation="Horizontal" Margin="0,1,0,0">
-                                    <TextBlock Text="{Binding OutputText}" FontSize="13" FontWeight="SemiBold"
-                                               Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Text}" />
-                                    <TextBlock Text="{Binding ReasoningSuffixText}" FontSize="11" Margin="5,0,0,0" VerticalAlignment="Bottom"
-                                               Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
-                                               Visibility="{Binding HasReasoning, Converter={StaticResource VisibleWhen}}" />
+                                <StackPanel Margin="0,0,18,4" Visibility="{Binding HasOutputDetail, Converter={StaticResource VisibleWhen}}">
+                                    <TextBlock Text="{loc:T Usage.0003}" FontSize="10.5" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,1,0,0">
+                                        <TextBlock Text="{Binding ExactOutput}" FontSize="13" FontWeight="SemiBold"
+                                                   Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Text}" />
+                                        <TextBlock Text="{Binding ReasoningSuffixText}" FontSize="11" Margin="5,0,0,0" VerticalAlignment="Bottom"
+                                                   Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
+                                                   Visibility="{Binding HasReasoning, Converter={StaticResource VisibleWhen}}" />
+                                    </StackPanel>
                                 </StackPanel>
-                            </StackPanel>
-                            <StackPanel Margin="0,0,0,4" Visibility="{Binding HasThroughput, Converter={StaticResource VisibleWhen}}">
-                                <TextBlock Text="{loc:T Member.Card.Throughput}" FontSize="10.5" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                <StackPanel Orientation="Horizontal" Margin="0,1,0,0">
-                                    <TextBlock Text="{Binding ThroughputValue}" FontSize="13" FontWeight="SemiBold"
-                                               Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Text}" />
-                                    <TextBlock Text="{Binding ThroughputUnit}" FontSize="11" Margin="4,0,0,0" VerticalAlignment="Bottom"
-                                               Foreground="{DynamicResource Brush.TextSubtle}" />
+                                <StackPanel Margin="0,0,0,4" Visibility="{Binding HasThroughput, Converter={StaticResource VisibleWhen}}">
+                                    <TextBlock Text="{loc:T Member.Card.Throughput}" FontSize="10.5" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,1,0,0">
+                                        <TextBlock Text="{Binding ThroughputValue}" FontSize="13" FontWeight="SemiBold"
+                                                   Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Text}" />
+                                        <TextBlock Text="{Binding ThroughputUnit}" FontSize="11" Margin="4,0,0,0" VerticalAlignment="Bottom"
+                                                   Foreground="{DynamicResource Brush.TextSubtle}" />
+                                    </StackPanel>
                                 </StackPanel>
-                            </StackPanel>
-                        </WrapPanel>
+                            </WrapPanel>
+                        </StackPanel>
                     </Border>
                 </StackPanel>
             </Border>
@@ -443,16 +451,46 @@
                         </Border>
                     </StackPanel>
 
-                    <!-- 最近一轮：进行中排最上，当前会话可确认最近一轮可点击展开明细；无记录时整块隐藏 -->
-                    <StackPanel x:Name="MemberTurnsSection" Margin="0,16,0,0"
-                                Visibility="{Binding HasTurns, Converter={StaticResource VisibleWhen}}">
-                        <TextBlock Text="{loc:T Member.Card.LatestTurn}" Style="{StaticResource CardCaption}" Margin="4,0,4,8" />
-                        <Border CornerRadius="12" ClipToBounds="True"
+                    <!-- 当前分支的账本记录与上方原生会话 Token 分开统计。 -->
+                    <StackPanel x:Name="MemberTurnsSection" Margin="0,12,0,0"
+                                Visibility="{Binding ShowTurnSection, Converter={StaticResource VisibleWhen}}">
+                        <DockPanel Margin="4,0,0,5" MinHeight="24">
+                            <Button x:Name="ToggleTurnHistoryButton" DockPanel.Dock="Right" Style="{StaticResource GhostButton}"
+                                    Padding="8,3" MinHeight="26" FontSize="12" Margin="4,0,0,0"
+                                    Content="{Binding HistoryToggleText}" Command="{Binding ToggleHistoryCommand}"
+                                    Visibility="{Binding CanToggleHistory, Converter={StaticResource VisibleWhen}}" />
+                            <TextBlock x:Name="TurnHistoryCaption" Text="{Binding HistoryCaption}" TextWrapping="Wrap"
+                                       Style="{StaticResource CardCaption}" ToolTip="{loc:T Member.Card.HistoryScope}" />
+                        </DockPanel>
+                        <Border CornerRadius="12" ClipToBounds="True" Visibility="{Binding HasTurns, Converter={StaticResource VisibleWhen}}"
                                 Background="{DynamicResource Brush.Surface.Card}"
                                 BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}" BorderThickness="1">
-                            <ItemsControl x:Name="MemberTurnsList" ItemsSource="{Binding Turns}"
-                                          ItemTemplate="{StaticResource TurnRowTemplate}" Focusable="False" />
+                            <StackPanel>
+                                <Border Padding="12,9" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Brush.BorderHairline}"
+                                        Visibility="{Binding HistorySummary, Converter={StaticResource VisibleWhen}}">
+                                    <DockPanel ToolTip="{loc:T Member.Card.HistoryTotals}">
+                                        <TextBlock Text="{Binding HistorySubtotalLabel}" Style="{StaticResource CardCaption}" Margin="0,0,12,0" />
+                                        <TextBlock x:Name="TurnHistorySummary" Text="{Binding HistorySummary}" FontSize="12"
+                                                   FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap"
+                                                   Typography.NumeralAlignment="Tabular" />
+                                    </DockPanel>
+                                </Border>
+                                <ItemsControl x:Name="MemberTurnsList" ItemsSource="{Binding Turns}"
+                                              ItemTemplate="{StaticResource TurnRowTemplate}" Focusable="False" />
+                                <Button x:Name="LoadMoreTurnsButton" HorizontalAlignment="Center" Margin="0,3"
+                                        Style="{StaticResource GhostButton}" FontSize="12" Content="{loc:T Member.Card.EarlierTurns}"
+                                        Visibility="{Binding CanLoadMore, Converter={StaticResource VisibleWhen}}"
+                                        Command="{Binding MoreHistoryCommand}" />
+                            </StackPanel>
                         </Border>
+                        <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource CardCaption}" Margin="4,4,0,0"
+                                   Visibility="{Binding IsReadingHistory, Converter={StaticResource VisibleWhen}}" />
+                        <DockPanel Margin="4,4,0,0" Visibility="{Binding HistoryError, Converter={StaticResource VisibleWhen}}">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="{loc:T Member.Card.RetryHistory}"
+                                    Command="{Binding RetryHistoryCommand}" FontSize="12" Margin="4,0,0,0" />
+                            <TextBlock Text="{Binding HistoryError}" TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Brush.Warning}" behaviors:LiveRegion.IsLive="True" />
+                        </DockPanel>
                     </StackPanel>
                 </StackPanel>
             </StackPanel>

@@ -90,3 +90,14 @@ Hub 只在同一份报告包含活动轮次和已校验的追加回执时，按�
 `ChatActivitySnapshotPage(ProjectId, BranchId, Items, HasMore, LatestSequence, NextSequence?, Coverage="partial")` 的分页游标只覆盖历史观察条目；指定详情不计入分页。NextSequence 为该页实际边界，LatestSequence 为现存观察的 high-water（不是日期）；详情查询无 NextSequence。观察可能更新而不产生新 sequence，刷新已显示详情用 Turns，不能只依靠增量游标。
 
 每条 `ChatActivitySnapshotView` 的 Attribution 沿用此前稳定归属契约；Sequence、FirstStartedAt、ObservedAt 可空。LastExecution、LastOutcome 是独立历史观察而非当前 live 控制态，未观测结束不能显示已完成或把历史停止指向新轮。Plan 是该真实 action 最近实际版本；Usage 是确证完成的原生用量样本（最多 100，超出 UsageHasMore=true），不冒充会话总计。未知不补造，旧记录保留原时间位置，清历史后不恢复，列表的全局 timeline 与现有 steer/stop/审批路径保持不变。
+
+## 成员历史轮次
+
+桌面端在请求中发送 `X-HarnessHub-Member-Turn-History: 1`，收到 `entries.member_turn_history = true` 后可调用只读的 `IAdminService.GetMemberTurnHistoryAsync(projectId, branchId, membershipId, query, cancellationToken)`。缺少能力时不调用此方法。旧客户端未发送该头或版本不匹配时，元数据省略此字段。此能力不改变 Receiver 用量上报、活动快照和仪表板的统计规则。
+
+- 每行对应当前项目、分支、成员代次和好友的一个已入账原生轮次。按项目所属团队匹配，分支专属成员只允许查询该分支。项目已归档、分支已删除、成员已移除或作用域不符时返回 `NOT_FOUND`。
+- 汇集该成员所有接收端的记录，用 `(connector_id, turn.entry_id)` 区分条目。分身独立展示。保留已有 Run 覆盖的账本条目，不另外拼入 Run。没有确定分支的旧条目不归到当前分支。
+- 未清除过历史的分支可展示有确切归属的用量，即使它没有逻辑行动锚点。清除后仅当 Hub 在写入时已核实原生轮次与对应投递的关联，且来源事件序号严格大于该分支的 `history_cleared_after_seq` 时才可见。完成时间、观察时间和上报时间都不能替代投递证据。
+- 查询参数 `limit` 默认 20，范围 1 至 100。首次查询省略 `before` 或传 null。按 `occurred_at` 倒序排列，缺失时使用 `observed_at` 排序并保持 `occurred_at` 为空。同一时间按 `entry_id`、`connector_id` 倒序排列。
+- 返回 `items`、`next_cursor` 和 `total_count`。计数是本次读取时可见的已上报记录总数。每项含 `connector_id` 及 `turn`，后者沿用 `ChatActivityUsageView`，含用量、已报告的模型、耗时、吞吐与估算费用。响应不含会话键、原生轮次键、消息、提示词或工具正文。
+- `next_cursor` 为空表示已读完。否则将其原样传给下一次查询的 `before`，从边界条目之后读取更早的轮次。游标只在当前作用域和可见历史内有效，失效返回 `INVALID_CURSOR`。切换成员、分支或清除历史时重置客户端分页和在途结果。
