@@ -124,7 +124,7 @@ async function harness({ entries = {}, context = {}, plan = 'ok', promptTimeoutM
       }
       if (route.includes('/messages/')) { const id = route.split('/').at(-1); return { message_id: id, thread_id: id, parent_message_id: null, author_agent_id: null, author_name: 'user', body: 'hello', kind: 'text' }; }
       if (route.includes('/actions/')) return { items: [{ counts_as_reply: true }] };
-      if (route.endsWith('/snapshot')) return { event_cursor: 0 };
+      if (route.endsWith('/snapshot')) return { event_cursor: state.events };
       throw new Error('unexpected route ' + route);
     },
     async command(project, operation, payload) {
@@ -608,11 +608,16 @@ test('a pending usage entry survives a restart and is acknowledged exactly once 
 
     h.state.usageFailure = false;
     const before = h.state.usageAccepted.length;
-    const restarted = await createConnector({ config: h.config, hub: h.connector.hub, store: await Store.open(h.store.dir),
+    const inboxReadsBeforeRestart = h.state.inboxReads;
+    const reopenedStore = await Store.open(h.store.dir);
+    const restarted = await createConnector({ config: h.config, hub: h.connector.hub, store: reopenedStore,
       log: { info() {}, warn() {}, error() {} } });
     try {
       assert.ok(await h.until(async () => await restarted.usageLedger.count({ hubInstanceId: hubId, connectorId }) === 0));
       assert.deepEqual(h.state.usageAccepted.slice(before), [entryId]);
+      assert.ok(await h.until(() => h.state.inboxReads > inboxReadsBeforeRestart && settled(h)),
+        'the restarted route must poll the inbox before checking for replay');
+      assert.equal(reopenedStore.event(eventIds[0])?.state, 'completed');
       assert.equal((await h.prompts()).length, 1, 'restart must not replay the completed native turn');
       await SLEEP(150);
       assert.deepEqual(h.state.usageAccepted.slice(before), [entryId], 'ACK is not re-sent for a removed entry');
