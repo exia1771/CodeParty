@@ -4904,6 +4904,7 @@
   "Member.Card.PartialCostTip": "包含部分已上报费用，缺失用量未计入",
   "Members.Section.Working": "工作中",
   "Members.Section.Idle": "空闲",
+  "Members.Section.Abnormal": "异常",
   "Members.Card.SubagentsCount": "{0} 子代理",
   "Members.Card.SubagentSingle": "1 子代理",
   "Members.Card.ContextShort": "上下文",

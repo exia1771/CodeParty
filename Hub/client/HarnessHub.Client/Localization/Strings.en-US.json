@@ -4904,6 +4904,7 @@
   "Member.Card.PartialCostTip": "Partial cost estimate; missing usage is excluded",
   "Members.Section.Working": "Working",
   "Members.Section.Idle": "Idle",
+  "Members.Section.Abnormal": "Issues",
   "Members.Card.SubagentsCount": "{0} subagents",
   "Members.Card.SubagentSingle": "1 subagent",
   "Members.Card.ContextShort": "Context",

@@ -166,13 +166,20 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
             or nameof(MemberViewModel.ConnectionDot) or nameof(MemberViewModel.ConnectionText)
             or nameof(MemberViewModel.VisibleStatusText) or nameof(MemberViewModel.IsBusy)
             or nameof(MemberViewModel.IsUnavailable) or nameof(MemberViewModel.Receiver)
+            or nameof(MemberViewModel.Workspace) or nameof(MemberViewModel.CloneStartState)
             or nameof(MemberViewModel.ChatRuntime) or nameof(MemberViewModel.ParticipationState)
             or nameof(MemberViewModel.ParticipationLine) or nameof(MemberViewModel.ParticipationUpdatedAt)
             or nameof(MemberViewModel.Role))
         {
-            if (args.PropertyName is null or "" or nameof(MemberViewModel.ConnectionText))
+            if (args.PropertyName is null or "" or nameof(MemberViewModel.ConnectionDot) or nameof(MemberViewModel.ConnectionText)
+                or nameof(MemberViewModel.Receiver) or nameof(MemberViewModel.Workspace)
+                or nameof(MemberViewModel.IsUnavailable) or nameof(MemberViewModel.CloneStartState)
+                or nameof(MemberViewModel.ParticipationState) or nameof(MemberViewModel.Presence)
+                or nameof(MemberViewModel.VisibleStatusText) or nameof(MemberViewModel.ChatStatusText))
+            {
                 foreach (var row in AllRows)
-                    if (ReferenceEquals(row.Member, sender)) row.NotifyConnectionChanged();
+                    if (ReferenceEquals(row.Member, sender)) row.NotifyMemberStateChanged();
+            }
             Refresh();
         }
     }
@@ -606,6 +613,14 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         || (member.MembershipId is { } mid && controls?.IsWaitingMember(mid) == true);
 }
 
+/// <summary>Display section of a member row inside 「全部成员」.</summary>
+public enum MemberListSection
+{
+    Working,
+    Idle,
+    Abnormal
+}
+
 /// <summary>Exact work-item identity backing a member row's current-activity summary.</summary>
 public sealed record ActivityLocateTarget(string SessionKey, string StepId, string ItemId);
 
@@ -639,6 +654,9 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
             if (liveActivity == value) return;
             liveActivity = value;
             OnPropertyChanged(nameof(LiveActivity));
+            OnPropertyChanged(nameof(IsWorkingSection));
+            OnPropertyChanged(nameof(IsAbnormalSection));
+            OnPropertyChanged(nameof(ListSection));
         }
     }
     public string Key { get; } = key;
@@ -673,7 +691,20 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         pendingModelSwitchTip = normalized;
         OnPropertyChanged(string.Empty);
     }
-    internal void NotifyConnectionChanged() => OnPropertyChanged(nameof(AvatarConnectionText));
+    internal void NotifyConnectionChanged() => NotifyMemberStateChanged();
+
+    internal void NotifyMemberStateChanged()
+    {
+        OnPropertyChanged(nameof(AvatarConnection));
+        OnPropertyChanged(nameof(AvatarConnectionText));
+        OnPropertyChanged(nameof(IsOfflineDot));
+        OnPropertyChanged(nameof(Status));
+        OnPropertyChanged(nameof(IsWorkingSection));
+        OnPropertyChanged(nameof(IsAbnormalSection));
+        OnPropertyChanged(nameof(ListSection));
+        OnPropertyChanged(nameof(IdleStatusText));
+        OnPropertyChanged(nameof(AccessibleName));
+    }
 
     public bool HasModelSpeed => modelSpeed is ModelServiceTiers.Fast or ModelServiceTiers.Ultrafast;
     public string ModelSpeedIcon => ModelSpeedPresentation.Icon(modelSpeed);
@@ -748,6 +779,9 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         OnPropertyChanged(nameof(HasTurn));
         OnPropertyChanged(nameof(TurnEnabled));
         OnPropertyChanged(nameof(TurnTip));
+        OnPropertyChanged(nameof(IsWorkingSection));
+        OnPropertyChanged(nameof(IsAbnormalSection));
+        OnPropertyChanged(nameof(ListSection));
     }
     public bool IsRetrying => retrying;
     /// <summary>The friend stopped: the row stays in place (no layout change) until another friend takes the slot.</summary>
@@ -756,15 +790,73 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     public bool IsIdle => idle;
     /// <summary>A real friend working now (not a warning, stopped, recorded or idle row); views show these first when narrow.</summary>
     public bool IsWorking => HasMember && !stopped && !record && !idle && !workspaceBlocked;
-    /// <summary>Grouped under the "工作中" section of the member activity list (working, waiting on user approval, workspace-blocked, or holding a live stop/resume turn).</summary>
-    public bool IsWorkingSection => IsWorking || HasWorkspaceWarning || HasTurn || LiveActivity is { HasPendingInteractions: true };
-    /// <summary>Compact single-line status label for the "空闲" section, resolved dynamically so language switches update immediately.</summary>
-    public string IdleStatusText => member?.Receiver is { HasReport: true } receiver
-        ? (receiver.IsStopped ? Loc.T("Chat.0083")
-            : receiver.Tone == ReceiverTone.Lost ? Loc.T("Member.0212")
-            : receiver.IsLive && receiver.Tone == ReceiverTone.Ready ? Loc.T("Member.0246")
-            : !string.IsNullOrWhiteSpace(state) ? state : member.CompactStatusLine)
-        : (!string.IsNullOrWhiteSpace(state) ? state : member?.CompactStatusLine ?? Loc.T("Member.0246"));
+    /// <summary>Grouped under the "工作中" section of the member activity list (working, waiting on user approval, or holding a live stop/resume turn).</summary>
+    public bool IsWorkingSection => IsWorking || HasTurn || LiveActivity is { HasPendingInteractions: true };
+    /// <summary>Grouped under the "异常" section when not actively working: directory/workspace failures, offline/disconnected/lost receiver, or blocked/error state.</summary>
+    public bool IsAbnormalSection
+    {
+        get
+        {
+            if (IsWorkingSection) return false;
+            if (HasWorkspaceWarning || member?.Workspace is { State: "failed" }) return true;
+            if (member is null) return false;
+            if (member.IsUnavailable || string.Equals(member.CloneStartState, "failed", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (member.Receiver is { HasReport: true } receiver)
+            {
+                if (receiver.IsStopped || !receiver.IsLive || receiver.Tone is ReceiverTone.Lost or ReceiverTone.Problem)
+                    return true;
+            }
+            else if (string.Equals(member.ParticipationState, "blocked", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return member.ConnectionDot is ConnectionState.NotConnected or ConnectionState.NotSeen
+                or ConnectionState.Lost or ConnectionState.Blocked;
+        }
+    }
+    public MemberListSection ListSection =>
+        IsWorkingSection ? MemberListSection.Working
+        : IsAbnormalSection ? MemberListSection.Abnormal
+        : MemberListSection.Idle;
+    /// <summary>Compact single-line status label for the "空闲" and "异常" sections, resolved dynamically so language switches update immediately.</summary>
+    public string IdleStatusText
+    {
+        get
+        {
+            if (HasWorkspaceWarning) return workspaceFailure!.ShortStatusText;
+            if (member?.Workspace is { State: "failed" }) return member.ChatStatusText;
+            if (member?.Receiver is { HasReport: true } receiver)
+            {
+                if (receiver.IsStopped) return Loc.T("Chat.0083");
+                if (!receiver.IsLive || receiver.Tone == ReceiverTone.Lost) return Loc.T("Member.0212");
+                if (receiver.Tone is ReceiverTone.Problem or ReceiverTone.Attention or ReceiverTone.Active)
+                    return receiver.Headline;
+                if (receiver.IsLive && receiver.Tone is ReceiverTone.Ready or ReceiverTone.Quiet)
+                    return Loc.T("Member.0246");
+                return !string.IsNullOrWhiteSpace(state) ? state : member.CompactStatusLine;
+            }
+
+            if (member is not null)
+            {
+                if (member.IsUnavailable)
+                    return !string.IsNullOrWhiteSpace(state) ? state : member.CompactStatusLine;
+                if (string.Equals(member.CloneStartState, "failed", StringComparison.OrdinalIgnoreCase))
+                    return member.CloneBadgeText ?? member.CompactStatusLine;
+                if (member.ConnectionDot is ConnectionState.NotConnected or ConnectionState.NotSeen
+                    or ConnectionState.Lost or ConnectionState.Blocked)
+                    return member.ConnectionText ?? member.CompactStatusLine;
+                if (string.Equals(member.ParticipationState, "blocked", StringComparison.OrdinalIgnoreCase))
+                    return Loc.T("Branch.0008");
+                if (member.IsAutoParticipating && member.ConnectionDot == ConnectionState.Ready)
+                    return Loc.T("Member.0246");
+            }
+
+            return !string.IsNullOrWhiteSpace(state) ? state
+                : !string.IsNullOrWhiteSpace(member?.CompactStatusLine) ? member.CompactStatusLine
+                : Loc.T("Usage.0030");
+        }
+    }
 
     internal void NotifyLocalizationChanged()
     {
@@ -876,6 +968,10 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         OnPropertyChanged(nameof(HasWorkspaceSelectionRequired));
         OnPropertyChanged(nameof(AvatarConnection));
         OnPropertyChanged(nameof(AvatarConnectionText));
+        OnPropertyChanged(nameof(IsWorkingSection));
+        OnPropertyChanged(nameof(IsAbnormalSection));
+        OnPropertyChanged(nameof(ListSection));
+        OnPropertyChanged(nameof(IdleStatusText));
         OnPropertyChanged(nameof(TipText));
         OnPropertyChanged(nameof(AccessibleName));
     }

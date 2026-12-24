@@ -95,10 +95,12 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     private INotifyCollectionChanged? observedRows;
     private ReceiverTurnControlsViewModel? observedTurnControls;
     private readonly HashSet<ActivityRowViewModel> watchedRows = [];
-    private readonly Dictionary<ActivityRowViewModel, bool> rowSectionState = [];
+    private readonly Dictionary<ActivityRowViewModel, MemberListSection> rowSectionState = [];
     private readonly ObservableCollection<object> groupedMemberItems = [];
     private readonly MemberSectionHeader workingHeader = new(Loc.T("Members.Section.Working"), 0, isFirst: true);
     private readonly MemberSectionHeader idleHeader = new(Loc.T("Members.Section.Idle"), 0, isFirst: false);
+    private readonly MemberSectionHeader abnormalHeader = new(Loc.T("Members.Section.Abnormal"), 0, isFirst: false);
+    private Border? pressedWorkingSurface;
     private ActivityRowViewModel? trackedTurnRow;
     private string? trackedTurnPendingAction;
     private bool dismissedTurnError;
@@ -693,11 +695,15 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             return;
         }
 
-        if (OverflowItems.Items.Count > 0 && OverflowItems.ItemContainerGenerator.ContainerFromIndex(0) is DependencyObject first
-            && FindDescendant<Button>(first, button => button.Name == "OverflowWho") is { IsVisible: true } button)
+        for (var index = 0; index < OverflowItems.Items.Count; index++)
         {
-            button.Focus();
-            return;
+            if (OverflowItems.Items[index] is ActivityRowViewModel
+                && OverflowItems.ItemContainerGenerator.ContainerFromIndex(index) is DependencyObject container
+                && FindDescendant<Button>(container, button => button.Name == "OverflowWho") is { IsVisible: true } button)
+            {
+                button.Focus();
+                return;
+            }
         }
 
         if (InviteButton.IsVisible)
@@ -832,37 +838,47 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
                 PropertyChangedEventManager.AddHandler(row, OnMemberRowPropertyChanged, string.Empty);
         }
 
-        var working = all.Where(row => row.IsWorkingSection).ToList();
-        var idle = all.Where(row => !row.IsWorkingSection).ToList();
+        var working = all.Where(row => row.ListSection == MemberListSection.Working).ToList();
+        var idle = all.Where(row => row.ListSection == MemberListSection.Idle).ToList();
+        var abnormal = all.Where(row => row.ListSection == MemberListSection.Abnormal).ToList();
 
-        var desired = new List<object>(all.Count + 2);
+        var desired = new List<object>(all.Count + 3);
+        var hasSection = false;
         if (working.Count > 0)
         {
-            workingHeader.Update(Loc.T("Members.Section.Working"), working.Count, isFirst: true);
+            workingHeader.Update(Loc.T("Members.Section.Working"), working.Count, isFirst: !hasSection);
             desired.Add(workingHeader);
             desired.AddRange(working);
+            hasSection = true;
         }
         if (idle.Count > 0)
         {
-            idleHeader.Update(Loc.T("Members.Section.Idle"), idle.Count, isFirst: working.Count == 0);
+            idleHeader.Update(Loc.T("Members.Section.Idle"), idle.Count, isFirst: !hasSection);
             desired.Add(idleHeader);
             desired.AddRange(idle);
+            hasSection = true;
+        }
+        if (abnormal.Count > 0)
+        {
+            abnormalHeader.Update(Loc.T("Members.Section.Abnormal"), abnormal.Count, isFirst: !hasSection);
+            desired.Add(abnormalHeader);
+            desired.AddRange(abnormal);
         }
 
-        // Remove items no longer present or whose Working/Idle section changed (so ItemTemplateSelector swaps templates cleanly).
+        // Remove items no longer present or whose Working/Idle/Abnormal section changed (so ItemTemplateSelector swaps templates cleanly).
         var desiredSet = desired.ToHashSet(ReferenceEqualityComparer.Instance);
         for (var i = groupedMemberItems.Count - 1; i >= 0; i--)
         {
             var item = groupedMemberItems[i];
             if (!desiredSet.Contains(item)
-                || (item is ActivityRowViewModel r && rowSectionState.TryGetValue(r, out var prevWorking) && prevWorking != r.IsWorkingSection))
+                || (item is ActivityRowViewModel r && rowSectionState.TryGetValue(r, out var prevSection) && prevSection != r.ListSection))
             {
                 groupedMemberItems.RemoveAt(i);
             }
         }
         for (var i = 0; i < desired.Count; i++)
         {
-            if (desired[i] is ActivityRowViewModel r) rowSectionState[r] = r.IsWorkingSection;
+            if (desired[i] is ActivityRowViewModel r) rowSectionState[r] = r.ListSection;
             if (i < groupedMemberItems.Count && ReferenceEquals(groupedMemberItems[i], desired[i])) continue;
             var at = groupedMemberItems.IndexOf(desired[i]);
             if (at >= 0) groupedMemberItems.Move(at, i);
@@ -878,6 +894,8 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             return;
         }
         if (args.PropertyName is null or "" or nameof(ActivityRowViewModel.IsWorking) or nameof(ActivityRowViewModel.IsWorkingSection)
+            or nameof(ActivityRowViewModel.IsAbnormalSection) or nameof(ActivityRowViewModel.ListSection)
+            or nameof(ActivityRowViewModel.AvatarConnection)
             or nameof(ActivityRowViewModel.LiveActivity) or nameof(ActivityRowViewModel.HasWorkspaceWarning) or nameof(ActivityRowViewModel.HasTurn)
             or nameof(ActivityRowViewModel.TurnAction) or nameof(ActivityRowViewModel.TurnEnabled))
         {
@@ -1140,7 +1158,31 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     private void OnAvatarClick(object sender, RoutedEventArgs args)
     {
         if (sender is Button { DataContext: ActivityRowViewModel { Member: { } member } } avatar)
-            OpenMemberDetailPopup(member, avatar, allowToggleClose: true);
+            OpenMemberDetailPopup(member, avatar, allowToggleClose: true,
+                toggleRegion: FindNamedAncestor<Border>(avatar, "MemberSurface"));
+    }
+
+    private void OnWorkingRowMouseLeftButtonDown(object sender, MouseButtonEventArgs args)
+    {
+        pressedWorkingSurface = null;
+        if (sender is not Border surface || FindAncestor<ButtonBase>(args.OriginalSource as DependencyObject) is not null)
+            return;
+        pressedWorkingSurface = surface;
+    }
+
+    private void OnWorkingRowMouseLeftButtonUp(object sender, MouseButtonEventArgs args)
+    {
+        var pressed = pressedWorkingSurface;
+        pressedWorkingSurface = null;
+        if (sender is not Border { DataContext: ActivityRowViewModel { Member: { } member } } surface
+            || !ReferenceEquals(pressed, surface)
+            || FindAncestor<ButtonBase>(args.OriginalSource as DependencyObject) is not null)
+        {
+            return;
+        }
+
+        OpenMemberDetailPopup(member, ResolveMemberAnchor(member, surface), allowToggleClose: true, toggleRegion: surface);
+        args.Handled = true;
     }
 
     private void OpenMemberDetailFromMenu(ContextMenu menu, ViewModels.Members.MemberViewModel member, FrameworkElement anchor)
@@ -1154,10 +1196,10 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         });
     }
 
-    private void OpenMemberDetailPopup(ViewModels.Members.MemberViewModel member, FrameworkElement anchor, bool allowToggleClose)
+    private void OpenMemberDetailPopup(ViewModels.Members.MemberViewModel member, FrameworkElement anchor, bool allowToggleClose, FrameworkElement? toggleRegion = null)
     {
         CloseTaskDetailPopup(restoreFocus: false);
-        memberDetailHost.Open(HostWindow(), EffectiveHost, EffectiveGroup, member, anchor, allowToggleClose);
+        memberDetailHost.Open(HostWindow(), EffectiveHost, EffectiveGroup, member, anchor, allowToggleClose, toggleRegion);
     }
 
     private FrameworkElement ResolveMemberAnchor(ViewModels.Members.MemberViewModel member, FrameworkElement? preferred = null)
@@ -1374,6 +1416,17 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         return null;
     }
 
+    private static T? FindNamedAncestor<T>(DependencyObject? source, string name) where T : FrameworkElement
+    {
+        while (source is not null)
+        {
+            if (source is T match && match.Name == name) return match;
+            source = VisualTreeHelper.GetParent(source);
+        }
+
+        return null;
+    }
+
     private static T? FindDescendant<T>(DependencyObject parent, Func<T, bool> predicate) where T : DependencyObject
     {
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
@@ -1422,11 +1475,13 @@ public sealed class MemberSectionTemplateSelector : DataTemplateSelector
     public DataTemplate? HeaderTemplate { get; set; }
     public DataTemplate? WorkingTemplate { get; set; }
     public DataTemplate? IdleTemplate { get; set; }
+    public DataTemplate? AbnormalTemplate { get; set; }
 
     public override DataTemplate? SelectTemplate(object? item, DependencyObject container) => item switch
     {
         MemberSectionHeader => HeaderTemplate,
-        ActivityRowViewModel { IsWorkingSection: true } => WorkingTemplate,
+        ActivityRowViewModel { ListSection: MemberListSection.Working } => WorkingTemplate,
+        ActivityRowViewModel { ListSection: MemberListSection.Abnormal } => AbnormalTemplate,
         ActivityRowViewModel => IdleTemplate,
         _ => base.SelectTemplate(item, container)
     };

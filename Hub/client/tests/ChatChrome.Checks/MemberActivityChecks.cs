@@ -453,7 +453,8 @@ internal static partial class ConversationBranchChecks
         CheckCurrentActivityLocateAndBranchSwitch(output);
         CheckDelayedRemovePopupIsolation();
         CheckItem6GroupedMembersSubagentsAndStopFeedback(output);
-        Console.WriteLine("PASS: member activity, Item 6 grouped working/idle/subagents/stop-feedback, current-activity duplicate-text & branch-switch locate, delayed-remove popup isolation, borders/focus/row-height/narrow-wrap, primary metrics, tools, plan, timeline navigation, pending cards, final message and branch reset");
+        CheckUiV13HeaderFullRowAndSections(output);
+        Console.WriteLine("PASS: member activity, Item 6 grouped working/idle/abnormal/subagents/stop-feedback, UI v13 header hover-border/trash-only/full-row-click/new-session-online/transitions, current-activity duplicate-text & branch-switch locate, delayed-remove popup isolation, borders/focus/row-height/narrow-wrap, primary metrics, tools, plan, timeline navigation, pending cards, final message and branch reset");
     }
 
     private static void AssertInlineActionAndFocus(Button button, bool focusOutlineOnly = false)
@@ -1283,19 +1284,22 @@ internal static partial class ConversationBranchChecks
         {
             Phase1MainWindowFixture.Drain();
 
-            // 1. Working / Idle section headers with counts.
+            // 1. Working / Idle / Abnormal section headers with counts.
             var headers = Descendants<TextBlock>(panel).Where(t => t.Name is "SectionHeaderTitle" or "SectionHeaderCount" && t.IsVisible).Select(t => t.Text).ToArray();
-            Assert(headers.Contains(Loc.T("Members.Section.Working")) && headers.Contains("2")
-                && headers.Contains(Loc.T("Members.Section.Idle")) && headers.Contains("4"),
-                $"Item 6 working/idle section headers mismatch: {string.Join(" | ", headers)}");
+            Assert(headers.SequenceEqual([
+                Loc.T("Members.Section.Working"), "2",
+                Loc.T("Members.Section.Idle"), "3",
+                Loc.T("Members.Section.Abnormal"), "1"
+            ]), $"Item 6 working/idle/abnormal section headers mismatch: {string.Join(" | ", headers)}");
 
-            // 2. Working cards = 2, Idle 1-line rows = 4 (no cards/gradients on idle rows!).
+            // 2. Working cards = 2, Idle 1-line rows = 3, Abnormal 1-line rows = 1 (no cards/gradients on compact rows!).
             var workingCards = Descendants<Border>(panel).Where(b => b.Name == "MemberSurface" && b.IsVisible).ToArray();
             var idleRows = Descendants<Border>(panel).Where(b => b.Name == "IdleMemberSurface" && b.IsVisible).ToArray();
-            Assert(workingCards.Length == 2 && idleRows.Length == 4,
-                $"expected 2 working cards + 4 compact idle rows, got {workingCards.Length} + {idleRows.Length}");
-            Assert(idleRows.All(r => r.ActualHeight is >= 36 and <= 52),
-                "idle member row exceeded compact 1-line height");
+            var abnormalRows = Descendants<Border>(panel).Where(b => b.Name == "AbnormalMemberSurface" && b.IsVisible).ToArray();
+            Assert(workingCards.Length == 2 && idleRows.Length == 3 && abnormalRows.Length == 1,
+                $"expected 2 working cards + 3 compact idle rows + 1 compact abnormal row, got {workingCards.Length} + {idleRows.Length} + {abnormalRows.Length}");
+            Assert(idleRows.All(r => r.ActualHeight is >= 36 and <= 52) && abnormalRows.All(r => r.ActualHeight is >= 36 and <= 52),
+                "compact member row exceeded 1-line height");
 
             // 3. Opus has 2 inline subagents (research running + reviewer completed), split tool counts (12/9/2), throughput visible;
             //    Hakimi has 0 subagents (SubagentInlineList collapsed) and missing throughput hidden!
@@ -1348,10 +1352,19 @@ internal static partial class ConversationBranchChecks
                 panel.Width = 360;
                 Phase1MainWindowFixture.Drain();
                 panel.UpdateLayout();
-                // Verify offline idle row updates dynamically to English and subagent spinner stays inside narrow bounds.
+                // Verify offline abnormal row and section headers update dynamically to English and subagent spinner stays inside narrow bounds.
                 var offlineRow = group.Activity.AllRows.Single(r => r.Member == offline);
-                Assert(offlineRow.IdleStatusText == Loc.T("Member.0212") && offlineRow.IdleStatusText != "失联",
-                    $"offline idle row did not localize dynamically on language switch: '{offlineRow.IdleStatusText}'");
+                var astraRow = group.Activity.AllRows.Single(r => r.Member == astra);
+                var enHeaders = Descendants<TextBlock>(panel).Where(t => t.Name is "SectionHeaderTitle" or "SectionHeaderCount" && t.IsVisible).Select(t => t.Text).ToArray();
+                Assert(enHeaders.SequenceEqual([
+                    Loc.T("Members.Section.Working"), "2",
+                    Loc.T("Members.Section.Idle"), "3",
+                    Loc.T("Members.Section.Abnormal"), "1"
+                ]) && Loc.T("Members.Section.Abnormal") == "Issues",
+                    $"en-US section headers mismatch: {string.Join(" | ", enHeaders)}");
+                Assert(offlineRow.IdleStatusText == Loc.T("Member.0212") && offlineRow.IdleStatusText != "失联"
+                    && astraRow.IdleStatusText == Loc.T("Member.0246") && astraRow.IdleStatusText == "Online",
+                    $"member row status did not localize dynamically on language switch: offline='{offlineRow.IdleStatusText}', astra='{astraRow.IdleStatusText}'");
                 var subSpin = Descendants<System.Windows.Shapes.Ellipse>(opusMetric).Single(e => e.Name == "SubagentSpinner" && e.IsVisible);
                 var spinBounds = subSpin.TransformToAncestor(panel).TransformBounds(new Rect(subSpin.RenderSize));
                 Assert(spinBounds.Right <= panel.ActualWidth - 4,
@@ -1404,6 +1417,388 @@ internal static partial class ConversationBranchChecks
             controls.Dispose();
             win.Close();
         }
+    }
+
+    private static void CheckUiV13HeaderFullRowAndSections(string? output)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var connA = Guid.NewGuid();
+        var connB = Guid.NewGuid();
+        var connC = Guid.NewGuid();
+        var connD = Guid.NewGuid();
+
+        // Member A: new branch / new session with live route report projected through BranchReceiverProjection (Activity = UnknownActivity).
+        var rawMemberA = new HarnessHub.Contracts.Queries.MemberView
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = connA,
+            Name = "新会话成员甲",
+            Role = "developer",
+            Responsibilities = "",
+            Permissions = [],
+            Archived = false,
+            Version = 1,
+            ActiveRunCount = 0,
+            ActiveConnectorCount = 1,
+            ConnectorLastSeenAt = now.AddSeconds(-5),
+            Receiver = new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.None,
+                Activity = ReceiverActivities.Idle,
+                ReportedAt = now.AddSeconds(-5),
+                ExpiresAt = now.AddMinutes(5)
+            }
+        };
+        var projectedA = BranchReceiverProjection.Member(rawMemberA, new BranchSessionListView { ProjectId = projectId, Items = [], UnsupportedMembershipIds = [] }, branchId, now);
+        var memberA = ContractMapping.ToMember(projectedA, []);
+
+        // Member B: brand-new conversation before first per-project ReceiverReport arrives; connector confirmed online recently.
+        var memberB = new MemberViewModel("新会话成员乙", "developer", Colors.SteelBlue, Colors.CadetBlue, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = connB,
+            Version = 1,
+            Receiver = ReceiverStatusViewModel.NoInformation
+        };
+        memberB.UpdateConnection(1, now.AddSeconds(-8), false);
+
+        // Member C: live receiver, but workspace directory is unavailable -> must be in 「异常」, NOT 「工作中」.
+        var memberC = new MemberViewModel("目录异常成员丙", "developer", Colors.DarkSeaGreen, Colors.SeaGreen, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = connC,
+            Version = 1
+        };
+        memberC.UpdateConnection(1, now.AddSeconds(-4), false);
+        memberC.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Idle,
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+
+        // Member D: receiver stopped -> must be in 「异常」.
+        var memberD = new MemberViewModel("离线成员丁", "developer", Colors.SlateGray, Colors.DimGray, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = connD,
+            Version = 1
+        };
+        memberD.UpdateConnection(1, now.AddMinutes(-20), false);
+        memberD.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Stopped,
+            Session = ReceiverSessionStates.None,
+            Activity = ReceiverActivities.Idle,
+            StoppedAt = now.AddMinutes(-3),
+            ReportedAt = now.AddMinutes(-3),
+            ExpiresAt = now.AddMinutes(-2)
+        }, true, now));
+
+        var removeCalls = 0;
+        var failRemove = true;
+        var group = new GroupViewModel("v13成员验收群", "", [Colors.Teal], [memberA, memberB, memberC, memberD], new Channel())
+        {
+            ProjectId = projectId,
+            RemoveMemberHandler = _ =>
+            {
+                removeCalls++;
+                return Task.FromResult(failRemove ? "synthetic v13 remove failure" : (string?)null);
+            }
+        };
+
+        var wsVm = new ConversationWorkspaceViewModel(
+            new ServiceGateway(
+                SearchChecksProxy.Make<HarnessHub.Contracts.IQueryService>((m, _) => throw new NotSupportedException(m.Name)),
+                SearchChecksProxy.Make<HarnessHub.Contracts.ICommandService>((m, _) => throw new NotSupportedException(m.Name)),
+                SearchChecksProxy.Make<HarnessHub.Contracts.IAdminService>((m, _) => throw new NotSupportedException(m.Name)),
+                SearchChecksProxy.Make<HarnessHub.Contracts.Events.IEventStreamService>((m, _) => throw new NotSupportedException(m.Name))),
+            projectId);
+        group.SetWorkspaceSessions(wsVm);
+
+        void ApplyCWorkspace(string state, long generation, string? errorCode = null)
+        {
+            var reqId = Guid.NewGuid();
+            var ws = new ReceiverWorkspaceView
+            {
+                BranchId = branchId,
+                Generation = generation,
+                RequestId = reqId,
+                HistoryAfterEventSeq = 0,
+                RequestedPath = "/missing/worktree",
+                State = state,
+                Applied = new ReceiverWorkspaceReport
+                {
+                    BranchId = branchId,
+                    Generation = generation,
+                    RequestId = reqId,
+                    State = state,
+                    ErrorCode = errorCode
+                }
+            };
+            wsVm.ApplyMembers([
+                new HarnessHub.Contracts.Queries.MemberView
+                {
+                    AgentId = memberC.AgentId!.Value,
+                    MembershipId = memberC.MembershipId!.Value,
+                    ParticipationConnectorId = connC,
+                    Name = memberC.Name,
+                    Role = "developer",
+                    Responsibilities = "",
+                    Permissions = [],
+                    Archived = false,
+                    Version = 1,
+                    ActiveRunCount = 0,
+                    Workspace = ws
+                }
+            ]);
+            memberC.UpdateWorkspace(ws);
+        }
+
+        ApplyCWorkspace("failed", 1, "directory_unavailable");
+
+        var editInvocations = 0;
+        var host = new V13ChatHost(group, () => editInvocations++);
+        var panel = new ActivityOverflowView { Host = host, Group = group, FillsHost = true, ShowsClose = true, Width = 360 };
+        var win = new Window { Content = panel, Width = 384, Height = 640, ShowActivated = true, ShowInTaskbar = false, Title = "UI v13 member list & header check" };
+        win.Show();
+        win.Activate();
+        try
+        {
+            Phase1MainWindowFixture.Drain();
+
+            string[] VisibleHeaders() => Descendants<TextBlock>(panel)
+                .Where(t => t.Name is "SectionHeaderTitle" or "SectionHeaderCount" && t.IsVisible)
+                .Select(t => t.Text)
+                .ToArray();
+
+            ActivityRowViewModel RowOf(MemberViewModel target) => group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, target));
+
+            // 1. Initial new-session grouping: Idle (2: A & B both showing 在线), Abnormal (2: C directory_unavailable & D stopped), Working absent.
+            var rowA = RowOf(memberA);
+            var rowB = RowOf(memberB);
+            var rowC = RowOf(memberC);
+            var rowD = RowOf(memberD);
+            Assert(rowA.ListSection == MemberListSection.Idle && rowA.IdleStatusText == Loc.T("Member.0246")
+                && rowB.ListSection == MemberListSection.Idle && rowB.IdleStatusText == Loc.T("Member.0246")
+                && rowC.ListSection == MemberListSection.Abnormal && rowC.HasWorkspaceWarning && rowC.InlineText == Loc.T("Chat.0797")
+                && rowD.ListSection == MemberListSection.Abnormal && rowD.IdleStatusText == Loc.T("Chat.0083"),
+                $"v13 initial section/status mismatch: A=({rowA.ListSection},{rowA.IdleStatusText}), B=({rowB.ListSection},{rowB.IdleStatusText}), C=({rowC.ListSection},{rowC.InlineText}), D=({rowD.ListSection},{rowD.IdleStatusText})");
+            Assert(VisibleHeaders().SequenceEqual([Loc.T("Members.Section.Idle"), "2", Loc.T("Members.Section.Abnormal"), "2"]),
+                $"v13 initial headers mismatch: {string.Join(" | ", VisibleHeaders())}");
+
+            // 2. Attachment 4: full-row entry on Idle (avatar, name text, right whitespace all hit OverflowWho) & Abnormal (independent RecoverWorkspace sibling).
+            var surfaceA = Descendants<Border>(panel).Single(b => b.Name == "IdleMemberSurface" && ReferenceEquals(b.DataContext, rowA));
+            var whoA = Descendants<Button>(surfaceA).Single(b => b.Name == "OverflowWho");
+            var nameA = Descendants<TextBlock>(surfaceA).Single(t => t.Name == "OverflowName");
+            Assert(Math.Abs(whoA.ActualWidth - surfaceA.ActualWidth) <= 1.0 && Math.Abs(whoA.ActualHeight - surfaceA.ActualHeight) <= 1.0
+                && whoA.IsAncestorOf(nameA),
+                $"idle row OverflowWho did not span entire highlighted row (who={whoA.ActualWidth}x{whoA.ActualHeight}, surface={surfaceA.ActualWidth}x{surfaceA.ActualHeight})");
+            var rightEdgeHit = VisualTreeHelper.HitTest(surfaceA, new Point(surfaceA.ActualWidth - 8, surfaceA.ActualHeight / 2))?.VisualHit;
+            Assert(rightEdgeHit is not null && (ReferenceEquals(rightEdgeHit, whoA) || whoA.IsAncestorOf(rightEdgeHit)),
+                "idle row right-side whitespace did not hit the unified OverflowWho entry");
+
+            var surfaceC = Descendants<Border>(panel).Single(b => b.Name == "AbnormalMemberSurface" && ReferenceEquals(b.DataContext, rowC));
+            var whoC = Descendants<Button>(surfaceC).Single(b => b.Name == "OverflowWho");
+            var recoverC = Descendants<Button>(surfaceC).Single(b => b.Name == "RecoverWorkspace");
+            var warningLineC = Descendants<TextBlock>(surfaceC).Single(t => t.Name == "WorkspaceWarningLine");
+            var textGroupC = Descendants<DockPanel>(surfaceC).Single(d => d.Name == "AbnormalTextGroup");
+            Assert(Math.Abs(whoC.ActualWidth - surfaceC.ActualWidth) <= 1.0 && !whoC.IsAncestorOf(recoverC)
+                && recoverC.IsVisible && warningLineC.IsVisible && warningLineC.Text == Loc.T("Chat.0797"),
+                "abnormal row lost full-row entry or independent sibling RecoverWorkspace button");
+            var textRectC = textGroupC.TransformToAncestor(surfaceC).TransformBounds(new Rect(textGroupC.RenderSize));
+            var recoverRectC = recoverC.TransformToAncestor(surfaceC).TransformBounds(new Rect(recoverC.RenderSize));
+            Assert(textRectC.Right <= recoverRectC.Left + 0.5,
+                $"abnormal row text overlapped RecoverWorkspace button (textRight={textRectC.Right:0.#}, recoverLeft={recoverRectC.Left:0.#})");
+
+            // Clicking the unified entry on A opens member detail popup; verify Attachment 1 header buttons inside!
+            FocusCue.Current.SetValue(FocusCue.IsKeyboardNavigationProperty, false);
+            Invoke(whoA);
+            WaitFor(() => panel.MemberDetailPopup.IsOpen && ReferenceEquals(panel.MemberDetailPopup.Member, memberA),
+                "open member detail popup from full-row entry");
+            var detail = panel.MemberDetailPopup.DetailContent!;
+            var editBtn = (Button)detail.FindName("EditFriendButton");
+            var removeBtn = (Button)detail.FindName("RemoveFromGroupButton");
+            Assert(editBtn.IsVisible && removeBtn.IsVisible, "EditFriendButton or RemoveFromGroupButton not visible in group member detail");
+
+            // Verify hover-only border on Edit & Remove buttons (resting/mouse-focus has transparent Face border and collapsed FocusBorder).
+            static object? SetterResourceKey(object? value) => value switch
+            {
+                DynamicResourceExtension ext => ext.ResourceKey,
+                null => null,
+                _ => value.GetType().GetProperty("ResourceKey", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(value)
+            };
+            static void AssertHoverOnlyBorderButton(Button button, string expectedHoverBrushKey)
+            {
+                var face = (Border)button.Template.FindName("Face", button);
+                var focusBorder = (Border)button.Template.FindName("FocusBorder", button);
+                Assert(face.BorderBrush is SolidColorBrush { Color.A: 0 },
+                    $"{button.Name} showed a non-transparent resting border ({face.BorderBrush})");
+                Assert(focusBorder.Visibility == Visibility.Collapsed,
+                    $"{button.Name} showed FocusBorder without keyboard navigation");
+                var hasHoverBorderTrigger = button.Template.Triggers.OfType<Trigger>().Any(trigger =>
+                    trigger.Property == UIElement.IsMouseOverProperty && Equals(trigger.Value, true)
+                    && trigger.Setters.OfType<Setter>().Any(setter =>
+                        setter.TargetName == "Face" && setter.Property == Border.BorderBrushProperty
+                        && Equals(SetterResourceKey(setter.Value), expectedHoverBrushKey)));
+                Assert(hasHoverBorderTrigger && button.FindResource(expectedHoverBrushKey) is SolidColorBrush { Color.A: > 0 },
+                    $"{button.Name} missing IsMouseOver border highlight trigger for {expectedHoverBrushKey}");
+            }
+            AssertHoverOnlyBorderButton(editBtn, "Brush.Accent");
+            AssertHoverOnlyBorderButton(removeBtn, "Brush.Danger");
+
+            // Verify RemoveFromGroupButton is trash icon only, preserves accessible name/tooltip & original error/success feedback.
+            var removeIcons = Descendants<HubIcon>(removeBtn).ToArray();
+            var removeTexts = Descendants<TextBlock>(removeBtn).ToArray();
+            Assert(removeIcons.Length == 1 && removeIcons[0].Kind == "Trash" && removeTexts.Length == 0
+                && AutomationProperties.GetName(removeBtn) == Loc.T("Member.0562")
+                && Equals(removeBtn.ToolTip, Loc.T("Member.0563")),
+                $"RemoveFromGroupButton did not become trash-icon-only or lost accessible metadata (icons={removeIcons.Length}, texts={removeTexts.Length}, name='{AutomationProperties.GetName(removeBtn)}')");
+
+            Invoke(removeBtn);
+            WaitFor(() => removeCalls == 1 && ((TextBlock)detail.FindName("DetailErrorText")) is { IsVisible: true, Text: "synthetic v13 remove failure" },
+                "RemoveFromGroupButton lost in-place error feedback");
+            Assert(panel.MemberDetailPopup.IsOpen, "failed removal unexpectedly closed member detail popup");
+
+            // Keyboard navigation activates FocusBorder cleanly on both Edit and Remove buttons.
+            FocusCue.Current.SetValue(FocusCue.IsKeyboardNavigationProperty, true);
+            foreach (var btn in new[] { editBtn, removeBtn })
+            {
+                Keyboard.Focus(btn);
+                Phase1MainWindowFixture.Drain();
+                var focusBorder = (Border)btn.Template.FindName("FocusBorder", btn);
+                Assert(btn.IsEnabled && btn.IsKeyboardFocused && focusBorder.Visibility == Visibility.Visible
+                    && Equals(focusBorder.BorderBrush, btn.FindResource("Brush.FocusRing")),
+                    $"{btn.Name} lost keyboard navigation FocusBorder (enabled={btn.IsEnabled}, focused={btn.IsKeyboardFocused}, vis={focusBorder.Visibility}, border={focusBorder.BorderBrush})");
+            }
+            FocusCue.Current.SetValue(FocusCue.IsKeyboardNavigationProperty, false);
+            Phase1MainWindowFixture.Drain();
+            Phase1MainWindowFixture.SaveElement(panel.MemberDetailPopup.ContentElement!, output, "ui-v13-member-detail-header.png");
+
+            // Re-invoking the same full row toggles the popup closed.
+            Invoke(whoA);
+            WaitFor(() => !panel.MemberDetailPopup.IsOpen, "re-invoking full row did not toggle member detail popup closed");
+
+            // Verify EditFriendButton command wiring works via the same header button.
+            Invoke(whoA);
+            WaitFor(() => panel.MemberDetailPopup.IsOpen && ReferenceEquals(panel.MemberDetailPopup.Member, memberA),
+                "re-open member detail popup for edit command check");
+            var editBtn2 = (Button)panel.MemberDetailPopup.DetailContent!.FindName("EditFriendButton");
+            Invoke(editBtn2);
+            WaitFor(() => editInvocations == 1 && !panel.MemberDetailPopup.IsOpen,
+                "EditFriendButton did not invoke host editor command and close popup");
+
+            // 3. Online -> Offline transitions: A expires (失联), B connector goes stale (没连上) -> Idle disappears, Abnormal becomes 4.
+            memberA.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Expired,
+                Session = ReceiverSessionStates.None,
+                Activity = ReceiverActivities.Idle,
+                ReportedAt = now.AddMinutes(-10),
+                ExpiresAt = now.AddMinutes(-5)
+            }, true, now));
+            memberB.UpdateConnection(1, now.AddMinutes(-15), false);
+            Phase1MainWindowFixture.Drain();
+            Assert(rowA.ListSection == MemberListSection.Abnormal && rowA.IdleStatusText == Loc.T("Member.0212")
+                && rowB.ListSection == MemberListSection.Abnormal && rowB.IdleStatusText == Loc.T("Member.0210")
+                && VisibleHeaders().SequenceEqual([Loc.T("Members.Section.Abnormal"), "4"]),
+                $"online->offline transition mismatch: A=({rowA.ListSection},{rowA.IdleStatusText}), B=({rowB.ListSection},{rowB.IdleStatusText}), headers=[{string.Join(" | ", VisibleHeaders())}]");
+
+            // 4. Directory recovery: C recovers to ready -> moves from Abnormal to Idle ("在线"), counts become Idle 1 / Abnormal 3.
+            ApplyCWorkspace("ready", 2);
+            Phase1MainWindowFixture.Drain();
+            Assert(rowC.ListSection == MemberListSection.Idle && !rowC.HasWorkspaceWarning && rowC.IdleStatusText == Loc.T("Member.0246")
+                && VisibleHeaders().SequenceEqual([Loc.T("Members.Section.Idle"), "1", Loc.T("Members.Section.Abnormal"), "3"]),
+                $"directory recovery mismatch: C=({rowC.ListSection},{rowC.IdleStatusText}), headers=[{string.Join(" | ", VisibleHeaders())}]");
+
+            // 5. Member C starts working -> moves to Working 1 (Idle disappears, Abnormal stays 3), and clicking working row's OverflowName opens detail popup!
+            memberC.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding,
+                ActivitySince = now.AddSeconds(-5),
+                ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "v13-work", StartedAt = now.AddSeconds(-5), NativeProgressAt = now.AddSeconds(-5) },
+                ReportedAt = now,
+                ExpiresAt = now.AddMinutes(5)
+            }, true, now));
+            group.Thinking.Update(group.Members);
+            Phase1MainWindowFixture.Drain();
+            Assert(rowC.ListSection == MemberListSection.Working
+                && VisibleHeaders().SequenceEqual([Loc.T("Members.Section.Working"), "1", Loc.T("Members.Section.Abnormal"), "3"]),
+                $"working transition mismatch: C={rowC.ListSection}, headers=[{string.Join(" | ", VisibleHeaders())}]");
+
+            var surfaceWorkC = Descendants<Border>(panel).Single(b => b.Name == "MemberSurface" && ReferenceEquals(b.DataContext, rowC));
+            var nameWorkC = Descendants<TextBlock>(surfaceWorkC).Single(t => t.Name == "OverflowName");
+            var whoWorkC = Descendants<Button>(surfaceWorkC).Single(b => b.Name == "OverflowWho");
+            nameWorkC.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.MouseDownEvent });
+            nameWorkC.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.MouseUpEvent });
+            WaitFor(() => panel.MemberDetailPopup.IsOpen
+                && ReferenceEquals(panel.MemberDetailPopup.Member, memberC)
+                && ReferenceEquals(panel.MemberDetailPopup.AnchorElement, whoWorkC),
+                "clicking working member name text did not open member detail popup via the same avatar anchor");
+            // Clicking the same working row name again (with host PreviewMouseDown) toggles closed cleanly.
+            nameWorkC.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
+            nameWorkC.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.MouseDownEvent });
+            nameWorkC.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.MouseUpEvent });
+            WaitFor(() => !panel.MemberDetailPopup.IsOpen,
+                "re-clicking working member name text did not toggle member detail popup closed");
+
+            // 6. All abnormal members recover and C finishes -> Idle 4, Abnormal & Working headers disappear.
+            foreach (var m in new[] { memberA, memberB, memberC, memberD })
+            {
+                m.UpdateConnection(1, now, false);
+                m.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+                {
+                    Status = ReceiverStatuses.Live,
+                    Session = ReceiverSessionStates.Ready,
+                    Activity = ReceiverActivities.Idle,
+                    ReportedAt = now,
+                    ExpiresAt = now.AddMinutes(5)
+                }, true, now));
+            }
+            group.Thinking.Update(group.Members);
+            Phase1MainWindowFixture.Drain();
+            WaitFor(() => rowC.ListSection == MemberListSection.Idle, "working member settles to idle");
+            Assert(VisibleHeaders().SequenceEqual([Loc.T("Members.Section.Idle"), "4"]),
+                $"final all-online headers mismatch: {string.Join(" | ", VisibleHeaders())}");
+
+            Phase1MainWindowFixture.SaveElement(panel, output, "ui-v13-members-all-online.png");
+
+            // 7. Verify RemoveFromGroupButton successful removal closes the detail popup cleanly.
+            failRemove = false;
+            var whoD = Descendants<Button>(panel).Single(b => b.Name == "OverflowWho" && ReferenceEquals(b.DataContext, rowD));
+            Invoke(whoD);
+            WaitFor(() => panel.MemberDetailPopup.IsOpen && ReferenceEquals(panel.MemberDetailPopup.Member, memberD),
+                "open member D detail popup for successful removal");
+            var removeBtnD = (Button)panel.MemberDetailPopup.DetailContent!.FindName("RemoveFromGroupButton");
+            Invoke(removeBtnD);
+            WaitFor(() => removeCalls == 2 && !panel.MemberDetailPopup.IsOpen,
+                "successful RemoveFromGroupButton click did not invoke handler and close popup");
+        }
+        finally
+        {
+            FocusCue.Current.SetValue(FocusCue.IsKeyboardNavigationProperty, false);
+            win.Close();
+        }
+    }
+
+    private sealed class V13ChatHost(GroupViewModel selectedGroup, Action onEdit) : IChatHost
+    {
+        public GroupViewModel? SelectedGroup => selectedGroup;
+        public bool IsTilesVisible => true;
+        public bool ShowsTilesToggle => false;
+        public void ToggleTiles() { }
+        public ICommand OpenContextFriendEditorCommand { get; } = new HarnessHub.Client.Mvvm.RelayCommand(_ => onEdit());
     }
 
     private sealed class SimpleChatHost(GroupViewModel selectedGroup) : IChatHost

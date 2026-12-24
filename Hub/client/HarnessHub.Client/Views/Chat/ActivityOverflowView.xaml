@@ -1,6 +1,6 @@
-<!-- 成员活动列表（2026-12-22 改版）：分成「工作中」「空闲」两组并带人数；
+<!-- 成员活动列表（2026-12-24 改版）：分成「工作中」「空闲」「异常」三组并带人数；
      工作中卡片展示 4 行（名字/步骤/目标/总耗时/停止按钮、当前命令及耗时、子代理与工具/运行指标、内联子代理行），
-     空闲成员一人一行、去掉大卡片和渐变底；保留原位头像详情弹窗、悬浮卡、键盘停止与反馈。 -->
+     空闲与异常成员一人一行、整行统一入口打开头像详情并保留独立行内按钮行为；保留原位头像详情弹窗、悬浮卡、键盘停止与反馈。 -->
 <UserControl x:Class="HarnessHub.Client.Views.Chat.ActivityOverflowView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
@@ -164,6 +164,47 @@
             </Setter>
         </Style>
 
+        <Style x:Key="OverflowCompactRowButton" TargetType="Button">
+            <Setter Property="Height" Value="44" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Padding" Value="8,0,10,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="Face" CornerRadius="10" Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                    Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                            </Border>
+                            <Border x:Name="FocusBorder" CornerRadius="10" Background="Transparent"
+                                    BorderBrush="Transparent" BorderThickness="1.5" IsHitTestVisible="False"
+                                    Visibility="{Binding IsKeyboardNavigation, Source={x:Static behaviors:FocusCue.Current}, Converter={StaticResource VisibleWhen}}" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="FocusBorder" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="OverflowInlineLinkButton" TargetType="Button">
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Focusable" Value="True" />
@@ -205,7 +246,7 @@
 
         <ContextMenu x:Key="OverflowMemberMenu" x:Shared="False" Opened="OnRowMenuOpened" />
 
-        <!-- 分组标题（工作中 N / 空闲 N） -->
+        <!-- 分组标题（工作中 N / 空闲 N / 异常 N） -->
         <DataTemplate x:Key="SectionHeaderTemplate" DataType="{x:Type local:MemberSectionHeader}">
             <StackPanel Orientation="Horizontal" Margin="{Binding TopMargin}">
                 <TextBlock x:Name="SectionHeaderTitle" Text="{Binding Title}" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
@@ -216,9 +257,11 @@
 
         <!-- 工作中成员卡片：无渐变底；4 行结构（名字/步骤/目标/耗时、当前命令及耗时、子代理与工具/指标、内联子代理） -->
         <DataTemplate x:Key="WorkingMemberTemplate" DataType="{x:Type chat:ActivityRowViewModel}">
-            <Border x:Name="MemberSurface" Margin="2,4" CornerRadius="12" Padding="10,10"
+            <Border x:Name="MemberSurface" Margin="2,4" CornerRadius="12" Padding="10,10" Cursor="Hand"
                     Background="{DynamicResource Brush.Surface.Card}"
-                    BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}" BorderThickness="1">
+                    BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}" BorderThickness="1"
+                    MouseLeftButtonDown="OnWorkingRowMouseLeftButtonDown"
+                    MouseLeftButtonUp="OnWorkingRowMouseLeftButtonUp">
                 <DockPanel ContextMenu="{StaticResource OverflowMemberMenu}">
                     <Grid DockPanel.Dock="Left" Width="44" Margin="-2,0,8,0" VerticalAlignment="Top">
                         <Grid.RowDefinitions>
@@ -389,13 +432,56 @@
             </DataTemplate.Triggers>
         </DataTemplate>
 
-        <!-- 空闲成员行：一人一行 44px，显示头像、名字和状态，无大卡片与渐变底 -->
+        <!-- 空闲成员行：一人一行 44px，整条高亮行（头像、文字与右侧留白）走同一个 OverflowWho 入口打开成员详情 -->
         <DataTemplate x:Key="IdleMemberTemplate" DataType="{x:Type chat:ActivityRowViewModel}">
-            <Border x:Name="IdleMemberSurface" Height="44" Margin="2,1" Padding="6,0,10,0" CornerRadius="10"
+            <Border x:Name="IdleMemberSurface" Height="44" Margin="2,1" CornerRadius="10"
                     Background="Transparent" ContextMenu="{StaticResource OverflowMemberMenu}">
-                <DockPanel x:Name="IdleMemberRow" VerticalAlignment="Center">
-                    <Button x:Name="OverflowWho" DockPanel.Dock="Left" Style="{StaticResource OverflowAvatarButton}"
-                            Width="38" Height="38" Margin="0,0,8,0" VerticalAlignment="Center"
+                <Button x:Name="OverflowWho" Style="{StaticResource OverflowCompactRowButton}"
+                        Click="OnAvatarClick"
+                        behaviors:DoubleClick.Command="{Binding PopOutMemberCommand, ElementName=Root}"
+                        behaviors:DoubleClick.Parameter="{Binding Member}"
+                        ContextMenu="{StaticResource OverflowMemberMenu}"
+                        AutomationProperties.Name="{Binding AccessibleName}"
+                        AutomationProperties.HelpText="{loc:T Chat.0517}"
+                        ToolTipService.InitialShowDelay="250">
+                    <Button.ToolTip>
+                        <ToolTip Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0" MaxWidth="380"
+                                 Template="{StaticResource RuntimeCardTemplate}"
+                                 Content="{Binding PlacementTarget.DataContext.Member.RuntimeCard, RelativeSource={RelativeSource Self}}"
+                                 ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
+                    </Button.ToolTip>
+                    <DockPanel x:Name="IdleMemberRow" VerticalAlignment="Center" LastChildFill="True">
+                        <controls:Avatar DockPanel.Dock="Left" Size="32" Margin="0,0,10,0"
+                                         Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
+                                         ImageSource="{Binding Member.AvatarImage}"
+                                         Connection="{Binding AvatarConnection}" ConnectionText="{Binding AvatarConnectionText}"
+                                         HasPendingModelSwitch="{Binding HasPendingModelSwitch}"
+                                         HorizontalAlignment="Center" VerticalAlignment="Center"
+                                         Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
+                        <DockPanel VerticalAlignment="Center" LastChildFill="True">
+                            <TextBlock x:Name="OverflowName" DockPanel.Dock="Left" Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                       MaxWidth="168" VerticalAlignment="Center" />
+                            <controls:HubIcon x:Name="OverflowModelSpeed" DockPanel.Dock="Left" Kind="{Binding ModelSpeedIcon}"
+                                              Width="12" Height="12" Margin="4,0,0,0" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource Brush.AccentStrong}"
+                                              ToolTip="{Binding ModelSpeedName}" AutomationProperties.Name="{Binding ModelSpeedName}"
+                                              Visibility="{Binding HasModelSpeed, Converter={StaticResource VisibleWhen}}" />
+                            <TextBlock x:Name="IdleStatus" Text="{Binding IdleStatusText}" FontSize="12" Margin="8,0,0,0"
+                                       Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
+                                       TextWrapping="NoWrap" VerticalAlignment="Center" />
+                        </DockPanel>
+                    </DockPanel>
+                </Button>
+            </Border>
+        </DataTemplate>
+
+        <!-- 异常成员行：目录不可用、离线、失联与受阻状态；整行统一走 OverflowWho 打开成员详情，独立按钮保留各自行为 -->
+        <DataTemplate x:Key="AbnormalMemberTemplate" DataType="{x:Type chat:ActivityRowViewModel}">
+            <Border x:Name="AbnormalMemberSurface" Height="44" Margin="2,1" CornerRadius="10"
+                    Background="Transparent" ContextMenu="{StaticResource OverflowMemberMenu}">
+                <Grid x:Name="AbnormalMemberGrid">
+                    <Button x:Name="OverflowWho" Style="{StaticResource OverflowCompactRowButton}"
                             Click="OnAvatarClick"
                             behaviors:DoubleClick.Command="{Binding PopOutMemberCommand, ElementName=Root}"
                             behaviors:DoubleClick.Parameter="{Binding Member}"
@@ -409,39 +495,59 @@
                                      Content="{Binding PlacementTarget.DataContext.Member.RuntimeCard, RelativeSource={RelativeSource Self}}"
                                      ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
                         </Button.ToolTip>
-                        <controls:Avatar Size="32" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
-                                         ImageSource="{Binding Member.AvatarImage}"
-                                         Connection="{Binding AvatarConnection}" ConnectionText="{Binding AvatarConnectionText}"
-                                         HasPendingModelSwitch="{Binding HasPendingModelSwitch}"
-                                         HorizontalAlignment="Center" VerticalAlignment="Center"
-                                         Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
+                        <DockPanel x:Name="AbnormalMemberRow" VerticalAlignment="Center" LastChildFill="True">
+                            <controls:Avatar DockPanel.Dock="Left" Size="32" Margin="0,0,10,0"
+                                             Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
+                                             ImageSource="{Binding Member.AvatarImage}"
+                                             Connection="{Binding AvatarConnection}" ConnectionText="{Binding AvatarConnectionText}"
+                                             HasPendingModelSwitch="{Binding HasPendingModelSwitch}"
+                                             HorizontalAlignment="Center" VerticalAlignment="Center"
+                                             Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
+                            <DockPanel x:Name="AbnormalTextGroup" VerticalAlignment="Center" LastChildFill="True">
+                                <TextBlock x:Name="OverflowName" DockPanel.Dock="Left" Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                           MaxWidth="148" VerticalAlignment="Center" />
+                                <controls:HubIcon x:Name="OverflowModelSpeed" DockPanel.Dock="Left" Kind="{Binding ModelSpeedIcon}"
+                                                  Width="12" Height="12" Margin="4,0,0,0" VerticalAlignment="Center"
+                                                  Foreground="{DynamicResource Brush.AccentStrong}"
+                                                  ToolTip="{Binding ModelSpeedName}" AutomationProperties.Name="{Binding ModelSpeedName}"
+                                                  Visibility="{Binding HasModelSpeed, Converter={StaticResource VisibleWhen}}" />
+                                <TextBlock x:Name="WorkspaceWarningLine" Text="{Binding InlineText}" FontSize="12" FontWeight="SemiBold" Margin="8,0,0,0"
+                                           Foreground="{DynamicResource Brush.Danger}" TextTrimming="CharacterEllipsis"
+                                           TextWrapping="NoWrap" VerticalAlignment="Center"
+                                           Visibility="{Binding HasWorkspaceWarning, Converter={StaticResource VisibleWhen}}" />
+                                <TextBlock x:Name="AbnormalStatus" Text="{Binding IdleStatusText}" FontSize="12" Margin="8,0,0,0"
+                                           Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
+                                           TextWrapping="NoWrap" VerticalAlignment="Center"
+                                           Visibility="{Binding HasWorkspaceWarning, Converter={StaticResource CollapsedWhen}}" />
+                            </DockPanel>
+                        </DockPanel>
                     </Button>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock x:Name="OverflowName" Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                   MaxWidth="168" VerticalAlignment="Center" />
-                        <controls:HubIcon x:Name="OverflowModelSpeed" Kind="{Binding ModelSpeedIcon}"
-                                          Width="12" Height="12" Margin="4,0,0,0" VerticalAlignment="Center"
-                                          Foreground="{DynamicResource Brush.AccentStrong}"
-                                          ToolTip="{Binding ModelSpeedName}" AutomationProperties.Name="{Binding ModelSpeedName}"
-                                          Visibility="{Binding HasModelSpeed, Converter={StaticResource VisibleWhen}}" />
-                        <TextBlock x:Name="IdleStatus" Text="{Binding IdleStatusText}" FontSize="12" Margin="8,0,0,0"
-                                   Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
-                                   TextWrapping="NoWrap" VerticalAlignment="Center" />
-                    </StackPanel>
-                </DockPanel>
+                    <Button x:Name="RecoverWorkspace" Style="{StaticResource OverflowIconButton}"
+                            BorderBrush="{DynamicResource Brush.Warning}" Margin="0,0,6,0"
+                            HorizontalAlignment="Right" VerticalAlignment="Center"
+                            Click="OnRecoverWorkspaceClick" ToolTip="{Binding InlineText}"
+                            AutomationProperties.Name="{Binding InlineText}"
+                            Visibility="{Binding HasWorkspaceWarning, Converter={StaticResource VisibleWhen}}">
+                        <controls:HubIcon Kind="Warning" Width="15" Height="15" Foreground="{DynamicResource Brush.Warning}" />
+                    </Button>
+                </Grid>
             </Border>
             <DataTemplate.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter TargetName="IdleMemberSurface" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                </Trigger>
+                <DataTrigger Binding="{Binding HasWorkspaceWarning}" Value="True">
+                    <Setter TargetName="AbnormalTextGroup" Property="Margin" Value="0,0,34,0" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding HasWorkspaceSelectionRequired}" Value="True">
+                    <Setter TargetName="WorkspaceWarningLine" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
 
         <local:MemberSectionTemplateSelector x:Key="MemberSectionSelector"
                                              HeaderTemplate="{StaticResource SectionHeaderTemplate}"
                                              WorkingTemplate="{StaticResource WorkingMemberTemplate}"
-                                             IdleTemplate="{StaticResource IdleMemberTemplate}" />
+                                             IdleTemplate="{StaticResource IdleMemberTemplate}"
+                                             AbnormalTemplate="{StaticResource AbnormalMemberTemplate}" />
     </UserControl.Resources>
 
     <Grid x:Name="OverflowRoot" Width="364" MinWidth="280" Margin="14,14,14,8" PreviewKeyDown="OnKeyDown"

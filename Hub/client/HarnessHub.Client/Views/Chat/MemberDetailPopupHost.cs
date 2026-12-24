@@ -44,6 +44,7 @@ public sealed class MemberDetailPopupHost : IDisposable
     private MemberViewModel? member;
     private bool wasInGroupMembers;
     private FrameworkElement? anchor;
+    private FrameworkElement? toggleRegion;
     private Border? popupFrame;
     private Grid? cardRoot;
     private MemberDetailView? detailView;
@@ -111,7 +112,8 @@ public sealed class MemberDetailPopupHost : IDisposable
         GroupViewModel? group,
         MemberViewModel targetMember,
         FrameworkElement anchorElement,
-        bool allowToggleClose = true)
+        bool allowToggleClose = true,
+        FrameworkElement? toggleRegionElement = null)
     {
         ArgumentNullException.ThrowIfNull(targetMember);
         ArgumentNullException.ThrowIfNull(anchorElement);
@@ -142,6 +144,7 @@ public sealed class MemberDetailPopupHost : IDisposable
         member = resolved;
         wasInGroupMembers = group?.Members.Contains(resolved) == true;
         anchor = anchorElement;
+        toggleRegion = toggleRegionElement;
 
         var openingGeneration = ++sessionGeneration;
         var workArea = ResolveWorkArea(hostWindow, anchorElement);
@@ -456,12 +459,23 @@ public sealed class MemberDetailPopupHost : IDisposable
         if (!sessionActive || opening) return;
         var source = args.OriginalSource as DependencyObject;
         if (IsInsideContentOrOwnedMenu(source)) return;
-        if (args.ChangedButton == MouseButton.Left && anchor is { } target && IsWithin(target, source) && member is { } current)
+        if (args.ChangedButton == MouseButton.Left && member is { } current && IsToggleHit(source))
         {
             suppressedAnchorMember = current;
             suppressedAtUtc = DateTime.UtcNow;
         }
         Close(restoreFocus: false);
+    }
+
+    private bool IsToggleHit(DependencyObject? source)
+    {
+        if (anchor is { } target && IsWithin(target, source)) return true;
+        if (toggleRegion is not { } region || !IsWithin(region, source)) return false;
+        for (var current = source; current is not null && !ReferenceEquals(current, region); current = GetTreeParent(current))
+        {
+            if (current is ButtonBase) return false;
+        }
+        return true;
     }
 
     private void OnHostGotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs args)
@@ -526,6 +540,7 @@ public sealed class MemberDetailPopupHost : IDisposable
         popupFrame = null;
         cardRoot = null;
         anchor = null;
+        toggleRegion = null;
         member = null;
         wasInGroupMembers = false;
         ownerGroup = null;
