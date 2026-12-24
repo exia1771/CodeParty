@@ -137,7 +137,8 @@ public sealed class QuotaSourceViewModel
 
 public sealed class QuotaMeterViewModel
 {
-    public QuotaMeterViewModel(ReceiverQuotaMeter meter, DateTimeOffset snapshotObservedAt, TimeSpan staleAfter, bool live, DateTimeOffset now)
+    public QuotaMeterViewModel(ReceiverQuotaMeter meter, DateTimeOffset snapshotObservedAt, TimeSpan staleAfter, bool live, DateTimeOffset now,
+        bool showWholeNumbers = false)
     {
         Id = meter.Id;
         Label = QuotaText.Label(meter);
@@ -161,7 +162,7 @@ public sealed class QuotaMeterViewModel
         IsResetPassed = meter.ResetsAt is { } reset && reset <= now;
         IsStale = IsResetPassed || now - observed > staleAfter;
         IsOffline = !live;
-        ValueText = QuotaText.Value(meter);
+        ValueText = QuotaText.Value(meter, showWholeNumbers);
         CompactValueText = QuotaText.CompactValue(meter);
         ResetText = QuotaText.Reset(meter, now);
         CompactResetText = QuotaText.CompactReset(meter, now);
@@ -215,7 +216,7 @@ public sealed class QuotaMeterViewModel
         .Where(part => part.Length > 0));
 }
 
-/// <summary>Formatting for receiver quota values; decimal strings are shown as sent (trailing zeros trimmed), never rounded to 0.</summary>
+/// <summary>Formats receiver quota values, preserving decimal precision unless a view requests whole numbers.</summary>
 public static class QuotaText
 {
     private static string[] Weekdays => [Loc.T("Member.0365"), Loc.T("Member.0366"), Loc.T("Member.0367"), Loc.T("Member.0368"), Loc.T("Member.0369"), Loc.T("Member.0370"), Loc.T("Member.0371")];
@@ -297,20 +298,28 @@ public static class QuotaText
         _ => null
     };
 
-    public static string Value(ReceiverQuotaMeter meter)
+    public static string Value(ReceiverQuotaMeter meter, bool showWholeNumbers = false)
     {
         if (meter.Remaining is null) return Loc.T("Update.0057");
         var remaining = meter.Remaining;
         var limit = meter.Limit;
         return meter.Unit switch
         {
-            ReceiverQuotaUnits.Percent => Loc.F("Member.0372", Number(remaining, grouped: false)),
-            ReceiverQuotaUnits.Currency => $"{meter.Currency} {Number(remaining, grouped: false)}" + (limit is null ? string.Empty : $" / {Number(limit, grouped: false)}"),
-            ReceiverQuotaUnits.Tokens => Loc.F("Member.0373", Tokens(remaining)) + (limit is null ? string.Empty : $" / {Tokens(limit)}") + " Token",
-            ReceiverQuotaUnits.Requests => Loc.F("Member.0373", Number(remaining)) + (limit is null ? string.Empty : $" / {Number(limit)}") + Loc.T("Member.0374"),
-            ReceiverQuotaUnits.Credits => Number(remaining) + (limit is null ? string.Empty : $" / {Number(limit)}") + " " + FormatCreditUnitLabel(meter.UnitLabel),
-            _ => Number(remaining) + (limit is null ? string.Empty : $" / {Number(limit)}")
+            ReceiverQuotaUnits.Percent => Loc.F("Member.0372", FormatNumber(remaining, grouped: false)),
+            ReceiverQuotaUnits.Currency => $"{meter.Currency} {FormatNumber(remaining, grouped: false)}" + (limit is null ? string.Empty : $" / {FormatNumber(limit, grouped: false)}"),
+            ReceiverQuotaUnits.Tokens => Loc.F("Member.0373", FormatTokens(remaining)) + (limit is null ? string.Empty : $" / {FormatTokens(limit)}") + " Token",
+            ReceiverQuotaUnits.Requests => Loc.F("Member.0373", FormatNumber(remaining)) + (limit is null ? string.Empty : $" / {FormatNumber(limit)}") + Loc.T("Member.0374"),
+            ReceiverQuotaUnits.Credits => FormatNumber(remaining) + (limit is null ? string.Empty : $" / {FormatNumber(limit)}") + " " + FormatCreditUnitLabel(meter.UnitLabel),
+            _ => FormatNumber(remaining) + (limit is null ? string.Empty : $" / {FormatNumber(limit)}")
         };
+
+        string FormatNumber(string value, bool grouped = true) =>
+            showWholeNumbers && decimal.TryParse(value, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out var number)
+                ? decimal.Round(number, 0, MidpointRounding.AwayFromZero).ToString(grouped ? "#,0" : "0", CultureInfo.InvariantCulture)
+                : Number(value, grouped);
+
+        string FormatTokens(string value) => showWholeNumbers ? FormatNumber(value) : Tokens(value);
     }
 
     private static string FormatCreditUnitLabel(string? unitLabel)

@@ -347,8 +347,9 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     public UsageDashboardViewModel(
         ServiceGateway gateway,
         Func<Guid?>? activeTeamHint = null,
-        IExchangeRateProvider? exchangeRateProvider = null)
-        : this(gateway, activeTeamHint, exchangeRateProvider, RequestUsageEnabledByDefault)
+        IExchangeRateProvider? exchangeRateProvider = null,
+        AvatarStore? avatars = null)
+        : this(gateway, activeTeamHint, exchangeRateProvider, RequestUsageEnabledByDefault, avatars)
     {
     }
 
@@ -356,10 +357,12 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         ServiceGateway gateway,
         Func<Guid?>? activeTeamHint,
         IExchangeRateProvider? exchangeRateProvider,
-        bool requestUsageEnabled)
+        bool requestUsageEnabled,
+        AvatarStore? avatars = null)
     {
         IsRequestUsageEnabled = requestUsageEnabled;
         this.gateway = gateway;
+        quotaAvatars = avatars;
         this.activeTeamHint = activeTeamHint;
         this.exchangeRateProvider = exchangeRateProvider ?? EcbExchangeRateProvider.Shared;
         exchangeRateSnapshot = this.exchangeRateProvider.TryReadCached();

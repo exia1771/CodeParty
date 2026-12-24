@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
+using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Members;
@@ -88,10 +89,8 @@ public sealed record UsageQuotaMeterRow(
     bool IsResetSoon,
     string AccessibleText);
 
-public sealed class UsageQuotaReceiverCard : ObservableObject
+public sealed class UsageQuotaSource
 {
-    private bool isCollapsed;
-
     public required Guid ConnectorId { get; init; }
     public required string HarnessName { get; init; }
     public string? DisplayTag { get; init; }
@@ -104,25 +103,40 @@ public sealed class UsageQuotaReceiverCard : ObservableObject
     public bool HasStatusBadges => StatusBadges.Count > 0;
     public required string UpdatedText { get; init; }
     public required string UpdatedTooltip { get; init; }
-    public required bool IsMuted { get; init; }
-
-    public bool IsCollapsed
-    {
-        get => isCollapsed;
-        set => SetProperty(ref isCollapsed, value);
-    }
-
     public string? CollapsedTightText { get; init; }
     public QuotaLevel CollapsedTightLevel { get; init; }
-    public bool HasCollapsedTightBadge => !string.IsNullOrWhiteSpace(CollapsedTightText);
     public bool HasMeters => Meters.Count > 0;
     public required string EmptyText { get; init; }
     public required IReadOnlyList<UsageQuotaMeterRow> Meters { get; init; }
     public required string AccessibleText { get; init; }
 }
 
+public sealed class UsageQuotaFriendCard(MemberViewModel friend, IReadOnlyList<UsageQuotaSource> sources) : ObservableObject
+{
+    private bool isCollapsed;
+    private readonly UsageQuotaSource? tightest = sources.MaxBy(source => source.CollapsedTightLevel);
+
+    public MemberViewModel Friend { get; } = friend;
+    public IReadOnlyList<UsageQuotaSource> Sources { get; } = sources;
+    public bool HasMultipleSources => Sources.Count > 1;
+    public UsageQuotaSource? SingleSource => HasMultipleSources ? null : Sources[0];
+    public bool HasSingleSourcePlan => SingleSource?.HasPlan == true;
+    public bool HasStatusBadges => SingleSource?.HasStatusBadges == true;
+    public string? CollapsedTightText => tightest?.CollapsedTightText;
+    public QuotaLevel CollapsedTightLevel => tightest?.CollapsedTightLevel ?? QuotaLevel.Unknown;
+    public bool HasCollapsedTightBadge => !string.IsNullOrWhiteSpace(CollapsedTightText);
+    public string AccessibleText => Friend.Name + " · " + string.Join(" · ", Sources.Select(source => source.AccessibleText));
+
+    public bool IsCollapsed
+    {
+        get => isCollapsed;
+        set => SetProperty(ref isCollapsed, value);
+    }
+}
+
 public sealed record UsageQuotaUnreportedItem(
     Guid ConnectorId,
+    MemberViewModel Friend,
     string HarnessName,
     string? DisplayTag,
     bool HasDisplayTag,
@@ -138,7 +152,9 @@ public sealed partial class UsageDashboardViewModel
     private const bool ExcludeArchivedAgentConnectorsFromQuotas = true;
     private const bool ExcludeRefreshErrorFromReset24h = true;
 
-    private readonly HashSet<Guid> collapsedQuotaConnectorIds = [];
+    private readonly AvatarStore? quotaAvatars;
+    private readonly HashSet<Guid> collapsedQuotaFriendIds = [];
+    private Dictionary<Guid, MemberViewModel> quotaFriends = [];
     private List<CachedQuotaConnector> cachedReportedQuotas = [];
     private List<CachedUnreportedConnector> cachedUnreportedQuotas = [];
 
@@ -168,7 +184,7 @@ public sealed partial class UsageDashboardViewModel
     private UsageQuotaKpiCard quotaReset24hKpi = EmptyQuotaKpi(UsageQuotaQuickFilter.ResetWithin24h, "Usage.Quota.Kpi.Reset24h");
     private UsageQuotaKpiCard quotaIssuesKpi = EmptyQuotaKpi(UsageQuotaQuickFilter.Issues, "Usage.Quota.Kpi.Issues");
     private string quotaListMetaText = string.Empty;
-    private IReadOnlyList<UsageQuotaReceiverCard> quotaCards = [];
+    private IReadOnlyList<UsageQuotaFriendCard> quotaCards = [];
     private IReadOnlyList<UsageQuotaUnreportedItem> unreportedQuotaConnectors = [];
     private bool areAllQuotaCardsCollapsed;
 
@@ -200,7 +216,6 @@ public sealed partial class UsageDashboardViewModel
         ToggleQuotaCardCommand = new RelayCommand(p =>
         {
             if (p is Guid connectorId) ToggleQuotaCard(connectorId);
-            else if (p is UsageQuotaReceiverCard card) ToggleQuotaCard(card.ConnectorId);
         });
         ToggleAllQuotaCardsCommand = new RelayCommand(ToggleAllQuotaCards, () => QuotaCards.Count > 0);
         ToggleUnreportedQuotasCommand = new RelayCommand(() => IsUnreportedQuotasExpanded = !IsUnreportedQuotasExpanded);
@@ -435,7 +450,7 @@ public sealed partial class UsageDashboardViewModel
         private set => SetProperty(ref quotaListMetaText, value);
     }
 
-    public IReadOnlyList<UsageQuotaReceiverCard> QuotaCards
+    public IReadOnlyList<UsageQuotaFriendCard> QuotaCards
     {
         get => quotaCards;
         private set
@@ -496,7 +511,8 @@ public sealed partial class UsageDashboardViewModel
         quotaLoadedGeneration = -1;
         cachedReportedQuotas = [];
         cachedUnreportedQuotas = [];
-        collapsedQuotaConnectorIds.Clear();
+        quotaFriends.Clear();
+        collapsedQuotaFriendIds.Clear();
         QuotaError = null;
         IsQuotaUnsupported = false;
 
@@ -541,6 +557,8 @@ public sealed partial class UsageDashboardViewModel
         {
             cachedReportedQuotas = [];
             cachedUnreportedQuotas = [];
+            quotaFriends.Clear();
+            collapsedQuotaFriendIds.Clear();
             RebuildQuotaProjection();
         }
 
@@ -627,12 +645,13 @@ public sealed partial class UsageDashboardViewModel
         var relevantAgents = ExcludeArchivedAgentConnectorsFromQuotas
             ? agents.Where(a => !a.Archived).ToArray()
             : agents;
+        // The team agents catalog contains original friends only. The connector catalog supplies
+        // receiver metadata, but cannot introduce an identity absent from that friend list.
+        quotaFriends = relevantAgents.ToDictionary(agent => agent.AgentId,
+            agent => ContractMapping.ToFriend(agent with { Quota = null }, avatars: quotaAvatars));
 
         var anyNonNullQuota = relevantAgents.Any(a => a.Quota is not null);
         var anyNullQuota = relevantAgents.Any(a => a.Quota is null);
-        var archivedAgentIds = ExcludeArchivedAgentConnectorsFromQuotas
-            ? agents.Where(a => a.Archived).Select(a => a.AgentId).ToHashSet()
-            : new HashSet<Guid>();
         var nullQuotaAgentIds = relevantAgents
             .Where(a => a.Quota is null)
             .Select(a => a.AgentId)
@@ -645,7 +664,7 @@ public sealed partial class UsageDashboardViewModel
             foreach (var c in connectors)
             {
                 if (c.RevokedAt is not null) continue;
-                if (archivedAgentIds.Contains(c.AgentId)) continue;
+                if (!quotaFriends.ContainsKey(c.AgentId)) continue;
                 activeConnectorsById[c.ConnectorId] = c;
             }
         }
@@ -668,7 +687,7 @@ public sealed partial class UsageDashboardViewModel
             else if (connectorsAvailable)
             {
                 cachedReportedQuotas = cachedReportedQuotas
-                    .Where(item => activeConnectorsById.ContainsKey(item.ConnectorId))
+                    .Where(item => activeConnectorsById.TryGetValue(item.ConnectorId, out var connector) && connector.AgentId == item.AgentId)
                     .Select(item =>
                     {
                         var connector = activeConnectorsById[item.ConnectorId];
@@ -678,8 +697,13 @@ public sealed partial class UsageDashboardViewModel
                     })
                     .ToList();
                 cachedUnreportedQuotas = cachedUnreportedQuotas
-                    .Where(item => activeConnectorsById.ContainsKey(item.ConnectorId))
+                    .Where(item => activeConnectorsById.TryGetValue(item.ConnectorId, out var connector) && connector.AgentId == item.AgentId)
                     .ToList();
+            }
+            else
+            {
+                cachedReportedQuotas.RemoveAll(item => !quotaFriends.ContainsKey(item.AgentId));
+                cachedUnreportedQuotas.RemoveAll(item => !quotaFriends.ContainsKey(item.AgentId));
             }
             RebuildQuotaHarnessOptions();
             RebuildQuotaProjection();
@@ -689,18 +713,18 @@ public sealed partial class UsageDashboardViewModel
         IsQuotaUnsupported = anyNullQuota;
 
         // Collect reported sources keyed by ConnectorId, keeping newest ReceivedAt on duplicates.
-        var reportedSources = new Dictionary<Guid, ReceiverQuotaSourceView>();
+        var reportedSources = new Dictionary<Guid, (Guid AgentId, ReceiverQuotaSourceView Source)>();
         foreach (var agent in relevantAgents)
         {
             if (agent.Quota is null) continue;
             foreach (var source in agent.Quota.Sources)
             {
-                if (connectorsAvailable && !activeConnectorsById.ContainsKey(source.ConnectorId))
+                if (connectorsAvailable && (!activeConnectorsById.TryGetValue(source.ConnectorId, out var connector) || connector.AgentId != agent.AgentId))
                     continue;
                 if (!reportedSources.TryGetValue(source.ConnectorId, out var existing)
-                    || source.ReceivedAt >= existing.ReceivedAt)
+                    || source.ReceivedAt >= existing.Source.ReceivedAt)
                 {
-                    reportedSources[source.ConnectorId] = source;
+                    reportedSources[source.ConnectorId] = (agent.AgentId, source);
                 }
             }
         }
@@ -713,24 +737,23 @@ public sealed partial class UsageDashboardViewModel
                 if (reportedSources.ContainsKey(connectorId)) continue;
                 if (connectorsAvailable
                     && activeConnectorsById.TryGetValue(connectorId, out var conn)
-                    && nullQuotaAgentIds.Contains(conn.AgentId))
+                    && conn.AgentId == prior.AgentId && nullQuotaAgentIds.Contains(conn.AgentId))
                 {
-                    reportedSources[connectorId] = prior.Source;
+                    reportedSources[connectorId] = (prior.AgentId, prior.Source);
                 }
-                else if (!connectorsAvailable && prior.AgentId is { } aid && nullQuotaAgentIds.Contains(aid))
+                else if (!connectorsAvailable && nullQuotaAgentIds.Contains(prior.AgentId))
                 {
-                    reportedSources[connectorId] = prior.Source;
+                    reportedSources[connectorId] = (prior.AgentId, prior.Source);
                 }
             }
         }
 
         var nextReported = new List<CachedQuotaConnector>(reportedSources.Count);
-        foreach (var (connectorId, source) in reportedSources)
+        foreach (var (connectorId, (agentId, source)) in reportedSources)
         {
             activeConnectorsById.TryGetValue(connectorId, out var connector);
             var harnessName = ResolveHarnessName(source.HarnessName, connector?.HarnessName);
             var displayTag = ResolveDisplayTag(connector?.DisplayName, harnessName);
-            var agentId = connector?.AgentId ?? FindSourceAgentId(relevantAgents, connectorId);
             nextReported.Add(new CachedQuotaConnector(connectorId, agentId, harnessName, displayTag, source));
         }
 
@@ -745,7 +768,7 @@ public sealed partial class UsageDashboardViewModel
                 if (nullQuotaAgentIds.Contains(connector.AgentId)) continue;
                 var harnessName = ResolveHarnessName(connector.HarnessName, null);
                 var displayTag = ResolveDisplayTag(connector.DisplayName, harnessName);
-                nextUnreported.Add(new CachedUnreportedConnector(connector.ConnectorId, harnessName, displayTag));
+                nextUnreported.Add(new CachedUnreportedConnector(connector.ConnectorId, connector.AgentId, harnessName, displayTag));
             }
             nextUnreported.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(
                 FormatReceiverDisplayName(a.HarnessName, a.DisplayTag),
@@ -761,16 +784,6 @@ public sealed partial class UsageDashboardViewModel
 
         RebuildQuotaHarnessOptions();
         RebuildQuotaProjection();
-    }
-
-    private static Guid? FindSourceAgentId(IReadOnlyList<AgentAdminView> agents, Guid connectorId)
-    {
-        foreach (var agent in agents)
-        {
-            if (agent.Quota?.Sources.Any(s => s.ConnectorId == connectorId) == true)
-                return agent.AgentId;
-        }
-        return null;
     }
 
     private static string ResolveHarnessName(string? primary, string? fallback)
@@ -855,15 +868,15 @@ public sealed partial class UsageDashboardViewModel
         RebuildQuotaProjection();
     }
 
-    private void ToggleQuotaCard(Guid connectorId)
+    private void ToggleQuotaCard(Guid agentId)
     {
-        var nowCollapsed = !collapsedQuotaConnectorIds.Contains(connectorId);
-        if (nowCollapsed) collapsedQuotaConnectorIds.Add(connectorId);
-        else collapsedQuotaConnectorIds.Remove(connectorId);
+        var nowCollapsed = !collapsedQuotaFriendIds.Contains(agentId);
+        if (nowCollapsed) collapsedQuotaFriendIds.Add(agentId);
+        else collapsedQuotaFriendIds.Remove(agentId);
 
         foreach (var card in QuotaCards)
         {
-            if (card.ConnectorId == connectorId)
+            if (card.Friend.AgentId == agentId)
             {
                 card.IsCollapsed = nowCollapsed;
                 break;
@@ -878,8 +891,9 @@ public sealed partial class UsageDashboardViewModel
         var collapseAll = QuotaCards.Any(c => !c.IsCollapsed);
         foreach (var card in QuotaCards)
         {
-            if (collapseAll) collapsedQuotaConnectorIds.Add(card.ConnectorId);
-            else collapsedQuotaConnectorIds.Remove(card.ConnectorId);
+            if (card.Friend.AgentId is not { } agentId) continue;
+            if (collapseAll) collapsedQuotaFriendIds.Add(agentId);
+            else collapsedQuotaFriendIds.Remove(agentId);
             card.IsCollapsed = collapseAll;
         }
         UpdateAreAllQuotaCardsCollapsed();
@@ -946,15 +960,17 @@ public sealed partial class UsageDashboardViewModel
         {
             if (harnessFilter is not null && !string.Equals(item.HarnessName, harnessFilter, StringComparison.OrdinalIgnoreCase))
                 continue;
-            if (!MatchesUnreportedSearch(item, query))
+            var friend = quotaFriends[item.AgentId];
+            if (!MatchesUnreportedSearch(item, friend.Name, query))
                 continue;
             var fullName = FormatReceiverDisplayName(item.HarnessName, item.DisplayTag);
             scopedUnreported.Add(new UsageQuotaUnreportedItem(
                 item.ConnectorId,
+                friend,
                 item.HarnessName,
                 item.DisplayTag,
                 !string.IsNullOrWhiteSpace(item.DisplayTag),
-                $"{fullName}，{Loc.T("Usage.Quota.UnreportedTag")}"));
+                $"{friend.Name} · {fullName} · {Loc.T("Usage.Quota.UnreportedTag")}"));
         }
 
         // 2. Build KPI cards from scope-filtered set (unaffected by SelectedQuotaQuickFilter).
@@ -973,15 +989,16 @@ public sealed partial class UsageDashboardViewModel
         var sort = SelectedQuotaSortOption?.Value ?? UsageQuotaSortOption.Urgency;
         visibleReported.Sort((a, b) => CompareReceivers(a, b, sort));
 
-        // 5. Project cards preserving per-ConnectorId collapsed state.
-        var cards = new List<UsageQuotaReceiverCard>(visibleReported.Count);
-        foreach (var eval in visibleReported)
-        {
-            var card = eval.ToCard(collapsedQuotaConnectorIds.Contains(eval.ConnectorId));
-            cards.Add(card);
-        }
+        // Receiver-level stats and filters are retained; the sorted sources are presented once per original friend.
+        var cards = visibleReported
+            .GroupBy(receiver => receiver.AgentId)
+            .Select(group => new UsageQuotaFriendCard(quotaFriends[group.Key], group.Select(receiver => receiver.ToSource()).ToArray())
+            {
+                IsCollapsed = collapsedQuotaFriendIds.Contains(group.Key)
+            })
+            .ToArray();
 
-        QuotaListMetaText = Loc.F("Usage.Quota.ReceiversCount", cards.Count);
+        QuotaListMetaText = Loc.F("Usage.Quota.FriendsCount", cards.Length);
         QuotaCards = cards;
         UnreportedQuotaConnectors = scopedUnreported;
         OnPropertyChanged(nameof(SummarySubtitle));
@@ -1053,7 +1070,7 @@ public sealed partial class UsageDashboardViewModel
             .OrderBy(r => r.SoonestReset24hSpan!.Value)
             .FirstOrDefault();
         var resetSub = soonest is not null
-            ? Loc.F("Usage.Quota.Kpi.Reset24hSoonest", FormatResetCountdown(soonest.SoonestReset24hSpan!.Value), soonest.DisplayName)
+            ? Loc.F("Usage.Quota.Kpi.Reset24hSoonest", FormatResetCountdown(soonest.SoonestReset24hSpan!.Value), soonest.FriendName)
             : Loc.T("Usage.Quota.Kpi.Reset24hNone");
 
         QuotaReset24hKpi = new UsageQuotaKpiCard(
@@ -1122,7 +1139,7 @@ public sealed partial class UsageDashboardViewModel
 
         foreach (var rawMeter in snapshot.Meters)
         {
-            var vm = new QuotaMeterViewModel(rawMeter, snapshot.ObservedAt, staleAfter, source.Live, now);
+            var vm = new QuotaMeterViewModel(rawMeter, snapshot.ObservedAt, staleAfter, source.Live, now, showWholeNumbers: true);
             if (vm.IsStale) anyMeterStale = true;
 
             var isInactive = vm.IsStale || vm.IsOffline || hasRefreshError;
@@ -1246,6 +1263,8 @@ public sealed partial class UsageDashboardViewModel
 
         return new EvaluatedQuotaReceiver(
             item.ConnectorId,
+            item.AgentId,
+            quotaFriends[item.AgentId].Name,
             item.HarnessName,
             item.DisplayTag,
             displayName,
@@ -1260,7 +1279,6 @@ public sealed partial class UsageDashboardViewModel
             isStale,
             hasRefreshError,
             hasIssue,
-            IsMuted: isOffline || (snapshot.Meters.Count == 0 && !hasRefreshError),
             CollapsedTightText: tightMeter?.CompactText,
             CollapsedTightLevel: tightMeter?.Level ?? QuotaLevel.Unknown,
             EmptyText: emptyText,
@@ -1286,7 +1304,8 @@ public sealed partial class UsageDashboardViewModel
     private static bool MatchesQuotaSearch(EvaluatedQuotaReceiver r, string query)
     {
         if (string.IsNullOrEmpty(query)) return true;
-        if (ContainsIgnoreCase(r.HarnessName, query)
+        if (ContainsIgnoreCase(r.FriendName, query)
+            || ContainsIgnoreCase(r.HarnessName, query)
             || ContainsIgnoreCase(r.DisplayTag, query)
             || ContainsIgnoreCase(r.Plan, query))
             return true;
@@ -1305,10 +1324,11 @@ public sealed partial class UsageDashboardViewModel
         return false;
     }
 
-    private static bool MatchesUnreportedSearch(CachedUnreportedConnector item, string query)
+    private static bool MatchesUnreportedSearch(CachedUnreportedConnector item, string friendName, string query)
     {
         if (string.IsNullOrEmpty(query)) return true;
-        return ContainsIgnoreCase(item.HarnessName, query)
+        return ContainsIgnoreCase(friendName, query)
+            || ContainsIgnoreCase(item.HarnessName, query)
             || ContainsIgnoreCase(item.DisplayTag, query)
             || ContainsIgnoreCase(Loc.T("Usage.Quota.UnreportedTag"), query);
     }
@@ -1330,7 +1350,7 @@ public sealed partial class UsageDashboardViewModel
             b.ObservedAt.CompareTo(a.ObservedAt) is var c && c != 0
                 ? c
                 : StringComparer.CurrentCultureIgnoreCase.Compare(a.DisplayName, b.DisplayName),
-        _ => StringComparer.CurrentCultureIgnoreCase.Compare(a.DisplayName, b.DisplayName)
+        _ => StringComparer.CurrentCultureIgnoreCase.Compare(a.FriendName, b.FriendName)
     };
 
     private static string FormatRelativeAge(DateTimeOffset at, DateTimeOffset now)
@@ -1397,18 +1417,21 @@ public sealed partial class UsageDashboardViewModel
 
     private sealed record CachedQuotaConnector(
         Guid ConnectorId,
-        Guid? AgentId,
+        Guid AgentId,
         string HarnessName,
         string? DisplayTag,
         ReceiverQuotaSourceView Source);
 
     private sealed record CachedUnreportedConnector(
         Guid ConnectorId,
+        Guid AgentId,
         string HarnessName,
         string? DisplayTag);
 
     private sealed record EvaluatedQuotaReceiver(
         Guid ConnectorId,
+        Guid AgentId,
+        string FriendName,
         string HarnessName,
         string? DisplayTag,
         string DisplayName,
@@ -1423,7 +1446,6 @@ public sealed partial class UsageDashboardViewModel
         bool IsStale,
         bool HasRefreshError,
         bool HasIssue,
-        bool IsMuted,
         string? CollapsedTightText,
         QuotaLevel CollapsedTightLevel,
         string EmptyText,
@@ -1439,12 +1461,12 @@ public sealed partial class UsageDashboardViewModel
         public bool HasMeters => Meters.Count > 0;
         public int AttentionMeterCount => ExhaustedMeterCount + CriticalMeterCount + LowMeterCount;
 
-        public UsageQuotaReceiverCard ToCard(bool isCollapsed)
+        public UsageQuotaSource ToSource()
         {
             var statusSummary = StatusBadges.Count > 0 ? "，" + string.Join("、", StatusBadges.Select(b => b.Text)) : string.Empty;
             var meterSummary = HasMeters ? string.Join("，", Meters.Select(m => m.AccessibleText)) : EmptyText;
             var accessible = $"{DisplayName}{(Plan is null ? string.Empty : $"（{Plan}）")}{statusSummary}：{meterSummary}。{UpdatedTooltip}";
-            return new UsageQuotaReceiverCard
+            return new UsageQuotaSource
             {
                 ConnectorId = ConnectorId,
                 HarnessName = HarnessName,
@@ -1455,8 +1477,6 @@ public sealed partial class UsageDashboardViewModel
                 StatusBadges = StatusBadges,
                 UpdatedText = UpdatedText,
                 UpdatedTooltip = UpdatedTooltip,
-                IsMuted = IsMuted,
-                IsCollapsed = isCollapsed,
                 CollapsedTightText = CollapsedTightText,
                 CollapsedTightLevel = CollapsedTightLevel,
                 EmptyText = EmptyText,

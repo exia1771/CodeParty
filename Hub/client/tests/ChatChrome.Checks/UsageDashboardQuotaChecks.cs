@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
@@ -5,8 +6,10 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Controls;
+using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.Views.Shell;
@@ -22,8 +25,20 @@ internal static partial class UsageDashboardChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckQuotaEntry();
         var samples = new QuotaSamples();
+        var avatarDirectory = Directory.CreateTempSubdirectory("codeparty-quota-avatars-");
+        var avatars = new AvatarStore(avatarDirectory.FullName);
+        var avatarPath = Path.Combine(avatarDirectory.FullName, "sample.png");
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null,
+            new byte[] { 64, 128, 192, 255 }, 4)));
+        using (var image = File.Create(avatarPath))
+            encoder.Save(image);
+        var avatar = avatars.ImportAsync(avatarPath);
+        Pump(avatar);
+        samples.AvatarRef = avatar.Result.AvatarRef;
         var hub = new UsageHub(samples);
-        var vm = new UsageDashboardViewModel(hub.Gateway, () => hub.TeamId, new FixedExchangeRateProvider(null), requestUsageEnabled: true);
+        var vm = new UsageDashboardViewModel(hub.Gateway, () => hub.TeamId, new FixedExchangeRateProvider(null),
+            requestUsageEnabled: true, avatars: avatars);
         var window = new UsageDashboardWindow(vm) { ShowInTaskbar = false, Width = 1100, Height = 870 };
         var view = (UsageDashboardQuotaView)window.FindName("QuotasViewHost");
         T Find<T>(string key) where T : FrameworkElement => (T)(window.FindName(key) ?? view.FindName(key));
@@ -74,7 +89,16 @@ internal static partial class UsageDashboardChecks
             WaitFor(() => !vm.IsLoading && hub.LastQuery?.To - hub.LastQuery?.From == TimeSpan.FromDays(7), "overview time range");
             Tab("QuotasTabButton");
             var cards = Find<ItemsControl>("QuotaCardList");
-            WaitFor(() => view.IsVisible && cards.Items.Count == 6 && Find<Button>("RefreshButton").IsEnabled, "six quota cards");
+            WaitFor(() => view.IsVisible && cards.Items.Count == 5 && Find<Button>("RefreshButton").IsEnabled, "five original friends");
+            WaitFor(() => Descendants<Avatar>(cards).Any(item => item.Name == "FriendAvatar" && item.ImageSource is not null),
+                "original friend's saved avatar");
+            Assert(Descendants<TextBlock>(cards).Any(item => item.Name == "FriendName" && item.Text == "小岚")
+                && vm.QuotaCards.Single(card => card.Friend.Name == "小岚").Sources.Count == 2
+                && vm.UnreportedQuotaConnectors.Count == 1,
+                "friend cards must display original names, group their receivers and omit unmatched clone connectors");
+            Assert(!Descendants<Border>(cards).Single(item => item.Name == "SingleSourcePlan"
+                && item.DataContext is UsageQuotaFriendCard { HasMultipleSources: true }).IsVisible,
+                "a friend with multiple receivers must only show plans in the individual source headings");
             Assert(!time.IsVisible && !Find<StackPanel>("StatusBannerHost").IsVisible && !Find<DockPanel>("ActiveFilterBar").IsVisible,
                 "usage filters or banners leaked into quotas");
             Assert(Descendants<QuotaBar>(cards).Count(b => b.IsVisible) == 6, "balance, credit or unknown got a ratio");
@@ -133,17 +157,17 @@ internal static partial class UsageDashboardChecks
             search.SetCurrentValue(TextBox.TextProperty, "Codex");
             WaitFor(() => cards.Items.Count == 1, "quota search");
             Invoke(Find<Button>("ClearQuotaSearchButton"));
-            WaitFor(() => cards.Items.Count == 6, "clear search");
+            WaitFor(() => cards.Items.Count == 5, "clear search");
             Invoke(Find<Button>("AttentionKpi"));
             Assert(cards.Items.Count == 2, "KPI list filter");
             Invoke(Find<Button>("AttentionKpi"));
-            Assert(cards.Items.Count == 6, "KPI repeat should clear");
+            Assert(cards.Items.Count == 5, "KPI repeat should clear");
             var harness = Find<ComboBox>("QuotaHarnessSelector");
             harness.SetCurrentValue(ComboBox.SelectedIndexProperty, 1);
             Drain();
-            Assert(cards.Items.Count < 6 && Find<DockPanel>("ActiveFilterBar").IsVisible, "harness did not narrow results");
+            Assert(cards.Items.Count < 5 && Find<DockPanel>("ActiveFilterBar").IsVisible, "harness did not narrow results");
             Invoke(Find<Button>("ResetFiltersButton"));
-            WaitFor(() => cards.Items.Count == 6, "reset only quotas");
+            WaitFor(() => cards.Items.Count == 5, "reset only quotas");
             var settings = Find<ToggleButton>("MoreFiltersToggle");
             settings.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
             Drain();
@@ -184,7 +208,7 @@ internal static partial class UsageDashboardChecks
             Invoke(Find<Button>("RefreshButton"));
             WaitFor(() => Find<TextBlock>("QuotaCompatibility").IsVisible && Find<Button>("RefreshButton").IsEnabled,
                 "compatibility hint after incomplete quota response");
-            Assert(cards.Items.Count == 6, "incomplete reply discarded valid snapshots");
+            Assert(cards.Items.Count == 5, "incomplete reply discarded valid snapshots");
             Tab("OverviewTabButton");
             Assert(!view.IsVisible && time.IsVisible && Find<ComboBox>("FriendSelector").IsVisible &&
                 Find<ComboBox>("ModelSelector").IsVisible && vm.TimePreset == UsageDashboardTimePreset.Last7Days,
@@ -194,6 +218,7 @@ internal static partial class UsageDashboardChecks
         finally
         {
             window.Close();
+            avatarDirectory.Delete(recursive: true);
             SetPalette("Light");
             AppLocalization.Current.Apply(language);
             SynchronizationContext.SetSynchronizationContext(previous);
@@ -250,22 +275,50 @@ internal static partial class UsageDashboardChecks
     {
         private readonly Guid[] ids = Enumerable.Range(0, 7).Select(_ => Guid.NewGuid()).ToArray();
         private readonly string[] names = ["Codex", "Claude Code", "MiniMax", "DeepSeek", "Antigravity", "Local", "Codex"];
+        private readonly Guid[] friends = Enumerable.Range(0, 5).Select(_ => Guid.NewGuid()).ToArray();
+        private readonly string[] friendNames = ["小岚", "阿澈", "木木", "大肥鱼", "小海螺"];
+        private readonly Guid cloneId = Guid.NewGuid();
+        private readonly Guid cloneConnector = Guid.NewGuid();
         public int Reads;
         public bool MissingQuota;
+        public string? AvatarRef;
 
-        public ConnectorsResult Directory(Guid agent) => new()
+        private Guid Owner(int index) => friends[index >= friends.Length ? 0 : index];
+
+        public ConnectorsResult Directory() => new()
         {
             Connectors = names.Select((name, index) => new ConnectorView
             {
-                ConnectorId = ids[index], AgentId = agent, EntryType = "mcp", Capabilities = [], ProjectAllowlist = [],
+                ConnectorId = ids[index], AgentId = Owner(index), EntryType = "mcp", Capabilities = [], ProjectAllowlist = [],
                 HarnessName = name, DisplayName = index == 1 ? "Studio" : index == 6 ? "API" : name
+            }).Append(new ConnectorView
+            {
+                ConnectorId = cloneConnector, AgentId = cloneId, AgentName = "小岚（克隆）",
+                EntryType = "mcp", Capabilities = [], ProjectAllowlist = [], HarnessName = "Codex"
             }).ToArray()
         };
 
-        public AgentQuotaView? Read()
+        public AgentsResult ReadAgents(Guid teamId)
         {
             Interlocked.Increment(ref Reads);
-            if (MissingQuota) return null;
+            var sources = MissingQuota ? [] : ReadSources();
+            return new AgentsResult
+            {
+                Agents = friends.Select((friend, index) => new AgentAdminView
+                {
+                    AgentId = friend, TeamId = teamId, Name = friendNames[index], Role = "developer",
+                    Responsibilities = "", Permissions = [], Archived = false, Version = 1,
+                    AvatarRef = index == 0 ? AvatarRef : null,
+                    Quota = MissingQuota ? null : new AgentQuotaView
+                    {
+                        Sources = sources.Where(source => Owner(Array.IndexOf(ids, source.ConnectorId)) == friend).ToArray()
+                    }
+                }).ToArray()
+            };
+        }
+
+        private ReceiverQuotaSourceView[] ReadSources()
+        {
             var now = DateTimeOffset.UtcNow;
             ReceiverQuotaMeter Period(string label, string? value, int hours) => new()
             {
@@ -281,11 +334,9 @@ internal static partial class UsageDashboardChecks
                     Error = i == 3 ? new ReceiverQuotaError { Code = "unauthorized", At = now } : null
                 }
             };
-            return new AgentQuotaView
-            {
-                Sources =
+            return
                 [
-                    Source(0, "Plus", Period("5 小时", "37", 2), Period("本周", "82", 86)),
+                    Source(0, "Plus", Period("5 小时", "86.689639091492", 2), Period("本周", "82", 86)),
                     Source(1, "Max", Period("5 小时", "8", 1), Period("本周", "21", 76)),
                     Source(2, null, Period("今日", "0", 5), new ReceiverQuotaMeter
                         { Id = "credits", Label = "积分", Kind = "credits", Unit = "credits", UnitLabel = "积分", Remaining = "420", Quality = "reported" }),
@@ -293,8 +344,7 @@ internal static partial class UsageDashboardChecks
                         { Id = "balance", Label = "余额", Kind = "balance", Unit = "currency", Currency = "CNY", Remaining = "12.50", Quality = "reported" }),
                     Source(4, null, Period("今日", "5", -1), Period("本月", null, 120)),
                     Source(5, null)
-                ]
-            };
+                ];
         }
     }
 }

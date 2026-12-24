@@ -41,13 +41,6 @@
             <Setter Property="CornerRadius" Value="9" />
             <Setter Property="TextElement.FontSize" Value="11.5" />
         </Style>
-        <Style x:Key="ReceiverIcon" TargetType="Border">
-            <Setter Property="Width" Value="28" />
-            <Setter Property="Height" Value="28" />
-            <Setter Property="CornerRadius" Value="9" />
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
-            <Setter Property="Margin" Value="0,0,10,0" />
-        </Style>
         <Style x:Key="KpiButton" TargetType="Button" BasedOn="{StaticResource QuotaAction}">
             <Setter Property="Command" Value="{Binding DataContext.SelectQuotaQuickFilterCommand, RelativeSource={RelativeSource AncestorType=shell:UsageDashboardQuotaView}}" />
             <Setter Property="CommandParameter" Value="{Binding Filter}" />
@@ -211,13 +204,13 @@
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
-        <DataTemplate x:Key="ReceiverCard">
+        <DataTemplate x:Key="FriendCard">
             <Border x:Name="QuotaCard" CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" Margin="0,0,0,8"
                     BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}">
                 <StackPanel>
                     <Button x:Name="CardHeader" Style="{StaticResource QuotaAction}" Padding="18,11"
                             Command="{Binding DataContext.ToggleQuotaCardCommand, RelativeSource={RelativeSource AncestorType=shell:UsageDashboardQuotaView}}"
-                            CommandParameter="{Binding ConnectorId}" AutomationProperties.Name="{Binding AccessibleText}">
+                            CommandParameter="{Binding Friend.AgentId}" AutomationProperties.Name="{Binding AccessibleText}">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
@@ -229,22 +222,21 @@
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
-                            <Grid VerticalAlignment="Center" ToolTip="{Binding ConnectionTooltip}">
-                                <Border Style="{StaticResource ReceiverIcon}">
-                                    <controls:HubIcon Kind="Plug" Width="16" Height="16" Foreground="{DynamicResource Brush.AccentStrong}" />
-                                </Border>
+                            <Grid VerticalAlignment="Center" Margin="0,0,10,0" ToolTip="{Binding SingleSource.ConnectionTooltip}">
+                                <controls:Avatar x:Name="FriendAvatar" Size="28" Initial="{Binding Friend.Initial}"
+                                                 StartColor="{Binding Friend.StartColor}" EndColor="{Binding Friend.EndColor}"
+                                                 ImageSource="{Binding Friend.AvatarImage}" />
                                 <Ellipse x:Name="ConnectionDot" Fill="{DynamicResource Brush.Connection.Ready}" Width="10" Height="10"
                                          Stroke="{DynamicResource Brush.Surface.Card}" StrokeThickness="1.5"
-                                         HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,8,-1" />
+                                         HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-1,-1"
+                                         Visibility="{Binding HasMultipleSources, Converter={StaticResource CollapsedWhen}}" />
                             </Grid>
                             <WrapPanel x:Name="Identity" Grid.Column="1" VerticalAlignment="Center" Margin="0,0,5,0">
-                                <TextBlock Text="{Binding HarnessName}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
-                                           ToolTip="{Binding HarnessName}" VerticalAlignment="Center" />
-                                <TextBlock Text="{Binding DisplayTag, StringFormat=· {0}}" ToolTip="{Binding DisplayTag}" Style="{StaticResource Caption}"
-                                           Margin="5,0,0,0" Visibility="{Binding HasDisplayTag, Converter={StaticResource VisibleWhen}}" />
-                                <Border Style="{StaticResource Chip}" Visibility="{Binding HasPlan, Converter={StaticResource VisibleWhen}}"
+                                <TextBlock x:Name="FriendName" Text="{Binding Friend.Name}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding Friend.Name}" VerticalAlignment="Center" />
+                                <Border x:Name="SingleSourcePlan" Style="{StaticResource Chip}" Visibility="{Binding HasSingleSourcePlan, Converter={StaticResource VisibleWhen}}"
                                         Background="{DynamicResource Brush.AccentSoft}" TextElement.Foreground="{DynamicResource Brush.AccentStrong}">
-                                    <TextBlock Text="{Binding Plan}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding SingleSource.Plan}" TextTrimming="CharacterEllipsis" />
                                 </Border>
                                 <Border x:Name="TightBadge" Style="{StaticResource Chip}" Background="{DynamicResource Brush.DangerSoft}"
                                         TextElement.Foreground="{DynamicResource Brush.Danger}" Visibility="Collapsed">
@@ -252,12 +244,12 @@
                                 </Border>
                             </WrapPanel>
                             <WrapPanel x:Name="Status" Grid.Column="2" VerticalAlignment="Center">
-                                <ItemsControl ItemsSource="{Binding StatusBadges}" ItemTemplate="{StaticResource StatusBadge}">
+                                <ItemsControl ItemsSource="{Binding SingleSource.StatusBadges}" ItemTemplate="{StaticResource StatusBadge}">
                                     <ItemsControl.ItemsPanel>
                                         <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
                                     </ItemsControl.ItemsPanel>
                                 </ItemsControl>
-                                <TextBlock Text="{Binding UpdatedText}" Style="{StaticResource Caption}" ToolTip="{Binding UpdatedTooltip}" />
+                                <TextBlock Text="{Binding SingleSource.UpdatedText}" Style="{StaticResource Caption}" ToolTip="{Binding SingleSource.UpdatedTooltip}" />
                             </WrapPanel>
                             <controls:HubIcon x:Name="Fold" Grid.Column="3" Kind="ChevronDown" Width="14" Height="14"
                                               Margin="10,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
@@ -265,17 +257,38 @@
                     </Button>
                     <StackPanel x:Name="MetersHost" Visibility="{Binding IsCollapsed, Converter={StaticResource CollapsedWhen}}" Margin="0,0,0,6">
                         <Border Height="1" Background="{DynamicResource Brush.BorderHairline}" Margin="0,0,0,4" />
-                        <ItemsControl ItemsSource="{Binding Meters}" ItemTemplate="{StaticResource MeterRow}" />
-                        <TextBlock x:Name="NoMeters" Style="{StaticResource Caption}" Margin="18,4,18,6" Text="{Binding EmptyText}"
-                                   Visibility="{Binding HasMeters, Converter={StaticResource CollapsedWhen}}" />
+                        <ItemsControl ItemsSource="{Binding Sources}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel>
+                                        <WrapPanel Margin="18,5,18,1"
+                                                   Visibility="{Binding DataContext.HasMultipleSources, RelativeSource={RelativeSource AncestorType=ItemsControl}, Converter={StaticResource VisibleWhen}}">
+                                            <TextBlock Text="{Binding HarnessName}" Style="{StaticResource Caption}" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding DisplayTag, StringFormat=· {0}}" Style="{StaticResource Caption}"
+                                                       Margin="5,0,0,0" Visibility="{Binding HasDisplayTag, Converter={StaticResource VisibleWhen}}" />
+                                            <Border Style="{StaticResource Chip}" Visibility="{Binding HasPlan, Converter={StaticResource VisibleWhen}}">
+                                                <TextBlock Text="{Binding Plan}" />
+                                            </Border>
+                                            <ItemsControl Margin="6,0,0,0" ItemsSource="{Binding StatusBadges}" ItemTemplate="{StaticResource StatusBadge}">
+                                                <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                            </ItemsControl>
+                                            <TextBlock Text="{Binding UpdatedText}" Style="{StaticResource Caption}" ToolTip="{Binding UpdatedTooltip}" />
+                                        </WrapPanel>
+                                        <ItemsControl ItemsSource="{Binding Meters}" ItemTemplate="{StaticResource MeterRow}" />
+                                        <TextBlock x:Name="NoMeters" Style="{StaticResource Caption}" Margin="18,4,18,6" Text="{Binding EmptyText}"
+                                                   Visibility="{Binding HasMeters, Converter={StaticResource CollapsedWhen}}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
                     </StackPanel>
                 </StackPanel>
             </Border>
             <DataTemplate.Triggers>
-                <DataTrigger Binding="{Binding ConnectionState}" Value="Offline">
+                <DataTrigger Binding="{Binding SingleSource.ConnectionState}" Value="Offline">
                     <Setter TargetName="ConnectionDot" Property="Fill" Value="{DynamicResource Brush.Connection.Offline}" />
                 </DataTrigger>
-                <DataTrigger Binding="{Binding ConnectionState}" Value="Error">
+                <DataTrigger Binding="{Binding SingleSource.ConnectionState}" Value="Error">
                     <Setter TargetName="ConnectionDot" Property="Fill" Value="{DynamicResource Brush.Connection.Blocked}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsCollapsed}" Value="True">
@@ -383,7 +396,7 @@
             <TextBlock Text="{loc:T Usage.Quota.EmptyTitle}" Style="{StaticResource Caption}" Margin="0,24" HorizontalAlignment="Center"
                        Visibility="{Binding ShowQuotaEmptyState, Converter={StaticResource VisibleWhen}}" />
             <ItemsControl x:Name="QuotaCardList" Grid.IsSharedSizeScope="True"
-                          ItemsSource="{Binding QuotaCards}" ItemTemplate="{StaticResource ReceiverCard}" />
+                          ItemsSource="{Binding QuotaCards}" ItemTemplate="{StaticResource FriendCard}" />
             <Grid x:Name="UnreportedSection" Visibility="{Binding ShowUnreportedSection, Converter={StaticResource VisibleWhen}}">
                 <Rectangle RadiusX="10" RadiusY="10" StrokeDashArray="4,3" Stroke="{DynamicResource Brush.BorderStrong}"
                            Fill="{DynamicResource Brush.Surface.Sunken}" />
@@ -414,11 +427,12 @@
                                     <Border DockPanel.Dock="Right" Style="{StaticResource Chip}">
                                         <TextBlock Text="{loc:T Usage.Quota.UnreportedTag}" />
                                     </Border>
-                                    <Border DockPanel.Dock="Left" Style="{StaticResource ReceiverIcon}" Background="{DynamicResource Brush.Surface.Card}">
-                                        <controls:HubIcon Kind="Plug" Height="15" Width="15" Foreground="{DynamicResource Brush.TextMuted}" />
-                                    </Border>
+                                    <controls:Avatar DockPanel.Dock="Left" Size="24" Margin="0,0,10,0" Initial="{Binding Friend.Initial}"
+                                                     StartColor="{Binding Friend.StartColor}" EndColor="{Binding Friend.EndColor}"
+                                                     ImageSource="{Binding Friend.AvatarImage}" />
                                     <WrapPanel VerticalAlignment="Center">
-                                        <TextBlock Text="{Binding HarnessName}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding Friend.Name}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding HarnessName, StringFormat=· {0}}" Style="{StaticResource Caption}" Margin="6,0,0,0" />
                                         <TextBlock Text="{Binding DisplayTag}" Style="{StaticResource Caption}" Margin="6,0,0,0" />
                                     </WrapPanel>
                                 </DockPanel>

@@ -235,7 +235,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
             IsAllSettingsOpen = true;
         });
-        UsageDashboard = new UsageDashboardViewModel(gateway, () => SelectedGroup?.TeamId ?? serviceGroups.FirstOrDefault()?.TeamId);
+        UsageDashboard = new UsageDashboardViewModel(
+            gateway, () => SelectedGroup?.TeamId ?? serviceGroups.FirstOrDefault()?.TeamId, avatars: avatars);
         OpenUsageDashboardCommand = new RelayCommand(() =>
         {
             IsSettingsOpen = false;

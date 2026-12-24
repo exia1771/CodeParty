@@ -37,7 +37,7 @@ internal static class UsageDashboardQuotaVmChecks
 
         // Switch to Quotas tab -> loads Team A quotas without touching Overview filters.
         vm.IsQuotasTab = true;
-        WaitFor(() => !vm.IsQuotasLoading && vm.QuotaCards.Count == 7,
+        WaitFor(() => !vm.IsQuotasLoading && vm.QuotaCards.Count == 5,
             () => $"quota tab initial load (loading={vm.IsQuotasLoading}, cards={vm.QuotaCards.Count}, err={vm.QuotaError}, unsupported={vm.IsQuotaUnsupported})");
         Drain();
 
@@ -50,6 +50,7 @@ internal static class UsageDashboardQuotaVmChecks
             $"Expected reported KPI 7 / 8, got {vm.QuotaReportedKpi.PrimaryText} {vm.QuotaReportedKpi.UnitText}");
         Assert(vm.UnreportedQuotaConnectors.Count == 1
             && vm.UnreportedQuotaConnectors[0].ConnectorId == hub.ConnFriendAUnreported
+            && vm.UnreportedQuotaConnectors[0].Friend.AgentId == hub.FriendAId
             && vm.UnreportedQuotaConnectors[0].DisplayTag == "API Key",
             "Unreported diff must identify FriendA's second connector while excluding revoked and archived connectors");
         Assert(vm.ShowUnreportedSection, "Unreported section should be visible by default on All filter");
@@ -69,22 +70,30 @@ internal static class UsageDashboardQuotaVmChecks
             $"Expected Issues KPI = 2 (deduplicated per connector), got {vm.QuotaIssuesKpi.PrimaryText}");
 
         // Verify default Urgency order: MiniMax (exhausted 0%) -> Claude (crit 8%) -> Error Antigravity (500) -> Codex/DeepSeek (100) -> Offline Antigravity (10) -> Unlimited MiniMax (-50).
-        Assert(vm.QuotaCards[0].ConnectorId == hub.ConnMiniMaxActive, "Exhausted card must sort first");
-        Assert(vm.QuotaCards[1].ConnectorId == hub.ConnClaudeActive, "Critical card must sort second");
-        Assert(vm.QuotaCards[2].ConnectorId == hub.ConnAgyError, "Refresh-error card must sort above healthy cards");
-        Assert(vm.QuotaCards[^1].ConnectorId == hub.ConnMiniMaxUnlimited
-            && !vm.QuotaCards[^1].HasMeters
-            && vm.QuotaCards[^1].EmptyText == Loc.T("Usage.Quota.EmptyMeters"),
-            "Empty-meters reported card must sort last and show empty-meters text");
+        Assert(vm.QuotaCards[0].Sources[0].ConnectorId == hub.ConnMiniMaxActive, "Exhausted friend's card must sort first");
+        Assert(vm.QuotaCards[1].Sources[0].ConnectorId == hub.ConnClaudeActive, "Critical friend's card must sort second");
+        Assert(vm.QuotaCards[2].Sources[0].ConnectorId == hub.ConnAgyError, "Refresh-error friend's card must sort above healthy cards");
+        var miniMax = vm.QuotaCards[0].Sources.Single(source => source.ConnectorId == hub.ConnMiniMaxUnlimited);
+        Assert(!miniMax.HasMeters && miniMax.EmptyText == Loc.T("Usage.Quota.EmptyMeters"),
+            "An empty source must remain visible under its friend");
 
         // Verify no-limit balances/credits have HasRatio == false and neutral level, while unknown remaining shows Unknown.
-        var deepSeek = vm.QuotaCards.First(c => c.ConnectorId == hub.ConnDeepSeek);
+        var owner = vm.QuotaCards.Single(card => card.Friend.AgentId == hub.FriendCId);
+        Assert(owner.Friend.Name == "龙娘" && owner.Sources.Count == 2, "Both reported receivers must share one original friend card");
+        var deepSeek = owner.Sources.Single(source => source.ConnectorId == hub.ConnDeepSeek);
         Assert(deepSeek.Meters.Count == 2 && deepSeek.Meters.All(m => !m.HasRatio && !m.IsUrgentRow),
             "DeepSeek balances without limit must not render ratio bar or auto-flag urgency");
-        var codex = vm.QuotaCards.First(c => c.ConnectorId == hub.ConnCodex);
-        Assert(codex.Meters.Single(m => m.Id == "credits").HasRatio == false,
+        var codex = owner.Sources.Single(source => source.ConnectorId == hub.ConnCodex);
+        var credits = codex.Meters.Single(m => m.Id == "credits");
+        Assert(!credits.HasRatio,
             "Codex credits without limit must have HasRatio == false");
-        var agyErr = vm.QuotaCards.First(c => c.ConnectorId == hub.ConnAgyError);
+        var fiveHour = codex.Meters.Single(m => m.Id == "five_hour");
+        Assert(fiveHour.ValueText == Loc.F("Member.0372", "87")
+            && credits.ValueText == "420 " + Loc.T("Member.0375")
+            && deepSeek.Meters[0].ValueText == "CNY 13",
+            "Quota percentages, credits and balances must display whole numbers");
+        Assert(fiveHour.Ratio is > 0.866 and < 0.867, "Display rounding must preserve the quota bar ratio");
+        var agyErr = vm.QuotaCards.SelectMany(card => card.Sources).Single(source => source.ConnectorId == hub.ConnAgyError);
         Assert(agyErr.StatusBadges.Any(b => b.Text.Contains(Loc.T("Member.0380"), StringComparison.Ordinal)),
             "Refresh-failed card header must include localized error reason badge");
         Assert(agyErr.Meters.Single(m => m.Id == "claude_gpt_5h").IsUnknown,
@@ -96,7 +105,7 @@ internal static class UsageDashboardQuotaVmChecks
         Assert(vm.QuotaReportedKpi.PrimaryText == "7" && vm.QuotaIssuesKpi.PrimaryText == "2",
             "KPI quick filter must not change KPI summary totals");
         vm.SelectQuotaQuickFilterCommand.Execute(UsageQuotaQuickFilter.Attention);
-        Assert(vm.SelectedQuotaQuickFilter == UsageQuotaQuickFilter.All && vm.QuotaCards.Count == 7,
+        Assert(vm.SelectedQuotaQuickFilter == UsageQuotaQuickFilter.All && vm.QuotaCards.Count == 5,
             "Re-clicking active KPI quick filter must clear back to All");
 
         // Harness & search filters affect BOTH KPI totals and list.
@@ -108,10 +117,10 @@ internal static class UsageDashboardQuotaVmChecks
 
         // Collapse preservation across sort/filter + ToggleAll.
         vm.ResetQuotaFilters();
-        vm.ToggleQuotaCardCommand.Execute(hub.ConnClaudeActive);
-        Assert(vm.QuotaCards.First(c => c.ConnectorId == hub.ConnClaudeActive).IsCollapsed, "Single card collapse toggle failed");
+        vm.ToggleQuotaCardCommand.Execute(hub.FriendAId);
+        Assert(vm.QuotaCards.Single(c => c.Friend.AgentId == hub.FriendAId).IsCollapsed, "Single card collapse toggle failed");
         vm.SelectedQuotaSortOption = vm.QuotaSortOptions.First(o => o.Value == UsageQuotaSortOption.Name);
-        Assert(vm.QuotaCards.First(c => c.ConnectorId == hub.ConnClaudeActive).IsCollapsed, "Collapse state must survive re-sorting");
+        Assert(vm.QuotaCards.Single(c => c.Friend.AgentId == hub.FriendAId).IsCollapsed, "Collapse state must survive re-sorting");
         vm.ToggleAllQuotaCardsCommand.Execute(null);
         Assert(vm.AreAllQuotaCardsCollapsed && vm.QuotaCards.All(c => c.IsCollapsed), "ToggleAll should collapse all");
         vm.ToggleAllQuotaCardsCommand.Execute(null);
@@ -119,9 +128,11 @@ internal static class UsageDashboardQuotaVmChecks
 
         // Search + ResetFiltersAsync on Quotas must NOT reset Overview's filters.
         vm.QuotaSearchText = "CNY";
-        Assert(vm.QuotaCards.Count == 1 && vm.QuotaCards[0].ConnectorId == hub.ConnDeepSeek, "Search by currency failed");
+        Assert(vm.QuotaCards.Count == 1 && vm.QuotaCards[0].Sources.Single().ConnectorId == hub.ConnDeepSeek, "Search by currency failed");
+        vm.QuotaSearchText = "龙娘";
+        Assert(vm.QuotaCards.Count == 1 && vm.QuotaCards[0].Sources.Count == 2, "Search by friend name must include both reported receivers");
         Pump(vm.ResetFiltersAsync());
-        Assert(vm.QuotaSearchText == string.Empty && vm.QuotaCards.Count == 7, "ResetFiltersAsync on Quotas must reset Quota filters");
+        Assert(vm.QuotaSearchText == string.Empty && vm.QuotaCards.Count == 5, "ResetFiltersAsync on Quotas must reset Quota filters");
 
         vm.ActiveTab = UsageDashboardViewTab.Overview;
         Assert(vm.TimePreset == UsageDashboardTimePreset.Last7Days
@@ -139,14 +150,15 @@ internal static class UsageDashboardQuotaVmChecks
         };
         Pump(vm.LoadInitialAsync());
         vm.IsQuotasTab = true;
-        WaitFor(() => !vm.IsQuotasLoading && vm.QuotaCards.Count == 7, () => "initial quota load before legacy fallback");
+        WaitFor(() => !vm.IsQuotasLoading && vm.QuotaCards.Count == 5, () => "initial quota load before legacy fallback");
 
         // Simulate restricted/legacy response returning Quota == null on all agents for same team & generation.
         hub.ForceNullQuota = true;
         Pump(vm.RefreshQuotasAsync());
 
         Assert(vm.IsQuotaUnsupported, "All-null AgentAdminView.Quota must set IsQuotaUnsupported");
-        Assert(vm.QuotaCards.Count == 7, "RQ-C1 §4: null Quota must preserve already-displayed snapshots");
+        Assert(vm.QuotaCards.Count == 5 && vm.QuotaCards.Sum(card => card.Sources.Count) == 7,
+            "RQ-C1 §4: null Quota must preserve already-displayed snapshots and their owners");
         Assert(vm.UnreportedQuotaConnectors.Count == 1, "Null Quota must not reclassify active connectors as newly unreported");
 
         // Fresh VM against meta advertising ReceiverQuotas = false.
@@ -170,7 +182,7 @@ internal static class UsageDashboardQuotaVmChecks
         };
         Pump(vm.LoadInitialAsync());
         vm.IsQuotasTab = true;
-        WaitFor(() => !vm.IsQuotasLoading && vm.QuotaCards.Count == 7, () => "prime quotas tab");
+        WaitFor(() => !vm.IsQuotasLoading && vm.QuotaCards.Count == 5, () => "prime quotas tab");
 
         // 1. In-flight Overview request must NOT lock RefreshCommand when user switches to Quotas.
         vm.ActiveTab = UsageDashboardViewTab.Overview;
@@ -215,7 +227,7 @@ internal static class UsageDashboardQuotaVmChecks
         Drain();
 
         vm.SelectedTeam = vm.Teams.First(t => t.TeamId == hub.TeamBId);
-        WaitFor(() => !vm.IsQuotasLoading && vm.QuotaCards.Count == 1 && vm.QuotaCards[0].ConnectorId == hub.ConnTeamB,
+        WaitFor(() => !vm.IsQuotasLoading && vm.QuotaCards.Count == 1 && vm.QuotaCards[0].Sources.Single().ConnectorId == hub.ConnTeamB,
             () => "Team B quota load");
 
         // Now resolve stale Team A response late.
@@ -225,7 +237,7 @@ internal static class UsageDashboardQuotaVmChecks
 
         Assert(vm.SelectedTeam?.TeamId == hub.TeamBId
             && vm.QuotaCards.Count == 1
-            && vm.QuotaCards[0].ConnectorId == hub.ConnTeamB,
+            && vm.QuotaCards[0].Sources.Single().ConnectorId == hub.ConnTeamB,
             "Late quota response from Team A must not overwrite Team B");
     }
 
@@ -331,12 +343,12 @@ internal static class UsageDashboardQuotaVmChecks
             IsQuotasTab = true
         };
         Pump(vm1.LoadInitialAsync());
-        Assert(vm1.QuotaCards.Count == 2, "Edge Case 1 setup expected 2 cards");
+        Assert(vm1.QuotaCards.Count == 1 && vm1.QuotaCards[0].Sources.Count == 2, "Edge Case 1 requires one friend with two sources");
 
         forceNullQuota = true;
         revokeFirst = true;
         Pump(vm1.RefreshQuotasAsync());
-        Assert(vm1.IsQuotaUnsupported && vm1.QuotaCards.Count == 1 && vm1.QuotaCards[0].ConnectorId == connKeep,
+        Assert(vm1.IsQuotaUnsupported && vm1.QuotaCards.Count == 1 && vm1.QuotaCards[0].Sources.Single().ConnectorId == connKeep,
             "All-null Quota with fresh directory must drop revoked connector while keeping still-active snapshot");
 
         revokeSecond = true;
@@ -404,7 +416,7 @@ internal static class UsageDashboardQuotaVmChecks
             IsQuotasTab = true
         };
         Pump(vm2.LoadInitialAsync());
-        Assert(vm2.QuotaCards.Count == 1 && vm2.QuotaCards[0].Meters.All(m => m.IsInactive),
+        Assert(vm2.QuotaCards.Count == 1 && vm2.QuotaCards[0].Sources.Single().Meters.All(m => m.IsInactive),
             "Per-meter stale ObservedAt must mark rows inactive");
         Assert(vm2.QuotaAttentionKpi.PrimaryText == "0",
             "Per-meter stale rows must not count in Attention KPI");
@@ -670,7 +682,7 @@ internal static class UsageDashboardQuotaVmChecks
                                     new ReceiverQuotaMeter
                                     {
                                         Id = "five_hour", Label = "5 小时", Kind = ReceiverQuotaKinds.Window,
-                                        Unit = ReceiverQuotaUnits.Percent, Remaining = "37",
+                                        Unit = ReceiverQuotaUnits.Percent, Remaining = "86.689639091492",
                                         ResetsAt = now.AddMinutes(134), Quality = ReceiverQuotaQualities.Reported
                                     },
                                     new ReceiverQuotaMeter

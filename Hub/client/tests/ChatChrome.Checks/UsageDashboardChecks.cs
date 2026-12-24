@@ -1732,11 +1732,8 @@ internal static partial class UsageDashboardChecks
                 {
                     Teams = [new TeamView { TeamId = TeamId, Name = "HarnessHub Core", CreatedAt = DateTimeOffset.UtcNow.AddDays(-30) }]
                 }),
-                nameof(IAdminService.GetTeamConnectorsAsync) when quotas != null => Task.FromResult(quotas.Directory(FriendAId)),
-                nameof(IAdminService.GetTeamAgentsAsync) when quotas != null => Task.FromResult(new AgentsResult
-                {
-                    Agents = [MakeAgent(FriendAId, "合成额度", false) with { Quota = quotas.Read() }]
-                }),
+                nameof(IAdminService.GetTeamConnectorsAsync) when quotas != null => Task.FromResult(quotas.Directory()),
+                nameof(IAdminService.GetTeamAgentsAsync) when quotas != null => Task.FromResult(quotas.ReadAgents(TeamId)),
                 nameof(IAdminService.GetTeamAgentsAsync) => Task.FromResult(new AgentsResult
                 {
                     Agents =
