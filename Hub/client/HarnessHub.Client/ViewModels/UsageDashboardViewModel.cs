@@ -16,7 +16,8 @@ public enum UsageDashboardViewTab
     Overview,
     Trends,
     Details,
-    Requests
+    Requests,
+    Quotas
 }
 
 public enum UsageTrendChartStyle
@@ -386,6 +387,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         ObserveLanguage<UsageDashboardViewModel>(static self => self.RefreshLocalizedText());
         ApplyQuickFilterCommand = new RelayCommand(() => _ = ApplyQuickFilterAsync());
         InitializeRequestUsage();
+        InitializeQuotas();
     }
 
     public ICommand RefreshCommand { get; }
@@ -445,13 +447,20 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
                 OnPropertyChanged(nameof(IsTrendsTab));
                 OnPropertyChanged(nameof(IsDetailsTab));
                 OnPropertyChanged(nameof(IsRequestsTab));
+                OnPropertyChanged(nameof(IsQuotasTab));
                 OnPropertyChanged(nameof(ShowsScrollDashboard));
                 OnPropertyChanged(nameof(ShowTurnErrorBanner));
                 OnPropertyChanged(nameof(ShowTurnUnsupportedBanner));
                 OnPropertyChanged(nameof(ShowTurnEmptyBanner));
                 OnPropertyChanged(nameof(IsAnyLoading));
+                OnPropertyChanged(nameof(HasActiveFilterSummary));
+                OnPropertyChanged(nameof(ActiveFilterSummaryText));
+                OnPropertyChanged(nameof(HasLowFrequencyFilters));
+                OnPropertyChanged(nameof(ShowSecondaryFilterRow));
                 OnPropertyChanged(nameof(SummarySubtitle));
+                CommandManager.InvalidateRequerySuggested();
                 OnActiveTabChangedForRequests();
+                OnActiveTabChangedForQuotas();
             }
         }
     }
@@ -598,6 +607,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         }
 
         RefreshRequestLocalizedText();
+        RefreshQuotaLocalizedText();
     }
 
     public IReadOnlyList<UsageFilterOption<UsageDashboardDimension>> DimensionOptions => dimensionOptions;
@@ -634,17 +644,24 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         }
     }
 
-    public bool HasLowFrequencyFilters => IncludeArchived
-        || IsCustomUtc
-        || HasValidationError
-        || !string.Equals(SelectedDisplayCurrency, "CNY", StringComparison.Ordinal);
+    public bool HasLowFrequencyFilters => IsQuotasTab
+        ? HasQuotaNonDefaultPrefs
+        : IncludeArchived
+            || IsCustomUtc
+            || HasValidationError
+            || !string.Equals(SelectedDisplayCurrency, "CNY", StringComparison.Ordinal);
 
-    public bool ShowSecondaryFilterRow => IsMoreFiltersOpen || HasValidationError;
+    public bool ShowSecondaryFilterRow => IsQuotasTab
+        ? IsMoreFiltersOpen
+        : IsMoreFiltersOpen || HasValidationError;
 
     public string ActiveFilterSummaryText
     {
         get
         {
+            if (IsQuotasTab)
+                return QuotaActiveFilterSummaryText;
+
             var parts = new List<string>();
             if (IsSingleFriendSelected) parts.Add(SelectedFriend.DisplayName);
             if (HasActiveModelFilter && !string.IsNullOrWhiteSpace(activeModelLabel)) parts.Add(activeModelLabel);
@@ -746,6 +763,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
                 lastModelCatalogScopeKey = null;
                 IsModelCatalogIncomplete = false;
                 selectedDrilldownKey = null;
+                OnSelectedTeamChangedForQuotas();
                 _ = RefreshAsync();
             }
         }
@@ -1018,6 +1036,9 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     {
         get
         {
+            if (IsQuotasTab)
+                return Loc.F("Usage.Quota.SummarySubtitle", cachedReportedQuotas.Count + cachedUnreportedQuotas.Count, cachedReportedQuotas.Count);
+
             if (IsRequestsTab)
             {
                 if (currentRequestView is null) return Loc.T("Usage.0085");
@@ -1731,6 +1752,12 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
     public async Task RefreshAsync()
     {
+        if (IsQuotasTab)
+        {
+            await RefreshQuotasAsync();
+            return;
+        }
+
         // A late result from the other tab must not replace a newer scope or its shared catalog.
         SelectedPeriod = null;
         if (IsRequestsTab)
@@ -1893,6 +1920,12 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
     public Task ResetFiltersAsync()
     {
+        if (IsQuotasTab)
+        {
+            ResetQuotaFilters();
+            return Task.CompletedTask;
+        }
+
         suppressFilterReload = true;
         try
         {

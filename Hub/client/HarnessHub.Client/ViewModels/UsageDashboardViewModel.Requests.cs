@@ -131,13 +131,15 @@ public sealed partial class UsageDashboardViewModel
 
     public bool ShowsScrollDashboard => IsOverviewTab || IsTrendsTab;
 
-    public bool ShowTurnErrorBanner => !IsRequestsTab && HasError;
+    public bool ShowTurnErrorBanner => !IsRequestsTab && !IsQuotasTab && HasError;
 
-    public bool ShowTurnUnsupportedBanner => !IsRequestsTab && IsUnsupported;
+    public bool ShowTurnUnsupportedBanner => !IsRequestsTab && !IsQuotasTab && IsUnsupported;
 
-    public bool ShowTurnEmptyBanner => !IsRequestsTab && ShowEmptyState;
+    public bool ShowTurnEmptyBanner => !IsRequestsTab && !IsQuotasTab && ShowEmptyState;
 
-    public bool IsAnyLoading => IsRequestsTab ? IsRequestsLoading : IsLoading;
+    public bool IsAnyLoading => IsQuotasTab
+        ? IsQuotasLoading
+        : (IsRequestsTab ? IsRequestsLoading : IsLoading);
 
     public bool IsRequestsLoading
     {
@@ -395,6 +397,7 @@ public sealed partial class UsageDashboardViewModel
 
     private void OnActiveTabChangedForRequests()
     {
+        if (IsQuotasTab) return;
         if (IsRequestsTab)
         {
             if (SelectedTeam is { } team

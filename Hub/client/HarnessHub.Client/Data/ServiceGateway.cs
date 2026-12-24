@@ -100,6 +100,10 @@ public sealed class ServiceGateway
     public bool SupportsRequestUsage => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverRequestUsage: true };
 
+    /// <summary>Account-level receiver quota projection (<c>receiver_quotas</c>) advertised in Hub meta.</summary>
+    public bool SupportsReceiverQuotas => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverQuotas: true };
+
     /// <summary>Receiver-owned Memory switches advertised in Hub meta.</summary>
     public bool SupportsMemorySettings => (connection is null && fixedEntries is null && current()?.Memory is not null)
         || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverMemorySettings: true };

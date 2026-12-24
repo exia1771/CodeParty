@@ -641,6 +641,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--usage-quota-view-only"))
+            {
+                UsageDashboardChecks.CheckQuotaView(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--usage-dashboard-only") || args.Contains("--usage-only"))
             {
                 UsageDashboardChecks.Run(output);
@@ -816,6 +822,7 @@ internal static class Program
             ConversationBranchChecks.RunPriorityRepro();
             FriendCloneChecks.Run(output);
             UsageDashboardChecks.Run(output);
+            UsageDashboardChecks.CheckQuotaView(output);
             SecondaryWindowsChecks.Run(output);
             ReceiverMemoryChecks.Run(output);
             WebPreviewChecks.Run(output);

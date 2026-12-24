@@ -219,10 +219,14 @@
         </Style>
 
         <Style x:Key="MoreFiltersToggleStyle" TargetType="ToggleButton" BasedOn="{StaticResource CompactIconAction}">
+            <Setter Property="AutomationProperties.HelpText" Value="{loc:T Usage.0282}" />
             <Setter Property="Width" Value="Auto" />
             <Setter Property="MinWidth" Value="36" />
             <Setter Property="Padding" Value="8,0" />
             <Style.Triggers>
+                <DataTrigger Binding="{Binding IsQuotasTab}" Value="True">
+                    <Setter Property="AutomationProperties.HelpText" Value="{loc:T Usage.Quotas.Preferences}" />
+                </DataTrigger>
                 <Trigger Property="IsChecked" Value="True">
                     <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
                     <Setter Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
@@ -440,11 +444,15 @@
                                                  Content="{loc:T Usage.Requests.Tab}" IsChecked="{Binding IsRequestsTab, Mode=TwoWay}"
                                                  Visibility="{Binding IsRequestUsageEnabled, Converter={StaticResource VisibleWhen}}"
                                                  AutomationProperties.Name="{loc:T Usage.Requests.TabName}" />
+                                    <RadioButton x:Name="QuotasTabButton" GroupName="DashboardMainTab" Style="{StaticResource NavSegmentItem}"
+                                                 Content="{loc:T Usage.Quota.Tab}" IsChecked="{Binding IsQuotasTab, Mode=TwoWay}"
+                                                 AutomationProperties.Name="{loc:T Usage.Quota.Tab}" />
                                 </StackPanel>
                             </Border>
 
                             <!-- 3 项核心全局筛选：时间范围 / 好友 / 模型 -->
-                            <Grid x:Name="FilterWrapPanel" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Grid x:Name="FilterWrapPanel" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                  Visibility="{Binding IsQuotasTab, Converter={StaticResource CollapsedWhen}}">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="1.16*" />
                                     <ColumnDefinition Width="*" />
@@ -473,18 +481,62 @@
                                     </ComboBox.Tag>
                                 </ComboBox>
                             </Grid>
+                            <Grid x:Name="QuotaFilterPanel" Grid.Column="1" VerticalAlignment="Center"
+                                  Visibility="{Binding IsQuotasTab, Converter={StaticResource VisibleWhen}}">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="1.25*" />
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="QuotaHarnessSelector" Style="{StaticResource DashboardFilter}" Margin="0"
+                                          ItemsSource="{Binding QuotaHarnessOptions}" SelectedItem="{Binding SelectedQuotaHarness}"
+                                          DisplayMemberPath="Label" AutomationProperties.Name="{loc:T Usage.Quotas.ReceiverType}">
+                                    <ComboBox.Tag>
+                                        <controls:HubIcon Kind="Plug" Width="15" Height="15" Margin="0,0,6,0" Foreground="{DynamicResource Brush.TextMuted}" />
+                                    </ComboBox.Tag>
+                                </ComboBox>
+                                <Grid x:Name="QuotaSearchHost" Grid.Column="1" Margin="8,0,0,0">
+                                    <TextBox x:Name="QuotaSearchBox" Style="{StaticResource FormTextBox}" Padding="29,0,31,0"
+                                             Height="32" MinHeight="32" VerticalContentAlignment="Center" FontSize="13"
+                                             Text="{Binding QuotaSearchText, UpdateSourceTrigger=PropertyChanged}"
+                                             AutomationProperties.Name="{loc:T Usage.Quotas.Search}" AutomationProperties.AcceleratorKey="/" />
+                                    <controls:HubIcon Kind="Search" Width="15" Height="15" Margin="9,0,0,0" IsHitTestVisible="False"
+                                                      HorizontalAlignment="Left" Foreground="{DynamicResource Brush.TextMuted}" />
+                                    <TextBlock Margin="30,0,31,0" FontSize="12" TextTrimming="CharacterEllipsis" IsHitTestVisible="False"
+                                               VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" Text="{loc:T Usage.Quotas.Search}"
+                                               Visibility="{Binding HasQuotaSearchText, Converter={StaticResource CollapsedWhen}}" />
+                                    <Button x:Name="ClearQuotaSearchButton" Style="{StaticResource CompactIconAction}" HorizontalAlignment="Right"
+                                            Width="28" Height="28" Margin="0,0,2,0" Command="{Binding ClearQuotaSearchCommand}" Click="OnClearQuotaSearch"
+                                            ToolTip="{loc:T Usage.Quotas.ClearSearch}" AutomationProperties.Name="{loc:T Usage.Quotas.ClearSearch}"
+                                            Visibility="{Binding HasQuotaSearchText, Converter={StaticResource VisibleWhen}}">
+                                        <controls:HubIcon Kind="Close" Width="13" Height="13" Foreground="{DynamicResource Brush.TextMuted}" />
+                                    </Button>
+                                </Grid>
+                            </Grid>
                             <StackPanel x:Name="TopActionStrip" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="9,0,0,0">
-                                <Rectangle Width="1" Height="17" Fill="{DynamicResource Brush.BorderStrong}" Margin="0,0,7,0" />
-                                <Button x:Name="RefreshButton" Style="{StaticResource CompactIconAction}" Command="{Binding RefreshCommand}"
-                                        Margin="0,0,3,0" ToolTip="{loc:T Common.Refresh}" AutomationProperties.Name="{loc:T Usage.0279}">
+                                <Rectangle x:Name="ActionsSeparator" Width="1" Height="17" Fill="{DynamicResource Brush.BorderStrong}" Margin="0,0,7,0" />
+                                <Button x:Name="RefreshButton" Command="{Binding RefreshCommand}" Margin="0,0,3,0" AutomationProperties.Name="{loc:T Usage.0279}">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource CompactIconAction}">
+                                            <Setter Property="ToolTip" Value="{loc:T Common.Refresh}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsQuotasTab}" Value="True">
+                                                    <Setter Property="ToolTip" Value="{loc:T Usage.Quota.RefreshTooltip}" />
+                                                    <Setter Property="AutomationProperties.HelpText" Value="{loc:T Usage.Quota.RefreshTooltip}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
                                     <controls:HubIcon Kind="Refresh" Width="17" Height="17" Foreground="{DynamicResource Brush.TextMuted}" />
                                 </Button>
                                 <ToggleButton x:Name="MoreFiltersToggle" Style="{StaticResource MoreFiltersToggleStyle}"
                                               IsChecked="{Binding IsMoreFiltersOpen, Mode=TwoWay}" Margin="0"
                                               ToolTip="{loc:T Usage.0281}"
                                               ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                              AutomationProperties.Name="{loc:T Usage.0281}"
-                                              AutomationProperties.HelpText="{loc:T Usage.0282}">
+                                              AutomationProperties.Name="{loc:T Usage.0281}">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <controls:HubIcon Kind="Settings" Width="16" Height="16" Foreground="{DynamicResource Brush.Text}" />
                                         <Ellipse Width="5" Height="5" Margin="4,0,0,0" VerticalAlignment="Center"
@@ -509,8 +561,17 @@
                         </DockPanel>
 
                         <!-- 低频筛选抽屉（币种、团队、含已归档、自定义 UTC、重置） -->
-                        <StackPanel x:Name="MoreFiltersDrawer" Margin="0,4,0,8"
-                                    Visibility="{Binding ShowSecondaryFilterRow, Converter={StaticResource VisibleWhen}}">
+                        <StackPanel x:Name="MoreFiltersDrawer" Margin="0,4,0,8">
+                            <StackPanel.Style>
+                                <Style TargetType="StackPanel">
+                                    <Setter Property="Visibility" Value="{Binding ShowSecondaryFilterRow, Converter={StaticResource VisibleWhen}}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsQuotasTab}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </StackPanel.Style>
                             <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="0,0,0,6" />
                             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Border Style="{StaticResource FilterPillFrame}" Margin="0,2,8,2" ToolTip="{Binding ExchangeRateTooltip}">
@@ -568,11 +629,35 @@
                             <TextBlock Text="{Binding ValidationError}" Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" FontSize="12" Margin="2,4,0,0"
                                        Visibility="{Binding HasValidationError, Converter={StaticResource VisibleWhen}}" />
                         </StackPanel>
+                        <StackPanel x:Name="QuotaPreferences" Visibility="{Binding IsQuotasTab, Converter={StaticResource VisibleWhen}}">
+                            <WrapPanel Margin="0,4,0,8" Visibility="{Binding IsMoreFiltersOpen, Converter={StaticResource VisibleWhen}}">
+                                <WrapPanel.Resources>
+                                    <Style TargetType="CheckBox" BasedOn="{StaticResource ToggleSwitch}">
+                                        <Setter Property="Margin" Value="2,3,14,3" />
+                                        <Setter Property="VerticalAlignment" Value="Center" />
+                                    </Style>
+                                </WrapPanel.Resources>
+                                <CheckBox x:Name="QuotaShowUnreported" Content="{loc:T Usage.Quotas.ShowUnreported}" IsChecked="{Binding ShowUnreportedQuotas}" />
+                                <CheckBox x:Name="QuotaCompact" Content="{loc:T Usage.Quotas.Compact}" IsChecked="{Binding IsQuotaCompact}" />
+                                <CheckBox x:Name="QuotaExactReset" Content="{loc:T Usage.Quotas.ExactReset}" IsChecked="{Binding ShowQuotaResetDate}" />
+                                <Border Style="{StaticResource FilterPillFrame}" Margin="0,2,8,2"
+                                        Visibility="{Binding HasMultipleTeams, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{loc:T Usage.0288}" Style="{StaticResource Text.Caption}" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                        <ComboBox x:Name="QuotaTeamSelector" Style="{StaticResource InlineFilterCombo}" ItemsSource="{Binding Teams}"
+                                                  SelectedItem="{Binding SelectedTeam}" DisplayMemberPath="Name" MinWidth="100" MaxWidth="180"
+                                                  AutomationProperties.Name="{loc:T Usage.0289}" />
+                                    </StackPanel>
+                                </Border>
+                                <Button Style="{StaticResource GhostButton}" Content="{loc:T Usage.0294}" Command="{Binding ResetQuotaFiltersCommand}"
+                                        Visibility="{Binding HasActiveFilterSummary, Converter={StaticResource CollapsedWhen}}" />
+                            </WrapPanel>
+                        </StackPanel>
                     </StackPanel>
                 </StackPanel>
             </Border>
 
-            <!-- 主工作区：顶部状态横幅 + 四视图（概览 / 趋势 / 明细 / 请求） -->
+            <!-- 主工作区 -->
             <Grid Grid.Row="1">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -580,8 +665,19 @@
                 </Grid.RowDefinitions>
 
                 <!-- 公共状态横幅（加载 / 错误 / 不支持 / 空态） -->
-                <StackPanel x:Name="StatusBannerHost" Grid.Row="0" Margin="16,12,16,0"
-                            Visibility="{Binding IsRequestsTab, Converter={StaticResource CollapsedWhen}}">
+                <StackPanel x:Name="StatusBannerHost" Grid.Row="0" Margin="16,12,16,0">
+                    <StackPanel.Style>
+                        <Style TargetType="StackPanel">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsRequestsTab}" Value="True">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsQuotasTab}" Value="True">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </StackPanel.Style>
                     <Border x:Name="PeriodAction" Background="{DynamicResource Brush.AccentSoft}" Padding="10,4,4,4"
                             CornerRadius="9" Margin="0,0,0,10" Visibility="{Binding ShowPeriodAction, Converter={StaticResource VisibleWhen}}">
                         <DockPanel>
@@ -1127,6 +1223,8 @@
 
                 <shell:UsageDashboardRequestsView x:Name="RequestsViewHost" Grid.Row="1" Margin="16,0,16,16"
                                                   Visibility="{Binding IsRequestsTab, Converter={StaticResource VisibleWhen}}" />
+                <shell:UsageDashboardQuotaView x:Name="QuotasViewHost" Grid.Row="1"
+                                              Visibility="{Binding IsQuotasTab, Converter={StaticResource VisibleWhen}}" />
             </Grid>
 
             <Canvas x:Name="TooltipOverlayCanvas" Grid.RowSpan="2" Panel.ZIndex="100" IsHitTestVisible="False" ClipToBounds="True">

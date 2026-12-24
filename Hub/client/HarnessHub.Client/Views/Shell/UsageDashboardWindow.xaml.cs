@@ -89,7 +89,29 @@ public partial class UsageDashboardWindow : Window
 
     private void OnWindowMouseLeave(object sender, MouseEventArgs e) => ChartTooltipOverlay.Hide();
 
-    private void OnWindowDeactivated(object? sender, EventArgs e) => ChartTooltipOverlay.Hide();
+    private void OnWindowDeactivated(object? sender, EventArgs e)
+    {
+        ChartTooltipOverlay.Hide();
+        QuotasViewHost.CloseAbout();
+    }
+
+    private void OnClearQuotaSearch(object sender, RoutedEventArgs e) => QuotaSearchBox.Focus();
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        base.OnPreviewKeyDown(e);
+        if (e.Handled || QuotasTabButton.IsChecked != true || Keyboard.Modifiers != ModifierKeys.None) return;
+        if (e.Key == Key.Escape && QuotasViewHost.CloseAbout(restoreFocus: true))
+            e.Handled = true;
+        else if (e.Key is Key.OemQuestion or Key.Divide && !QuotaSearchBox.IsKeyboardFocusWithin
+                 && !QuotaHarnessSelector.IsDropDownOpen && !QuotaTeamSelector.IsDropDownOpen && !QuotasViewHost.SortOpen)
+        {
+            QuotasViewHost.CloseAbout();
+            QuotaSearchBox.Focus();
+            QuotaSearchBox.SelectAll();
+            e.Handled = true;
+        }
+    }
 
     private void OnDetailsTableItemsSourceChanged(object? sender, EventArgs e) => SyncTableSortIndicators();
 
@@ -128,7 +150,11 @@ public partial class UsageDashboardWindow : Window
         {
             ChartTooltipOverlay.Hide();
             if (e.PropertyName == nameof(UsageDashboardViewModel.ActiveTab))
+            {
+                QuotasViewHost.CloseAbout();
+                DatePopup.IsOpen = false;
                 DashboardScroll.ScrollToTop();
+            }
         }
     }
 
@@ -218,11 +244,9 @@ public partial class UsageDashboardWindow : Window
                 ((FrameworkElement)selector.Tag).Visibility = headerMode == 2 ? Visibility.Collapsed : Visibility.Visible;
             }
 
-            var compactNavPadding = headerMode == 2 ? new Thickness(8, 0, 8, 0) : new Thickness(13, 0, 13, 0);
-            OverviewTabButton.Padding = compactNavPadding;
-            TrendsTabButton.Padding = compactNavPadding;
-            DetailsTabButton.Padding = compactNavPadding;
-            RequestsTabButton.Padding = compactNavPadding;
+            QuotaFilterPanel.HorizontalAlignment = FilterWrapPanel.HorizontalAlignment;
+            QuotaFilterPanel.Width = FilterWrapPanel.Width;
+            ActionsSeparator.Visibility = headerMode == 0 ? Visibility.Visible : Visibility.Collapsed;
 
             ToolbarPanel.Margin = headerMode == 0 ? new Thickness(12, 0, 20, 0) : new Thickness(10, 0, 10, 9);
             WindowTitleBadge.Margin = headerMode == 2 ? new Thickness(12, 0, 0, 0) : new Thickness(14, 0, 0, 0);
@@ -232,6 +256,7 @@ public partial class UsageDashboardWindow : Window
             ScrollContentHost.Margin = new Thickness(pagePad, 0, pagePad, headerMode == 2 ? 10d : pagePad);
             DetailsViewHost.Margin = new Thickness(pagePad, 0, pagePad, pagePad);
             RequestsViewHost.Margin = new Thickness(pagePad, 0, pagePad, pagePad);
+            QuotasViewHost.QuotaPage.Margin = new Thickness(pagePad, 8, pagePad, pagePad);
 
             if (headerMode >= 1)
             {
@@ -247,9 +272,28 @@ public partial class UsageDashboardWindow : Window
                 Grid.SetColumnSpan(FilterWrapPanel, 1);
                 FilterWrapPanel.Margin = new Thickness(0);
             }
+            Grid.SetColumn(QuotaFilterPanel, Grid.GetColumn(FilterWrapPanel));
+            Grid.SetRow(QuotaFilterPanel, Grid.GetRow(FilterWrapPanel));
+            Grid.SetColumnSpan(QuotaFilterPanel, Grid.GetColumnSpan(FilterWrapPanel));
+            QuotaFilterPanel.Margin = FilterWrapPanel.Margin;
         }
 
+        var navInset = effectiveWidth < 480 ? 5 : headerMode == 2 ? 8 : 13;
+        foreach (var tab in new[] { OverviewTabButton, TrendsTabButton, DetailsTabButton, RequestsTabButton, QuotasTabButton })
+        {
+            tab.Padding = new Thickness(navInset, 0, navInset, 0);
+            tab.FontSize = effectiveWidth < 480 ? 12.5 : 14;
+        }
+
+        var stackSearch = effectiveWidth < 720;
+        Grid.SetColumnSpan(QuotaHarnessSelector, stackSearch ? 2 : 1);
+        Grid.SetRow(QuotaSearchHost, stackSearch ? 1 : 0);
+        Grid.SetColumn(QuotaSearchHost, stackSearch ? 0 : 1);
+        Grid.SetColumnSpan(QuotaSearchHost, stackSearch ? 2 : 1);
+        QuotaSearchHost.Margin = stackSearch ? new Thickness(0, 5, 0, 0) : new Thickness(8, 0, 0, 0);
+
         var compactKpi = effectiveWidth < 900;
+        QuotasViewHost.ApplyResponsiveMode(compactKpi, stackSearch);
         var compactPage = effectiveWidth < 760;
         OverviewViewHost.ApplyResponsiveMode(compactKpi, compactPage);
         RequestsViewHost.ApplyResponsiveMode(compactKpi, compactPage);

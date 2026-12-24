@@ -20,7 +20,7 @@ using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Telemetry;
 
-internal static class UsageDashboardChecks
+internal static partial class UsageDashboardChecks
 {
     public static void Run(string? screenshots)
     {
@@ -57,6 +57,7 @@ internal static class UsageDashboardChecks
         VerifyEcbXmlAndCache();
         VerifyAdaptiveDetails();
         VerifyCacheHitPresentation();
+        UsageDashboardQuotaVmChecks.Run();
 
         // 2. Launch UsageDashboardWindow against synthetic multi-currency / partial / unknown / zero data with deterministic ECB snapshot.
         var fixedRates = new FixedExchangeRateProvider(new ExchangeRateSnapshot(
@@ -1719,7 +1720,7 @@ internal static class UsageDashboardChecks
         public ServiceGateway UnsupportedGateway { get; }
         public ServiceGateway LegacyMetaGateway { get; }
 
-        public UsageHub()
+        public UsageHub(QuotaSamples? quotas = null)
         {
             var queries = SearchChecksProxy.Make<IQueryService>((m, _) => throw new NotSupportedException(m.Name));
             var commands = SearchChecksProxy.Make<ICommandService>((m, _) => throw new NotSupportedException(m.Name));
@@ -1730,6 +1731,11 @@ internal static class UsageDashboardChecks
                 nameof(IAdminService.GetTeamsAsync) => Task.FromResult(new TeamsResult
                 {
                     Teams = [new TeamView { TeamId = TeamId, Name = "HarnessHub Core", CreatedAt = DateTimeOffset.UtcNow.AddDays(-30) }]
+                }),
+                nameof(IAdminService.GetTeamConnectorsAsync) when quotas != null => Task.FromResult(quotas.Directory(FriendAId)),
+                nameof(IAdminService.GetTeamAgentsAsync) when quotas != null => Task.FromResult(new AgentsResult
+                {
+                    Agents = [MakeAgent(FriendAId, "合成额度", false) with { Quota = quotas.Read() }]
                 }),
                 nameof(IAdminService.GetTeamAgentsAsync) => Task.FromResult(new AgentsResult
                 {
