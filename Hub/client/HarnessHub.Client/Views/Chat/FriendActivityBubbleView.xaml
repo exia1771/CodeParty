@@ -97,7 +97,7 @@
     </UserControl.Resources>
 
     <StackPanel>
-        <!-- 第三行：子代理数（高亮）、命令/读/编辑数、竖分割线、上下文、缓存命中、tok/s；缺失项不显示 -->
+        <!-- 第三行：子代理数（高亮）、命令/读/编辑数、上下文压缩次数、竖分割线、上下文、缓存命中、tok/s；缺失项不显示 -->
         <WrapPanel x:Name="RoundMetrics" VerticalAlignment="Center">
             <!-- 子代理数（高亮） -->
             <Button x:Name="SubagentsCountButton" Style="{StaticResource InlineMetricBtn}"
@@ -108,7 +108,7 @@
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <controls:HubIcon Kind="Bot" Width="13" Height="13" Margin="0,0,4,0"
                                       Foreground="{DynamicResource Brush.Timeline.Subagent}" VerticalAlignment="Center" />
-                    <TextBlock Text="{Binding SubagentsBadgeText}" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding RealSubagentCount}" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
                 </StackPanel>
             </Button>
 
@@ -147,6 +147,16 @@
                     </StackPanel>
                 </StackPanel>
             </Button>
+
+            <StackPanel x:Name="CompactionMetric" Orientation="Horizontal" VerticalAlignment="Center"
+                        Margin="0,1,9,1" Background="Transparent" ToolTip="{Binding CompactionToolTip}"
+                        Visibility="{Binding HasCompactionCount, Converter={StaticResource VisibleWhen}}">
+                <controls:HubIcon Kind="Layers" Width="13" Height="13" Margin="0,0,3,0"
+                                  Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding CompactionCount}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"
+                           Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"
+                           AutomationProperties.Name="{Binding CompactionToolTip}" />
+            </StackPanel>
 
             <!-- 待确认卡片提示 -->
             <Button x:Name="PendingButton" Style="{StaticResource InlineMetricBtn}"

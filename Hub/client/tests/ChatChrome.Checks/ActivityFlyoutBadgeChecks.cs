@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
@@ -10,11 +11,13 @@ using System.Windows.Threading;
 using HarnessHub.Client.Appearance;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Client.Views.Chat;
+using HarnessHub.Client.Views.Overview;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Telemetry;
 
@@ -564,6 +567,115 @@ internal static class ActivityFlyoutBadgeChecks
                 }
             }
         };
+    }
+
+    public static void CheckCompactionMetric(string? screenshots)
+    {
+        using var fixture = Phase1MainWindowFixture.Open();
+        var panel = fixture.ChatView.MemberPanel!;
+        if (!panel.IsVisible) Invoke((Button)fixture.ChatView.FindName("MembersAndTasksButton"));
+        Drain();
+        var member = fixture.Alice;
+        var live = fixture.Group.Activity.AllRows.Single(row => row.Member == member).LiveActivity!;
+        FriendActivityBubbleView LiveView() => Descendants<FriendActivityBubbleView>(panel).Single(v => v.DataContext == live);
+        var metric = (StackPanel)LiveView().FindName("CompactionMetric");
+        var tools = (Button)LiveView().FindName("ToolsCountButton");
+        var subagents = (Button)LiveView().FindName("SubagentsCountButton");
+        Assert(subagents.IsVisible && Descendants<HubIcon>(subagents).Single() is { IsVisible: true, Kind: "Bot" }
+            && Descendants<TextBlock>(subagents).Single().Text == "1"
+            && Equals(subagents.ToolTip, Loc.F("Chat.Activity.SubagentsTip", 1))
+            && AutomationProperties.GetName(subagents) == Loc.F("Chat.Activity.SubagentsCount", 1),
+            "subagent badge should show just the bot and count, retaining the descriptive tooltip and accessible name");
+        var receiver = member.Receiver;
+        var runtime = receiver.Runtime!;
+        var context = runtime.Context!;
+        var now = DateTimeOffset.UtcNow;
+        void Report(long? count, string? action = null)
+        {
+            member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding, ReportedAt = now, ExpiresAt = now.AddMinutes(5),
+                ActiveTurn = action is null ? receiver.ActiveTurn : receiver.ActiveTurn! with { ActionId = action },
+                Runtime = runtime with { Context = context with { CompactionCount = count } }
+            }, true, now));
+            Drain();
+        }
+
+        static void CheckValue(StackPanel badge, long value)
+        {
+            var text = Descendants<TextBlock>(badge).Single();
+            var label = Loc.F("Member.0189", Loc.F("Member.0482", value));
+            Assert(badge.IsVisible && text.Text == value.ToString() && Descendants<HubIcon>(badge).Single().IsVisible
+                && Equals(badge.ToolTip, label) && AutomationProperties.GetName(text) == label,
+                $"missing or stale context compaction indicator for {value}");
+        }
+
+        Assert(metric.Visibility == Visibility.Collapsed, "missing compaction count became zero");
+        Report(0);
+        CheckValue(metric, 0);
+        Report(12);
+        CheckValue(metric, 12);
+        var tiles = Descendants<OverviewTileLayout>(fixture.Window).Single(t => t.IsAncestorOf(panel));
+        var start = tiles.BeginInteraction(OverviewTileRole.Friends);
+        foreach (var width in new[] { 320, 680 })
+        {
+            tiles.PreviewResize(OverviewTileRole.Friends, start, TileResizeEdge.Left, start.Width - width, 0);
+            Drain();
+            Rect Bounds(FrameworkElement element) => element.TransformToAncestor(panel).TransformBounds(new Rect(element.RenderSize));
+            var bounds = Bounds(metric);
+            Assert(Math.Abs(panel.ActualWidth - width) <= 1 && bounds.Left >= 0 && bounds.Right <= panel.ActualWidth
+                && tools.IsVisible && bounds.Left >= Bounds(tools).Right
+                && Math.Abs(bounds.Top + bounds.Height / 2 - Bounds(tools).Top - tools.ActualHeight / 2) <= 1,
+                $"compaction count clipped or separated from tools at {width}");
+            Save(panel, screenshots, $"activity-compaction-{width}.png");
+        }
+        tiles.CancelInteraction(OverviewTileRole.Friends);
+        fixture.SetTheme(ThemeChoice.Dark);
+        metric = (StackPanel)LiveView().FindName("CompactionMetric");
+        CheckValue(metric, 12);
+        Save(panel, screenshots, "activity-compaction-dark.png");
+        Report(null);
+        Assert(metric.Visibility == Visibility.Collapsed, "cleared compaction count stayed on screen");
+
+        var snapshot = new ChatActivitySnapshotView
+        {
+            Attribution = new ActivityTurnAttribution(member.MembershipId!.Value, member.AgentId!.Value, "old", Guid.NewGuid(), null, null),
+            Context = context with { CompactionCount = 3 }
+        };
+        var history = SnapshotBubble(fixture, snapshot);
+        try
+        {
+            var historical = (StackPanel)history.View.FindName("CompactionMetric");
+            Report(7);
+            CheckValue(historical, 3);
+            CheckValue(metric, 7);
+            history.Bubble.UpdateState([], [], [], null, null, [], true, new Dictionary<Guid, MessageItemViewModel>(),
+                snapshot with { Context = context with { CompactionCount = 0 } });
+            Drain();
+            CheckValue(historical, 0);
+            history.Bubble.UpdateState([], [], [], null, null, [], true, new Dictionary<Guid, MessageItemViewModel>(),
+                snapshot with { Context = context with { CompactionCount = null } });
+            Drain();
+            Assert(historical.Visibility == Visibility.Collapsed, "a historical context without a count displayed zero");
+            history.Bubble.UpdateState([], [], [], null, null, [], true, new Dictionary<Guid, MessageItemViewModel>(),
+                snapshot with { Context = null });
+            Drain();
+            Assert(historical.Visibility == Visibility.Collapsed, "history borrowed current compaction count");
+            Report(9, "next");
+            Assert(live.CompactionCount is null, "the prior activity borrowed the next turn's runtime");
+            member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Idle, ReportedAt = now, ExpiresAt = now.AddMinutes(5),
+                Runtime = runtime with { Context = context with { CompactionCount = 10 } }
+            }, true, now));
+            var unattributed = new FriendActivityBubbleViewModel(fixture.Group, member, "unattributed");
+            Assert(unattributed.CompactionCount is null && live.CompactionCount is null,
+                "without an active receiver action, a pending or previous row borrowed the latest runtime");
+        }
+        finally { history.Window.Close(); }
+        Console.WriteLine("PASS: compact subagent badge, live, missing, zero and historical context compactions, turn changes and narrow member layout");
     }
 
     // ---------- 2026-12-13 第四轮：快照气泡的数值展示（有历史数据 / 缺失数据） ----------

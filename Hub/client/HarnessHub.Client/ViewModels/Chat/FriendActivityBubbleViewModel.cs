@@ -737,11 +737,19 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool HasOtherToolCount => otherToolCount > 0;
     public bool HasSplitToolCounts => HasCommandToolCount || HasReadToolCount || HasEditToolCount;
     public int RealSubagentCount => realSubagentCount;
-    public string SubagentsBadgeText => realSubagentCount == 1
-        ? Loc.T("Members.Card.SubagentSingle")
-        : Loc.F("Members.Card.SubagentsCount", realSubagentCount);
     public ObservableCollection<BackgroundTaskItemViewModel> SubagentItems => subagentItems;
-    public bool HasLeftMetrics => HasSubagents || HasTools || HasPendingInteractions;
+
+    // Session total as observed for this action. During a turn change the old row can
+    // briefly remain bound after the receiver has already reported the next action.
+    public long? CompactionCount => isHistoricalSnapshot
+        ? durableSnapshot?.Context?.CompactionCount
+        : ActionId is not null && ActionId == Member.Receiver.ActiveTurn?.ActionId
+            ? Member.ChatRuntime?.Runtime.Context?.CompactionCount : null;
+    public bool HasCompactionCount => CompactionCount.HasValue;
+    public string? CompactionToolTip => CompactionCount is { } count
+        ? Loc.F("Member.0189", Loc.F("Member.0482", count)) : null;
+
+    public bool HasLeftMetrics => HasSubagents || HasTools || HasCompactionCount || HasPendingInteractions;
     public bool HasRightMetrics => HasLiveContext || HasLiveCacheHit || ShowsSpeedMetric;
     public bool ShowMetricsDivider => HasLeftMetrics && HasRightMetrics;
     public int RealBackgroundCommandCount => realBackgroundCommandCount;
@@ -857,6 +865,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             if (CurrentMessage is { HasBody: true }) parts.Add(CurrentMessage.BodyLine);
             else if (CurrentHistoryCard is { } card) parts.Add(card.Title);
             if (!string.IsNullOrEmpty(ProcessSummaryText)) parts.Add(ProcessSummaryText);
+            if (CompactionToolTip is { } compactions) parts.Add(compactions);
             if (HasLiveContext) parts.Add(LiveContextText!);
             if (HasLiveThroughput) parts.Add(LiveThroughputText!);
             return string.Join("，", parts);
@@ -981,6 +990,12 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             OnPropertyChanged(nameof(LiveContextText));
             OnPropertyChanged(nameof(LiveContextDetail));
             OnPropertyChanged(nameof(LiveContextAccessibleText));
+            OnPropertyChanged(nameof(CompactionCount));
+            OnPropertyChanged(nameof(HasCompactionCount));
+            OnPropertyChanged(nameof(CompactionToolTip));
+            OnPropertyChanged(nameof(HasLeftMetrics));
+            OnPropertyChanged(nameof(HasRightMetrics));
+            OnPropertyChanged(nameof(ShowMetricsDivider));
             OnPropertyChanged(nameof(HasLiveCacheHit));
             OnPropertyChanged(nameof(LiveCacheHitText));
             OnPropertyChanged(nameof(LiveCacheHitLabel));
@@ -1287,7 +1302,6 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         RebuildProcessSummary();
         OnPropertyChanged(nameof(RealSubagentCount));
         OnPropertyChanged(nameof(HasSubagents));
-        OnPropertyChanged(nameof(SubagentsBadgeText));
         OnPropertyChanged(nameof(HasLeftMetrics));
         OnPropertyChanged(nameof(ShowMetricsDivider));
         OnPropertyChanged(nameof(SubagentsToolTip));
