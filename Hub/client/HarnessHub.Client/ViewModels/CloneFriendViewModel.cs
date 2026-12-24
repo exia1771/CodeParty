@@ -93,6 +93,7 @@ public sealed class CloneFriendViewModel : ObservableObject
         CreateCommand = new RelayCommand(() => _ = CreateAsync(), () => CanCreate);
     }
 
+    public MemberViewModel SourceMember => sourceMember;
     public string SourceName => preview?.SourceName ?? sourceMember.Name;
     public string BranchTitle { get; }
     public string HeaderSubtitle => Loc.F("Member.0006", SourceName, BranchTitle);

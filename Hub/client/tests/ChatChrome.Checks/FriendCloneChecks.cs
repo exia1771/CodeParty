@@ -36,6 +36,12 @@ internal static class FriendCloneChecks
         CheckSilentReceiverLeaseRenewal();
         CheckOfflineCloneReconnect();
         CheckOfflineCloneDualEntryAndHistoryAvatarParity();
+        RunWindow(screenshots, windowOnly: false);
+    }
+
+    public static void RunWindow(string? screenshots, bool windowOnly = true)
+    {
+        if (windowOnly) SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var hub = new CloneHub();
         var group = new GroupViewModel("合成克隆群", "分支克隆联调测试群", [Colors.CadetBlue, Colors.SteelBlue], [],
             new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
@@ -94,9 +100,10 @@ internal static class FriendCloneChecks
             Assert(!readOnlyMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "克隆")),
                 "read-only conversation wrongly offered 克隆 menu entry");
 
-            // 2. Open CloneFriendWindow via CloneFriendWindow.Open -> verify preview prefill & theme screenshots.
-            var cloneWindow = CloneFriendWindow.Open(window, group, source)
-                ?? throw new InvalidOperationException("CloneFriendWindow.Open returned null");
+            // Open the actual member-menu entry and verify the owned window.
+            pillMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "克隆"))
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var cloneWindow = window.OwnedWindows.OfType<CloneFriendWindow>().Single();
             var vm = (CloneFriendViewModel)cloneWindow.DataContext!;
             WaitFor(() => !vm.IsLoading && vm.CanCreate, "clone preview loaded");
 
@@ -115,6 +122,9 @@ internal static class FriendCloneChecks
                 $"clone speed options mismatched real catalog capabilities: [{string.Join(", ", vm.SpeedOptions.Select(s => s.Value))}]");
             Assert(vm.SelectedEffort == "high" && vm.SelectedSpeed?.Value == ModelServiceTiers.Fast,
                 "clone preview did not prefill reasoning effort and service tier");
+            CheckCloneFields(cloneWindow, vm, screenshots);
+            WaitFor(() => hub.PreviewCalls.Count == 2 && !vm.IsLoading && vm.SelectedEffort == "high",
+                "model refresh did not restore the preview");
             vm.SelectedSpeed = vm.SpeedOptions.Single(s => s.Value == ModelServiceTiers.Standard);
             Assert(vm.SelectedSpeed?.Value == ModelServiceTiers.Standard, "selecting Standard speed tier did not stick");
             Assert(vm.Prompt == "先给结构与关键边界，再动手。", "clone preview did not prefill personal prompt");
@@ -131,8 +141,14 @@ internal static class FriendCloneChecks
             Assert(!vm.HasSpeedOptions && vm.SelectedSpeed is null
                 && vm.EffortOptions.SequenceEqual(["low", "medium"]),
                 "switching to a tierless model retained fabricated speed tiers or unsorted efforts");
+            Drain();
+            Assert(!((ComboBox)cloneWindow.FindName("SpeedBox")).IsVisible &&
+                ((ListBox)cloneWindow.FindName("EffortPicker")).Items.Cast<string>().SequenceEqual(vm.EffortOptions),
+                "model switch did not update visible speed and reasoning choices");
             vm.Prompt = "   ";
-            vm.CreateCommand.Execute(null);
+            var create = (Button)cloneWindow.FindName("CreateButton");
+            var createPeer = new System.Windows.Automation.Peers.ButtonAutomationPeer(create);
+            ((System.Windows.Automation.Provider.IInvokeProvider)createPeer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)!).Invoke();
             WaitFor(() => !vm.IsCreating && vm.CreatedResult is not null, "clone creation completed");
             Drain();
 
@@ -146,6 +162,12 @@ internal static class FriendCloneChecks
                 "CreateFriendCloneAsync command carried unexpected field values");
 
             WaitFor(() => group.Members.Any(m => m.Name == "小岚 - 分支特化"), "cloned friend visible in branch members");
+            if (windowOnly)
+            {
+                Assert(!cloneWindow.IsVisible, "successful creation did not close the clone window");
+                Console.WriteLine("PASS: clone menu, branch preview, minimum width, reasoning selection, refresh and creation");
+                return;
+            }
             var cloneMember = group.Members.Single(m => m.Name == "小岚 - 分支特化");
             Assert(cloneMember.IsClone && cloneMember.ScopeBranchId == hub.BranchA && cloneMember.SourceAgentId == hub.SourceAgentId,
                 "cloned member lost branch/source attribution");
@@ -547,6 +569,62 @@ internal static class FriendCloneChecks
             connection.Dispose();
             window.Close();
         }
+    }
+
+    private static void CheckCloneFields(CloneFriendWindow dialog, CloneFriendViewModel vm, string? screenshots)
+    {
+        var effort = (ListBox)dialog.FindName("EffortPicker");
+        var refresh = (Button)dialog.FindName("ReloadButton");
+        var model = (ComboBox)dialog.FindName("ModelBox");
+        var speed = (ComboBox)dialog.FindName("SpeedBox");
+        Assert(((TextBlock)dialog.FindName("SourceNameText")).Text == vm.SourceName &&
+            ((TextBlock)dialog.FindName("BranchScope")).Text.Contains(vm.BranchTitle) &&
+            ((Avatar)dialog.FindName("SourceAvatar")).Initial == vm.SourceMember.Initial,
+            "the clone source card did not reflect the selected friend and branch");
+        Assert(effort.Style == dialog.FindResource("Secondary.SegmentedList") &&
+            effort.Items.Cast<string>().SequenceEqual(vm.EffortOptions) && Equals(effort.SelectedItem, vm.SelectedEffort),
+            "segmented reasoning choices did not preserve preview order and selection");
+        Assert(speed.DisplayMemberPath == "Label" && Equals(speed.SelectedItem, vm.SelectedSpeed) &&
+            TextSearch.GetTextPath(model) == "Subtitle" && Equals(model.SelectedItem, vm.SelectedModel),
+            "clone model or speed selection did not match the preview");
+        Assert(((Button)dialog.FindName("CreateButton")).IsDefault && Descendants<Button>(dialog).Any(b => b.IsCancel),
+            "clone window lost Enter or Escape");
+        var width = dialog.Width;
+        dialog.Width = dialog.MinWidth;
+        Drain();
+        dialog.UpdateLayout();
+        Assert(Descendants<TextBlock>(model).Any(t => t.IsVisible && t.Text == vm.SelectedModel?.Subtitle &&
+            t.ActualHeight >= t.DesiredSize.Height - 1), "model subtitle was clipped or missing at minimum width");
+        for (var i = 0; i < effort.Items.Count; i++)
+        {
+            var item = (ListBoxItem)effort.ItemContainerGenerator.ContainerFromIndex(i);
+            var end = item.TranslatePoint(new Point(item.ActualWidth, item.ActualHeight), effort);
+            Assert(item.IsVisible && end.X <= effort.ActualWidth + 1 && end.Y <= effort.ActualHeight + 1,
+                "a reasoning choice was clipped at minimum width");
+        }
+        SaveWindow(dialog, screenshots, "clone-dialog-narrow.png");
+        var language = AppLocalization.Current.Choice;
+        try
+        {
+            AppLocalization.Current.Apply(LanguageChoice.EnUs);
+            Drain();
+            Assert(((TextBlock)dialog.FindName("BranchScope")).Text == Loc.F("Clone.Scope", vm.BranchTitle) &&
+                System.Windows.Automation.AutomationProperties.GetName(effort) == Loc.T("Chat.0728"),
+                "branch badge or reasoning picker did not follow the active language");
+            SaveWindow(dialog, screenshots, "clone-dialog-narrow-en.png");
+        }
+        finally { AppLocalization.Current.Apply(language); }
+        dialog.Width = width;
+        var name = (TextBox)dialog.FindName("NameBox");
+        Assert(System.Windows.Input.FocusManager.GetFocusedElement(dialog) == name, "clone window did not initially focus the name");
+        effort.SelectedItem = "low";
+        Drain();
+        Assert(vm.SelectedEffort == "low" && refresh.IsEnabled && refresh.Command == vm.ReloadCommand &&
+            refresh.Content is HubIcon { Kind: "Refresh" } && !string.IsNullOrEmpty(System.Windows.Automation.AutomationProperties.GetName(refresh)),
+            "effort binding or accessible model refresh action is unavailable");
+        var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(refresh);
+        ((System.Windows.Automation.Provider.IInvokeProvider)peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)!).Invoke();
+        Drain();
     }
 
     private static void CaptureCloneThemes(CloneFriendWindow dialog, string? screenshots)
