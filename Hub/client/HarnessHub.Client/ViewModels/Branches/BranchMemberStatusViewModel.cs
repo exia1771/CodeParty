@@ -28,7 +28,10 @@ public enum BranchMemberPhase
 /// <param name="Session">The friend's session in the shown branch from the service list; null when there is none (or not read).</param>
 /// <param name="SessionsKnown">The service list was read at least once, so a missing session really means "not started".</param>
 /// <param name="UnsupportedHere">The receiver lacks branch_sessions and its base session is in another branch.</param>
-public sealed record BranchMemberInput(MemberView Member, BranchSessionView? Session, bool SessionsKnown, bool UnsupportedHere, string PrimaryTitle, int IdleCloseMinutes);
+public sealed record BranchMemberInput(MemberView Member, BranchSessionView? Session, bool SessionsKnown, bool UnsupportedHere, string PrimaryTitle, int IdleCloseMinutes)
+{
+    public MemberViewModel? Profile { get; init; }
+}
 
 /// <summary>
 /// One auto-participating friend's session in the branch a window shows (branch-sessions.md §11, receipts per CB-C1 §5.4),
@@ -60,6 +63,7 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
     public Guid MembershipId => Member.MembershipId;
     public Guid? ConnectorId => Member.ParticipationConnectorId;
     public string Name => Member.Name;
+    public MemberViewModel? Profile => input.Profile;
 
     /// <summary>The shown session's identity, used to fence a retry to this branch and request.</summary>
     public long Generation => Workspace?.Generation ?? 0;
@@ -400,7 +404,7 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
 
     private void Raise()
     {
-        foreach (var name in new[] { nameof(Name), nameof(Generation), nameof(BranchId), nameof(RequestId), nameof(IsOnline), nameof(Phase), nameof(StateText), nameof(DetailText),
+        foreach (var name in new[] { nameof(Name), nameof(Profile), nameof(Generation), nameof(BranchId), nameof(RequestId), nameof(IsOnline), nameof(Phase), nameof(StateText), nameof(DetailText),
             nameof(Tone), nameof(CanRetry), nameof(ShowsRetry), nameof(AccessibleName), nameof(IsCaveat), nameof(IsBase), nameof(IsTracked),
             nameof(RestartBlockedReason) })
             OnPropertyChanged(name);

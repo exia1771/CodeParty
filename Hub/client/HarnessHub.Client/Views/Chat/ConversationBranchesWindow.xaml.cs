@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Threading;
 using HarnessHub.Client.ViewModels.Branches;
@@ -85,6 +86,20 @@ public partial class ConversationBranchesWindow : Window
         if (args.Key != Key.Enter || args.ImeProcessedKey != Key.None || sender is not FrameworkElement { DataContext: ConversationBranchItemViewModel item }) return;
         args.Handled = true;
         if (Model.SaveRenameCommand.CanExecute(item)) Model.SaveRenameCommand.Execute(item);
+    }
+
+    private void OnListsSizeChanged(object sender, SizeChangedEventArgs args) => SizeBranchList();
+
+    private void OnMembersVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args) => SizeBranchList();
+
+    // A short list leaves the rest of the viewport to friends. No friends means no split.
+    private void SizeBranchList() =>
+        BranchCard.MaxHeight = MemberScroll.IsVisible ? Lists.ActualHeight * 0.6 : double.PositiveInfinity;
+
+    private void OnMemberGridSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (args.WidthChanged && sender is UniformGrid grid)
+            grid.Columns = args.NewSize.Width >= 428 ? 2 : 1;
     }
 
     private void OnMemberRowMenuOpened(object sender, RoutedEventArgs args)

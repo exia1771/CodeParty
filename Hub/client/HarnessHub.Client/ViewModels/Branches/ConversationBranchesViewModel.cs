@@ -430,6 +430,8 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     public string? ProgressText { get; private set; }
 
     public bool HasProgress => ProgressText is not null;
+    public string? ReadySummary => Members.Any(member => member.Phase == BranchMemberPhase.Unknown)
+        ? null : Loc.F("Branch.0133", Members.Count(member => member.Phase == BranchMemberPhase.Ready));
 
     /// <summary>"warn" when some friend failed / could not resume, "pending" while any is pending, else "ok".</summary>
     public string ProgressTone { get; private set; } = "ok";
@@ -1448,7 +1450,10 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             var here = own.FirstOrDefault(item => item.BranchId == viewed);
             // A route without branch sessions only works in its base branch (BS-9); elsewhere it is "不支持".
             var unsupportedHere = unsupported && viewed is not null && own.FirstOrDefault(item => item.IsBase)?.BranchId is { } baseBranch && baseBranch != viewed;
-            var input = new BranchMemberInput(member, sessions is null ? null : here, sessions is not null, unsupportedHere, PrimaryTitle, group.IdleCloseMinutes);
+            var input = new BranchMemberInput(member, sessions is null ? null : here, sessions is not null, unsupportedHere, PrimaryTitle, group.IdleCloseMinutes)
+            {
+                Profile = FindMember(member.MembershipId)
+            };
             var row = Members.FirstOrDefault(item => item.MembershipId == member.MembershipId);
             if (row is null) Members.Add(new BranchMemberStatusViewModel(input, now, RetryAsync));
             else row.Update(input, now);
@@ -1528,6 +1533,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         OnPropertyChanged(nameof(ProgressText));
         OnPropertyChanged(nameof(ProgressTone));
         OnPropertyChanged(nameof(HasProgress));
+        OnPropertyChanged(nameof(ReadySummary));
     }
 
     private void UpdateClock()
@@ -1690,7 +1696,7 @@ public sealed record BranchSessionSummary(int OpenCount, bool Foreground, DateTi
 
     public string Text => TextAt(DateTimeOffset.UtcNow);
 
-    public string TextAt(DateTimeOffset now)
+    public string TextAt(DateTimeOffset now, bool includeOpenCount = false)
     {
         if (OpenCount == 0) return Loc.T("Branch.0070");
         string Count(int count) => IsDirect ? string.Empty : Loc.F("Branch.0151", count);
@@ -1708,10 +1714,17 @@ public sealed record BranchSessionSummary(int OpenCount, bool Foreground, DateTi
         }
         var note = LastTurnNote is null ? string.Empty : " · " + LastTurnNote;
         if (Foreground)
-            return activity ?? (Blocked > 0 ? Loc.T("Branch.0008") + Count(Blocked)
-                : Reported > 0 ? Loc.T("Usage.0030") + (note.Length > 0 ? note : IsDirect ? Loc.T("Branch.0153") : Loc.F("Branch.0154", OpenCount)) : Loc.T("Branch.0155") + Count(OpenCount));
+        {
+            if (activity is not null) return activity;
+            if (Blocked > 0) return Loc.T("Branch.0008") + Count(Blocked);
+            if (Reported == 0) return Loc.T("Branch.0155") + Count(OpenCount);
+            var detail = note.Length > 0 ? note + (includeOpenCount ? Count(OpenCount) : "")
+                : IsDirect ? Loc.T("Branch.0153") : Loc.F("Branch.0154", OpenCount);
+            return Loc.T("Usage.0030") + detail;
+        }
         if (activity is not null) return Loc.F("Branch.BackgroundActivity", activity);
         var idle = Blocked > 0 ? Loc.T("Branch.0156") + Count(Blocked) : Reported > 0 ? Loc.T("Branch.0157") + note : Loc.T("Branch.0158");
+        if (includeOpenCount && Blocked == 0) idle += Count(OpenCount);
         return RemainingMinutes(now) switch
         {
             null => idle,
@@ -1843,6 +1856,7 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     }
 
     public string SessionText => session?.Text ?? Loc.T("Branch.0162");
+    public string WindowSessionText => session?.TextAt(DateTimeOffset.UtcNow, includeOpenCount: true) ?? SessionText;
     public string SessionTone => session?.Tone
         ?? (view.SessionSummary is { OpenMembers: > 0 } summary
             ? (summary.RunningMembers > 0 ? "run" : "background")
@@ -1983,7 +1997,7 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     internal void ApplySession(BranchSessionSummary? next)
     {
         session = next;
-        foreach (var name in new[] { nameof(Session), nameof(SessionText), nameof(SessionTone), nameof(HasRailAttention), nameof(RailStatusTone),
+        foreach (var name in new[] { nameof(Session), nameof(SessionText), nameof(WindowSessionText), nameof(SessionTone), nameof(HasRailAttention), nameof(RailStatusTone),
             nameof(UnsupportedText), nameof(AccessibleName) })
             OnPropertyChanged(name);
     }

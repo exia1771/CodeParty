@@ -12,17 +12,6 @@
          “查看”只改这个窗口显示的分支，“新窗口”把它弹到自己的窗口，“设为主分支”只在有好友的接收端不支持多会话时出现。
          下方是每位好友在正在看的分支里的会话：只显示服务端 / 接收端确认过的状态，待确认不写成运行中。 -->
     <Window.Resources>
-        <Style x:Key="ToneDot" TargetType="Ellipse">
-            <Setter Property="Width" Value="8" />
-            <Setter Property="Height" Value="8" />
-            <Setter Property="Fill" Value="{DynamicResource Brush.Connection.Ready}" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding Tone}" Value="pending"><Setter Property="Fill" Value="{DynamicResource Brush.Info}" /></DataTrigger>
-                <DataTrigger Binding="{Binding Tone}" Value="warn"><Setter Property="Fill" Value="{DynamicResource Brush.Warning}" /></DataTrigger>
-                <DataTrigger Binding="{Binding Tone}" Value="fail"><Setter Property="Fill" Value="{DynamicResource Brush.Danger}" /></DataTrigger>
-                <DataTrigger Binding="{Binding Tone}" Value="off"><Setter Property="Fill" Value="{DynamicResource Brush.TextSubtle}" /></DataTrigger>
-            </Style.Triggers>
-        </Style>
         <Style x:Key="SessionDot" TargetType="Ellipse">
             <Setter Property="Width" Value="7" />
             <Setter Property="Height" Value="7" />
@@ -32,334 +21,396 @@
                 <DataTrigger Binding="{Binding SessionTone}" Value="background"><Setter Property="Fill" Value="{DynamicResource Brush.Info}" /></DataTrigger>
             </Style.Triggers>
         </Style>
+        <!-- Independent actions and the title editor are siblings of the row's native button. -->
+        <Style x:Key="BranchRowButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Face" Background="Transparent" BorderBrush="Transparent" BorderThickness="1.5" CornerRadius="5" />
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
-    <Grid Margin="20,16,20,16">
+    <Grid Margin="16,12,16,14">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" MinHeight="120" />
-            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-
-        <!-- 当前会话上下文与“新建会话”操作 -->
-        <DockPanel Margin="0,0,0,12">
-            <!-- 多选（2026-11-06）：进入后每行出现勾选框，主分支和正在看的会话不能勾选；再点“完成”退出 -->
-            <Button x:Name="SelectButton" DockPanel.Dock="Right" VerticalAlignment="Top" Padding="12,7" MinHeight="34"
-                    Margin="8,0,0,0" Command="{Binding ToggleSelectingCommand}" AutomationProperties.Name="{loc:T Branch.0173}">
-                <TextBlock>
-                    <TextBlock.Style>
-                        <Style TargetType="TextBlock">
-                            <Setter Property="Text" Value="{loc:T Chat.0221}" />
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsSelecting}" Value="True"><Setter Property="Text" Value="{loc:T Background.0028}" /></DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </TextBlock.Style>
-                </TextBlock>
-                <Button.Style>
-                    <Style TargetType="Button" BasedOn="{StaticResource CardSecondaryButton}">
-                        <Setter Property="AutomationProperties.Name" Value="{loc:T Branch.0174}" />
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding IsSelecting}" Value="True"><Setter Property="AutomationProperties.Name" Value="{loc:T Branch.0175}" /></DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </Button.Style>
-            </Button>
-            <Button x:Name="CreateButton" DockPanel.Dock="Right" Style="{StaticResource CardPrimaryButton}" VerticalAlignment="Top" Padding="14,7" MinHeight="34"
-                    Command="{Binding CreateCommand}" AutomationProperties.Name="{loc:T Shell.0120}">
-                <StackPanel Orientation="Horizontal">
-                    <controls:HubIcon Kind="Add" Width="14" Height="14" VerticalAlignment="Center" />
-                    <TextBlock Text="{loc:T Shell.0120}" Margin="6,0,0,0" VerticalAlignment="Center" />
+        <StackPanel Margin="0,0,0,10">
+            <DockPanel Visibility="{Binding IsSelecting, Converter={StaticResource CollapsedWhen}}">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button x:Name="SelectButton" Style="{StaticResource CardSecondaryButton}" Padding="10,5" Margin="0,0,8,0"
+                            Content="{loc:T Chat.0221}" Command="{Binding ToggleSelectingCommand}" AutomationProperties.Name="{loc:T Branch.0174}" />
+                    <Button x:Name="CreateButton" Style="{StaticResource CardPrimaryButton}" Padding="12,5"
+                            Command="{Binding CreateCommand}" AutomationProperties.Name="{loc:T Shell.0120}">
+                        <StackPanel Orientation="Horizontal">
+                            <controls:HubIcon Kind="Add" Width="14" Height="14" VerticalAlignment="Center" />
+                            <TextBlock Text="{loc:T Shell.0120}" Margin="6,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
-            </Button>
-            <StackPanel Margin="0,0,12,0">
-                <TextBlock x:Name="ConversationName" Style="{StaticResource Secondary.SectionTitle}" TextTrimming="CharacterEllipsis" />
-                <TextBlock x:Name="FollowText" Text="{Binding FollowText}" Style="{StaticResource Text.Caption}" FontSize="12.5" TextWrapping="Wrap" Margin="0,2,0,0" />
-            </StackPanel>
-        </DockPanel>
-
-        <!-- 只读原因；接收端不支持多会话的好友（只在主分支回复）；暂时不能更换主分支的原因（与服务端前置校验一致；服务端仍是最终裁决） -->
-        <StackPanel Grid.Row="1">
-            <Border x:Name="BlockedBanner" CornerRadius="8" Padding="12,8" Margin="0,0,0,10" Background="{DynamicResource Brush.WarningSoft}"
-                    Visibility="{Binding HasBlockedReason, Converter={StaticResource VisibleWhen}}">
-                <DockPanel>
-                    <TextBlock Text="&#xE7BA;" Style="{StaticResource Text.Icon}" FontSize="13" Margin="0,1,8,0" VerticalAlignment="Top" Foreground="{DynamicResource Brush.Warning}" />
-                    <TextBlock x:Name="BlockedText" Text="{Binding BlockedReason}" TextWrapping="Wrap" FontSize="12.5" Foreground="{DynamicResource Brush.Text}" behaviors:LiveRegion.IsLive="True" />
-                </DockPanel>
-            </Border>
-            <Border x:Name="UnsupportedBanner" CornerRadius="8" Padding="12,8" Margin="0,0,0,10" Background="{DynamicResource Brush.InfoSoft}"
-                    BorderBrush="{DynamicResource Brush.Info}" BorderThickness="0.75"
-                    Visibility="{Binding HasUnsupportedMembers, Converter={StaticResource VisibleWhen}}">
-                <StackPanel>
-                    <TextBlock x:Name="UnsupportedText" Text="{Binding UnsupportedNote}" TextWrapping="Wrap" FontSize="12.5" Foreground="{DynamicResource Brush.Text}" />
-                    <TextBlock x:Name="PrimaryBlockedText" Text="{Binding PrimaryBlockedReason}" TextWrapping="Wrap" FontSize="12" Margin="0,4,0,0"
-                               Foreground="{DynamicResource Brush.Warning}" behaviors:LiveRegion.IsLive="True"
-                               Visibility="{Binding HasPrimaryBlockedReason, Converter={StaticResource VisibleWhen}}" />
-                </StackPanel>
-            </Border>
-        </StackPanel>
-
-        <!-- 结果、错误、删除确认 -->
-        <StackPanel Grid.Row="2">
-            <TextBlock x:Name="ErrorText" Text="{Binding Error}" TextWrapping="Wrap" FontSize="12.5" Margin="0,0,0,8" Foreground="{DynamicResource Brush.Danger}"
-                       behaviors:LiveRegion.IsLive="True" Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
-            <TextBlock x:Name="NoticeText" Text="{Binding Notice}" TextWrapping="Wrap" FontSize="12.5" Margin="0,0,0,8" Foreground="{DynamicResource Brush.TextMuted}"
-                       behaviors:LiveRegion.IsLive="True" Visibility="{Binding Notice, Converter={StaticResource VisibleWhen}}" />
-            <!-- 多选操作条：已选数量、全选 / 全不选、删除所选。删除的确认在弹出窗口里（不再内联确认） -->
-            <Border x:Name="SelectionBar" Padding="12,8" Margin="0,0,0,10" CornerRadius="8" Background="{DynamicResource Brush.Surface.Card}"
-                    BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1"
-                    Visibility="{Binding IsSelecting, Converter={StaticResource VisibleWhen}}">
-                <DockPanel>
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button x:Name="SelectAllButton" Style="{StaticResource CardSecondaryButton}" Padding="10,3" MinHeight="28" Margin="0,0,8,0"
-                                Content="{Binding SelectAllText}" Command="{Binding SelectAllCommand}" AutomationProperties.Name="{Binding SelectAllText}" />
-                        <Button x:Name="DeleteSelectedButton" Style="{StaticResource CardSecondaryButton}" Padding="10,3" MinHeight="28"
-                                Foreground="{DynamicResource Brush.Danger}" Content="{Binding DeleteSelectedText}" Command="{Binding DeleteSelectedCommand}"
-                                AutomationProperties.Name="{Binding DeleteSelectedText}" />
-                    </StackPanel>
-                    <TextBlock x:Name="SelectionText" Text="{Binding SelectionText}" FontSize="12.5" TextWrapping="Wrap" VerticalAlignment="Center"
-                               Margin="0,0,10,0" behaviors:LiveRegion.IsLive="True" />
-                </DockPanel>
-            </Border>
-        </StackPanel>
-
-        <!-- 分支列表：主分支在最上，其余按最近活动排序 -->
-        <Grid Grid.Row="3">
-            <ListBox x:Name="BranchList" Background="Transparent" BorderThickness="0" Padding="0"
-                     HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel"
-                     KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="{loc:T Branch.0176}">
-                <!-- 2026-11-10 Exia：滚动条与行混在一起（压在删除 / 重命名按钮上）。滚动条单独占一列，行宽让出这一列；虚拟化不变。 -->
-                <ListBox.Template>
-                    <ControlTemplate TargetType="ListBox">
-                        <ScrollViewer x:Name="BranchScroll" Style="{StaticResource DialogScrollViewer}" CanContentScroll="True" Focusable="False">
-                            <ItemsPresenter />
-                        </ScrollViewer>
-                    </ControlTemplate>
-                </ListBox.Template>
-                <ListBox.ItemContainerStyle>
-                    <Style TargetType="ListBoxItem">
-                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                        <Setter Property="Padding" Value="0" />
-                        <Setter Property="Margin" Value="0" />
-                        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-                        <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
-                        <Setter Property="Template">
-                            <Setter.Value>
-                                <ControlTemplate TargetType="ListBoxItem"><ContentPresenter /></ControlTemplate>
-                            </Setter.Value>
-                        </Setter>
-                    </Style>
-                </ListBox.ItemContainerStyle>
-                <ListBox.ItemTemplate>
-                    <DataTemplate>
-                        <controls:LiquidBorder x:Name="Row" Padding="12,10,8,10" Margin="0,0,0,8" CornerRadius="12" Background="{DynamicResource Brush.Liquid.Row}" IsRow="True"
-                                BorderBrush="{DynamicResource Brush.Liquid.RowRim}" BorderThickness="1">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <!-- 多选删除与单行删除共用可选条件。 -->
-                                <CheckBox x:Name="SelectBox" VerticalAlignment="Top" Margin="0,3,10,0" IsChecked="{Binding IsSelected, Mode=TwoWay}"
-                                          IsEnabled="{Binding IsSelectable}" ToolTipService.ShowOnDisabled="True"
-                                          AutomationProperties.Name="{loc:F Branch.0177, Path=Title}"
-                                          Visibility="{Binding DataContext.IsSelecting, RelativeSource={RelativeSource AncestorType=ListBox}, Converter={StaticResource VisibleWhen}}">
-                                    <CheckBox.Style>
-                                        <Style TargetType="CheckBox">
-                                            <Setter Property="ToolTip" Value="{loc:T Branch.0178}" />
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsSelectable}" Value="False">
-                                                    <Setter Property="ToolTip" Value="{loc:T Branch.0179}" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </CheckBox.Style>
-                                </CheckBox>
-                                <StackPanel Grid.Column="1" Margin="0,0,8,0">
-                                    <WrapPanel>
-                                        <TextBlock x:Name="Title" Text="{Binding Title}" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxWidth="260" Margin="0,0,8,0" />
-                                        <Border x:Name="PrimaryBadge" CornerRadius="6" Padding="6,1" Margin="0,1,6,0" Background="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" Visibility="Collapsed">
-                                            <TextBlock Text="{loc:T Branch.0069}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Brush.OnAccent}" />
-                                        </Border>
-                                        <TextBlock Text="{Binding TitleKindText}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                                        <TextBlock x:Name="ViewedTag" Text="{loc:T Branch.0180}" FontSize="11" Margin="6,0,0,0" Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center"
-                                                   Visibility="{Binding IsViewed, Converter={StaticResource VisibleWhen}}" />
-                                    </WrapPanel>
-                                    <!-- 会话状态：点 + 文字（不只靠颜色） -->
-                                    <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
-                                        <Ellipse Style="{StaticResource SessionDot}" Margin="1,0,7,0" VerticalAlignment="Center" />
-                                        <TextBlock x:Name="SessionText" Text="{Binding SessionText}" FontSize="12.5" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
-                                        <Border x:Name="UnreadBadge" CornerRadius="8" Padding="7,1" Margin="8,0,0,0" VerticalAlignment="Center" Background="{DynamicResource Brush.AccentSoft}"
-                                                BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="0.75"
-                                                Visibility="{Binding HasUnread, Converter={StaticResource VisibleWhen}}">
-                                            <TextBlock Text="{Binding UnreadText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Brush.AccentStrong}" />
-                                        </Border>
-                                    </StackPanel>
-                                    <TextBlock Text="{Binding UnsupportedText}" FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}"
-                                               Visibility="{Binding UnsupportedText, Converter={StaticResource VisibleWhen}}" />
-                                    <TextBlock Text="{Binding MetaText}" Style="{StaticResource Text.Caption}" Margin="0,3,0,0" />
-                                    <!-- 改名：Enter 保存（输入法组合中不保存），Esc 取消；空标题不允许，用“恢复自动标题”回到自动 -->
-                                    <StackPanel x:Name="Editor" Margin="0,8,0,0" Visibility="{Binding IsEditing, Converter={StaticResource VisibleWhen}}">
-                                        <TextBox x:Name="TitleEditor" Style="{StaticResource FormTextBox}" Text="{Binding EditTitle, UpdateSourceTrigger=PropertyChanged}"
-                                                 MaxLength="60" MinHeight="34" Padding="8,4" PreviewKeyDown="OnTitleKeyDown" IsVisibleChanged="OnEditorVisibleChanged"
-                                                 AutomationProperties.Name="{loc:T Branch.0181}" AutomationProperties.HelpText="{loc:T Branch.0182}" />
-                                        <TextBlock Text="{Binding RenameError}" Foreground="{DynamicResource Brush.Danger}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"
-                                                   behaviors:LiveRegion.IsLive="True" Visibility="{Binding RenameError, Converter={StaticResource VisibleWhen}}" />
-                                        <WrapPanel Margin="0,8,0,0">
-                                            <Button Style="{StaticResource CardPrimaryButton}" Content="{loc:T Common.Save}" Padding="12,4" MinHeight="28" Margin="0,0,8,0"
-                                                    Command="{Binding DataContext.SaveRenameCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
-                                                    AutomationProperties.Name="{loc:T Branch.0183}" />
-                                            <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Branch.0184}" Padding="12,4" MinHeight="28" Margin="0,0,8,0"
-                                                    Command="{Binding DataContext.ResetTitleCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
-                                                    AutomationProperties.Name="{loc:T Branch.0184}" />
-                                            <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Common.Cancel}" Padding="12,4" MinHeight="28"
-                                                    Command="{Binding DataContext.CancelRenameCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
-                                                    AutomationProperties.Name="{loc:T Branch.0185}" />
-                                        </WrapPanel>
-                                    </StackPanel>
-                                    <!-- 设为主分支：只给接收端不支持多会话的好友用；其他好友不受影响 -->
-                                    <Button x:Name="MakePrimaryButton" Style="{StaticResource CardSecondaryButton}" HorizontalAlignment="Left" Padding="10,3" MinHeight="26" Margin="0,8,0,0"
-                                            FontSize="12" Content="{loc:T Branch.0186}"
-                                            Command="{Binding DataContext.MakePrimaryCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
-                                            ToolTip="{loc:T Branch.0187}" ToolTipService.ShowOnDisabled="True"
-                                            AutomationProperties.Name="{loc:F Branch.0188, Path=Title}" Visibility="Collapsed" />
-                                </StackPanel>
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
-                                    <Button x:Name="ViewButton" Style="{StaticResource CardSecondaryButton}" Padding="12,4" MinHeight="30" Margin="0,0,4,0"
-                                            Command="{Binding DataContext.RequestSwitchCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
-                                            AutomationProperties.Name="{loc:F Branch.0189, Path=Title}">
-                                        <StackPanel Orientation="Horizontal">
-                                            <controls:HubIcon Kind="ArrowRight" Width="13" Height="13" VerticalAlignment="Center" />
-                                            <TextBlock Text="{loc:T Branch.0190}" Margin="5,0,0,0" FontSize="12.5" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </Button>
-                                    <Button x:Name="WindowButton" Style="{StaticResource IconButton}" Width="30" Height="30"
-                                            Command="{Binding DataContext.OpenWindowCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
-                                            AutomationProperties.Name="{loc:F Branch.0191, Path=Title}" ToolTip="{loc:T Chat.0574}">
-                                        <controls:HubIcon Kind="PopOut" Width="14" Height="14" />
-                                    </Button>
-                                    <Button x:Name="RenameButton" Style="{StaticResource IconButton}" Width="30" Height="30"
-                                            Command="{Binding DataContext.BeginRenameCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
-                                            AutomationProperties.Name="{loc:F Branch.0192, Path=Title}" ToolTip="{loc:T Branch.0193}">
-                                        <controls:HubIcon Kind="Edit" Width="14" Height="14" />
-                                    </Button>
-                                    <Button x:Name="DeleteButton" Style="{StaticResource IconButton}" Width="30" Height="30"
-                                            Command="{Binding DataContext.RequestDeleteCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
-                                            AutomationProperties.Name="{loc:F Branch.0194, Path=Title}" ToolTip="{loc:T Branch.0108}">
-                                        <controls:HubIcon Kind="Trash" Width="14" Height="14" />
-                                    </Button>
-                                </StackPanel>
-                            </Grid>
-                        </controls:LiquidBorder>
-                        <DataTemplate.Triggers>
-                            <DataTrigger Binding="{Binding IsActive}" Value="True">
-                                <Setter TargetName="DeleteButton" Property="Visibility" Value="Collapsed" />
-                            </DataTrigger>
-                            <MultiDataTrigger>
-                                <MultiDataTrigger.Conditions>
-                                    <Condition Binding="{Binding IsActive}" Value="True" />
-                                    <Condition Binding="{Binding DataContext.HasUnsupportedMembers, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True" />
-                                </MultiDataTrigger.Conditions>
-                                <Setter TargetName="PrimaryBadge" Property="Visibility" Value="Visible" />
-                            </MultiDataTrigger>
-                            <MultiDataTrigger>
-                                <MultiDataTrigger.Conditions>
-                                    <Condition Binding="{Binding IsActive}" Value="False" />
-                                    <Condition Binding="{Binding DataContext.HasUnsupportedMembers, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True" />
-                                </MultiDataTrigger.Conditions>
-                                <Setter TargetName="MakePrimaryButton" Property="Visibility" Value="Visible" />
-                            </MultiDataTrigger>
-                            <DataTrigger Binding="{Binding DataContext.IsPinned, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True">
-                                <!-- 分支窗口固定显示一个会话：别的会话用“新窗口”打开 -->
-                                <Setter TargetName="ViewButton" Property="Visibility" Value="Collapsed" />
-                                <Setter TargetName="ViewedTag" Property="Text" Value="{loc:T Branch.0195}" />
-                            </DataTrigger>
-                            <MultiDataTrigger>
-                                <MultiDataTrigger.Conditions>
-                                    <Condition Binding="{Binding DataContext.IsPinned, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True" />
-                                    <Condition Binding="{Binding IsViewed}" Value="True" />
-                                </MultiDataTrigger.Conditions>
-                                <!-- 这个窗口自己的分支：已经在独立窗口里，不再给一个永远禁用的“新窗口” -->
-                                <Setter TargetName="WindowButton" Property="Visibility" Value="Collapsed" />
-                            </MultiDataTrigger>
-                            <DataTrigger Binding="{Binding IsViewed}" Value="True">
-                                <Setter TargetName="ViewButton" Property="Visibility" Value="Collapsed" />
-                                <Setter TargetName="DeleteButton" Property="Visibility" Value="Collapsed" />
-                                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                                <Setter TargetName="Row" Property="BorderThickness" Value="1.5" />
-                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-                            </DataTrigger>
-                            <DataTrigger Binding="{Binding Items.Count, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="1">
-                                <Setter TargetName="DeleteButton" Property="Visibility" Value="Visible" />
-                            </DataTrigger>
-                            <DataTrigger Binding="{Binding IsEditing}" Value="True">
-                                <Setter TargetName="RenameButton" Property="Visibility" Value="Collapsed" />
-                            </DataTrigger>
-                        </DataTemplate.Triggers>
-                    </DataTemplate>
-                </ListBox.ItemTemplate>
-            </ListBox>
-            <TextBlock Text="{loc:T Branch.0196}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" VerticalAlignment="Center"
-                       Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
-        </Grid>
-
-        <!-- 每位自动参与好友在正在看的分支里的会话：未开启 / 启动中 / 运行中（已恢复 / 未能恢复 / 未确认）/ 后台剩余 / 不支持 / 失败与重试 -->
-        <!-- 好友会话最多占 300 px，分支列表留出足够高度 -->
-        <ScrollViewer Grid.Row="4" MaxHeight="300" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-        <StackPanel>
-        <StackPanel x:Name="MembersSection" Margin="0,8,0,0" Visibility="{Binding HasMembers, Converter={StaticResource VisibleWhen}}">
-            <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="0,0,0,10" />
-            <DockPanel Margin="0,0,0,6">
-                <TextBlock x:Name="MembersHeading" Text="{Binding MembersHeading}" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="240" />
-                <TextBlock x:Name="ProgressText" Text="{Binding ProgressText}" FontSize="12.5" Margin="10,0,0,0" TextWrapping="Wrap" VerticalAlignment="Center"
-                           behaviors:LiveRegion.IsLive="True" Visibility="{Binding HasProgress, Converter={StaticResource VisibleWhen}}">
-                    <TextBlock.Style>
-                        <Style TargetType="TextBlock">
-                            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding ProgressTone}" Value="pending"><Setter Property="Foreground" Value="{DynamicResource Brush.Info}" /></DataTrigger>
-                                <DataTrigger Binding="{Binding ProgressTone}" Value="warn"><Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" /></DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </TextBlock.Style>
-                </TextBlock>
+                <TextBlock x:Name="ConversationName" Style="{StaticResource Secondary.SectionTitle}" VerticalAlignment="Center"
+                           Margin="0,0,8,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
             </DockPanel>
-            <ScrollViewer VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-                <ItemsControl x:Name="MemberList" ItemsSource="{Binding Members}" Focusable="False" AutomationProperties.Name="{loc:T Branch.0197}">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Border Padding="2,7" Background="Transparent" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1"
-                                    AutomationProperties.Name="{Binding AccessibleName}">
-                                <Border.ContextMenu>
-                                    <ContextMenu Opened="OnMemberRowMenuOpened" />
-                                </Border.ContextMenu>
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <Ellipse Style="{StaticResource ToneDot}" Margin="2,6,10,0" VerticalAlignment="Top" />
-                                    <StackPanel Grid.Column="1">
-                                        <WrapPanel>
-                                            <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,8,0" />
-                                            <TextBlock Text="{Binding StateText}" FontSize="12.5" Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True" />
-                                        </WrapPanel>
-                                        <TextBlock Text="{Binding DetailText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0"
-                                                   Visibility="{Binding DetailText, Converter={StaticResource VisibleWhen}}" />
-                                        <TextBlock Text="{Binding Error}" Foreground="{DynamicResource Brush.Danger}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0"
-                                                   behaviors:LiveRegion.IsLive="True" Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </ScrollViewer>
+            <DockPanel x:Name="SelectionBar" Visibility="{Binding IsSelecting, Converter={StaticResource VisibleWhen}}">
+                <TextBlock x:Name="SelectionText" Text="{loc:F Branch.0084, Path=SelectedCount}" FontWeight="SemiBold"
+                           FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0" behaviors:LiveRegion.IsLive="True" />
+                <Button x:Name="SelectAllButton" Style="{StaticResource GhostButton}" Padding="6,4"
+                        Content="{Binding SelectAllText}" Command="{Binding SelectAllCommand}" AutomationProperties.Name="{Binding SelectAllText}" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="DeleteSelectedButton" Style="{StaticResource CardSecondaryButton}" Padding="9,4"
+                            Foreground="{DynamicResource Brush.Danger}" BorderBrush="{DynamicResource Brush.Danger}"
+                            Content="{loc:T Common.Delete}" Command="{Binding DeleteSelectedCommand}"
+                            AutomationProperties.Name="{Binding DeleteSelectedText}" ToolTip="{Binding DeleteSelectedText}" />
+                    <Button x:Name="DoneButton" Style="{StaticResource CardSecondaryButton}" Padding="9,4" Margin="6,0,0,0"
+                            Content="{loc:T Background.0028}" Command="{Binding ToggleSelectingCommand}" AutomationProperties.Name="{loc:T Branch.0175}" />
+                </StackPanel>
+            </DockPanel>
+            <DockPanel Margin="1,8,0,0">
+                <controls:HubIcon Kind="Info" Width="13" Height="13" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,0,6,0" />
+                <TextBlock x:Name="FollowText" Text="{Binding FollowText}" ToolTip="{Binding FollowText}" Style="{StaticResource Text.Caption}"
+                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+            </DockPanel>
         </StackPanel>
-        </StackPanel>
+
+        <ScrollViewer Grid.Row="1" MaxHeight="110" Style="{StaticResource DialogScrollViewer}">
+            <StackPanel>
+                <Border x:Name="BlockedBanner" Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,8"
+                        Visibility="{Binding HasBlockedReason, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock x:Name="BlockedText" Text="{Binding BlockedReason}" TextWrapping="Wrap" FontSize="12.5"
+                               Foreground="{DynamicResource Brush.Text}" behaviors:LiveRegion.IsLive="True" />
+                </Border>
+                <Border x:Name="UnsupportedBanner" Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,8"
+                        Visibility="{Binding HasUnsupportedMembers, Converter={StaticResource VisibleWhen}}">
+                    <StackPanel>
+                        <TextBlock x:Name="UnsupportedText" Text="{Binding UnsupportedNote}" TextWrapping="Wrap" FontSize="12.5" />
+                        <TextBlock x:Name="PrimaryBlockedText" Text="{Binding PrimaryBlockedReason}" TextWrapping="Wrap" FontSize="12" Margin="0,4,0,0"
+                                   Foreground="{DynamicResource Brush.Warning}" behaviors:LiveRegion.IsLive="True"
+                                   Visibility="{Binding HasPrimaryBlockedReason, Converter={StaticResource VisibleWhen}}" />
+                    </StackPanel>
+                </Border>
+                <TextBlock x:Name="ErrorText" Text="{Binding Error}" TextWrapping="Wrap" FontSize="12.5" Margin="0,0,0,8"
+                           Foreground="{DynamicResource Brush.Danger}" behaviors:LiveRegion.IsLive="True"
+                           Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
+                <Border Style="{StaticResource Secondary.CalloutAccent}" Padding="10,7" Margin="0,0,0,8"
+                        Visibility="{Binding Notice, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock x:Name="NoticeText" Text="{Binding Notice}" TextWrapping="Wrap" FontSize="12.5"
+                               Foreground="{DynamicResource Brush.AccentStrong}" behaviors:LiveRegion.IsLive="True" />
+                </Border>
+            </StackPanel>
         </ScrollViewer>
+
+        <DockPanel Grid.Row="2" x:Name="Lists" SizeChanged="OnListsSizeChanged">
+            <Border x:Name="BranchCard" DockPanel.Dock="Top" BorderBrush="{DynamicResource Brush.Liquid.RowRim}" BorderThickness="1"
+                    CornerRadius="12" Background="{DynamicResource Brush.Liquid.Row}" Padding="0,5">
+                <Grid>
+                    <ListBox x:Name="BranchList" Background="Transparent" BorderThickness="0" Padding="0"
+                             HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel"
+                             KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="{loc:T Branch.0176}">
+                        <!-- 2026-11-10 Exia：滚动条与行混在一起（压在删除 / 重命名按钮上）。滚动条单独占一列，行宽让出这一列；虚拟化不变。 -->
+                        <ListBox.Template>
+                            <ControlTemplate TargetType="ListBox">
+                                <ScrollViewer x:Name="BranchScroll" Style="{StaticResource DialogScrollViewer}" CanContentScroll="True" Focusable="False">
+                                    <ItemsPresenter />
+                                </ScrollViewer>
+                            </ControlTemplate>
+                        </ListBox.Template>
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="IsTabStop" Value="False" />
+                                <Setter Property="Padding" Value="0" />
+                                <Setter Property="Margin" Value="0" />
+                                <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+                                <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem"><ContentPresenter /></ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsViewed}" Value="True">
+                                        <Setter Property="IsTabStop" Value="True" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding DataContext.IsPinned, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True">
+                                        <Setter Property="IsTabStop" Value="True" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <controls:LiquidBorder x:Name="Row" IsRow="True" Background="{DynamicResource Brush.Liquid.Row}"
+                                                       BorderBrush="{DynamicResource Brush.Liquid.RowRim}" BorderThickness="0,0,0,1">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <Button x:Name="ViewButton" Grid.ColumnSpan="2" Grid.RowSpan="2" Style="{StaticResource BranchRowButton}"
+                                                Command="{Binding DataContext.RequestSwitchCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                                CommandParameter="{Binding}" AutomationProperties.Name="{loc:F Branch.0189, Path=Title}" />
+                                        <Border x:Name="ViewStripe" Grid.ColumnSpan="2" Grid.RowSpan="2" HorizontalAlignment="Left" Width="3"
+                                                Background="{DynamicResource Brush.SelectionBar}" Visibility="Collapsed" IsHitTestVisible="False" />
+                                        <CheckBox x:Name="SelectBox" Grid.RowSpan="2" VerticalAlignment="Center" Margin="12,0,0,0" IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                  IsEnabled="{Binding IsSelectable}" ToolTipService.ShowOnDisabled="True"
+                                                  AutomationProperties.Name="{loc:F Branch.0177, Path=Title}"
+                                                  Visibility="Collapsed">
+                                            <CheckBox.Style>
+                                                <Style TargetType="CheckBox">
+                                                    <Setter Property="ToolTip" Value="{loc:T Branch.0178}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsSelectable}" Value="False">
+                                                            <Setter Property="ToolTip" Value="{loc:T Branch.0179}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </CheckBox.Style>
+                                        </CheckBox>
+                                        <Grid Grid.Column="1" Margin="13,7,8,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <DockPanel MinHeight="30" IsHitTestVisible="False">
+                                                <Border DockPanel.Dock="Right" Margin="4,0" Background="{DynamicResource Brush.Surface.Card}"
+                                                        CornerRadius="10" Padding="7,2" VerticalAlignment="Center"
+                                                        Visibility="{Binding IsViewed, Converter={StaticResource VisibleWhen}}">
+                                                    <TextBlock x:Name="ViewedTag" Text="{loc:T Branch.0180}" Foreground="{DynamicResource Brush.AccentStrong}"
+                                                               FontSize="11.5" FontWeight="SemiBold" />
+                                                </Border>
+                                                <WrapPanel VerticalAlignment="Center">
+                                                    <TextBlock x:Name="Title" Text="{Binding Title}" FontSize="14" FontWeight="SemiBold"
+                                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                                    <Border x:Name="PrimaryBadge" CornerRadius="5" Padding="6,1" Margin="0,1,6,0" VerticalAlignment="Center"
+                                                            Background="{DynamicResource Brush.AccentStrong}" Visibility="Collapsed">
+                                                        <TextBlock Text="{loc:T Branch.0069}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Brush.OnAccent}" />
+                                                    </Border>
+                                                    <TextBlock Text="{Binding TitleKindText}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center"
+                                                               Visibility="{Binding TitleIsCustom, Converter={StaticResource VisibleWhen}}" />
+                                                    <Border x:Name="UnreadBadge" CornerRadius="8" Margin="6,0,0,0" Padding="6,1" VerticalAlignment="Center"
+                                                            Background="{DynamicResource Brush.AccentSoft}" Visibility="{Binding HasUnread, Converter={StaticResource VisibleWhen}}">
+                                                        <TextBlock Text="{Binding UnreadText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Brush.AccentStrong}" />
+                                                    </Border>
+                                                </WrapPanel>
+                                            </DockPanel>
+                                            <StackPanel x:Name="Actions" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Visibility="Hidden">
+                                                <Button x:Name="WindowButton" Style="{StaticResource IconButton}" Width="30" Height="30"
+                                                        Command="{Binding DataContext.OpenWindowCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
+                                                        AutomationProperties.Name="{loc:F Branch.0191, Path=Title}" ToolTip="{loc:T Chat.0574}">
+                                                    <controls:HubIcon Kind="PopOut" Width="14" Height="14" />
+                                                </Button>
+                                                <Button x:Name="RenameButton" Style="{StaticResource IconButton}" Width="30" Height="30"
+                                                        Command="{Binding DataContext.BeginRenameCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
+                                                        AutomationProperties.Name="{loc:F Branch.0192, Path=Title}" ToolTip="{loc:T Branch.0193}">
+                                                    <controls:HubIcon Kind="Edit" Width="14" Height="14" />
+                                                </Button>
+                                                <Button x:Name="DeleteButton" Style="{StaticResource IconButton}" Width="30" Height="30"
+                                                        Command="{Binding DataContext.RequestDeleteCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
+                                                        AutomationProperties.Name="{loc:F Branch.0194, Path=Title}" ToolTip="{loc:T Branch.0108}">
+                                                    <controls:HubIcon Kind="Trash" Width="14" Height="14" />
+                                                </Button>
+                                            </StackPanel>
+                                            <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="0,1,4,0" IsHitTestVisible="False">
+                                                <DockPanel>
+                                                    <Ellipse Style="{StaticResource SessionDot}" Margin="0,5,6,0" VerticalAlignment="Top" />
+                                                    <TextBlock x:Name="SessionText" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
+                                                               FontSize="12"><Run Text="{Binding WindowSessionText, Mode=OneWay}" Foreground="{DynamicResource Brush.TextMuted}" /><Run Text=" · " /><Run Text="{Binding MetaText, Mode=OneWay}" /></TextBlock>
+                                                </DockPanel>
+                                                <TextBlock Text="{Binding UnsupportedText}" FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap"
+                                                           Foreground="{DynamicResource Brush.Warning}" Visibility="{Binding UnsupportedText, Converter={StaticResource VisibleWhen}}" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <StackPanel Grid.Column="1" Grid.Row="1" Margin="12,0,12,0">
+                                            <!-- 改名：Enter 保存（输入法组合中不保存），Esc 取消；空标题不允许，用“恢复自动标题”回到自动 -->
+                                            <StackPanel x:Name="Editor" Margin="0,2,0,4" Visibility="{Binding IsEditing, Converter={StaticResource VisibleWhen}}">
+                                                <TextBox x:Name="TitleEditor" Style="{StaticResource FormTextBox}" Text="{Binding EditTitle, UpdateSourceTrigger=PropertyChanged}"
+                                                         MaxLength="60" MinHeight="34" Padding="8,4" PreviewKeyDown="OnTitleKeyDown" IsVisibleChanged="OnEditorVisibleChanged"
+                                                         AutomationProperties.Name="{loc:T Branch.0181}" AutomationProperties.HelpText="{loc:T Branch.0182}" />
+                                                <TextBlock Text="{Binding RenameError}" Foreground="{DynamicResource Brush.Danger}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"
+                                                           behaviors:LiveRegion.IsLive="True" Visibility="{Binding RenameError, Converter={StaticResource VisibleWhen}}" />
+                                                <WrapPanel Margin="0,8,0,0">
+                                                    <Button Style="{StaticResource CardPrimaryButton}" Content="{loc:T Common.Save}" Padding="12,4" MinHeight="28" Margin="0,0,8,0"
+                                                            Command="{Binding DataContext.SaveRenameCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
+                                                            AutomationProperties.Name="{loc:T Branch.0183}" />
+                                                    <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Branch.0184}" Padding="12,4" MinHeight="28" Margin="0,0,8,0"
+                                                            Command="{Binding DataContext.ResetTitleCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
+                                                            AutomationProperties.Name="{loc:T Branch.0184}" />
+                                                    <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Common.Cancel}" Padding="12,4" MinHeight="28"
+                                                            Command="{Binding DataContext.CancelRenameCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
+                                                            AutomationProperties.Name="{loc:T Branch.0185}" />
+                                                </WrapPanel>
+                                            </StackPanel>
+                                            <!-- 设为主分支：只给接收端不支持多会话的好友用；其他好友不受影响 -->
+                                            <Button x:Name="MakePrimaryButton" Style="{StaticResource CardSecondaryButton}" HorizontalAlignment="Left" Padding="10,3" MinHeight="26" Margin="0,0,0,8"
+                                                    FontSize="12" Content="{loc:T Branch.0186}"
+                                                    Command="{Binding DataContext.MakePrimaryCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
+                                                    ToolTip="{loc:T Branch.0187}" ToolTipService.ShowOnDisabled="True"
+                                                    AutomationProperties.Name="{loc:F Branch.0188, Path=Title}" Visibility="Collapsed" />
+                                        </StackPanel>
+                                    </Grid>
+                                </controls:LiquidBorder>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                        <Setter TargetName="Actions" Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                        <Setter TargetName="Actions" Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                        <Setter TargetName="DeleteButton" Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding IsActive}" Value="True" />
+                                            <Condition Binding="{Binding DataContext.HasUnsupportedMembers, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter TargetName="PrimaryBadge" Property="Visibility" Value="Visible" />
+                                    </MultiDataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding IsActive}" Value="False" />
+                                            <Condition Binding="{Binding DataContext.HasUnsupportedMembers, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter TargetName="MakePrimaryButton" Property="Visibility" Value="Visible" />
+                                    </MultiDataTrigger>
+                                    <DataTrigger Binding="{Binding DataContext.IsPinned, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True">
+                                        <!-- 分支窗口固定显示一个会话：别的会话用“新窗口”打开 -->
+                                        <Setter TargetName="ViewButton" Property="Visibility" Value="Collapsed" />
+                                        <Setter TargetName="ViewedTag" Property="Text" Value="{loc:T Branch.0195}" />
+                                    </DataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding DataContext.IsPinned, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True" />
+                                            <Condition Binding="{Binding IsViewed}" Value="True" />
+                                        </MultiDataTrigger.Conditions>
+                                        <!-- 这个窗口自己的分支：已经在独立窗口里，不再给一个永远禁用的“新窗口” -->
+                                        <Setter TargetName="WindowButton" Property="Visibility" Value="Collapsed" />
+                                    </MultiDataTrigger>
+                                    <DataTrigger Binding="{Binding IsViewed}" Value="True">
+                                        <Setter TargetName="ViewButton" Property="Visibility" Value="Collapsed" />
+                                        <Setter TargetName="DeleteButton" Property="Visibility" Value="Collapsed" />
+                                        <Setter TargetName="ViewStripe" Property="Visibility" Value="Visible" />
+                                        <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Items.Count, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="1">
+                                        <Setter TargetName="DeleteButton" Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsEditing}" Value="True">
+                                        <Setter TargetName="ViewButton" Property="Visibility" Value="Collapsed" />
+                                        <Setter TargetName="RenameButton" Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding DataContext.IsSelecting, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True">
+                                        <Setter TargetName="SelectBox" Property="Visibility" Value="Visible" />
+                                        <Setter TargetName="ViewButton" Property="Visibility" Value="Collapsed" />
+                                        <Setter TargetName="Actions" Property="Visibility" Value="Collapsed" />
+                                        <Setter TargetName="MakePrimaryButton" Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <TextBlock Text="{loc:T Branch.0196}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                               Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
+                </Grid>
+            </Border>
+
+            <ScrollViewer x:Name="MemberScroll" IsVisibleChanged="OnMembersVisibilityChanged" Style="{StaticResource DialogScrollViewer}"
+                          Visibility="{Binding HasMembers, Converter={StaticResource VisibleWhen}}">
+                <StackPanel x:Name="MembersSection" Margin="0,12,0,0">
+                    <DockPanel Margin="4,0,4,7">
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding ReadySummary}" Style="{StaticResource Text.Caption}"
+                                   Visibility="{Binding HasProgress, Converter={StaticResource CollapsedWhen}}" VerticalAlignment="Center" />
+                        <TextBlock x:Name="ProgressText" DockPanel.Dock="Right" MaxWidth="165" Text="{Binding ProgressText}" FontSize="12.5" Margin="10,0,0,0" TextWrapping="Wrap" VerticalAlignment="Center"
+                                   behaviors:LiveRegion.IsLive="True" Visibility="{Binding HasProgress, Converter={StaticResource VisibleWhen}}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ProgressTone}" Value="pending"><Setter Property="Foreground" Value="{DynamicResource Brush.Info}" /></DataTrigger>
+                                        <DataTrigger Binding="{Binding ProgressTone}" Value="warn"><Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" /></DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock x:Name="MembersHeading" Text="{Binding MembersHeading}" ToolTip="{Binding MembersHeading}"
+                                   FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    </DockPanel>
+                    <Border Style="{StaticResource Secondary.SectionFlushPanel}" Padding="4">
+                        <ItemsControl x:Name="MemberList" ItemsSource="{Binding Members}" Focusable="False" AutomationProperties.Name="{loc:T Branch.0197}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Columns="1" SizeChanged="OnMemberGridSizeChanged" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border x:Name="MemberRow" Padding="9,8" CornerRadius="8" Background="Transparent"
+                                            Focusable="True" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.Name="{Binding AccessibleName}">
+                                        <Border.ContextMenu>
+                                            <ContextMenu Opened="OnMemberRowMenuOpened" />
+                                        </Border.ContextMenu>
+                                        <DockPanel>
+                                            <controls:Avatar Size="32" VerticalAlignment="Top" Margin="0,1,10,0"
+                                                             Initial="{Binding Profile.Initial}" StartColor="{Binding Profile.StartColor}"
+                                                             EndColor="{Binding Profile.EndColor}" ImageSource="{Binding Profile.AvatarImage}"
+                                                             Connection="{Binding Profile.ConnectionDot}" ConnectionText="{Binding Profile.ConnectionText}" />
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
+                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" />
+                                                <TextBlock x:Name="MemberStatus" Text="{Binding StateText}" FontSize="12" Margin="0,1,0,0"
+                                                           Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True" />
+                                                <TextBlock Text="{Binding DetailText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                           Visibility="{Binding DetailText, Converter={StaticResource VisibleWhen}}" />
+                                                <TextBlock Text="{Binding Error}" Foreground="{DynamicResource Brush.Danger}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                           behaviors:LiveRegion.IsLive="True" Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+                                    <DataTemplate.Triggers>
+                                        <Trigger SourceName="MemberRow" Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="MemberRow" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                        </Trigger>
+                                        <DataTrigger Binding="{Binding Tone}" Value="pending">
+                                            <Setter TargetName="MemberStatus" Property="Foreground" Value="{DynamicResource Brush.Info}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Tone}" Value="warn">
+                                            <Setter TargetName="MemberStatus" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Tone}" Value="fail">
+                                            <Setter TargetName="MemberStatus" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
     </Grid>
 </Window>
