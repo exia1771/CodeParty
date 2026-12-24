@@ -60,15 +60,32 @@ internal static partial class ConversationBranchChecks
             model.Section = RailSection.Conversations;
             WaitFor(() => hub.ForegroundCalls.LastOrDefault()?.Contains(initial) == true, "returning to chat restores foreground");
             var chat = (ChatView)main.FindName("ChatView");
-            branches = chat.OpenBranches() ?? throw new InvalidOperationException("branch window did not open");
+            model.IsRailExpanded = true;
+            var rail = (FrameworkElement)main.FindName("RailDetails");
+            WaitFor(() => Descendants<Button>(rail).Any(b => b.Name == "BranchMain" && b.IsVisible), "visible rail branch");
+            var target = (Grid)Descendants<Button>(rail).First(b => b.Name == "BranchMain" && b.IsVisible).Parent;
+            var menu = target.ContextMenu!;
+            menu.PlacementTarget = target;
+            menu.IsOpen = true;
+            Drain();
+            var manage = menu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, HarnessHub.Client.Localization.Loc.T("Chat.0707")));
+            manage.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            menu.IsOpen = false;
+            WaitFor(() => main.OwnedWindows.OfType<ConversationBranchesWindow>().Any(), "branch manager from rail menu");
+            branches = main.OwnedWindows.OfType<ConversationBranchesWindow>().Single();
             branches.Activated += (_, _) => messages.Add("branches activated");
             branches.Deactivated += (_, _) => messages.Add("branches deactivated");
             branches.Closed += (_, _) => messages.Add("branches closed");
             WaitFor(() => branches.Model.Branches.Count == 5, "branch rows");
             branches.Activate();
             messages.Add($"branch active={branches.IsActive}; main active={main.IsActive}");
-            var row = Descendants<Button>(branches).First(button => button.Name == "WindowButton"
+            var view = Descendants<Button>(branches).First(button => button.Name == "BranchAction"
                 && button.DataContext is ConversationBranchItemViewModel { BranchId: var id } && id == hub.B2);
+            Assert(view.Focus(), "branch row did not take keyboard focus");
+            Click(view);
+            WaitFor(() => branches.Model.ViewedBranchId == hub.B2, "view second branch");
+            var row = (Button)branches.FindName("WindowButton");
+            Assert(row.IsVisible && row.CommandParameter == view.DataContext && row.Focus(), "wrong branch window action");
             Click(row);
             WaitFor(() => Application.Current.Windows.OfType<ChatWindow>().Any(), "branch pop-out");
             pop = Application.Current.Windows.OfType<ChatWindow>().Single();
