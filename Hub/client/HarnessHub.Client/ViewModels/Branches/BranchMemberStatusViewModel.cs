@@ -2,6 +2,8 @@ using System.Windows.Input;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
@@ -32,6 +34,9 @@ public sealed record BranchMemberInput(MemberView Member, BranchSessionView? Ses
 {
     public MemberViewModel? Profile { get; init; }
 }
+
+public sealed record BranchMemberActivity(ActivityRowViewModel Row, bool HasStep, bool HasOperation,
+    FriendActivityBubbleViewModel? Tools, ChatRuntimeViewModel? Runtime);
 
 /// <summary>
 /// One auto-participating friend's session in the branch a window shows (branch-sessions.md §11, receipts per CB-C1 §5.4),
@@ -93,6 +98,38 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
     private ReceiverStatusView? Receiver => Member.Receiver;
 
     private ReceiverStatusView? CurrentReceiver => BranchReceiverProjection.Receiver(Member, Session, now);
+
+    private BranchMemberActivity? activity;
+    public BranchMemberActivity? Activity => activity;
+
+    // An open session alone does not prove the receiver is executing a turn. The two reports
+    // can arrive in either order when a viewer changes branches or an execution resumes.
+    internal void SetActivity(ActivityRowViewModel? row, WorkPlanViewModel? plan = null)
+    {
+        BranchMemberActivity? next = null;
+        if (row?.Member is { Receiver: { IsProgressConfirmed: true, ActiveTurn: { } shown } } profile &&
+            Phase == BranchMemberPhase.Ready &&
+            BranchReceiverProjection.Receiver(Member, Session, DateTimeOffset.UtcNow) is
+                { Activity: ReceiverActivities.Responding, ActiveTurn: { NativeProgressAt: not null } turn } current &&
+            !ReceiverTurnFacts.IsPauseCurrent(current) && !ReceiverTurnFacts.IsConfirmedEnded(current) &&
+            shown.ExecutionId == turn.ExecutionId && shown.ActionId == turn.ActionId)
+        {
+            // The activity bar can retain the most recent finished operation between calls.
+            // Here only a running item in this branch's current work snapshot is a current operation.
+            if (plan?.BranchId != BranchId || plan?.MembershipId != MembershipId || plan.IsLastKnown) plan = null;
+            var running = plan?.CurrentOperation;
+            var tools = row.LiveActivity is { IsHistoricalSnapshot: false } live &&
+                (live.ActionId == turn.ActionId || (live.ActionId is null && plan != null && live.Plan == plan)) ? live : null;
+            next = new(row, row.HasStep && plan?.Current is { IsActive: true },
+                running != null && row.ActivityTarget?.ItemId == running.Id && row.ActivityTarget.SessionKey == plan!.SessionKey,
+                tools, profile.ChatRuntime is { IsHistorical: false } runtime ? runtime : null);
+        }
+        SetProperty(ref activity, next, nameof(Activity));
+    }
+
+    public string RowStatus => Phase == BranchMemberPhase.Closed && Session?.CloseReason is null
+        ? Loc.T("Branch.0070") : StateText;
+    public string? RowDetail => DescribeSession(includeIdleNotice: false);
 
     private string? ActivityText => CurrentReceiver is { } current
         ? ReceiverTurnFacts.IsPauseCurrent(current) ? Loc.T("Member.0063")
@@ -276,39 +313,38 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
     private bool IsUnknownActivity => CurrentReceiver is null && Session?.ConnectorId is not null && IsOnline;
 
     /// <summary>The reason line: why it did not resume, what a retry does, where an unsupported friend works.</summary>
-    public string? DetailText
+    public string? DetailText => DescribeSession(includeIdleNotice: true);
+
+    private string? DescribeSession(bool includeIdleNotice)
     {
-        get
+        switch (Phase)
         {
-            switch (Phase)
-            {
-                case BranchMemberPhase.Unsupported:
-                    return Loc.F("Branch.0029", input.PrimaryTitle);
-                case BranchMemberPhase.Failed:
-                    return IsOnline
-                        ? Loc.T("Branch.0030")
-                        : Loc.T("Branch.0031");
-                case BranchMemberPhase.Ready:
-                    if (CurrentReceiver?.Error is { } receiverError)
-                        return ReceiverStatusViewModel.ErrorText(receiverError.Code);
-                    if (IsWaitingActivity)
-                        return CurrentReceiver?.WaitingInteractionIds?.Count switch
-                        {
-                            1 => Loc.T("Branch.0032"),
-                            int count when count > 1 => Loc.F("Branch.0033", count),
-                            _ => Loc.T("Branch.0034")
-                        };
-                    if (IsUnknownActivity) return Loc.T("Branch.0035");
-                    if (!isEmptyBranch && Confirmed is { NativeHistory: BranchNativeHistories.NotResumed } report)
-                        return Loc.T("Branch.0036") + ResumeReason(report.ResumeErrorCode) + (report.TranscriptSeeded == true ? Loc.T("Branch.0037") : string.Empty);
-                    if (IsCaveat && Confirmed?.NativeHistory is null)
-                        return SupportsBranches ? Loc.T("Branch.0038") : Loc.T("Branch.0039");
-                    if (!IsOnline) return Loc.T("Branch.0040");
-                    if (Session is { Foreground: false }) return Loc.F("Branch.0041", input.IdleCloseMinutes);
-                    return null;
-                default:
-                    return null;
-            }
+            case BranchMemberPhase.Unsupported:
+                return Loc.F("Branch.0029", input.PrimaryTitle);
+            case BranchMemberPhase.Failed:
+                return IsOnline
+                    ? Loc.T("Branch.0030")
+                    : Loc.T("Branch.0031");
+            case BranchMemberPhase.Ready:
+                if (CurrentReceiver?.Error is { } receiverError)
+                    return ReceiverStatusViewModel.ErrorText(receiverError.Code);
+                if (IsWaitingActivity)
+                    return CurrentReceiver?.WaitingInteractionIds?.Count switch
+                    {
+                        1 => Loc.T("Branch.0032"),
+                        int count when count > 1 => Loc.F("Branch.0033", count),
+                        _ => Loc.T("Branch.0034")
+                    };
+                if (IsUnknownActivity) return Loc.T("Branch.0035");
+                if (!isEmptyBranch && Confirmed is { NativeHistory: BranchNativeHistories.NotResumed } report)
+                    return Loc.T("Branch.0036") + ResumeReason(report.ResumeErrorCode) + (report.TranscriptSeeded == true ? Loc.T("Branch.0037") : string.Empty);
+                if (IsCaveat && Confirmed?.NativeHistory is null)
+                    return SupportsBranches ? Loc.T("Branch.0038") : Loc.T("Branch.0039");
+                if (!IsOnline) return Loc.T("Branch.0040");
+                if (includeIdleNotice && Session is { Foreground: false }) return Loc.F("Branch.0041", input.IdleCloseMinutes);
+                return null;
+            default:
+                return null;
         }
     }
 
@@ -404,6 +440,8 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
 
     private void Raise()
     {
+        OnPropertyChanged(nameof(RowDetail));
+        OnPropertyChanged(nameof(RowStatus));
         foreach (var name in new[] { nameof(Name), nameof(Profile), nameof(Generation), nameof(BranchId), nameof(RequestId), nameof(IsOnline), nameof(Phase), nameof(StateText), nameof(DetailText),
             nameof(Tone), nameof(CanRetry), nameof(ShowsRetry), nameof(AccessibleName), nameof(IsCaveat), nameof(IsBase), nameof(IsTracked),
             nameof(RestartBlockedReason) })

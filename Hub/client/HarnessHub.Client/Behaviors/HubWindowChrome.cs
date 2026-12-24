@@ -32,6 +32,13 @@ public static class HubWindowChrome
     public static string GetTitleIcon(DependencyObject target) => (string)target.GetValue(TitleIconProperty);
     public static void SetTitleIcon(DependencyObject target, string value) => target.SetValue(TitleIconProperty, value);
 
+    /// <summary>Optional compact monospace subtitle shown next to the window title in the shared caption bar.</summary>
+    public static readonly DependencyProperty TitleSubtitleProperty = DependencyProperty.RegisterAttached(
+        "TitleSubtitle", typeof(string), typeof(HubWindowChrome), new PropertyMetadata(null));
+
+    public static string? GetTitleSubtitle(DependencyObject target) => (string?)target.GetValue(TitleSubtitleProperty);
+    public static void SetTitleSubtitle(DependencyObject target, string? value) => target.SetValue(TitleSubtitleProperty, value);
+
     /// <summary>Padding the template puts around its content; non-zero only while maximized.</summary>
     public static readonly DependencyProperty FrameMarginProperty = DependencyProperty.RegisterAttached(
         "FrameMargin", typeof(Thickness), typeof(HubWindowChrome), new PropertyMetadata(new Thickness(0)));

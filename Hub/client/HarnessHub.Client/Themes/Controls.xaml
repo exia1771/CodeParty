@@ -729,7 +729,8 @@
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition x:Name="TitleCol" Width="*" />
+                            <ColumnDefinition x:Name="SubtitleCol" Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <controls:HubIcon x:Name="CaptionTitleIcon" Style="{StaticResource Secondary.CaptionIcon}"
                                           Kind="{Binding (behaviors:HubWindowChrome.TitleIcon), RelativeSource={RelativeSource TemplatedParent}}" />
@@ -737,7 +738,19 @@
                                    Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}"
                                    FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}"
                                    FontWeight="{TemplateBinding FontWeight}" Foreground="{TemplateBinding Foreground}" />
+                        <TextBlock x:Name="CaptionSubtitleText" Grid.Column="2"
+                                   Text="{Binding (behaviors:HubWindowChrome.TitleSubtitle), RelativeSource={RelativeSource TemplatedParent}}"
+                                   FontFamily="{DynamicResource Font.Code}" FontSize="12" FontWeight="Normal"
+                                   Foreground="{DynamicResource Brush.TextSubtle}" Margin="8,0,0,0"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                   Visibility="{Binding (behaviors:HubWindowChrome.TitleSubtitle), RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource VisibleWhen}}" />
                     </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger SourceName="CaptionSubtitleText" Property="Visibility" Value="Visible">
+                            <Setter TargetName="TitleCol" Property="Width" Value="Auto" />
+                            <Setter TargetName="SubtitleCol" Property="Width" Value="*" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -772,7 +785,8 @@
                                     </Grid.ColumnDefinitions>
                                     <ContentControl x:Name="WindowTitleBadge" Grid.Column="0"
                                                     Style="{StaticResource Secondary.CaptionTitle}" Content="{TemplateBinding Title}"
-                                                    behaviors:HubWindowChrome.TitleIcon="{Binding (behaviors:HubWindowChrome.TitleIcon), RelativeSource={RelativeSource TemplatedParent}}" />
+                                                    behaviors:HubWindowChrome.TitleIcon="{Binding (behaviors:HubWindowChrome.TitleIcon), RelativeSource={RelativeSource TemplatedParent}}"
+                                                    behaviors:HubWindowChrome.TitleSubtitle="{Binding (behaviors:HubWindowChrome.TitleSubtitle), RelativeSource={RelativeSource TemplatedParent}}" />
                                     <StackPanel x:Name="WindowCaptionButtons" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"
                                             WindowChrome.IsHitTestVisibleInChrome="True" AutomationProperties.Name="{loc:T Ui.0122}">
                                     <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="&#xE921;"

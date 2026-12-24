@@ -1,11 +1,9 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Threading;
 using HarnessHub.Client.ViewModels.Branches;
-using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -28,14 +26,22 @@ public partial class ConversationBranchesWindow : Window
         {
             Filter = item => item is ConversationBranchItemViewModel { IsSideQuestion: false }
         };
-        ConversationName.Text = conversationName;
-        Title = conversationName + Loc.T("Branch.0198");
+        Behaviors.HubWindowChrome.SetTitleSubtitle(this, conversationName);
+        var shown = model.ViewedBranchId;
+        void OnViewedBranchChanged(object? sender, PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName != nameof(model.ViewedBranchId) || shown == model.ViewedBranchId) return;
+            shown = model.ViewedBranchId;
+            MemberScroll.ScrollToTop();
+        }
+        model.PropertyChanged += OnViewedBranchChanged;
         if (owner is not null) { Owner = owner; ShowActivated = owner.ShowActivated; }
         // Deleting (one row or the selected ones) asks in a popup window over this one (2026-11-06 user rule).
         model.Confirm = request => Shell.ConfirmWindow.AskAsync(this, request);
         Closed += (_, _) =>
         {
             windows.Remove(model);
+            model.PropertyChanged -= OnViewedBranchChanged;
             model.IsWindowOpen = false;
             model.Confirm = null;
         };
@@ -90,22 +96,14 @@ public partial class ConversationBranchesWindow : Window
 
     private void OnListsSizeChanged(object sender, SizeChangedEventArgs args) => ArrangeLists();
 
-    private void OnMembersVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args) => ArrangeLists();
-
     private void ArrangeLists()
     {
-        // Keep room for the row actions and the member status. At narrow widths each list scrolls in its own row.
-        var split = MemberScroll.IsVisible && Lists.ActualWidth >= 700;
+        var split = Lists.ActualWidth >= 700;
         DockPanel.SetDock(BranchCard, split ? Dock.Left : Dock.Top);
-        BranchCard.Width = split ? Lists.ActualWidth * 0.56 : double.NaN;
-        BranchCard.MaxHeight = !split && MemberScroll.IsVisible ? Lists.ActualHeight * 0.6 : double.PositiveInfinity;
-        MemberScroll.Margin = split ? new Thickness(16, 0, 0, 0) : new Thickness(0, 12, 0, 0);
-    }
-
-    private void OnMemberGridSizeChanged(object sender, SizeChangedEventArgs args)
-    {
-        if (args.WidthChanged && sender is UniformGrid grid)
-            grid.Columns = args.NewSize.Width >= 428 ? 2 : 1;
+        BranchCard.Width = split ? 292 : double.NaN;
+        BranchCard.Height = split ? double.NaN : Math.Min(320, Lists.ActualHeight * 0.51);
+        BranchCard.BorderThickness = split ? new Thickness(0, 0, 1, 0) : new Thickness(0, 0, 0, 1);
+        Details.Margin = split ? new Thickness(24, 20, 24, 20) : new Thickness(14, 12, 14, 14);
     }
 
     private void OnMemberRowMenuOpened(object sender, RoutedEventArgs args)

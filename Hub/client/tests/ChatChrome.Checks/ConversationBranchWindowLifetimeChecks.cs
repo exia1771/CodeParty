@@ -79,12 +79,13 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => branches.Model.Branches.Count == 5, "branch rows");
             branches.Activate();
             messages.Add($"branch active={branches.IsActive}; main active={main.IsActive}");
-            var row = Descendants<Button>(branches).First(button => button.Name == "WindowButton"
+            var view = Descendants<Button>(branches).First(button => button.Name == "BranchAction"
                 && button.DataContext is ConversationBranchItemViewModel { BranchId: var id } && id == hub.B2);
-            var view = Descendants<Button>(branches).Single(b => b.Name == "ViewButton" && b.DataContext == row.DataContext);
             Assert(view.Focus(), "branch row did not take keyboard focus");
-            Drain();
-            Assert(row.IsVisible && row.Focus(), "focused branch did not reveal its window action");
+            Click(view);
+            WaitFor(() => branches.Model.ViewedBranchId == hub.B2, "view second branch");
+            var row = (Button)branches.FindName("WindowButton");
+            Assert(row.IsVisible && row.CommandParameter == view.DataContext && row.Focus(), "wrong branch window action");
             Click(row);
             WaitFor(() => Application.Current.Windows.OfType<ChatWindow>().Any(), "branch pop-out");
             pop = Application.Current.Windows.OfType<ChatWindow>().Single();

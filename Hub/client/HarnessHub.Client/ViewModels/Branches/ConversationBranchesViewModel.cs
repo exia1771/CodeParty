@@ -377,7 +377,8 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         set
         {
             if (!SetProperty(ref isSelecting, value)) return;
-            if (!value) foreach (var item in Branches) item.IsSelected = false;
+            if (value) ViewedBranch?.EndEdit();
+            else foreach (var item in Branches) item.IsSelected = false;
             RefreshSelectable();
         }
     }
@@ -426,6 +427,16 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     public bool HasMembers => Members.Count > 0;
 
+    public string BranchCountText => Loc.F("Branch.Manager.Count", OrdinaryBranches.Count());
+    public bool CanDeleteViewed => ViewedBranch is { } branch && IsDeletable(branch);
+    public string ManagerHint => IsPinned || HasNoParticipants ? FollowText : Loc.T("Branch.Manager.Hint");
+    public string? MemberNotice => ViewedSession switch
+    {
+        { OpenCount: 0 } => Loc.T("Branch.Manager.Start"),
+        { OpenCount: > 0 } => Loc.F("Branch.Manager.Idle", group.IdleCloseMinutes),
+        _ => null
+    };
+
     /// <summary>Overall start state of the shown branch: 运行中 / 启动中（N/M）/ failures listed per friend.</summary>
     public string? ProgressText { get; private set; }
 
@@ -451,8 +462,43 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         set
         {
             if (!SetProperty(ref windowOpen, value)) return;
-            if (value) { Error = null; _ = RefreshAsync(); _ = RefreshSessionsAsync(); }
-            else if (!IsBusy) IsSelecting = false;
+            if (value)
+            {
+                // The rail can open this window before a chat has initialized the live projections.
+                _ = group.ChatStream;
+                group.Activity.PropertyChanged += OnActivityChanged;
+                group.Activity.SetShown(this, true);
+                RefreshMemberActivities();
+                Error = null;
+                _ = RefreshAsync();
+                _ = RefreshSessionsAsync();
+            }
+            else
+            {
+                group.Activity.PropertyChanged -= OnActivityChanged;
+                group.Activity.SetShown(this, false);
+                foreach (var member in Members) member.SetActivity(null);
+                if (!IsBusy) IsSelecting = false;
+            }
+        }
+    }
+
+    private void OnActivityChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        // HasRows is raised after ActivityBar finishes reconciling the whole roster.
+        if (args.PropertyName == nameof(ActivityBarViewModel.HasRows)) RefreshMemberActivities();
+    }
+
+    private void RefreshMemberActivities()
+    {
+        if (!IsWindowOpen) return;
+        var rows = group.Activity.AllRows.Where(row => row.IsWorking && row.Member?.MembershipId != null)
+            .ToLookup(row => row.Member!.MembershipId);
+        foreach (var member in Members)
+        {
+            var row = member.BranchId == ViewedBranchId && group.Branches == this
+                ? rows[member.MembershipId].FirstOrDefault() : null;
+            member.SetActivity(row, row?.Member?.AgentId is { } agentId ? group.Work.FindPlan(agentId) : null);
         }
     }
 
@@ -977,6 +1023,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         }
         if (previous != id)
         {
+            foreach (var editing in Branches.Where(item => item.IsEditing)) editing.EndEdit();
             NotifyError = null;
             // Notify ProjectConnection first so ResetTimeline clears old-branch items before ViewedBranchId
             // property notifications trigger ChatStreamProjection.Rebuild().
@@ -996,6 +1043,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         foreach (var name in new[] { nameof(ViewedBranchId), nameof(ViewedBranch), nameof(IsViewingPrimary), nameof(ActiveTitle), nameof(PrimaryTitle),
             nameof(ButtonName), nameof(ButtonTip), nameof(ViewedSession), nameof(IsSessionOpen), nameof(SessionStateText), nameof(SessionTone), nameof(HeaderTag),
             nameof(FollowText), nameof(SendHint), nameof(HasSendHint), nameof(MembersHeading), nameof(ReferenceCandidates),
+            nameof(ManagerHint), nameof(MemberNotice), nameof(BranchCountText), nameof(CanDeleteViewed),
             nameof(HasUnsupportedMembers), nameof(UnsupportedNote), nameof(PrimaryBlockedReason), nameof(HasPrimaryBlockedReason),
             nameof(BlockedReason), nameof(HasBlockedReason), nameof(ShowsNotifySetting), nameof(ViewedNotifyUnmentioned), nameof(CanEditNotify),
             nameof(IsNotifySaving), nameof(NotifyToggleTip) })
@@ -1459,6 +1507,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             else row.Update(input, now);
         }
         foreach (var member in Members) member.SetEmptyBranch(ViewedBranch is { MessageCount: 0 });
+        RefreshMemberActivities();
         ComputeProgress();
         OnPropertyChanged(nameof(HasMembers));
         Changed();
@@ -1628,6 +1677,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     public void Dispose()
     {
+        IsWindowOpen = false;
         PermissionSettings.Dispose();
         lifetime.Cancel();
         clock?.Stop();
