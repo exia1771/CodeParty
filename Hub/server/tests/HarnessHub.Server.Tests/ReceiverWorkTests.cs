@@ -595,6 +595,91 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
     }
 
     [Fact]
+    public async Task Member_turn_snapshots_follow_native_turns_across_pages_and_clear()
+    {
+        var route = await RouteAsync();
+        var project = route.ProjectId;
+        var branch = (await Queries.GetSnapshotAsync(project)).Project.ActiveBranchId!.Value;
+        async Task<Guid> Input(string body, bool steer = false)
+        {
+            var sent = await fixture.GetService<ICommandService>().SendMessageAsync(project, new SendMessageCommand
+            {
+                Body = body, Mentions = [route.World.Developer.Agent.AgentId],
+                SteerActiveTurn = steer, ClientMessageId = Guid.NewGuid().ToString("N")
+            }, fixture.Options());
+            await using var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(default);
+            return read.QueryNoTracking<EventRecord>().Single(e => e.ProjectId == project &&
+                e.Type == "message.created" && e.EntityId == sent.Data.MessageId).EventId;
+        }
+        var trigger = await Input("Synthetic start");
+        var unrelated = await Input("Unrelated input");
+        var steer = await Input("Synthetic follow-up", true);
+        static string Hash(string text) =>
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+        var counter = new CounterValue { Value = 2, Quality = MetricQuality.Reported, Source = "fixture" };
+        ReceiverUsageEntry Turn(int n, Guid received) => new()
+        {
+            ProjectId = project, MembershipId = route.MembershipId, BranchId = branch, SourceEventId = trigger,
+            SessionKey = Hash("ledger"), TurnKey = Hash($"usage-{n}"),
+            EntryId = Hash(Hash("ledger") + ":" + Hash($"usage-{n}")), ActivitySourceConfirmed = true,
+            OccurredAt = At.AddMinutes(n), ObservedAt = fixture.Clock.UtcNow,
+            Usage = new() { Coverage = "self", InputTokens = counter, OutputTokens = counter,
+                CachedInputTokens = counter, ReasoningOutputTokens = counter },
+            TurnSnapshot = new() { TimelineTurnKey = Hash($"timeline-{n}"), ReceivedEventIds = [received, unrelated],
+                SubagentCount = 1, SubagentLabels = [$"helper-{n}"] }
+        };
+        var sync = new ReceiverUsageSync { ReceiverInstanceId = route.InstanceId,
+            Entries = [Turn(1, trigger), Turn(2, steer), Turn(0, trigger) with { TurnSnapshot = null }] };
+        using var response = await route.World.Developer.Client.PostAsync("/api/v1/receiver-usage/sync",
+            new StringContent(JsonSerializer.Serialize(sync, HarnessJson.Options), Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        // Work sync can arrive after usage. Both turns have the same action and different native keys.
+        for (var n = 1; n <= 2; n++)
+        {
+            var key = Hash($"timeline-{n}");
+            var work = Command(route, "work-session", n);
+            var step = work.Snapshot.Steps[0];
+            var item = step.Items[1] with { Id = $"shell-{n}", Command = $"echo {n}" };
+            Assert.True((await SyncAsync(route, work with
+            {
+                Snapshot = work.Snapshot with
+                {
+                    Steps = [step with { Items = [step.Items[0], item] }],
+                    Plan = [work.Snapshot.Plan[0] with { Text = $"Task {n}" }],
+                    PlanUpdatedAt = At.AddSeconds(n)
+                },
+                TimelineAttribution = [new() { ItemId = item.Id, TurnKey = key, SourceEventId = trigger }],
+                TimelinePlanSourceEventId = trigger, TimelinePlanTurnKey = key
+            })).Accepted);
+        }
+        using var remote = new RemoteServiceFactory(new DesktopConnectionOptions
+            { ServerUrl = "http://localhost", AccessToken = ServerTestFixture.DesktopToken }, fixture.Client);
+        var admin = remote.Create<IAdminService>();
+        Assert.All((await admin.GetMemberTurnHistoryAsync(project, branch, route.MembershipId, new())).Items,
+            item => Assert.Null(item.Snapshot));
+        Task<MemberTurnHistoryPage> Page(string? before = null) =>
+            admin.GetMemberTurnHistoryAsync(project, branch, route.MembershipId,
+                new() { IncludeSnapshots = true, Limit = 1, Before = before });
+        string? cursor = null;
+        for (var n = 2; n >= 1; n--)
+        {
+            var page = await Page(cursor);
+            var row = Assert.Single(page.Items);
+            Assert.Equal(sync.Entries[n - 1].EntryId, row.Turn.EntryId);
+            var snapshot = Assert.IsType<MemberTurnSnapshotView>(row.Snapshot);
+            Assert.Equal($"echo {n}", Assert.Single(snapshot.Commands).Preview);
+            Assert.Equal($"Task {n}", Assert.Single(snapshot.Tasks).Text);
+            Assert.Equal($"helper-{n}", Assert.Single(snapshot.SubagentLabels));
+            Assert.Equal(n == 1 ? "Synthetic start" : "Synthetic follow-up", Assert.Single(snapshot.Messages));
+            Assert.DoesNotContain(FakeThought, JsonSerializer.Serialize(snapshot));
+            cursor = Assert.IsType<string>(page.NextCursor);
+        }
+        Assert.Null(Assert.Single((await Page(cursor)).Items).Snapshot);
+        await Admin.ClearConversationBranchHistoryAsync(project, branch, fixture.Options());
+        Assert.Empty((await Page()).Items);
+    }
+
+    [Fact]
     public async Task Activity_attribution_uses_the_original_delivery_and_never_rebinds_late_work()
     {
         var route = await RouteAsync();

@@ -43,7 +43,7 @@
 在当次 work sync 已通过原身份/revision 校验后、同一写事务内 append 安全活动摘要。不是每次轮询一条通知。
 
 - 工具项从已观察的 native work item 投影：保留稳定逻辑 ActivityId（项目、成员、分支、connector、session、原生 item identity 的不透明散列）及状态、来源观察开始/结束时刻、可用 duration（观察时间而非模型精确请求计时）。同一 ID 的有意义更新追加新 Sequence，原位更新由客户端做；相同观察与旧 revision 忽略。已终态不推断重新开始；缺项、截断/掉线/新 session 不推出成功/失败。排除 hidden thought 和 live generation-only（waiting/reply/plan/tool_preparation）标记，即使旧端省略 structured label；不把这些标记当作已执行工具。
-- 只保存枚举类别、可证的安全固定标签/类型和必要引用，不保存自由 title、raw tool command/params/query/path/Prompt、隐藏或公开思考正文、result、完整 plan 文本或消息副本。泛型工具无可信短标签时 Summary=null，由 UI 本地化 Subtype；实际 Skill 可用固定 Skill 标签。
+- 通用时间线只返回枚举类别、可证的安全固定标签/类型和必要引用，不保存自由 title、raw tool command/params/query/path/Prompt、隐藏或公开思考正文、result、完整 plan 文本或消息副本。泛型工具无可信短标签时 Summary=null，由 UI 本地化 Subtype；实际 Skill 可用固定 Skill 标签。
 - `SessionTaskId` / `PlanEntryId` / `PlanUpdatedAt` 仅在工作 item 确实归属已观察的计划步骤且可核实时附带。首次归属以该计划版本的实际观察为准，计划不变时只使用对应已保留的 plan observation（不读取刚被声明的新任务来认领旧 item）；未知/无计划保持 null。plan entry index 仅在该观察计划版本有效，不是跨计划的稳定身份。TurnKey 仅由上节明确证据补充，后续缺失不篡改已核实归属。
 - 每次确实变化的可观察计划（本次接受 revision，比较 prior 同 session plan 的实际 identity/text/status，**不新写明细文本**）生成独立 `Kind=plan` 行，Subtype initial/adjustment/cleared，实际 StepsTotal/StepsCompleted/StepsInProgress。已知 PlanUpdatedAt 用其观察时刻，否则明确 Hub observed；近邻时间绝非消息或轮因果。最终/末次 PlanJson 不能恢复过去所有调整，升级不虚构回填。它不是另一 SessionTask/阶段。
 - 版本记录以 SQLite 自增 sequence 分页，每 route 最多 2000 个**保留的观察版本**，每 accepted sync 最多 256 个工具观察，计划变化单独保留。源快照本身会节流、裁剪，未上报的变化无法复原；始终 Coverage=partial。分支/成员、项目/租户隔离；历史清除遵循该分支 existing clear cutoff 并以首个观察的项目事件位置为可见性围栏（不是因果 anchor）。缺失旧逻辑项记录时，只有能确认源观察时间晚于精确清空事件时间才进入新历史；旧快照恢复/时钟不明不能复活清空历史。没有采集到的历史不能等同无活动。
@@ -99,5 +99,8 @@ Hub 只在同一份报告包含活动轮次和已校验的追加回执时，按�
 - 汇集该成员所有接收端的记录，用 `(connector_id, turn.entry_id)` 区分条目。分身独立展示。保留已有 Run 覆盖的账本条目，不另外拼入 Run。没有确定分支的旧条目不归到当前分支。
 - 未清除过历史的分支可展示有确切归属的用量，即使它没有逻辑行动锚点。清除后仅当 Hub 在写入时已核实原生轮次与对应投递的关联，且来源事件序号严格大于该分支的 `history_cleared_after_seq` 时才可见。完成时间、观察时间和上报时间都不能替代投递证据。
 - 查询参数 `limit` 默认 20，范围 1 至 100。首次查询省略 `before` 或传 null。按 `occurred_at` 倒序排列，缺失时使用 `observed_at` 排序并保持 `occurred_at` 为空。同一时间按 `entry_id`、`connector_id` 倒序排列。
-- 返回 `items`、`next_cursor` 和 `total_count`。计数是本次读取时可见的已上报记录总数。每项含 `connector_id` 及 `turn`，后者沿用 `ChatActivityUsageView`，含用量、已报告的模型、耗时、吞吐与估算费用。响应不含会话键、原生轮次键、消息、提示词或工具正文。
+- 返回 `items`、`next_cursor` 和 `total_count`。计数是本次读取时可见的已上报记录总数。每项含 `connector_id` 及 `turn`，后者沿用 `ChatActivityUsageView`，含用量、已报告的模型、耗时、吞吐与估算费用。默认响应不含会话键、原生轮次键、消息、提示词或工具正文。
+- Receiver 和桌面端分别以 `X-HarnessHub-Member-Turn-Snapshots: 1` 协商 `entries.member_turn_snapshots`。桌面仅在支持时请求 `include_snapshots: true`。可选的 `items[].snapshot` 只在有可展示证据时出现。旧网关、旧接收端和没有确切关联的旧记录继续显示用量。
+- 新 Receiver 仅在已确认原生用量与投递来源、启用活动快照时随用量附上 `turn_snapshot`。其中 `timeline_turn_key` 使用该原生轮次的工作时间线键，账本键和去重规则保持不变。可选 `received_event_ids` 最多 16 个，只含该轮实际收到的触发和已确认插入事件。自动续跑不重复记录触发消息。可选 `subagent_count`、`subagent_labels` 记录该轮直接启动的子代理数量及已脱敏的名称（最多 20 项，各 80 字符），不传子代理提示词或原生 ID。
+- Hub 校验投递及清除边界后保存引用。桌面只读该页可见的消息摘要、启动时采集的子代理信息，以及同项目、分支、成员、好友、连接器、投递事件和时间线轮次键的命令与最后一次计划。命令版本按活动 ID 去重。仅成员历史可读的命令预览取自已脱敏的工作项，命令及消息预览各限 160 字符，不改变通用时间线返回字段。裁剪、缺报、无法核实的记录不从当前任务或邻近轮次补齐。
 - `next_cursor` 为空表示已读完。否则将其原样传给下一次查询的 `before`，从边界条目之后读取更早的轮次。游标只在当前作用域和可见历史内有效，失效返回 `INVALID_CURSOR`。切换成员、分支或清除历史时重置客户端分页和在途结果。

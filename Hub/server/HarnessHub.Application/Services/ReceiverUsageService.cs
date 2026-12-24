@@ -12,6 +12,9 @@ using HarnessHub.Domain;
 
 namespace HarnessHub.Application.Services;
 
+internal sealed record StoredTurnSnapshot(string TimelineTurnKey, IReadOnlyList<Guid> MessageIds,
+    IReadOnlyList<string> SubagentLabels, int? SubagentCount);
+
 /// <summary>
 /// Connector-scoped, append-only usage ledger for completed ordinary-chat turns. The token
 /// consumer is the reporting Receiver, never the trigger message's author.
@@ -38,6 +41,12 @@ public sealed partial class ReceiverUsageService(IDataSessionFactory sessions, I
                 throw Fail.Validation("project_id and membership_id are required.", "entries");
             if (!string.Equals(entry.EntryId, EntryIdOf(entry.SessionKey, entry.TurnKey), StringComparison.Ordinal))
                 throw Fail.Validation("entry_id must be SHA-256(session_key + ':' + turn_key).", "entries.entry_id");
+            if (entry.TurnSnapshot is { } snapshot &&
+                (!entry.ActivitySourceConfirmed || snapshot.TimelineTurnKey is null || !Key64.IsMatch(snapshot.TimelineTurnKey) ||
+                 snapshot.ReceivedEventIds is { Count: > 16 } || snapshot.SubagentCount is < 0 or > 200 ||
+                 snapshot.SubagentLabels is { } labels && (labels.Count > 20 || labels.Count > snapshot.SubagentCount ||
+                    labels.Any(label => string.IsNullOrWhiteSpace(label) || label.Length > 80 || label.Any(char.IsControl)))))
+                throw Fail.Validation("Invalid native turn snapshot.", "entries.turn_snapshot");
             ValidateUsage(entry.EntryId, entry.Usage);
             ValidateModel(entry.Model);
             if (entry.Cost is not null)
@@ -144,18 +153,36 @@ public sealed partial class ReceiverUsageService(IDataSessionFactory sessions, I
 
             // Display proof never changes accounting, attribution buckets or the entry identity.
             // A legacy SourceEventId may have come from the route's then-current input.
-            var activitySourceConfirmed = entry.ActivitySourceConfirmed && branchId is { } provedBranch &&
-                entry.SourceEventId is { } provedEvent &&
-                new ActivitySourceResolver(session, entry.ProjectId, provedBranch)
-                    .Delivered(entry.MembershipId, agent.Id, connectorId, provedEvent) is not null;
-
             var stored = ReceiverUsageEntryState.Create(
                 connectorId, entry.EntryId, entry.SessionKey, entry.TurnKey, agent.Id, agent.TeamId,
                 entry.ProjectId, entry.MembershipId, branchId, project.ConversationKind,
                 entry.SourceEventId, occurredAt, entry.ObservedAt.ToUniversalTime(), now,
                 entry.Model?.Provider, entry.Model?.ModelId, usageJson, costJson, entry.TurnDurationMs, throughputJson,
                 attribution, coveredByRun);
-            if (activitySourceConfirmed) stored.ConfirmActivitySource();
+            if (entry.ActivitySourceConfirmed && branchId is { } provedBranch && entry.SourceEventId is { } provedEvent)
+            {
+                var resolver = new ActivitySourceResolver(session, entry.ProjectId, provedBranch);
+                if (resolver.Delivered(entry.MembershipId, agent.Id, connectorId, provedEvent) is { } source)
+                {
+                    string? json = null;
+                    if (entry.TurnSnapshot is { } proof)
+                    {
+                        // A shared action id is not evidence that every native turn received the same input.
+                        var messages = new List<Guid>();
+                        foreach (var id in (proof.ReceivedEventIds ?? []).Distinct())
+                        {
+                            var input = resolver.Delivered(entry.MembershipId, agent.Id, connectorId, id);
+                            if (input is { Event.Type: "message.created", MessageId: { } messageId } &&
+                                (id == provedEvent || input.Event.Seq > source.Event.Seq && ReceiverTurnSteering.IsRequested(input.Event) &&
+                                    resolver.VisibleMessage(messageId)?.AuthorKind == "user"))
+                                messages.Add(messageId);
+                        }
+                        json = JsonSerializer.Serialize(new StoredTurnSnapshot(proof.TimelineTurnKey, messages,
+                            proof.SubagentLabels ?? [], proof.SubagentCount), HarnessJson.Options);
+                    }
+                    stored.ConfirmActivitySource(json);
+                }
+            }
             session.Add(stored);
             accepted.Add(new() { EntryId = entry.EntryId });
         }

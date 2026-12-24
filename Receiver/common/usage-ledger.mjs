@@ -122,7 +122,7 @@ function costBlock(value, modelId) {
 }
 
 /** The Hub's exact wire shape; internal context fields never leave the Receiver. */
-export function usageWireEntry(entry, { activitySnapshots = false } = {}) {
+export function usageWireEntry(entry, { activitySnapshots = false, memberTurnSnapshots = false } = {}) {
   return {
     entry_id: entry.entry_id,
     session_key: entry.session_key,
@@ -132,6 +132,8 @@ export function usageWireEntry(entry, { activitySnapshots = false } = {}) {
     branch_id: entry.branch_id ?? null,
     source_event_id: entry.source_event_id ?? null,
     ...(activitySnapshots && entry.activity_source_confirmed === true ? { activity_source_confirmed: true } : {}),
+    ...(activitySnapshots && memberTurnSnapshots && entry.activity_source_confirmed && entry.turn_snapshot
+      ? { turn_snapshot: entry.turn_snapshot } : {}),
     occurred_at: entry.occurred_at ?? null,
     model: entry.model,
     usage: entry.usage,
@@ -227,7 +229,7 @@ export class UsageLedger {
    */
   async recordTurn({ hubInstanceId, connectorId = null, projectId, membershipId, branchId = null, sessionBranchId = branchId,
     nativeSessionId, nativeTurnId = null, sourceEventId = null, sourceMessageId = null, activitySourceConfirmed = false,
-    model, usage, cost = null, occurredAt = null, turnDurationMs = null, outputThroughput = null,
+    turnSnapshot = null, model, usage, cost = null, occurredAt = null, turnDurationMs = null, outputThroughput = null,
     observedAt = new Date() }) {
     await this.load();
     const sessionKey = usageSessionKey({ hubInstanceId, connectorId, projectId, membershipId, branchId: sessionBranchId, nativeSessionId });
@@ -255,7 +257,7 @@ export class UsageLedger {
       branch_id: UUID.test(branchId ?? '') ? branchId : null,
       source_event_id: UUID.test(sourceEventId ?? '') ? sourceEventId : null,
       ...(activitySourceConfirmed === true && typeof nativeTurnId === 'string' && nativeTurnId.length > 0 && UUID.test(sourceEventId ?? '')
-        ? { activity_source_confirmed: true } : {}),
+        ? { activity_source_confirmed: true, ...(turnSnapshot ? { turn_snapshot: turnSnapshot } : {}) } : {}),
       // Kept only for local diagnosis; the Hub DTO has no source_message_id field.
       ...(UUID.test(sourceMessageId ?? '') ? { source_message_id: sourceMessageId } : {}),
       occurred_at: time(occurredAt),
@@ -355,6 +357,7 @@ export class UsageSync {
     this.#batchSize = Math.min(64, Math.max(1, batchSize));
     this.enabled = false;
     this.activitySnapshots = false;
+    this.memberTurnSnapshots = false;
     this.hubInstanceId = null;
     this.instanceId = null;
     // Confirmed by an empty-entries sync; a token/credential change starts a new epoch.
@@ -365,9 +368,9 @@ export class UsageSync {
     this.retryAt = 0;
   }
 
-  configure(enabled, hubInstanceId, instanceId, activitySnapshots = false) {
+  configure(enabled, hubInstanceId, instanceId, activitySnapshots = false, memberTurnSnapshots = false) {
     if (enabled !== this.enabled || hubInstanceId !== this.hubInstanceId || instanceId !== this.instanceId ||
-        (activitySnapshots === true) !== this.activitySnapshots) {
+        (activitySnapshots === true) !== this.activitySnapshots || (memberTurnSnapshots === true) !== this.memberTurnSnapshots) {
       this.epoch++;
       this.connectorId = null;
       this.syncing = null;
@@ -376,6 +379,7 @@ export class UsageSync {
     }
     this.enabled = enabled === true;
     this.activitySnapshots = activitySnapshots === true;
+    this.memberTurnSnapshots = memberTurnSnapshots === true;
     this.hubInstanceId = hubInstanceId ?? null;
     this.instanceId = instanceId ?? null;
   }
@@ -411,7 +415,7 @@ export class UsageSync {
         if (!await renew()) throw leaseFault();
         if (!current()) throw fault('USAGE_SYNC_STALE');
         const batch = pending.slice(0, this.#batchSize);
-        const body = { receiver_instance_id: instanceId, entries: batch.map(entry => usageWireEntry(entry, { activitySnapshots: this.activitySnapshots })) };
+        const body = { receiver_instance_id: instanceId, entries: batch.map(entry => usageWireEntry(entry, this)) };
         const result = await hub.post('/api/v1/receiver-usage/sync', body);
         if (!current()) throw fault('USAGE_SYNC_STALE');
         if (!result || typeof result.connector_id !== 'string' || !Array.isArray(result.accepted))

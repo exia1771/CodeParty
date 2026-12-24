@@ -66,20 +66,60 @@ public sealed partial class AdminService
             .Select(row => new
             {
                 row.ConnectorId, row.EntryId, row.OccurredAt, row.ObservedAt, row.ModelId, row.ModelProvider,
-                row.UsageJson, row.TurnDurationMs, row.OutputThroughputJson, row.CostJson
+                row.UsageJson, row.TurnDurationMs, row.OutputThroughputJson, row.CostJson, row.SourceEventId,
+                Proof = query.IncludeSnapshots && row.ActivitySourceConfirmed ? row.TurnSnapshotJson : null
             }).ToList();
-        var items = rows.Take(query.Limit).Select(row => new MemberTurnUsageView(row.ConnectorId,
+        var visible = rows.Take(query.Limit).ToArray();
+        var proofs = visible.Select(row => ReadSnapshotJson<StoredTurnSnapshot>(row.Proof)).ToArray();
+        var keys = proofs.OfType<StoredTurnSnapshot>().Select(p => p.TimelineTurnKey).Distinct().ToArray();
+        var messageIds = proofs.OfType<StoredTurnSnapshot>().SelectMany(p => p.MessageIds).Distinct().ToArray();
+        var messages = messageIds.Length == 0 ? new Dictionary<Guid, string?>() :
+            ConversationBranches.VisibleMessages(session).Where(m => m.ProjectId == projectId && m.BranchId == branchId &&
+                m.Kind == "text" && messageIds.Contains(m.Id)).Select(m => new { m.Id, m.Body })
+                .ToDictionary(m => m.Id, m => TimelineActivities.Preview(m.Body));
+
+        // One delivery may start several native turns. Never join by the action or by wall time alone.
+        // Read just this page's retained observations once, independently of usage/work sync order.
+        List<TimelineActivityRecord> observations = keys.Length == 0 ? [] :
+            session.QueryNoTracking<TimelineActivityRecord>().Where(a =>
+                a.ProjectId == projectId && a.BranchId == branchId && a.MembershipId == membershipId &&
+                a.AgentId == route.AgentId && a.SourceEventId != null && a.TurnKey != null && keys.Contains(a.TurnKey) &&
+                (a.Kind == "plan" || a.Kind == "tool" && a.Subtype == ReceiverWorkItemKinds.Command) &&
+                (route.HistoryClearedAfterSeq == 0 || a.FirstObservedEventSeq > route.HistoryClearedAfterSeq))
+                .OrderBy(a => a.Id).ToList();
+        var byTurn = observations.ToLookup(a => (a.ConnectorId, a.SourceEventId, a.TurnKey));
+        var items = visible.Select((row, index) => new MemberTurnUsageView(row.ConnectorId,
             new ChatActivityUsageView(row.EntryId, row.OccurredAt, row.ObservedAt,
                 row.ModelId is { } model ? new() { ModelId = model, Provider = row.ModelProvider } : null,
                 ReadSnapshotJson<ReceiverRuntimeUsage>(row.UsageJson) ?? throw new InvalidOperationException("Unreadable turn usage."),
                 row.TurnDurationMs, ReadSnapshotJson<ReceiverOutputThroughput>(row.OutputThroughputJson),
-                ReadSnapshotJson<ReceiverCostEstimate>(row.CostJson)))).ToArray();
+                ReadSnapshotJson<ReceiverCostEstimate>(row.CostJson)))
+        {
+            Snapshot = proofs[index] is { } proof
+                ? BuildTurnSnapshot(proof, byTurn[(row.ConnectorId, row.SourceEventId, proof.TimelineTurnKey)], messages)
+                : null
+        }).ToArray();
         return new MemberTurnHistoryPage
         {
             Items = items,
             TotalCount = total,
             NextCursor = rows.Count > query.Limit ? $"{items[^1].ConnectorId:N}:{items[^1].Turn.EntryId}" : null
         };
+    }
+
+    private static MemberTurnSnapshotView? BuildTurnSnapshot(StoredTurnSnapshot proof,
+        IEnumerable<TimelineActivityRecord> activity, IReadOnlyDictionary<Guid, string?> messages)
+    {
+        var commands = activity.Where(a => a.Kind == "tool").GroupBy(a => a.ActivityId)
+            .Select(group => group.Last()).OrderBy(a => a.StartedAt)
+            .Select(a => new MemberTurnCommandView(a.CommandPreview, a.Status, a.DurationMs)).ToArray();
+        var plan = activity.LastOrDefault(a => a.Kind == "plan");
+        var tasks = (ReadSnapshotJson<ReceiverWorkPlanEntry[]>(plan?.PlanEntriesJson) ?? [])
+            .Select(e => new MemberTurnTaskView(e.Text, e.Status)).ToArray();
+        var received = proof.MessageIds.Select(id => messages.GetValueOrDefault(id)).OfType<string>().ToArray();
+        return commands.Length == 0 && tasks.Length == 0 && received.Length == 0 &&
+            proof.SubagentLabels.Count == 0 && proof.SubagentCount is not > 0 ? null :
+            new(commands, tasks, proof.SubagentLabels, proof.SubagentCount, received);
     }
 
     private static BusinessException InvalidTurnCursor() =>

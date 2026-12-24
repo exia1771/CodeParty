@@ -509,6 +509,30 @@ test('busy steer wakes immediately via inbox_wake nudge well under 250ms while n
   assert.equal(f.runtime.prompts.length, 2);
 });
 
+test('native turn message evidence consumes the trigger once and binds an accepted steer to its target', async t => {
+  const f = await setupHarness(t);
+  f.connector.activityAttributions = true;
+  f.connector.usageSync.memberTurnSnapshots = true;
+  const held = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  f.runtime.promptStartedResolve = started.resolve;
+  f.runtime.heldPrompt = held;
+  const first = f.sendMessage({ body: 'Synthetic trigger' });
+  await started.promise;
+  const route = f.connector.routes.get(ID.project);
+  route.insights.beginNativeTurn = () => {};
+  const start = turnId => f.runtime.emit('native-turn-started', { threadId: route.threadId, turnId });
+  try {
+    start('active-turn');
+    const steer = f.sendMessage({ body: 'Synthetic steer', steering: true });
+    await until(() => f.store.event(steer.eventId)?.state === 'completed');
+    start('active-turn');
+    start('continuation');
+    assert.deepEqual([...route.nativeSources.get('active-turn').receivedEventIds], [first.eventId, steer.eventId]);
+    assert.equal(route.nativeSources.get('continuation').receivedEventIds.size, 0);
+  } finally { held.resolve(); }
+});
+
 test('a steer the native runtime rejects or cannot confirm stays queued and runs once as a normal turn', async t => {
   for (const outcome of ['rejected', 'unconfirmed']) {
     const f = await setupHarness(t, { flavor: 'codex', hasModelVersion: true });

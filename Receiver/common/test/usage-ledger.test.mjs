@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Connector } from '../connector.mjs';
+import { timelineTurnKey, workSessionKey, WorkLog } from '../work-log.mjs';
 import {
   UsageLedger, UsageSync, usageCounters, usageEntryId, usageSessionKey, usageTurnKey, usageWireEntry,
 } from '../usage-ledger.mjs';
@@ -115,6 +116,38 @@ test('connector confirms history only for exact native sample and accepted sourc
   assert.equal(pending.filter(entry => entry.activity_source_confirmed === true).length, 1);
   assert.equal(pending.find(entry => entry.activity_source_confirmed === true).turn_key,
     usageTurnKey({ sessionKey: pending[0].session_key, nativeTurnId: 'exact' }));
+});
+
+test('native snapshots stay separate within an action and the queued wire respects Hub downgrade', async t => {
+  const { dir, ledger } = await setup(t);
+  const connector = {
+    usageSync: { enabled: true, activitySnapshots: true, memberTurnSnapshots: true, ...owner },
+    usageLedger: ledger, costLedger: { prices: [] }, branchId: () => branchId,
+  };
+  const threadId = 'synthetic-thread';
+  const session = workSessionKey(projectId, threadId);
+  const work = new WorkLog({ timelineActivities: true, activityAttributions: true, backgroundTasks: true });
+  work.ensureSession(session);
+  work.task('helper-id', { kind: 'subagent', agentLabel: '/root/test', title: 'synthetic private title' });
+  work.bindBackgroundSource('helper-id', sourceEventId, timelineTurnKey(session, 'a'));
+  const source = { item: { eventId: sourceEventId, payload: { branch_id: branchId } } };
+  const origin = { source, threadId, branchId, generation: 1, activitySourceEventId: sourceEventId };
+  const route = { threadId, work, binding: { project: { project_id: projectId }, membershipId,
+    workspace: { branch_id: branchId, generation: 1 } }, currentSource: source,
+    nativeSources: new Map([['a', { ...origin, receivedEventIds: new Set([sourceEventId]) }], ['b', origin]]) };
+  for (const turnId of ['a', 'b', 'unknown']) {
+    route.insights = { usageLedgerSample: () => ({ nativeTurnId: turnId, counters: { input: 10, output: 5 } }) };
+    await Connector.prototype.recordUsageTurn.call(connector, route, { threadId, turnId });
+  }
+  const entries = await (await UsageLedger.open(dir)).pending(owner);
+  const wire = entries.map(row => usageWireEntry(row, connector.usageSync));
+  assert.deepEqual(wire[0].turn_snapshot, { timeline_turn_key: timelineTurnKey(session, 'a'),
+    received_event_ids: [sourceEventId], subagent_count: 1, subagent_labels: ['/root/test'] });
+  assert.deepEqual(wire[1].turn_snapshot, { timeline_turn_key: timelineTurnKey(session, 'b') });
+  assert.equal(wire[2].turn_snapshot, undefined);
+  assert.doesNotMatch(JSON.stringify(wire), /synthetic-thread|helper-id|synthetic private title/);
+  assert.equal(usageWireEntry(entries[0], { activitySnapshots: true }).turn_snapshot, undefined);
+  assert.equal(usageWireEntry(entries[0], { memberTurnSnapshots: true }).turn_snapshot, undefined);
 });
 
 test('performance fields are optional on the wire and keep a valid zero-throughput sample', async t => {

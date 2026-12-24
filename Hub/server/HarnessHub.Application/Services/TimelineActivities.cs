@@ -152,14 +152,17 @@ internal static class TimelineActivities
                 observation.PlanEntryId is not null && observedPlanTime is { } boundAt && item.StartedAt >= boundAt ? provedPlanTask : null;
             var planEntryId = existing is not null ? existing.PlanEntryId : taskId is not null ? observation.PlanEntryId : null;
             var planUpdated = existing is not null ? existing.PlanUpdatedAt : planEntryId is not null ? PlanTime(command.Snapshot) : null;
-            if (existing is not null && existing.Subtype == subtype && existing.Status == status && existing.EndedAt == ended &&
+            var preview = existing?.CommandPreview;
+            if (preview is null && sourceEventId is not null && subtype == ReceiverWorkItemKinds.Command)
+                preview = Preview(item.Command ?? item.Title);
+            if (existing is not null && existing.CommandPreview == preview && existing.Subtype == subtype && existing.Status == status && existing.EndedAt == ended &&
                 existing.DurationMs == duration && existing.TurnKey == turnKey && existing.SourceEventId == sourceEventId && existing.SessionTaskId == taskId &&
                 existing.PlanEntryId == planEntryId) continue;
             added.Add(new TimelineActivityRecord
             {
                 ProjectId = member.ProjectId, AgentId = member.AgentId, MembershipId = member.MembershipId,
                 BranchId = branchId, ConnectorId = connectorId, SessionKey = command.SessionKey, ActivityId = id,
-                Kind = "tool", Subtype = subtype, Summary = subtype == "skill" ? "Skill" : null,
+                Kind = "tool", Subtype = subtype, CommandPreview = preview, Summary = subtype == "skill" ? "Skill" : null,
                 Status = status, StartedAt = started, EndedAt = ended,
                 DurationMs = duration, ObservedAt = now, TimeSource = "receiver_observed", TurnKey = turnKey, SourceEventId = sourceEventId,
                 SessionTaskId = taskId, PlanEntryId = planEntryId, PlanUpdatedAt = planUpdated,
@@ -197,6 +200,14 @@ internal static class TimelineActivities
         var excess = scope.Count() + added.Count - TimelineActivityLimits.RetainedVersionsPerRoute;
         if (excess > 0)
             foreach (var row in scope.OrderBy(row => row.Id).Take(excess).ToList()) session.Remove(row);
+    }
+
+    internal static string? Preview(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        text = text.Trim().ReplaceLineEndings(" ");
+        if (text.Length <= 160) return text;
+        return text[..(char.IsHighSurrogate(text[158]) ? 158 : 159)] + "…";
     }
 
     private static DateTimeOffset? ClearObservedAt(IDataSession session, Guid projectId, Guid branchId, long cutoff)

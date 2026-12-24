@@ -60,7 +60,7 @@
 
 `POST /desktop/v1/rpc/{service}` 是受认证桌面专用的共享接口映射。服务仅允许 Contracts/Desktop/DesktopProtocol 白名单的 admin、queries、commands、meta、application、resources；方法签名包含非取消参数类型以区分重载。只能按已知接口反序列化，不接受任意 CLR 类型或实现方法。取消参数由请求取消注入，不可由客户端构造。服务端独有的重启/会话维护、接收端 sync 与已退役委托写入不开放；commands 仅开放发送消息、答复互动和撤销操作审批。
 
-好友头像详情通过桌面管理 RPC `IAdminService.GetMemberTurnHistoryAsync` 分页读取当前分支的原生轮次。Remote 发送 `X-HarnessHub-Member-Turn-History: 1`，客户端根据 `entries.member_turn_history` 判断可用性。旧网关缺少该字段时默认不支持。详见[成员历史轮次](chat-timeline-activities.md#成员历史轮次)。
+好友头像详情通过桌面管理 RPC `IAdminService.GetMemberTurnHistoryAsync` 分页读取当前分支的原生轮次。Remote 发送 `X-HarnessHub-Member-Turn-History: 1`，客户端根据 `entries.member_turn_history` 判断可用性。旧网关缺少该字段时默认不支持。另以 `X-HarnessHub-Member-Turn-Snapshots: 1` 协商 `entries.member_turn_snapshots`，支持时才请求对应原生轮次的可选详情。详见[成员历史轮次](chat-timeline-activities.md#成员历史轮次)。
 
 `GET /desktop/v1/projects/{id}/events?after=<seq>` 为管理身份 SSE，保留全局持久事件游标与心跳。断流代理抛异常，调用方从最后已处理 seq 重连；客户端丢失连接不改变服务会话状态。专用桌面投影可以提供用户可见活动等信息，原有 Harness HTTP/MCP 的权限和私有思考边界保持不变。
 

@@ -322,6 +322,7 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         await using var remote = new RemoteServiceFactory(new DesktopConnectionOptions
         { ServerUrl = "http://localhost", AccessToken = ServerTestFixture.DesktopToken }, desktop);
         Assert.True((await remote.ProbeAsync()).Meta.Entries.MemberTurnHistory);
+        Assert.True((await remote.ProbeAsync()).Meta.Entries.MemberTurnSnapshots);
         var page = await remote.Create<IAdminService>().GetMemberTurnHistoryAsync(receiver.ProjectId, branch, receiver.MembershipId, new());
         var row = Assert.Single(page.Items);
         Assert.Equal(receiver.ConnectorId, row.ConnectorId);
@@ -345,12 +346,17 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
                     new HttpRequestMessage(HttpMethod.Get, DesktopProtocol.Path + "/connection");
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ServerTestFixture.DesktopToken);
                 request.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
-                if (version is not null) request.Headers.Add(DesktopProtocol.MemberTurnHistoryHeader, version);
+                if (version is not null)
+                {
+                    request.Headers.Add(DesktopProtocol.MemberTurnHistoryHeader, version);
+                    request.Headers.Add(DesktopProtocol.MemberTurnSnapshotsHeader, version);
+                }
                 using var response = await desktop.SendAsync(request);
                 response.EnsureSuccessStatusCode();
                 var root = await response.Content.ReadFromJsonAsync<JsonElement>();
                 var meta = useRpc ? root : root.GetProperty("meta");
                 Assert.Equal(version == DesktopProtocol.Version, meta.GetProperty("entries").TryGetProperty("member_turn_history", out _));
+                Assert.Equal(version == DesktopProtocol.Version, meta.GetProperty("entries").TryGetProperty("member_turn_snapshots", out _));
                 Assert.Equal(version == DesktopProtocol.Version, meta.Deserialize<MetaView>(HarnessJson.Options)!.Entries.MemberTurnHistory);
             }
         }

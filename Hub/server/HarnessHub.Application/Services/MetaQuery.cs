@@ -112,6 +112,7 @@ public sealed class MetaQuery : IMetaQuery
                 TimelineActivities = true,
                 ActivityAttributions = true,
                 MemberTurnHistory = true,
+                MemberTurnSnapshots = true,
                 ChatActivitySnapshots = true,
                 ChatActivitySnapshotContext = true,
                 UsageCacheHits = true,

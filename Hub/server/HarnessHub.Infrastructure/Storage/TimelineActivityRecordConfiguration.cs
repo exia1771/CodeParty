@@ -20,6 +20,7 @@ internal sealed class TimelineActivityRecordConfiguration : IEntityTypeConfigura
         builder.Property(item => item.ActivityId).HasColumnName("activity_id").HasMaxLength(64);
         builder.Property(item => item.Kind).HasColumnName("kind").HasMaxLength(16);
         builder.Property(item => item.Subtype).HasColumnName("subtype").HasMaxLength(16);
+        builder.Property(item => item.CommandPreview).HasColumnName("command_preview").HasMaxLength(160);
         builder.Property(item => item.Summary).HasColumnName("summary").HasMaxLength(64);
         builder.Property(item => item.Status).HasColumnName("status").HasMaxLength(16);
         builder.Property(item => item.StartedAt).HasColumnName("started_at");

@@ -47,6 +47,7 @@ public static class DesktopProtocol
     public const string TimelineActivitiesHeader = "X-HarnessHub-Timeline-Activities";
     public const string ActivityAttributionsHeader = "X-HarnessHub-Activity-Attributions";
     public const string MemberTurnHistoryHeader = "X-HarnessHub-Member-Turn-History";
+    public const string MemberTurnSnapshotsHeader = "X-HarnessHub-Member-Turn-Snapshots";
     public const string ChatActivitySnapshotsHeader = "X-HarnessHub-Chat-Activity-Snapshots";
     public const string ChatActivitySnapshotContextHeader = "X-HarnessHub-Chat-Activity-Snapshot-Context";
     public const string ChatDisplayAnchorHeader = "X-HarnessHub-Chat-Display-Anchor";
