@@ -4883,6 +4883,7 @@
   "Member.Card.SessionCost": "会话费用",
   "Member.Card.Throughput": "吞吐",
   "Member.Card.Received": "收到的消息",
+  "Member.Card.UnnamedAgents": "未记录名称的子代理 × {0}",
   "Member.Card.Reasoning": "推理",
   "Member.Card.QuotaRefreshFailed": "额度刷新失败",
   "Member.Card.ResetShortDate": "{0} 重置",

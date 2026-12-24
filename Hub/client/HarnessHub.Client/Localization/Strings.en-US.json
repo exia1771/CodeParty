@@ -4883,6 +4883,7 @@
   "Member.Card.SessionCost": "Session Cost",
   "Member.Card.Throughput": "Throughput",
   "Member.Card.Received": "Received messages",
+  "Member.Card.UnnamedAgents": "Subagents without recorded names × {0}",
   "Member.Card.Reasoning": "Reasoning",
   "Member.Card.QuotaRefreshFailed": "Quota refresh failed",
   "Member.Card.ResetShortDate": "Resets {0}",

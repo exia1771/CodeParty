@@ -1,9 +1,11 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -137,7 +139,8 @@ internal static class MemberTurnHistoryChecks
                     OutputTokens = Counter(44_918), ElapsedMs = Counter(1_488_000)
                 }
             },
-            Snapshot = new([new("git status", "completed", 250)], [new("Build fixture", "in_progress")],
+            Snapshot = new([new("git status", "completed", 250)],
+                [new("Prepare fixture", "completed"), new("Build fixture", "in_progress"), new("Review", "pending")],
                 ["helper-A", "helper-B"], 2, ["Synthetic input"])
         };
         read.Result.SetResult(new MemberTurnHistoryPage { Items = [row, Entry(entry.ConnectorId, 2)], TotalCount = 2 });
@@ -150,13 +153,41 @@ internal static class MemberTurnHistoryChecks
         var labels = Program.Descendants<TextBlock>(f.View).Where(b => b.IsVisible).Select(b => b.Text).ToArray();
         Assert(new[] { "35.3M tok", "44.9k tok", "34.9M tok", "14.9k tok", "24.8 min", "30.2 tok/s", "$0.48" }
             .All(labels.Contains) && !labels.Contains("35,329,460"), "detail units or token precision are incorrect");
-        Assert(current.SnapshotSections.Count() == 4 && new[] { "git status", "helper-A", "helper-B", "Build fixture", "Synthetic input" }
-            .All(part => labels.Any(label => label.Contains(part))), "a native turn detail section was missing");
+        Assert(labels.Contains("2/3") && labels.Contains("Build fixture") &&
+            !labels.Intersect(["Prepare fixture", "helper-A", "git status", "Synthetic input"]).Any() &&
+            current.DetailMetrics.Count() == 6 && labels.Count(t => t == "$0.48") == 1,
+            "snapshot summary was expanded, showed the wrong step or repeated the cost");
         SaveElement(f.View, screenshots, "member-turn-snapshot-narrow.png");
+        var toggles = Program.Descendants<ToggleButton>(f.View)
+            .Where(t => t.IsVisible && t.DataContext is MemberDetailTurnViewModel.Section)
+            .ToDictionary(t => ((MemberDetailTurnViewModel.Section)t.DataContext).Icon);
+        Assert(toggles.Count == 4 && toggles.Values.All(t => !string.IsNullOrEmpty(AutomationProperties.GetName(t))
+            && t.ToolTip != null && t.IsTabStop), "snapshot controls were missing or inaccessible");
+        bool Visible(string text) => Program.Descendants<TextBlock>(f.View).Any(t => t.IsVisible && t.Text == text);
+        f.Window.Activate();
+        toggles["Tasks"].BringIntoView();
+        Keyboard.Focus(toggles["Tasks"]);
+        Drain();
+        Assert(toggles["Tasks"].IsKeyboardFocused, "step summary could not receive keyboard focus");
+        toggles["Tasks"].RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(toggles["Tasks"])!,
+            Environment.TickCount, Key.Enter) { RoutedEvent = Keyboard.KeyDownEvent });
+        Drain();
+        Assert(Visible("Prepare fixture") && Visible("Review") && !Visible("git status"), "step toggle leaked other records");
+        SaveElement(f.View, screenshots, "member-turn-steps-narrow.png");
+        Toggle(toggles["Terminal"]);
+        Assert(Visible("git status") && Visible("Review") && !Visible("helper-A"), "command toggle changed another category");
+        Toggle(toggles["Tasks"]);
+        Toggle(toggles["Bot"]);
+        Toggle(toggles["Chat"]);
+        Assert(!Visible("Prepare fixture") && Visible("git status") && Visible("helper-A") && Visible("helper-B")
+            && Visible("Synthetic input") && current.IsExpanded && f.Reads.IsEmpty, "native turn records were missing or reloaded");
+        Program.Descendants<TextBlock>(f.View).Single(t => t.IsVisible && t.Text == "Synthetic input").BringIntoView();
+        Drain();
+        SaveElement(f.View, screenshots, "member-turn-records-narrow.png");
         Invoke(button);
         var old = f.View.Card.Turns[2];
         Invoke(Program.Descendants<Button>(f.View).Single(b => b.Name == "CompletedTurnButton" && b.DataContext == old));
-        Assert(old.IsExpanded && old.DetailMetrics.Any() && !old.SnapshotSections.Any() &&
+        Assert(old.IsExpanded && old.DetailMetrics.Any() && old.SnapshotPlan == null && old.SnapshotMetrics.Count == 0 &&
             !Program.Descendants<TextBlock>(f.View).Any(b => b.IsVisible && b.Text.Contains("helper-A")),
             "legacy usage was hidden or inherited another turn's snapshot");
     }
@@ -205,7 +236,7 @@ internal static class MemberTurnHistoryChecks
 
     private static void CheckPopup(string? screenshots)
     {
-        using var f = new Fixture();
+        using var f = new Fixture(snapshots: true);
         f.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = [], TotalCount = 0 });
         Until(() => !f.View.Card.IsReadingHistory, "fixture header did not settle");
         f.Window.Activate();
@@ -216,6 +247,7 @@ internal static class MemberTurnHistoryChecks
         var view = popup.DetailContent!;
         var connector = Guid.NewGuid();
         var entries = Enumerable.Range(1, 5).Select(i => Entry(connector, i, partial: i == 2)).ToArray();
+        entries[0] = entries[0] with { Snapshot = new([], [], [], 3, []) };
         f.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = entries, TotalCount = entries.Length });
         Until(() => view.Card.CanToggleHistory, "avatar popup history did not load");
         var toggle = (Button)view.FindName("ToggleTurnHistoryButton");
@@ -229,6 +261,12 @@ internal static class MemberTurnHistoryChecks
             Program.Descendants<ScrollViewer>(view).Count(item => item.IsVisible) == 1,
             "history expansion closed the avatar popup, invented elapsed time or added scrolling");
         SaveElement(popup.ContentElement!, screenshots, "member-turns-popup.png");
+        Invoke(Program.Descendants<Button>(view).Single(b => b.Name == "CompletedTurnButton" && b.DataContext == view.Card.Turns[1]));
+        var agents = Program.Descendants<ToggleButton>(view).Single(t => t.IsVisible && t.Name == "SnapshotMetric");
+        agents.BringIntoView();
+        Toggle(agents);
+        Assert(popup.IsOpen && Program.Descendants<TextBlock>(view).Any(t => t.IsVisible && t.Text == Loc.F("Member.Card.UnnamedAgents", 3)),
+            "count-only launch records were lost or closed the popup");
         var previous = AppLocalization.Current.Choice;
         var palette = new ResourceDictionary
         {
@@ -239,6 +277,8 @@ internal static class MemberTurnHistoryChecks
         {
             AppLocalization.Current.Apply(LanguageChoice.EnUs);
             Drain();
+            Assert(Program.Descendants<TextBlock>(view).Any(t => t.IsVisible && t.Text == Loc.F("Member.Card.UnnamedAgents", 3)),
+                "language change lost expanded count-only records");
             Assert(view.Card.HistoryCaption.Contains("branch", StringComparison.OrdinalIgnoreCase)
                 && view.Card.HistoryCount == 5 && view.Card.Turns.Count == 6 && f.Reads.IsEmpty,
                 "language switch reloaded the ledger, lost expansion or did not translate the caption");
@@ -457,6 +497,13 @@ internal static class MemberTurnHistoryChecks
             Hub.Dispose();
             Drain();
         }
+    }
+
+    private static void Toggle(ToggleButton button)
+    {
+        Assert(button.IsEnabled && button.IsVisible, $"{button.Name} is unavailable");
+        ((IToggleProvider)new ToggleButtonAutomationPeer(button).GetPattern(PatternInterface.Toggle)!).Toggle();
+        Drain();
     }
 
     private static void Invoke(Button button)

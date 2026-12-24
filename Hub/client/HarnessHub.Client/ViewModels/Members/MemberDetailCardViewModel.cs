@@ -467,7 +467,20 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
         HasCost || HasElapsed || Timestamp is not null || lastSnapshot.Activity is not null);
 
     public sealed record Metric(string Label, string Value, string? Hint = null);
-    public sealed record Section(string Heading, string Text);
+    public sealed record SnapshotItem(string Text, string? Detail = null);
+
+    public sealed class Section(string heading, string icon, string count, IEnumerable<SnapshotItem> items,
+        string? stepText = null) : ObservableObject
+    {
+        private bool isOpen;
+        public string Heading => heading;
+        public string Icon => icon;
+        public string Count => count;
+        public string? StepText => stepText;
+        public string Caption => $"{Heading} {Count} {StepText}".TrimEnd();
+        public IEnumerable<SnapshotItem> Items => items;
+        public bool IsOpen { get => isOpen; set => SetProperty(ref isOpen, value); }
+    }
 
     public IEnumerable<Metric> DetailMetrics
     {
@@ -480,32 +493,53 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
             if (HasReasoning) yield return new(Loc.T("Member.Card.Reasoning"), $"{ReasoningText} tok");
             if (HasElapsed) yield return new(Loc.T("Chat.Activity.Elapsed"), ElapsedText);
             if (HasThroughput) yield return new(Loc.T("Member.Card.Throughput"), ThroughputCompactText);
-            if (HasCost) yield return new(Loc.T("Member.0554"), IsCostPartial ? $"{CostText}*" : CostText!,
-                IsCostPartial ? Loc.T("Member.Card.PartialCostTip") : null);
         }
     }
 
-    public IEnumerable<Section> SnapshotSections
+    public Section? SnapshotPlan { get; private set; }
+    public IReadOnlyList<Section> SnapshotMetrics { get; private set; } = [];
+
+    private void UpdateSections()
     {
-        get
+        var previousPlan = SnapshotPlan;
+        var previousMetrics = SnapshotMetrics;
+        SnapshotPlan = null;
+        SnapshotMetrics = [];
+        if (!IsExpanded || lastSnapshot.Activity is not { } activity) return;
+
+        // The fraction denotes the recorded step index, not the number of completed tasks.
+        if (activity.Tasks.Count > 0)
         {
-            if (!IsExpanded || lastSnapshot.Activity is not { } activity) yield break;
-            if (activity.Messages.Count > 0)
-                yield return new(Loc.T("Member.Card.Received"), string.Join("\n", activity.Messages));
-            if (activity.Commands.Count > 0)
-                yield return new(Loc.T("Chat.List.Tool.command"), string.Join("\n", activity.Commands.Select(command =>
-                    string.Join(" · ", new[] { command.Preview, WorkText.ItemStatusLabel(command.Status),
-                        command.DurationMs is { } ms ? MetricText.ReadableDuration(ms) : null }.OfType<string>()))));
-            if (activity.Tasks.Count > 0)
-                yield return new(Loc.T("Chat.List.Tasks"), string.Join("\n", activity.Tasks.Select(task =>
-                    $"{WorkText.PlanStatusLabel(task.Status)} · {task.Text}")));
-            var labels = activity.SubagentLabels;
-            if (labels.Count > 0 || activity.SubagentCount is > 0)
-            {
-                var count = activity.SubagentCount > labels.Count ? $" · {activity.SubagentCount}" : "";
-                yield return new(Loc.T("Chat.List.Subagents") + count, string.Join("\n", labels));
-            }
+            var tasks = activity.Tasks;
+            var index = Enumerable.Range(0, tasks.Count).FirstOrDefault(
+                i => tasks[i].Status == ReceiverWorkPlanStatuses.InProgress, -1);
+            if (index < 0) index = Enumerable.Range(0, tasks.Count).FirstOrDefault(
+                i => tasks[i].Status == ReceiverWorkPlanStatuses.Pending, tasks.Count - 1);
+            SnapshotPlan = new(Loc.T("Chat.List.Tasks"), "Tasks", $"{index + 1}/{tasks.Count}",
+                tasks.Select(t => new SnapshotItem(t.Text, WorkText.PlanStatusLabel(t.Status))), tasks[index].Text)
+                { IsOpen = previousPlan?.IsOpen == true };
         }
+
+        var metrics = new List<Section>();
+        if (activity.Commands.Count > 0)
+            metrics.Add(new(Loc.T("Chat.List.Tool.command"), "Terminal", activity.Commands.Count.ToString(),
+                activity.Commands.Select(c => new SnapshotItem(c.Preview ?? Loc.T("Chat.List.Tool.command"),
+                    WorkText.ItemStatusLabel(c.Status) + (c.DurationMs is { } ms ? $" · {MetricText.ReadableDuration(ms)}" : "")))));
+        var labels = activity.SubagentLabels;
+        var agents = Math.Max(labels.Count, activity.SubagentCount ?? 0);
+        if (agents > 0)
+        {
+            var items = labels.Select(label => new SnapshotItem(label));
+            if (agents > labels.Count)
+                items = items.Append(new(Loc.F("Member.Card.UnnamedAgents", agents - labels.Count)));
+            metrics.Add(new(Loc.T("Chat.List.Subagents"), "Bot", agents.ToString(), items));
+        }
+        if (activity.Messages.Count > 0)
+            metrics.Add(new(Loc.T("Member.Card.Received"), "Chat", activity.Messages.Count.ToString(),
+                activity.Messages.Select(text => new SnapshotItem(text))));
+        foreach (var metric in metrics)
+            metric.IsOpen = previousMetrics.Any(m => m.Icon == metric.Icon && m.IsOpen);
+        SnapshotMetrics = metrics;
     }
 
     public bool IsExpanded
@@ -525,7 +559,9 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(ToggleToolTip));
         OnPropertyChanged(nameof(DetailMetrics));
-        OnPropertyChanged(nameof(SnapshotSections));
+        UpdateSections();
+        OnPropertyChanged(nameof(SnapshotPlan));
+        OnPropertyChanged(nameof(SnapshotMetrics));
     }
 
     public string? ToggleToolTip => !CanExpand
@@ -581,6 +617,7 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
         costText = snapshot.CostText;
         isCostPartial = snapshot.IsCostPartial;
         isExpanded = nextExpanded && CanExpand;
+        UpdateSections();
 
         if (notify)
         {
