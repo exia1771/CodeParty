@@ -1713,6 +1713,73 @@ internal static partial class ConversationBranchChecks
                 && VisibleHeaders().SequenceEqual([Loc.T("Members.Section.Abnormal"), "4"]),
                 $"online->offline transition mismatch: A=({rowA.ListSection},{rowA.IdleStatusText}), B=({rowB.ListSection},{rowB.IdleStatusText}), headers=[{string.Join(" | ", VisibleHeaders())}]");
 
+            // 3b. Explicit abnormal precedence (pending / resume signals): 「目录不可用」 must stay in 「异常」
+            //     (with WorkspaceWarningLine + RecoverWorkspace) even when a previous round left pending interactions
+            //     or a resume-turn control; similarly a stopped member with a stale resume turn must stay in 「异常」.
+            var pendingCardC = new InteractionCardViewModel(Guid.NewGuid(), Guid.NewGuid(), memberC,
+                "Synthetic pending while dir unavailable", now, (_, _) => Task.CompletedTask);
+            pendingCardC.Apply(new InteractionView
+            {
+                InteractionId = pendingCardC.InteractionId,
+                MessageId = pendingCardC.MessageId,
+                ProjectId = projectId,
+                RequesterAgentId = memberC.AgentId!.Value,
+                RequesterConnectorId = connC,
+                Kind = InteractionKinds.Confirm,
+                Title = "确认",
+                Options = [],
+                AllowText = false,
+                State = InteractionStates.Pending,
+                Version = 1,
+                CreatedAt = now,
+                ExpiresAt = now.AddHours(1)
+            });
+            group.Append(pendingCardC);
+            _ = group.ChatItems;
+            Phase1MainWindowFixture.Drain();
+
+            Assert(!rowC.IsWorking && !rowC.HasTurn && rowC.LiveActivity is { HasPendingInteractions: true }
+                && rowC.HasWorkspaceWarning && rowC.HasWorkspaceFailure
+                && rowC.IsAbnormalSection && !rowC.IsWorkingSection && rowC.ListSection == MemberListSection.Abnormal
+                && VisibleHeaders().SequenceEqual([Loc.T("Members.Section.Abnormal"), "4"]),
+                $"directory_unavailable with pending interaction failed to stay in Abnormal: C=(work={rowC.IsWorking}, turn={rowC.HasTurn}, pending={rowC.LiveActivity?.HasPendingInteractions}, section={rowC.ListSection}), headers=[{string.Join(" | ", VisibleHeaders())}]");
+
+            rowC.SetTurn((MemberTurnAction.Resume, true));
+            rowD.SetTurn((MemberTurnAction.Resume, true));
+            Phase1MainWindowFixture.Drain();
+            Assert(rowC.HasTurn && rowC.LiveActivity is { HasPendingInteractions: true }
+                && rowC.IsAbnormalSection && !rowC.IsWorkingSection && rowC.ListSection == MemberListSection.Abnormal
+                && rowD.HasTurn && rowD.IsAbnormalSection && !rowD.IsWorkingSection && rowD.ListSection == MemberListSection.Abnormal
+                && VisibleHeaders().SequenceEqual([Loc.T("Members.Section.Abnormal"), "4"]),
+                $"explicit abnormal did not override resume/pending signals: C=(turn={rowC.HasTurn}, pending={rowC.LiveActivity?.HasPendingInteractions}, section={rowC.ListSection}), D=(turn={rowD.HasTurn}, section={rowD.ListSection}), headers=[{string.Join(" | ", VisibleHeaders())}]");
+            var abnormalSurfaceC = Descendants<Border>(panel).Single(b => b.Name == "AbnormalMemberSurface" && ReferenceEquals(b.DataContext, rowC));
+            var abnormalWarnC = Descendants<TextBlock>(abnormalSurfaceC).Single(t => t.Name == "WorkspaceWarningLine");
+            var abnormalRecoverC = Descendants<Button>(abnormalSurfaceC).Single(b => b.Name == "RecoverWorkspace");
+            Assert(abnormalWarnC.IsVisible && abnormalWarnC.Text == Loc.T("Chat.0797") && abnormalRecoverC.IsVisible,
+                "abnormal row with stale resume/pending signals lost its directory_unavailable warning or RecoverWorkspace button");
+
+            // Clear stale signals before verifying clean directory recovery to Idle ("在线").
+            pendingCardC.Apply(new InteractionView
+            {
+                InteractionId = pendingCardC.InteractionId,
+                MessageId = pendingCardC.MessageId,
+                ProjectId = projectId,
+                RequesterAgentId = memberC.AgentId!.Value,
+                RequesterConnectorId = connC,
+                Kind = InteractionKinds.Confirm,
+                Title = "确认",
+                Options = [],
+                AllowText = false,
+                State = InteractionStates.Answered,
+                Version = 2,
+                CreatedAt = now,
+                ExpiresAt = now.AddHours(1)
+            });
+            _ = group.ChatItems;
+            rowC.SetTurn((MemberTurnAction.None, false));
+            rowD.SetTurn((MemberTurnAction.None, false));
+            Phase1MainWindowFixture.Drain();
+
             // 4. Directory recovery: C recovers to ready -> moves from Abnormal to Idle ("在线"), counts become Idle 1 / Abnormal 3.
             ApplyCWorkspace("ready", 2);
             Phase1MainWindowFixture.Drain();
@@ -1752,6 +1819,69 @@ internal static partial class ConversationBranchChecks
             nameWorkC.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.MouseUpEvent });
             WaitFor(() => !panel.MemberDetailPopup.IsOpen,
                 "re-clicking working member name text did not toggle member detail popup closed");
+
+            // 5b. Explicit abnormal precedence while working: directory_unavailable combined with active working,
+            //     resume-turn and pending-interaction signals must move C from 「工作中」 into 「异常」 immediately
+            //     (still displaying 「目录不可用」 and RecoverWorkspace) and recover back to 「工作中」 once ready.
+            var pendingCardC2 = new InteractionCardViewModel(Guid.NewGuid(), Guid.NewGuid(), memberC,
+                "Synthetic pending while working and dir unavailable", now, (_, _) => Task.CompletedTask);
+            pendingCardC2.Apply(new InteractionView
+            {
+                InteractionId = pendingCardC2.InteractionId,
+                MessageId = pendingCardC2.MessageId,
+                ProjectId = projectId,
+                RequesterAgentId = memberC.AgentId!.Value,
+                RequesterConnectorId = connC,
+                Kind = InteractionKinds.Confirm,
+                Title = "确认",
+                Options = [],
+                AllowText = false,
+                State = InteractionStates.Pending,
+                Version = 1,
+                CreatedAt = now,
+                ExpiresAt = now.AddHours(1)
+            });
+            group.Append(pendingCardC2);
+            _ = group.ChatItems;
+            ApplyCWorkspace("failed", 3, "directory_unavailable");
+            rowC.SetTurn((MemberTurnAction.Resume, true));
+            Phase1MainWindowFixture.Drain();
+
+            Assert(rowC.IsWorking && rowC.HasTurn && rowC.LiveActivity is { HasPendingInteractions: true }
+                && rowC.HasWorkspaceFailure && !rowC.HasWorkspaceWarning
+                && rowC.IsAbnormalSection && !rowC.IsWorkingSection && rowC.ListSection == MemberListSection.Abnormal
+                && VisibleHeaders().SequenceEqual([Loc.T("Members.Section.Abnormal"), "4"]),
+                $"directory_unavailable did not move working/resume/pending row to Abnormal: C=(work={rowC.IsWorking}, turn={rowC.HasTurn}, pending={rowC.LiveActivity?.HasPendingInteractions}, fail={rowC.HasWorkspaceFailure}, section={rowC.ListSection}), headers=[{string.Join(" | ", VisibleHeaders())}]");
+            var workingAbnormalSurfaceC = Descendants<Border>(panel).Single(b => b.Name == "AbnormalMemberSurface" && ReferenceEquals(b.DataContext, rowC));
+            var workingAbnormalWarnC = Descendants<TextBlock>(workingAbnormalSurfaceC).Single(t => t.Name == "WorkspaceWarningLine");
+            var workingAbnormalRecoverC = Descendants<Button>(workingAbnormalSurfaceC).Single(b => b.Name == "RecoverWorkspace");
+            Assert(workingAbnormalWarnC.IsVisible && workingAbnormalWarnC.Text == Loc.T("Chat.0797") && workingAbnormalRecoverC.IsVisible,
+                "working row moved to Abnormal by directory_unavailable did not render 目录不可用 + RecoverWorkspace");
+
+            // Recover directory while still working -> returns to Working cleanly.
+            pendingCardC2.Apply(new InteractionView
+            {
+                InteractionId = pendingCardC2.InteractionId,
+                MessageId = pendingCardC2.MessageId,
+                ProjectId = projectId,
+                RequesterAgentId = memberC.AgentId!.Value,
+                RequesterConnectorId = connC,
+                Kind = InteractionKinds.Confirm,
+                Title = "确认",
+                Options = [],
+                AllowText = false,
+                State = InteractionStates.Answered,
+                Version = 2,
+                CreatedAt = now,
+                ExpiresAt = now.AddHours(1)
+            });
+            _ = group.ChatItems;
+            rowC.SetTurn((MemberTurnAction.None, false));
+            ApplyCWorkspace("ready", 4);
+            Phase1MainWindowFixture.Drain();
+            Assert(rowC.ListSection == MemberListSection.Working && !rowC.HasWorkspaceFailure
+                && VisibleHeaders().SequenceEqual([Loc.T("Members.Section.Working"), "1", Loc.T("Members.Section.Abnormal"), "3"]),
+                $"directory recovery while working did not return row C to Working: C={rowC.ListSection}, headers=[{string.Join(" | ", VisibleHeaders())}]");
 
             // 6. All abnormal members recover and C finishes -> Idle 4, Abnormal & Working headers disappear.
             foreach (var m in new[] { memberA, memberB, memberC, memberD })

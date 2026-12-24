@@ -666,6 +666,9 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     public bool HasWorkspaceFailure => workspaceFailure is not null;
     public bool HasWorkspaceWarning => workspaceBlocked && workspaceFailure is not null;
     public bool HasWorkspaceSelectionRequired => HasWorkspaceWarning && workspaceFailure!.RequiresDirectorySelection;
+    public bool HasWorkspaceSelectionIssue => workspaceFailure?.RequiresDirectorySelection == true;
+    public string? WorkspaceFailureText => workspaceFailure?.ShortStatusText
+        ?? (member?.Workspace is { State: "failed" } ? member.ChatStatusText : null);
     public ConnectionState? AvatarConnection => HasWorkspaceWarning ? ConnectionState.Blocked : member?.ConnectionDot;
     public bool IsSwitchingModel => switchingModel;
     public string ModelSwitchStatus => IsSwitchingModel ? Loc.T("Chat.0072") : string.Empty;
@@ -699,6 +702,8 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         OnPropertyChanged(nameof(AvatarConnectionText));
         OnPropertyChanged(nameof(IsOfflineDot));
         OnPropertyChanged(nameof(Status));
+        OnPropertyChanged(nameof(HasWorkspaceSelectionIssue));
+        OnPropertyChanged(nameof(WorkspaceFailureText));
         OnPropertyChanged(nameof(IsWorkingSection));
         OnPropertyChanged(nameof(IsAbnormalSection));
         OnPropertyChanged(nameof(ListSection));
@@ -790,15 +795,12 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     public bool IsIdle => idle;
     /// <summary>A real friend working now (not a warning, stopped, recorded or idle row); views show these first when narrow.</summary>
     public bool IsWorking => HasMember && !stopped && !record && !idle && !workspaceBlocked;
-    /// <summary>Grouped under the "工作中" section of the member activity list (working, waiting on user approval, or holding a live stop/resume turn).</summary>
-    public bool IsWorkingSection => IsWorking || HasTurn || LiveActivity is { HasPendingInteractions: true };
-    /// <summary>Grouped under the "异常" section when not actively working: directory/workspace failures, offline/disconnected/lost receiver, or blocked/error state.</summary>
+    /// <summary>Grouped under the "异常" section ahead of stale working, resume or pending signals whenever an explicit abnormal/offline/blocked state is present.</summary>
     public bool IsAbnormalSection
     {
         get
         {
-            if (IsWorkingSection) return false;
-            if (HasWorkspaceWarning || member?.Workspace is { State: "failed" }) return true;
+            if (HasWorkspaceWarning || HasWorkspaceFailure || member?.Workspace is { State: "failed" }) return true;
             if (member is null) return false;
             if (member.IsUnavailable || string.Equals(member.CloneStartState, "failed", StringComparison.OrdinalIgnoreCase))
                 return true;
@@ -815,16 +817,18 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
                 or ConnectionState.Lost or ConnectionState.Blocked;
         }
     }
+    /// <summary>Grouped under the "工作中" section of the member activity list when not abnormal (working, waiting on user approval, or holding a live stop/resume turn).</summary>
+    public bool IsWorkingSection => !IsAbnormalSection && (IsWorking || HasTurn || LiveActivity is { HasPendingInteractions: true });
     public MemberListSection ListSection =>
-        IsWorkingSection ? MemberListSection.Working
-        : IsAbnormalSection ? MemberListSection.Abnormal
+        IsAbnormalSection ? MemberListSection.Abnormal
+        : IsWorkingSection ? MemberListSection.Working
         : MemberListSection.Idle;
     /// <summary>Compact single-line status label for the "空闲" and "异常" sections, resolved dynamically so language switches update immediately.</summary>
     public string IdleStatusText
     {
         get
         {
-            if (HasWorkspaceWarning) return workspaceFailure!.ShortStatusText;
+            if (HasWorkspaceWarning || HasWorkspaceFailure) return workspaceFailure!.ShortStatusText;
             if (member?.Workspace is { State: "failed" }) return member.ChatStatusText;
             if (member?.Receiver is { HasReport: true } receiver)
             {
@@ -966,6 +970,8 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         OnPropertyChanged(nameof(HasWorkspaceFailure));
         OnPropertyChanged(nameof(HasWorkspaceWarning));
         OnPropertyChanged(nameof(HasWorkspaceSelectionRequired));
+        OnPropertyChanged(nameof(HasWorkspaceSelectionIssue));
+        OnPropertyChanged(nameof(WorkspaceFailureText));
         OnPropertyChanged(nameof(AvatarConnection));
         OnPropertyChanged(nameof(AvatarConnectionText));
         OnPropertyChanged(nameof(IsWorkingSection));

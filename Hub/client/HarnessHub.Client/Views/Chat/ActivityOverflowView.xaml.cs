@@ -895,7 +895,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         }
         if (args.PropertyName is null or "" or nameof(ActivityRowViewModel.IsWorking) or nameof(ActivityRowViewModel.IsWorkingSection)
             or nameof(ActivityRowViewModel.IsAbnormalSection) or nameof(ActivityRowViewModel.ListSection)
-            or nameof(ActivityRowViewModel.AvatarConnection)
+            or nameof(ActivityRowViewModel.AvatarConnection) or nameof(ActivityRowViewModel.HasWorkspaceFailure)
             or nameof(ActivityRowViewModel.LiveActivity) or nameof(ActivityRowViewModel.HasWorkspaceWarning) or nameof(ActivityRowViewModel.HasTurn)
             or nameof(ActivityRowViewModel.TurnAction) or nameof(ActivityRowViewModel.TurnEnabled))
         {

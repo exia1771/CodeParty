@@ -512,32 +512,32 @@
                                                   Foreground="{DynamicResource Brush.AccentStrong}"
                                                   ToolTip="{Binding ModelSpeedName}" AutomationProperties.Name="{Binding ModelSpeedName}"
                                                   Visibility="{Binding HasModelSpeed, Converter={StaticResource VisibleWhen}}" />
-                                <TextBlock x:Name="WorkspaceWarningLine" Text="{Binding InlineText}" FontSize="12" FontWeight="SemiBold" Margin="8,0,0,0"
+                                <TextBlock x:Name="WorkspaceWarningLine" Text="{Binding WorkspaceFailureText}" FontSize="12" FontWeight="SemiBold" Margin="8,0,0,0"
                                            Foreground="{DynamicResource Brush.Danger}" TextTrimming="CharacterEllipsis"
                                            TextWrapping="NoWrap" VerticalAlignment="Center"
-                                           Visibility="{Binding HasWorkspaceWarning, Converter={StaticResource VisibleWhen}}" />
+                                           Visibility="{Binding HasWorkspaceFailure, Converter={StaticResource VisibleWhen}}" />
                                 <TextBlock x:Name="AbnormalStatus" Text="{Binding IdleStatusText}" FontSize="12" Margin="8,0,0,0"
                                            Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
                                            TextWrapping="NoWrap" VerticalAlignment="Center"
-                                           Visibility="{Binding HasWorkspaceWarning, Converter={StaticResource CollapsedWhen}}" />
+                                           Visibility="{Binding HasWorkspaceFailure, Converter={StaticResource CollapsedWhen}}" />
                             </DockPanel>
                         </DockPanel>
                     </Button>
                     <Button x:Name="RecoverWorkspace" Style="{StaticResource OverflowIconButton}"
                             BorderBrush="{DynamicResource Brush.Warning}" Margin="0,0,6,0"
                             HorizontalAlignment="Right" VerticalAlignment="Center"
-                            Click="OnRecoverWorkspaceClick" ToolTip="{Binding InlineText}"
-                            AutomationProperties.Name="{Binding InlineText}"
-                            Visibility="{Binding HasWorkspaceWarning, Converter={StaticResource VisibleWhen}}">
+                            Click="OnRecoverWorkspaceClick" ToolTip="{Binding WorkspaceFailureText}"
+                            AutomationProperties.Name="{Binding WorkspaceFailureText}"
+                            Visibility="{Binding HasWorkspaceFailure, Converter={StaticResource VisibleWhen}}">
                         <controls:HubIcon Kind="Warning" Width="15" Height="15" Foreground="{DynamicResource Brush.Warning}" />
                     </Button>
                 </Grid>
             </Border>
             <DataTemplate.Triggers>
-                <DataTrigger Binding="{Binding HasWorkspaceWarning}" Value="True">
+                <DataTrigger Binding="{Binding HasWorkspaceFailure}" Value="True">
                     <Setter TargetName="AbnormalTextGroup" Property="Margin" Value="0,0,34,0" />
                 </DataTrigger>
-                <DataTrigger Binding="{Binding HasWorkspaceSelectionRequired}" Value="True">
+                <DataTrigger Binding="{Binding HasWorkspaceSelectionIssue}" Value="True">
                     <Setter TargetName="WorkspaceWarningLine" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
                 </DataTrigger>
             </DataTemplate.Triggers>
