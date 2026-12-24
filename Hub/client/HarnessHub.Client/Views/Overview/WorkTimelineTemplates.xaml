@@ -13,6 +13,69 @@
         <sys:Double x:Key="WorkTimeline.Font.Body">12</sys:Double>
         <sys:Double x:Key="WorkTimeline.Font.Title">12.5</sys:Double>
 
+        <DataTemplate x:Key="FlyoutStepContent">
+                <Grid MinHeight="42" AutomationProperties.ItemStatus="{Binding StatusLabel}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="32" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid Width="2" HorizontalAlignment="Center" IsHitTestVisible="False">
+                        <Grid.RowDefinitions><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
+                        <Rectangle x:Name="RailUp" Fill="{DynamicResource Brush.Border}" />
+                        <Rectangle x:Name="RailDown" Grid.Row="1" Fill="{DynamicResource Brush.Border}" />
+                    </Grid>
+                    <Grid Width="25" Height="25" IsHitTestVisible="False">
+                        <Ellipse x:Name="Node" Fill="{DynamicResource Brush.Surface.Card}" Stroke="{DynamicResource Brush.TextSubtle}" StrokeThickness="1.5" />
+                        <TextBlock x:Name="NodeIndex" Text="{Binding IndexText}" FontSize="12.5" FontWeight="SemiBold" FontFamily="{StaticResource Font.Code}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
+                        <controls:HubIcon x:Name="NodeCheck" Kind="Check" Width="13" Height="13" Foreground="{DynamicResource Brush.OnAccent}" Visibility="Collapsed" />
+                        <Ellipse x:Name="NodeCore" Width="10" Height="10" Fill="{DynamicResource Brush.AccentStrong}" Visibility="Collapsed" />
+                    </Grid>
+                    <TextBlock x:Name="StepText" Grid.Column="1" Text="{Binding Text}" Margin="10,7,6,7" FontSize="15.5" TextWrapping="Wrap" MaxHeight="{DynamicResource FlyoutStep.MaxHeight}"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
+                </Grid>
+                <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding IsFirst}" Value="True">
+                        <Setter TargetName="RailUp" Property="Visibility" Value="Hidden" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding IsLast}" Value="True">
+                        <Setter TargetName="RailDown" Property="Visibility" Value="Hidden" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding IsCompleted}" Value="True">
+                        <Setter TargetName="Node" Property="Fill" Value="{DynamicResource Brush.Work.Done}" />
+                        <Setter TargetName="Node" Property="Stroke" Value="{DynamicResource Brush.Work.Done}" />
+                        <Setter TargetName="NodeIndex" Property="Visibility" Value="Collapsed" />
+                        <Setter TargetName="NodeCheck" Property="Visibility" Value="Visible" />
+                        <Setter TargetName="RailUp" Property="Fill" Value="{DynamicResource Brush.Work.Done}" />
+                        <Setter TargetName="RailDown" Property="Fill" Value="{DynamicResource Brush.Work.Done}" />
+                        <Setter TargetName="StepText" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding IsInProgress}" Value="True">
+                        <Setter TargetName="Node" Property="Stroke" Value="{DynamicResource Brush.AccentStrong}" />
+                        <Setter TargetName="Node" Property="StrokeThickness" Value="2" />
+                        <Setter TargetName="NodeIndex" Property="Visibility" Value="Collapsed" />
+                        <Setter TargetName="NodeCore" Property="Visibility" Value="Visible" />
+                        <Setter TargetName="RailUp" Property="Fill" Value="{DynamicResource Brush.Work.Done}" />
+                        <Setter TargetName="StepText" Property="FontWeight" Value="SemiBold" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding IsLastActive}" Value="True">
+                        <Setter TargetName="Node" Property="Stroke" Value="{DynamicResource Brush.Warning}" />
+                        <Setter TargetName="NodeCore" Property="Fill" Value="{DynamicResource Brush.Warning}" />
+                    </DataTrigger>
+                </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate x:Key="TimelineCommandTemplate">
+                <Border Margin="0,6,0,0" CornerRadius="8" Padding="9,7" Background="{DynamicResource Brush.Surface.Sunken}" BorderBrush="{DynamicResource Brush.Border}"
+                        BorderThickness="1">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Left" Text="$" FontFamily="{StaticResource Font.Code}" FontSize="{DynamicResource WorkTimeline.Font.Body}" Margin="0,0,7,0" Foreground="{DynamicResource Brush.AccentStrong}" />
+                        <TextBox x:Name="CommandText" Text="{Binding Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource Font.Code}" FontSize="{DynamicResource WorkTimeline.Font.Code}"
+                                 IsTabStop="True" AutomationProperties.Name="{loc:T Settings.0171}" />
+                    </DockPanel>
+                </Border>
+        </DataTemplate>
+
         <!-- 展开后的完整活动详情：仅在 IsExpanded=True（ExpandedContent 非空）时延迟实例化，避免长列表初开时构造全部 TextBox / Paths 控件 -->
         <DataTemplate x:Key="TimelineItemExpandedTemplate" DataType="{x:Type work:WorkItemViewModel}">
             <StackPanel Margin="0,6,0,2">
@@ -42,14 +105,8 @@
                     </StackPanel>
                 </WrapPanel>
                 <!-- 命令：等宽、实底、可选中复制 -->
-                <Border Margin="0,6,0,0" CornerRadius="8" Padding="9,7" Background="{DynamicResource Brush.Surface.Sunken}" BorderBrush="{DynamicResource Brush.Border}"
-                        BorderThickness="1" Visibility="{Binding HasCommand, Converter={StaticResource VisibleWhen}}">
-                    <DockPanel>
-                        <TextBlock DockPanel.Dock="Left" Text="$" FontFamily="{StaticResource Font.Code}" FontSize="{DynamicResource WorkTimeline.Font.Body}" Margin="0,0,7,0" Foreground="{DynamicResource Brush.AccentStrong}" />
-                        <TextBox x:Name="CommandText" Text="{Binding Command, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource Font.Code}" FontSize="{DynamicResource WorkTimeline.Font.Code}"
-                                 IsTabStop="True" AutomationProperties.Name="{loc:T Settings.0171}" />
-                    </DockPanel>
-                </Border>
+                <ContentPresenter Content="{Binding Command}" ContentTemplate="{StaticResource TimelineCommandTemplate}"
+                                  Visibility="{Binding HasCommand, Converter={StaticResource VisibleWhen}}" />
                 <!-- 思考/文本详情：可选中复制 -->
                 <TextBox x:Name="ThoughtText" Text="{Binding Text, Mode=OneWay}" Style="{StaticResource SelectableText}" FontSize="{DynamicResource WorkTimeline.Font.Body}"
                          Margin="0,6,0,0" Foreground="{DynamicResource Brush.TextMuted}" IsTabStop="True" AutomationProperties.Name="{loc:T Work.0229}"

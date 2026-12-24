@@ -135,6 +135,7 @@ test('Hub meta request opts into timeline activity attribution', async () => {
     assert.equal(captured['X-HarnessHub-Timeline-Activities'], '1');
     assert.equal(captured['X-HarnessHub-Activity-Attributions'], '1');
     assert.equal(captured['X-HarnessHub-Chat-Activity-Snapshots'], '1');
+    assert.equal(captured['X-HarnessHub-Member-Turn-Snapshots'], '1');
     assert.equal(meta.entries.timeline_activities, true);
   } finally { globalThis.fetch = original; }
 });
@@ -175,6 +176,11 @@ test('delivered source proof survives later turn, with no guessed source or old 
   route.nativeSources.set('early', { threadId: 'thread', generation: 1, activitySourceEventId: a });
   Connector.prototype.resolvePendingBackgroundSources.call(connector, route, 'thread', 'early');
   assert.equal(work.backgroundSource('early-job'), a);
+  emitBackground({ id: 'early-job', task: { kind: 'subagent', agentLabel: '/root/check', status: 'completed' } });
+  emitBackground({ id: 'second-job', turnId: 'early', task: { kind: 'subagent', title: 'synthetic private title' } });
+  assert.deepEqual(work.turnSubagents(key(work, 'early')), { subagent_count: 2, subagent_labels: ['/root/check'] });
+  assert.deepEqual(work.turnSubagents(key(work, 'a')), {}, 'a nested helper has no direct native turn proof');
+  assert.deepEqual(work.turnSubagents(key(work, 'b')), {}, 'a status update is not another spawn');
   const payload = work.timelinePayload(work.snapshot());
   const byItem = new Map(payload.timeline_attribution.map(row => [row.item_id, row.source_event_id]));
   assert.equal(payload.timeline_plan_source_event_id, a);
@@ -193,6 +199,7 @@ test('delivered source proof survives later turn, with no guessed source or old 
   const downgraded = work.timelinePayload(work.snapshot());
   assert.equal(downgraded.timeline_plan_source_event_id, undefined);
   assert.equal(downgraded.background_attribution, undefined);
+  assert.deepEqual(work.turnSubagents(key(work, 'early')), {});
   assert.ok(downgraded.timeline_attribution.every(row => row.source_event_id === undefined));
   work.activityAttributions = true;
   const restored = work.timelinePayload(work.snapshot());

@@ -25,7 +25,13 @@ public sealed class ReceiverUsageEntryState
     public Guid? SourceEventId { get; private set; }
     public bool ActivitySourceConfirmed { get; private set; }
 
-    public void ConfirmActivitySource() => ActivitySourceConfirmed = true;
+    public string? TurnSnapshotJson { get; private set; }
+
+    public void ConfirmActivitySource(string? turnSnapshotJson = null)
+    {
+        ActivitySourceConfirmed = true;
+        TurnSnapshotJson = turnSnapshotJson;
+    }
 
     /// <summary>Native turn completion time; null means unknown date attribution.</summary>
     public DateTimeOffset? OccurredAt { get; private set; }

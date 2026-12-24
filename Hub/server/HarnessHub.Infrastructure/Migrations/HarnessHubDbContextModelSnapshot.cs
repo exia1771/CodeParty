@@ -3916,6 +3916,10 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("turn_key");
 
+                    b.Property<string>("TurnSnapshotJson")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("turn_snapshot_json");
+
                     b.Property<string>("UsageJson")
                         .IsRequired()
                         .HasColumnType("TEXT")
@@ -4893,6 +4897,11 @@ namespace HarnessHub.Infrastructure.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT")
                         .HasColumnName("branch_id");
+
+                    b.Property<string>("CommandPreview")
+                        .HasMaxLength(160)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("command_preview");
 
                     b.Property<string>("ConnectorId")
                         .IsRequired()

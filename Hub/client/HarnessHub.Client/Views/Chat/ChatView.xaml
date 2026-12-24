@@ -178,16 +178,7 @@
                         </DockPanel>
                     </Button>
                     <ContentControl x:Name="FullQuote" Visibility="Collapsed" Focusable="False" HorizontalContentAlignment="Stretch"
-                                    Margin="0,5,0,3">
-                        <ContentControl.ContentTemplate>
-                            <DataTemplate>
-                                <Border Background="{DynamicResource Brush.InfoSoft}" CornerRadius="7" Padding="10,7">
-                                    <TextBox x:Name="QuoteSourceText" Style="{StaticResource SelectableText}"
-                                             Text="{Binding RawBody, Mode=OneWay}" IsTabStop="True" />
-                                </Border>
-                            </DataTemplate>
-                        </ContentControl.ContentTemplate>
-                    </ContentControl>
+                                    Margin="0,5,0,3" ContentTemplate="{StaticResource ChatQuoteBody}" />
                 </StackPanel>
             </Grid>
             <DataTemplate.Triggers>
@@ -202,7 +193,7 @@
                     <Setter TargetName="SentQuote" Property="AutomationProperties.HelpText" Value="{loc:T Chat.CollapseQuote}" />
                     <Setter TargetName="QuoteChevron" Property="Kind" Value="ChevronUp" />
                     <Setter TargetName="QuoteSummary" Property="Visibility" Value="Collapsed" />
-                    <Setter TargetName="FullQuote" Property="Content" Value="{Binding}" />
+                    <Setter TargetName="FullQuote" Property="Content" Value="{Binding RawBody}" />
                     <Setter TargetName="FullQuote" Property="Visibility" Value="Visible" />
                 </DataTrigger>
             </DataTemplate.Triggers>

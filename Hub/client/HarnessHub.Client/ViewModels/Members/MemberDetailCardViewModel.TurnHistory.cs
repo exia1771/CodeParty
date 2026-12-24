@@ -36,6 +36,7 @@ public sealed partial class MemberDetailCardViewModel
     public bool ShowTurnSection => HasTurns || IsReadingHistory || HistoryError is not null;
     public bool CanToggleHistory => history.Count > CollapsedTurnLimit;
     public bool CanLoadMore => HistoryError is null && !IsReadingHistory && nextCursor is not null && (historyExpanded || !CanToggleHistory);
+    public bool IsHistoryExpanded => historyExpanded;
     public string HistoryToggleText => Loc.T(historyExpanded ? "Member.Card.HideHistory" : "Member.Card.ShowHistory");
     public string HistorySubtotalLabel => Loc.T(history.Count != HistoryCount ? "Member.Card.LoadedTotal" : "Member.Card.HistoryTotal");
     public string HistoryCaption => history.Count == 0
@@ -134,7 +135,7 @@ public sealed partial class MemberDetailCardViewModel
         {
             var page = await scope.Branches.Gateway.AdminAsync(scope.Generation, read.Token, admin =>
                 admin.GetMemberTurnHistoryAsync(scope.ProjectId, scope.BranchId, scope.MembershipId,
-                    new MemberTurnHistoryQuery { Before = before }, read.Token));
+                    new MemberTurnHistoryQuery { Before = before, IncludeSnapshots = scope.Branches.Gateway.SupportsMemberTurnSnapshots }, read.Token));
             if (read.IsCancellationRequested || scope != ResolveHistoryScope()) return;
             if (before is null) ClearHistory();
             foreach (var entry in page.Items)
@@ -175,7 +176,7 @@ public sealed partial class MemberDetailCardViewModel
     private void NotifyHistoryChanged()
     {
         foreach (var property in new[] { nameof(HistoryCount), nameof(HistorySummary), nameof(HistoryCaption), nameof(HistorySubtotalLabel),
-            nameof(HistoryToggleText), nameof(CanToggleHistory), nameof(CanLoadMore), nameof(HistoryError),
+            nameof(IsHistoryExpanded), nameof(HistoryToggleText), nameof(CanToggleHistory), nameof(CanLoadMore), nameof(HistoryError),
             nameof(IsReadingHistory), nameof(ShowTurnSection) })
             OnPropertyChanged(property);
     }
@@ -232,7 +233,7 @@ public sealed partial class MemberDetailCardViewModel
             ThroughputValue: rate, ThroughputUnit: unit, ToolCount: null,
             CostText: ReceiverCostText.CompactEstimate(turn.Cost, roundToCents: true), IsCostPartial: ReceiverCostText.IsPartial(turn.Cost),
             ExactInput: ExactTokens(usage?.InputTokens), ExactOutput: ExactTokens(usage?.OutputTokens),
-            Timestamp: time.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+            Timestamp: time.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), Activity: entry.Snapshot);
     }
 
     private static string? ExactTokens(CounterValue? counter) => MemberRuntimeCardViewModel.IsKnownCounter(counter)

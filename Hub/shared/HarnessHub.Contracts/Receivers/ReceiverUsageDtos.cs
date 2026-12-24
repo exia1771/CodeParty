@@ -2,6 +2,15 @@ using System.Text.Json.Serialization;
 
 namespace HarnessHub.Contracts.Receivers;
 
+/// <summary>Bounded evidence captured at native completion. No message bodies or native IDs.</summary>
+public sealed record ReceiverTurnSnapshot
+{
+    public required string TimelineTurnKey { get; init; }
+    public IReadOnlyList<Guid>? ReceivedEventIds { get; init; }
+    public int? SubagentCount { get; init; }
+    public IReadOnlyList<string>? SubagentLabels { get; init; }
+}
+
 public sealed record ReceiverUsageSync
 {
     [JsonPropertyName("receiver_instance_id")]
@@ -40,6 +49,10 @@ public sealed record ReceiverUsageEntry
     [JsonPropertyName("activity_source_confirmed")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ActivitySourceConfirmed { get; init; }
+
+    [JsonPropertyName("turn_snapshot")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ReceiverTurnSnapshot? TurnSnapshot { get; init; }
 
     /// <summary>Observed native completion time. Null denotes unknown date attribution.</summary>
     [JsonPropertyName("occurred_at")]

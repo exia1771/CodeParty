@@ -156,7 +156,7 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
     {
         this.item = item;
         this.live = live;
-        OffsetText = WorkText.Offset(item.StartedAt - stepStart);
+        OffsetText = item.StartedAt == default ? string.Empty : WorkText.Offset(item.StartedAt - stepStart);
         Paths = item.Paths;
         durationText = ComputeDuration(now);
         ObserveLanguage();
@@ -275,8 +275,8 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
     public bool HasExitCode => item.ExitCode is not null;
     public bool IsNonZeroExit => item.ExitCode is { } code && code != 0;
     public string OffsetText { get; }
-    public string StartedText => WorkText.FullTime(item.StartedAt);
-    public string TimeTip => Loc.T("Background.0010") + StartedText + (item.EndedAt is { } ended ? Loc.T("Work.0123") + WorkText.FullTime(ended) : string.Empty);
+    public string StartedText => item.StartedAt == default ? WorkText.Unknown : WorkText.FullTime(item.StartedAt);
+    public string? TimeTip => item.StartedAt == default ? null : Loc.T("Background.0010") + StartedText + (item.EndedAt is { } ended ? Loc.T("Work.0123") + WorkText.FullTime(ended) : string.Empty);
 
     public string DurationText
     {

@@ -7,7 +7,7 @@ using HarnessHub.Contracts.Receivers;
 namespace HarnessHub.Client.ViewModels.Chat;
 
 /// <summary>What a pill's flyout shows: the friend's task list, or one step's (or the unplanned) activity.</summary>
-public enum ActivityFlyoutMode { Plan, Activity }
+public enum ActivityFlyoutMode { Plan, Activity, Subagents, Messages }
 
 /// <summary>
 /// The flyout a pill segment opens in place (2026-11-07 user: “点击 Step 后在所在的位置弹开任务清单，点击后面的活动弹开活动界面”).
@@ -57,6 +57,57 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
         Refresh();
     }
 
+    // Native turn history is a closed data source. Never subscribe this instance to current
+    // activity, or assume that a recorded command belongs to any particular plan step.
+    internal ActivityFlyoutViewModel(GroupViewModel group, MemberViewModel member, MemberDetailTurnViewModel.Section section)
+    {
+        this.group = group;
+        Member = member;
+        AgentId = member.AgentId ?? Guid.Empty;
+        Mode = section.Mode;
+        isHistoricalRound = true;
+        IsTurnSnapshot = true;
+        var data = section.Snapshot;
+        var owner = new WorkOwner(AgentId, member.Name, member.Initial, member.StartColor, member.EndColor,
+            member.AvatarImage, IsCurrent: false);
+        switch (Mode)
+        {
+            case ActivityFlyoutMode.Plan:
+                var plan = new ReceiverWorkSnapshot
+                {
+                    UpdatedAt = default, Files = [], Steps = [],
+                    Plan = data.Tasks.Select((task, index) => new ReceiverWorkPlanEntry
+                    {
+                        Id = $"{section.TurnKey}/task/{index}", Text = task.Text, Status = task.Status
+                    }).ToArray()
+                };
+                historicalPlan = new WorkPlanViewModel(owner, section.TurnKey, plan, showOwner: false, default);
+                break;
+            case ActivityFlyoutMode.Activity:
+                var commands = new ReceiverWorkActivity
+                {
+                    Items = data.Commands.Select((command, index) => new ReceiverWorkItem
+                    {
+                        Id = $"{section.TurnKey}/command/{index}", Kind = ReceiverWorkItemKinds.Command,
+                        Command = command.Preview, Status = command.Status, StartedAt = default,
+                        DurationMs = command.DurationMs is { } ms ? (int)Math.Clamp(ms, 0, int.MaxValue) : null
+                    }).ToArray()
+                };
+                historicalActivityEntry = new WorkPlanEntryViewModel(owner, section.TurnKey, commands, default);
+                break;
+            case ActivityFlyoutMode.Subagents:
+                var labels = data.SubagentLabels.ToList();
+                if (data.SubagentCount is { } count && count > labels.Count)
+                    labels.Add(Loc.F("Member.Card.UnnamedAgents", count - labels.Count));
+                Records = labels;
+                break;
+            case ActivityFlyoutMode.Messages:
+                Records = data.Messages;
+                break;
+        }
+        Refresh();
+    }
+
     private void OnBubbleChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
         if (args.PropertyName is null or "" or nameof(FriendActivityBubbleViewModel.AttributedTimelineActivities))
@@ -68,7 +119,9 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
     public Guid AgentId { get; }
     public string Name => Member.Name;
     public bool IsHistoricalRound => isHistoricalRound;
-    public bool CanPopOut => sourceBubble is null && Member.AgentId is not null;
+    public bool IsTurnSnapshot { get; }
+    public IReadOnlyList<string> Records { get; } = [];
+    public bool CanPopOut => !IsTurnSnapshot && sourceBubble is null && Member.AgentId is not null;
     public ActivityFlyoutMode Mode { get; private set; }
     public bool IsPlanMode => Mode == ActivityFlyoutMode.Plan;
     public bool IsActivityMode => Mode == ActivityFlyoutMode.Activity;
@@ -99,13 +152,19 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
     /// <summary>Back to the task list from a step's activity.</summary>
     public bool CanShowPlan => IsActivityMode && (HasPlan || HasPlanEntriesNotRecorded);
 
-    public string Heading => IsPlanMode ? Loc.T("Chat.0098") : Entry is { IsPlanStep: true } step ? step.StepText : Loc.T("Chat.0099");
+    public string Heading => Mode switch
+    {
+        ActivityFlyoutMode.Plan => Loc.T("Chat.0098"),
+        ActivityFlyoutMode.Subagents => Loc.T("Chat.List.Subagents"),
+        ActivityFlyoutMode.Messages => Loc.T("Member.Card.Received"),
+        _ => Entry is { IsPlanStep: true } step ? step.StepText : Loc.T("Chat.0099")
+    };
     public string? SubHeading => IsPlanMode
         ? HasPlan ? Plan!.StepText : HasPlanEntriesNotRecorded ? historicalStepBadge : null
         : Entry is { IsPlanStep: true } step ? step.Text : Entry is null || IsHistoricalRound ? null : Loc.T("Chat.0100");
     public string EmptyText => IsPlanMode ? Loc.F("Chat.0101", Name)
         : Entry?.EmptyActivityText ?? Loc.F("Chat.0102", Name);
-    public bool ShowsEmpty => IsPlanMode ? (!HasPlan && !HasPlanEntriesNotRecorded) : !HasItems;
+    public bool ShowsEmpty => IsPlanMode ? (!HasPlan && !HasPlanEntriesNotRecorded) : IsActivityMode && !HasItems;
     public string AccessibleName => Loc.F("Chat.0103", Name, Heading) + (SubHeading is { } sub ? "，" + sub : string.Empty);
 
     public void ShowPlan()

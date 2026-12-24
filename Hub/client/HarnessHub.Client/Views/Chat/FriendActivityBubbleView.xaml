@@ -17,44 +17,6 @@
             </StackPanel>
         </DataTemplate>
 
-        <!-- 行内指标仅在获得焦点时显示描边。 -->
-        <Style x:Key="InlineMetricBtn" TargetType="Button">
-            <Setter Property="MinHeight" Value="22" />
-            <Setter Property="Padding" Value="3,1" />
-            <Setter Property="Margin" Value="0,1,5,1" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderBrush" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-            <Setter Property="FontSize" Value="12" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="Face" CornerRadius="6"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
-                            </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
         <Style x:Key="SubagentRowBtn" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderBrush" Value="Transparent" />
@@ -254,15 +216,8 @@
                                            TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="168"
                                            Margin="6,0,7,0" VerticalAlignment="Center"
                                            Visibility="{Binding HasInlineMeta, Converter={StaticResource VisibleWhen}}" />
-                                <Border DockPanel.Dock="Left" Width="18" Height="18" CornerRadius="5" Margin="0,0,7,0"
-                                        Background="{DynamicResource Brush.Timeline.SubagentSoft}" VerticalAlignment="Center">
-                                    <controls:HubIcon Kind="Bot" Width="11" Height="11"
-                                                      Foreground="{DynamicResource Brush.Timeline.Subagent}"
-                                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                </Border>
-                                <TextBlock x:Name="SubagentTitleText" DockPanel.Dock="Left" Text="{Binding Title}" FontSize="12" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource Brush.Text}" MaxWidth="124"
-                                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                <ContentPresenter DockPanel.Dock="Left" Content="{Binding Title}" ContentTemplate="{StaticResource ChatSubagentName}"
+                                                  TextElement.FontSize="12" MaxWidth="149" MaxHeight="19" Margin="0,0,6,0" VerticalAlignment="Center" />
                                 <TextBlock x:Name="SubagentActivityText" Text="{Binding InlineStatusLine}"
                                            FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}"
                                            TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center">

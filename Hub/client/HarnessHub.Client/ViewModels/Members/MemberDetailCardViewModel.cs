@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Contracts.Receivers;
@@ -28,6 +29,7 @@ public sealed partial class MemberDetailCardViewModel : ObservableObject
         {
             self.Refresh(self.member, self.group, self.historyScope is not null);
             self.NotifyHistoryChanged();
+            foreach (var turn in self.Turns.Where(turn => turn.IsExpanded)) turn.RefreshDetailLabels();
         });
     }
 
@@ -375,16 +377,12 @@ public sealed partial class MemberDetailCardViewModel : ObservableObject
         var rate = sample.OutputTokens.Value!.Value * 1000d / elapsedMs;
         if (!double.IsFinite(rate) || rate < 0) return (null, null);
 
-        var formatted = rate >= 100
-            ? Math.Round(rate, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture)
-            : rate >= 10
-                ? rate.ToString("0.#", CultureInfo.InvariantCulture)
-                : rate.ToString("0.##", CultureInfo.InvariantCulture);
+        var formatted = MetricText.ReadableTokenRate(rate);
 
         var estimated = sample.OutputTokens.Quality == MetricQuality.Estimated
             || sample.ElapsedMs.Quality == MetricQuality.Estimated;
-        var value = estimated ? $"≈{formatted}" : formatted;
-        return (value, "tok/s");
+        var parts = formatted.Split(' ', 2);
+        return (estimated ? $"≈{parts[0]}" : parts[0], parts[1]);
     }
 
     internal readonly record struct TurnSnapshot(
@@ -404,7 +402,8 @@ public sealed partial class MemberDetailCardViewModel : ObservableObject
         bool IsCostPartial,
         string? ExactInput = null,
         string? ExactOutput = null,
-        string? Timestamp = null);
+        string? Timestamp = null,
+        MemberTurnSnapshotView? Activity = null);
 }
 
 public sealed class MemberDetailTurnViewModel : ObservableObject
@@ -447,14 +446,10 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
     public bool HasOutput => !string.IsNullOrEmpty(outputText);
 
     public string? CachedText => cachedText;
-    public bool HasInputDetail => HasInput || HasCached;
-    public bool HasOutputDetail => HasOutput || HasReasoning;
     public bool HasCached => !string.IsNullOrEmpty(cachedText);
-    public string CachedSuffixText => HasCached ? Loc.F("Member.Card.CacheShort", cachedText!) : string.Empty;
 
     public string? ReasoningText => reasoningText;
     public bool HasReasoning => !string.IsNullOrEmpty(reasoningText);
-    public string ReasoningSuffixText => HasReasoning ? Loc.F("Member.Card.ReasoningShort", reasoningText!) : string.Empty;
 
     public string? ThroughputValue => throughputValue;
     public string? ThroughputUnit => throughputUnit;
@@ -469,10 +464,69 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
     public bool IsCostPartial => isCostPartial;
 
     public string? Timestamp => lastSnapshot.Timestamp;
-    public string? ExactInput => lastSnapshot.ExactInput ?? InputText;
-    public string? ExactOutput => lastSnapshot.ExactOutput ?? OutputText;
-    public bool HasDetailMetrics => HasInput || HasOutput || HasThroughput || HasCached || HasReasoning;
-    public bool CanExpand => !isRunning && (HasDetailMetrics || Timestamp is not null);
+    public bool CanExpand => !isRunning && (HasInput || HasOutput || HasThroughput || HasCached || HasReasoning ||
+        HasCost || HasElapsed || Timestamp is not null || lastSnapshot.Activity is not null);
+
+    public sealed record Metric(string Label, string Value, string? Hint = null);
+    public sealed record Section(ActivityFlyoutMode Mode, string TurnKey, MemberTurnSnapshotView Snapshot,
+        string Heading, string Count, string? StepText = null)
+    {
+        public string Icon => Mode switch
+        {
+            ActivityFlyoutMode.Plan => "Tasks",
+            ActivityFlyoutMode.Activity => "Terminal",
+            ActivityFlyoutMode.Subagents => "Bot",
+            _ => "Chat"
+        };
+        public string Caption => $"{Heading} {Count} {StepText}".TrimEnd();
+    }
+
+    public IEnumerable<Metric> DetailMetrics
+    {
+        get
+        {
+            if (!IsExpanded) yield break;
+            if (HasInput) yield return new(Loc.T("Usage.0002"), $"{InputText} tok", lastSnapshot.ExactInput);
+            if (HasOutput) yield return new(Loc.T("Usage.0003"), $"{OutputText} tok", lastSnapshot.ExactOutput);
+            if (HasCached) yield return new(Loc.T("Members.Card.CacheShort"), $"{CachedText} tok");
+            if (HasReasoning) yield return new(Loc.T("Member.Card.Reasoning"), $"{ReasoningText} tok");
+            if (HasElapsed) yield return new(Loc.T("Chat.Activity.Elapsed"), ElapsedText);
+            if (HasThroughput) yield return new(Loc.T("Member.Card.Throughput"), ThroughputCompactText);
+        }
+    }
+
+    public Section? SnapshotPlan { get; private set; }
+    public IReadOnlyList<Section> SnapshotMetrics { get; private set; } = [];
+
+    private void UpdateSections()
+    {
+        SnapshotPlan = null;
+        SnapshotMetrics = [];
+        if (!IsExpanded || lastSnapshot.Activity is not { } activity) return;
+
+        // The fraction denotes the recorded step index, not the number of completed tasks.
+        if (activity.Tasks.Count > 0)
+        {
+            var tasks = activity.Tasks;
+            var index = Enumerable.Range(0, tasks.Count).FirstOrDefault(
+                i => tasks[i].Status == ReceiverWorkPlanStatuses.InProgress, -1);
+            if (index < 0) index = Enumerable.Range(0, tasks.Count).FirstOrDefault(
+                i => tasks[i].Status == ReceiverWorkPlanStatuses.Pending, tasks.Count - 1);
+            SnapshotPlan = new(ActivityFlyoutMode.Plan, Key, activity, Loc.T("Chat.List.Tasks"),
+                $"{index + 1}/{tasks.Count}", tasks[index].Text);
+        }
+
+        var metrics = new List<Section>();
+        if (activity.Commands.Count > 0)
+            metrics.Add(new(ActivityFlyoutMode.Activity, Key, activity,
+                Loc.T("Chat.List.Tool.command"), activity.Commands.Count.ToString()));
+        var agents = Math.Max(activity.SubagentLabels.Count, activity.SubagentCount ?? 0);
+        if (agents > 0)
+            metrics.Add(new(ActivityFlyoutMode.Subagents, Key, activity, Loc.T("Chat.List.Subagents"), agents.ToString()));
+        if (activity.Messages.Count > 0)
+            metrics.Add(new(ActivityFlyoutMode.Messages, Key, activity, Loc.T("Member.Card.Received"), activity.Messages.Count.ToString()));
+        SnapshotMetrics = metrics;
+    }
 
     public bool IsExpanded
     {
@@ -482,9 +536,18 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
             var next = value && CanExpand;
             if (SetProperty(ref isExpanded, next))
             {
-                OnPropertyChanged(nameof(ToggleToolTip));
+                RefreshDetailLabels();
             }
         }
+    }
+
+    internal void RefreshDetailLabels()
+    {
+        OnPropertyChanged(nameof(ToggleToolTip));
+        OnPropertyChanged(nameof(DetailMetrics));
+        UpdateSections();
+        OnPropertyChanged(nameof(SnapshotPlan));
+        OnPropertyChanged(nameof(SnapshotMetrics));
     }
 
     public string? ToggleToolTip => !CanExpand
@@ -540,6 +603,7 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
         costText = snapshot.CostText;
         isCostPartial = snapshot.IsCostPartial;
         isExpanded = nextExpanded && CanExpand;
+        UpdateSections();
 
         if (notify)
         {

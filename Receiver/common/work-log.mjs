@@ -890,16 +890,33 @@ export class WorkLog {
   }
 
   /** Bind only a proven origin, never the current turn when an old task reports an update. */
-  bindBackgroundSource(nativeId, sourceEventId) {
+  bindBackgroundSource(nativeId, sourceEventId, turnKey = null) {
     const id = safeItemId(nativeId);
     if (!this.#activityAttributions || !validSourceEventId(sourceEventId) || !this.#tasks.has(id)
       || this.#backgroundSources.has(id)) return false;
-    this.#backgroundSources.set(id, sourceEventId);
+    this.#backgroundSources.set(id, { sourceEventId, turnKey });
     this.#metadataChanged();
     return true;
   }
 
-  backgroundSource(nativeId) { return this.#backgroundSources.get(safeItemId(nativeId)) ?? null; }
+  backgroundSource(nativeId) { return this.#backgroundSources.get(safeItemId(nativeId))?.sourceEventId ?? null; }
+
+  // Only direct spawns carry their native origin. Titles may be copied from raw
+  // prompts, so the usage ledger keeps only redacted display labels and a count.
+  turnSubagents(turnKey) {
+    let count = 0;
+    const labels = [];
+    for (const [id, source] of this.#backgroundSources) {
+      const task = this.#tasks.get(id);
+      if (source.turnKey !== turnKey || task?.kind !== 'subagent') continue;
+      count++;
+      if (labels.length < 20 && task.agentLabel && task.agentLabel !== id) {
+        const label = clean(this.redact(task.agentLabel), 80, { line: true });
+        if (label) labels.push(label);
+      }
+    }
+    return count ? { subagent_count: count, ...(labels.length ? { subagent_labels: labels } : {}) } : {};
+  }
 
   /** What is known about one task (adapters matching native notices), or null. */
   taskInfo(nativeId, { includeCommandResult = false, includeHelperResult = false } = {}) {
@@ -1202,7 +1219,7 @@ export class WorkLog {
         ...(this.#activityAttributions && this.#timelinePlanSourceEventId ? { timeline_plan_source_event_id: this.#timelinePlanSourceEventId } : {}) } : {};
     if (this.#activityAttributions) {
       const sources = (snapshot.background_tasks ?? []).flatMap(task => {
-        const source = this.#backgroundSources.get(task.id);
+        const source = this.#backgroundSources.get(task.id)?.sourceEventId;
         return source ? [{ task_id: task.id, source_event_id: source }] : [];
       });
       // Metadata fits only when the exact outgoing snapshot has room.

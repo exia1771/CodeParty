@@ -935,9 +935,7 @@ internal static class ActivityFlyoutBadgeChecks
 
     /// <summary>The status popup the bubble owns right now (a popup is not part of the bubble's visual tree).</summary>
     private static Popup? MetricPopup(FriendActivityBubbleView view) =>
-        (Popup?)typeof(FriendActivityBubbleView)
-            .GetField("metricPopup", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .GetValue(view);
+        view.MetricPopup;
 
     /// <summary>What a light-dismiss popup does on a press outside it.</summary>
     private static void Dismiss(Popup? popup)

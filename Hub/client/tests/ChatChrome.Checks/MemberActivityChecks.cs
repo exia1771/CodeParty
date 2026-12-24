@@ -373,9 +373,13 @@ internal static partial class ConversationBranchChecks
 
             Invoke((Button)metric.FindName("ToolsCountButton"));
             WaitFor(() => chat.ActivityFlyoutModel is { IsActivityMode: true }, "current tools");
+            var livePanel = (ActivityFlyoutView)chat.FindName("ActivityFlyoutContent");
+            Assert(chat.ActivityFlyoutModel is { IsHistoricalRound: false }, "live tools were marked as a snapshot");
+            Phase1MainWindowFixture.SaveElement(livePanel, output, "member-live-tools.png");
             chat.CloseActivityFlyout(false);
             Invoke(step);
             WaitFor(() => chat.ActivityFlyoutModel is { IsPlanMode: true }, "current plan");
+            Phase1MainWindowFixture.SaveElement(livePanel, output, "member-live-plan.png");
             chat.CloseActivityFlyout(false);
             fixture.SetTheme(HarnessHub.Client.Appearance.ThemeChoice.Dark);
             Phase1MainWindowFixture.Drain();
@@ -490,9 +494,7 @@ internal static partial class ConversationBranchChecks
     }
 
     private static Popup? MetricPopupOf(FriendActivityBubbleView view) =>
-        (Popup?)typeof(FriendActivityBubbleView)
-            .GetField("metricPopup", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(view);
+        view.MetricPopup;
 
     private static void AssertBorderlessMemberChromeAndFocus(Button button)
     {
@@ -604,6 +606,7 @@ internal static partial class ConversationBranchChecks
             var dup2Container = (FrameworkElement)activityItems.ItemContainerGenerator.ContainerFromItem(dup2Slot);
             Assert(dup2Container is not null && ReferenceEquals(Keyboard.FocusedElement, Descendants<ToggleButton>(dup2Container).First()),
                 "locating dup-2 did not realize and focus its row toggle");
+            Phase1MainWindowFixture.SaveElement(flyoutView, output, "member-live-command-expanded.png");
             chat.CloseActivityFlyout(false);
             Phase1MainWindowFixture.Drain();
 

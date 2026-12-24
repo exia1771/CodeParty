@@ -4,7 +4,9 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Client.Views.Chat;
 
 namespace HarnessHub.Client.Views.Members;
 
@@ -17,12 +19,14 @@ public partial class MemberDetailView : UserControl
     public MemberDetailView()
     {
         InitializeComponent();
+        SnapshotPopup = new MetricPopupHost(this);
         DataContextChanged += OnDataContextChanged;
         Loaded += (_, _) => AttachAndRefresh();
         Unloaded += (_, _) => DetachAll();
     }
 
     public MemberDetailCardViewModel Card { get; } = new();
+    internal MetricPopupHost SnapshotPopup { get; }
 
     public void FocusFirst() => MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
 
@@ -53,6 +57,7 @@ public partial class MemberDetailView : UserControl
 
         if (!ReferenceEquals(observedMember, nextMember))
         {
+            SnapshotPopup.Close();
             if (observedMember is not null) observedMember.PropertyChanged -= OnMemberPropertyChanged;
             observedMember = nextMember;
             if (observedMember is not null) observedMember.PropertyChanged += OnMemberPropertyChanged;
@@ -60,6 +65,7 @@ public partial class MemberDetailView : UserControl
 
         if (!ReferenceEquals(observedGroup, nextGroup))
         {
+            SnapshotPopup.Close();
             DetachGroupListeners();
             observedGroup = nextGroup;
             AttachGroupListeners();
@@ -126,8 +132,17 @@ public partial class MemberDetailView : UserControl
 
     private void OnWorkChanged(WorkChange _) => Card.Refresh(observedMember, observedGroup, IsLoaded);
 
+    private void OnSnapshotClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { DataContext: MemberDetailTurnViewModel.Section section } anchor ||
+            observedMember is not { } member || observedGroup is not { } group) return;
+        SnapshotPopup.OpenFlyout(anchor, anchor.Tag as FrameworkElement ?? anchor, args, () => new ActivityFlyoutView(
+            new ActivityFlyoutViewModel(group, member, section), ActualWidth));
+    }
+
     private void OnTurnRowClick(object sender, RoutedEventArgs args)
     {
+        SnapshotPopup.Close();
         if (sender is FrameworkElement { DataContext: MemberDetailTurnViewModel turn } && turn.CanExpand)
         {
             Card.ToggleTurn(turn);

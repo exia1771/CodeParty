@@ -14,6 +14,8 @@ public sealed class TimelineActivityRecord
     public string Kind { get; init; } = string.Empty;
     public string Subtype { get; init; } = string.Empty;
     public string? Summary { get; init; }
+    /// <summary>Bounded, Receiver-redacted command for desktop member history only.</summary>
+    public string? CommandPreview { get; init; }
     public string Status { get; init; } = string.Empty;
     public DateTimeOffset StartedAt { get; init; }
     public DateTimeOffset? EndedAt { get; init; }

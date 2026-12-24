@@ -404,7 +404,13 @@ export class Connector {
               && (previous.branchId ?? null) === branchId ? previous.activitySourceEventId : null;
             const activitySourceEventId = priorProof ?? (this.activityAttributions && source.threadId === data.threadId &&
               source.generation === generation && UUID.test(source.item?.eventId ?? '') ? source.item.eventId : null);
-            route.nativeSources.set(data.turnId, { threadId: data.threadId, source, generation, branchId, activitySourceEventId });
+            // A continuation can reuse the delivery source without receiving its message again.
+            const receivedEventIds = priorProof ? previous.receivedEventIds : new Set();
+            if (activitySourceEventId && route.pendingTurnMessage === activitySourceEventId) {
+              receivedEventIds.add(activitySourceEventId);
+              route.pendingTurnMessage = null;
+            }
+            route.nativeSources.set(data.turnId, { threadId: data.threadId, source, generation, branchId, activitySourceEventId, receivedEventIds });
             if (activitySourceEventId) this.resolvePendingBackgroundSources(route, data.threadId, data.turnId);
             if (route.nativeSources.size > 500) route.nativeSources.delete(route.nativeSources.keys().next().value);
           }
@@ -504,7 +510,7 @@ export class Connector {
     this.sessionUsageReports = meta.entries?.receiver_session_usage === true;
     this.costEstimateReports = meta.entries?.receiver_cost_estimates === true;
     this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId,
-      meta.entries?.chat_activity_snapshots === true);
+      meta.entries?.chat_activity_snapshots === true, meta.entries?.member_turn_snapshots === true);
     this.requestUsageEnabled = meta.entries?.receiver_request_usage === true && meta.entries?.receiver_usage_ledger === true;
     this.requestUsageSync.configure(this.requestUsageEnabled, meta.hub_instance_id ?? null, this.instanceId);
     this.memorySettingsEnabled = meta.entries?.receiver_memory_settings === true;
@@ -735,7 +741,7 @@ export class Connector {
     this.sessionUsageReports = meta.entries?.receiver_session_usage === true;
     this.costEstimateReports = meta.entries?.receiver_cost_estimates === true;
     this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId,
-      meta.entries?.chat_activity_snapshots === true);
+      meta.entries?.chat_activity_snapshots === true, meta.entries?.member_turn_snapshots === true);
     this.requestUsageEnabled = meta.entries?.receiver_request_usage === true && meta.entries?.receiver_usage_ledger === true;
     this.requestUsageSync.configure(this.requestUsageEnabled, meta.hub_instance_id ?? null, this.instanceId);
     this.memorySettingsEnabled = meta.entries?.receiver_memory_settings === true;
@@ -2509,7 +2515,8 @@ export class Connector {
         if (pending.size > 200) pending.delete(pending.keys().next().value);
       }
     }
-    const bound = sourceEventId ? work.bindBackgroundSource(data.id, sourceEventId) : false;
+    const bound = sourceEventId ? work.bindBackgroundSource(data.id, sourceEventId,
+      data.parentTaskId ? null : timelineTurnKey(work.sessionKey, data.turnId)) : false;
     if (changed || bound) this.workSync.changed(route, { urgent: ended });
     const info = work.taskInfo(data.id);
     if (!info) return;
@@ -2548,7 +2555,7 @@ export class Connector {
         continue;
       }
       if (proof.turnId !== turnId) continue;
-      changed = work.bindBackgroundSource(id, sourceEventId) || changed;
+      changed = work.bindBackgroundSource(id, sourceEventId, timelineTurnKey(work.sessionKey, turnId)) || changed;
       pending.delete(id);
     }
     if (changed) this.workSync.changed(route, { urgent: true });
@@ -3614,6 +3621,9 @@ export class Connector {
     const cost = model && sample.costCounters && !sample.costModelChanged
       ? costFor(this.costLedger.prices, model.model_id, sample.costCounters, sample.costModelId)
       : null;
+    const timelineKey = activitySourceConfirmed && this.usageSync.memberTurnSnapshots
+      ? timelineTurnKey(workSessionKey(route.binding.project.project_id, data.threadId), data.turnId) : null;
+    const received = timelineKey ? [...(route.nativeSources.get(data.turnId).receivedEventIds ?? [])] : [];
     const recorded = await this.usageLedger.recordTurn({
       hubInstanceId: this.usageSync.hubInstanceId,
       connectorId: this.usageSync.connectorId ?? route.binding.connectorId,
@@ -3627,6 +3637,11 @@ export class Connector {
       sourceEventId,
       sourceMessageId,
       activitySourceConfirmed,
+      turnSnapshot: timelineKey ? {
+        timeline_turn_key: timelineKey,
+        ...(received.length ? { received_event_ids: received } : {}),
+        ...route.work?.turnSubagents(timelineKey),
+      } : null,
       model,
       usage: usageCounters(counters, { source: sample.source ?? 'receiver.native.turn' }),
       cost,
@@ -4325,7 +4340,13 @@ export class Connector {
       && route.binding.workspace?.generation === state.workspace?.generation
       && route.binding.workspace?.branch_id === state.workspace?.branchId
       && route.binding.workspace?.request_id === state.workspace?.requestId;
-    if (bindingValid) state.replies.accepted(message, item.seq);
+    if (bindingValid) {
+      state.replies.accepted(message, item.seq);
+      if (this.usageSync.memberTurnSnapshots && activitySourceFor(route, state.threadId, turnId) === state.source.eventId) {
+        const received = route.nativeSources.get(turnId).receivedEventIds;
+        if (received.size < 16 && UUID.test(item.eventId)) received.add(item.eventId);
+      }
+    }
     await this.settleSteerWebSkill(webSkill, { accepted: true, valid: bindingValid })
       .catch(error => this.log.warn('web-skill-steer-grant-failed', { eventId: item.eventId, code: safeCode(error) }));
     this.recordPersonaSeen(route, personaInput.receipt);
@@ -5160,6 +5181,8 @@ export class Connector {
         const personaInput = this.preparePersonaInput(route, promptText, { threadId,
           reference: !nativeInputSubmitted && !followup && !recovery, force: Boolean(recovery) });
         route.personaInFlight = personaInput.receipt;
+        route.pendingTurnMessage = this.usageSync.memberTurnSnapshots && !nativeInputSubmitted && !followup &&
+          item.type === 'message.created' ? item.eventId : null;
         let result;
         try {
           result = await this.runtime.prompt(threadId, personaInput.text, { onInputSubmitted, beforeInput,
@@ -5171,6 +5194,7 @@ export class Connector {
           if (result.status === 'completed') this.recordPersonaSeen(route, personaInput.receipt);
         } finally {
           if (route.personaInFlight === personaInput.receipt) route.personaInFlight = null;
+          route.pendingTurnMessage = null;
         }
         if (answeredInteractionId) await this.delivery(id, answeredInteractionId,
           result.status === 'failed' ? 'failed' : 'applied').catch(() => {});
