@@ -286,7 +286,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         editFriendRoles.Changed += EditFriend.Roles.Sync;
         DeleteConfirm = new DeleteConfirmViewModel();
 
-        OpenMemberCommand = new RelayCommand(parameter => DetailMember = parameter as MemberViewModel);
+        OpenMemberCommand = new RelayCommand(parameter =>
+        {
+            if (parameter is MemberViewModel member)
+            {
+                var resolved = SelectedGroup?.ResolveCurrentMember(member) ?? member;
+                if (ReferenceEquals(detailMember, resolved))
+                    OnPropertyChanged(nameof(IsMemberDetailOpen));
+                else
+                    DetailMember = resolved;
+            }
+            else
+            {
+                DetailMember = null;
+            }
+        });
         CloseMemberCommand = new RelayCommand(() => DetailMember = null);
         ToggleSettingsCommand = new RelayCommand(() => IsSettingsOpen = !IsSettingsOpen);
         CloseSettingsCommand = new RelayCommand(() => IsSettingsOpen = false);
@@ -342,7 +356,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                 command.Execute(null);
             }
         });
-        OpenFriendDetailCommand = new RelayCommand(() => DetailMember = SelectedFriend, () => SelectedFriend is not null);
+        OpenFriendDetailCommand = new RelayCommand(() =>
+        {
+            if (SelectedFriend is null) return;
+            if (ReferenceEquals(detailMember, SelectedFriend))
+                OnPropertyChanged(nameof(IsMemberDetailOpen));
+            else
+                DetailMember = SelectedFriend;
+        }, () => SelectedFriend is not null);
         OpenAccessCommand = new RelayCommand(() => _ = OpenAccessAsync(), CanOpenAccess);
         CloseAccessCommand = new RelayCommand(CloseAccess, () => !Access.IsBusy);
         OpenEditFriendCommand = new RelayCommand(OpenEditFriend, CanEditFriend);
@@ -416,7 +437,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         }, parameter => parameter is GroupViewModel { IsDirect: false });
         // Rail context menu "查看详情": the friend of a direct conversation, or a friend row, without selecting it.
         OpenContextDetailCommand = new RelayCommand(
-            parameter => DetailMember = ResolveContextDetail(parameter) ?? DetailMember,
+            parameter =>
+            {
+                if (ResolveContextDetail(parameter) is not { } target) return;
+                if (ReferenceEquals(detailMember, target))
+                    OnPropertyChanged(nameof(IsMemberDetailOpen));
+                else
+                    DetailMember = target;
+            },
             parameter => ResolveContextDetail(parameter) is not null);
         CloseGroupSettingsCommand = new RelayCommand(() => IsGroupSettingsOpen = false, () => !GroupSettings.IsBusy && !GroupSettings.IsImporting);
         RemoveFromGroupCommand = new RelayCommand(parameter =>
@@ -2963,12 +2991,20 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         }
 
         var window = new ChatWindowViewModel(this, group);
+        if (group.IsBranchView)
+        {
+            group.OpenMember = member => window.OpenMemberCommand.Execute(member);
+        }
         TrackPopOut(window);
         return window;
     }
 
     public void DetachPopOut(ChatWindowViewModel window)
     {
+        if (window.SelectedGroup.IsBranchView)
+        {
+            window.SelectedGroup.OpenMember = null;
+        }
         window.Detach();
         UntrackPopOut(window);
         Release(window.SelectedGroup, popOut: true);

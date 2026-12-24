@@ -170,9 +170,10 @@ internal static partial class ConversationBranchChecks
                 memberMenu.PlacementTarget = target; memberMenu.IsOpen = true; Track(memberMenu); Drain();
                 var rows = memberMenu.Items.OfType<MenuItem>().ToArray();
                 var headers = string.Join(" | ", rows.Select(item => item.Header is TextBlock text ? text.Text : item.Header?.ToString() ?? "<null>"));
-                Assert(rows.Any(item => Equals(item.Header, "查看详情")) && rows.Any(item => Equals(item.Header, MemberSessionAction.Title))
+                Assert(!rows.Any(item => Equals(item.Header, "查看详情") || Equals(item.Header, "模型与思考级别") || Equals(item.Header, "授权浏览站点"))
+                    && rows.Any(item => Equals(item.Header, MemberSessionAction.Title))
                     && rows.All(item => !Equals(item.Header, "权限") && !Equals(item.Header, "跟随会话设置")),
-                    $"avatar retained personal permission actions or lost its existing actions: target={target.Name}, headers=[{headers}]");
+                    $"avatar retained removed/personal actions or lost its existing actions: target={target.Name}, headers=[{headers}]");
                 memberMenu.IsOpen = false;
             }
             WaitFor(() => pending.Count == 0, "actual menu Closed callbacks");

@@ -1153,12 +1153,11 @@ internal static class BrowserSitesChecks
 
             var memberMenu = new ContextMenu();
             MemberMenu.Build(memberMenu, group, member, openDetail: null);
-            var hasSitesItem = memberMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "授权浏览站点"));
-            var hasEllipsisItem = memberMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "授权浏览站点…"));
-            Assert(hasSitesItem == interactive && !hasEllipsisItem, $"MemberMenu sites item expected {interactive} without ellipsis, got {hasSitesItem}");
+            Assert(!memberMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "授权浏览站点") || Equals(item.Header, "授权浏览站点…")),
+                $"MemberMenu should no longer expose browser sites shortcut (interactive={interactive})");
 
             MemberMenu.Build(memberMenu, group, member, openDetail: null, includeConversationShortcuts: false);
-            Assert(!memberMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "授权浏览站点")),
+            Assert(!memberMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "授权浏览站点") || Equals(item.Header, "授权浏览站点…")),
                 "the member list menu exposed a browser sites shortcut");
 
             var sessionMenu = PermissionMenu.BuildSessionMenu(branches.PermissionSettings);

@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private readonly MainWindowViewModel viewModel;
     private readonly AppearanceManager appearance;
     private readonly Stack<IInputElement?> focusBeforeOverlays = new();
+    private IInputElement? focusBeforeMemberDetail;
     private AllSettingsWindow? allSettingsWindow;
     private Shell.UsageDashboardWindow? usageDashboardWindow;
     private bool isClosed;
@@ -496,6 +497,10 @@ public partial class MainWindow : Window
         switch (eventArgs.PropertyName)
         {
             case nameof(MainWindowViewModel.IsMemberDetailOpen):
+                if (viewModel.IsMemberDetailOpen && !dialogWindows.ContainsKey("member-detail"))
+                {
+                    focusBeforeMemberDetail = Keyboard.FocusedElement is UIElement focused && IsAncestorOf(focused) ? focused : null;
+                }
                 SyncDialogWindow("member-detail", () => viewModel.IsMemberDetailOpen, Loc.T("Shell.0119"),
                     () =>
                     {
@@ -794,6 +799,18 @@ public partial class MainWindow : Window
                 dialogWindows.Remove(key);
                 // Closing an owner also closes its owned windows, bypassing their Closing event.
                 if (key == "invite" && viewModel.IsInviteOpen) viewModel.IsInviteOpen = false;
+                if (key == "member-detail" && viewModel.IsMemberDetailOpen) viewModel.DetailMember = null;
+            }
+            if (key == "member-detail")
+            {
+                var target = focusBeforeMemberDetail;
+                focusBeforeMemberDetail = null;
+                Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+                {
+                    if (isClosed || !IsActive) return;
+                    if (target is UIElement { IsVisible: true } element && IsAncestorOf(element)) element.Focus();
+                    else if (viewModel.IsChatSection) ChatView.FocusComposer();
+                });
             }
 
         };

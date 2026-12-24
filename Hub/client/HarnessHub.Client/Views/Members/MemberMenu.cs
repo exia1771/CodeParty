@@ -12,13 +12,13 @@ using HarnessHub.Client.Localization;
 namespace HarnessHub.Client.Views.Members;
 
 /// <summary>
-/// The friend avatar context menu shared by the overview dock and the input-area activity pills
-/// (2026-11-10 一期：“将右下角头像功能也同步到这里保持一致”): 查看详情 / 模型 / 重开原生会话 + 真实会话状态.
+/// The friend avatar context menu shared across chat avatars, member lists and activity surfaces
+/// (旁问 / 会话接收端 / 克隆 / 重试恢复 / 重开原生会话 / 移出与删除).
 /// Built when the menu opens so the session state is current.
 /// </summary>
 public static class MemberMenu
 {
-    public static void Build(ContextMenu menu, GroupViewModel? group, MemberViewModel member, ICommand? openDetail,
+    public static void Build(ContextMenu menu, GroupViewModel? group, MemberViewModel member, ICommand? openDetail = null,
         Action<bool>? restarted = null, Action? openModelPicker = null, IChatHost? host = null, Guid? sourceMessageId = null,
         bool includeConversationShortcuts = true)
     {
@@ -29,21 +29,13 @@ public static class MemberMenu
         var notifyRestarted = restarted
             ?? (chatView is not null && chatView.IsObserving(group) ? chatView.NotifySessionFeedback : null);
 
-        menu.Items.Add(new MenuItem
-        {
-            Header = Loc.T("Member.0564"), Command = openDetail, CommandParameter = resolved,
-            Icon = new HubIcon { Kind = "Person", Width = 14, Height = 14 }
-        });
-
         var failure = FindWorkspaceFailure(group, resolved);
         if (group is not null)
         {
             if (includeConversationShortcuts) AddJumpToActivity(menu, group, resolved);
             AddSideQuestion(menu, group, resolved, sourceMessageId);
-            if (includeConversationShortcuts) AddModelPicker(menu, group, resolved, openModelPicker);
             AddReceiverPicker(menu, group, resolved, failure);
             AddWorkspaceFolderPicker(menu, group, failure);
-            if (includeConversationShortcuts) AddBrowserSitesAction(menu, group, resolved);
             AddCloneAction(menu, group, resolved);
         }
 
@@ -229,24 +221,6 @@ public static class MemberMenu
         menu.Items.Add(item);
     }
 
-    internal static void AddModelPicker(ContextMenu menu, GroupViewModel group, MemberViewModel member, Action? open = null)
-    {
-        var resolved = group.ResolveCurrentMember(member);
-        if (group.GetMemberModelPicker(resolved) is not { } picker) return;
-        var entry = new MenuItem { Header = Loc.T("Chat.0345") };
-        AutomationProperties.SetName(entry, picker.MenuAccessibleName);
-        entry.Click += (_, _) =>
-        {
-            if (open is not null)
-                open();
-            else if (ResolveChatView(menu.PlacementTarget) is { } chat && chat.IsObserving(group))
-                chat.OpenModelPickerPopup(resolved);
-            else if (menu.PlacementTarget is FrameworkElement target && Window.GetWindow(target) is { } owner)
-                Chat.ModelPickerPopupHost.OpenForMember(owner, group, resolved, target);
-        };
-        menu.Items.Add(entry);
-    }
-
     internal static void AddReceiverPicker(ContextMenu menu, GroupViewModel group, MemberViewModel member, WorkspaceFailureRow? failure = null)
     {
         if (group.Branches?.CanConfigureReceiver(member) != true) return;
@@ -266,24 +240,6 @@ public static class MemberMenu
             var model = failure?.CreateRecoveryPicker(hostScope) ?? group.Branches?.CreateReceiverPicker(member);
             if (model is not null)
                 ConversationReceiverWindow.Open(owner, model);
-        };
-        menu.Items.Add(entry);
-    }
-
-    internal static void AddBrowserSitesAction(ContextMenu menu, GroupViewModel group, MemberViewModel member)
-    {
-        if (group.Branches?.CanConfigureBrowserSites(member) != true) return;
-        var entry = new MenuItem
-        {
-            Header = Loc.T("Preview.0266"),
-            Icon = new HubIcon { Kind = "Globe", Width = 14, Height = 14 }
-        };
-        AutomationProperties.SetName(entry, Loc.F("Preview.0267", member.Name));
-        entry.Click += (_, _) =>
-        {
-            if (menu.PlacementTarget is FrameworkElement target && Window.GetWindow(target) is { } owner
-                && group.Branches?.CreateBrowserSites(member) is { } model)
-                BrowserSitesWindow.Open(owner, model);
         };
         menu.Items.Add(entry);
     }

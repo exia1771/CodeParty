@@ -1176,17 +1176,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         args.Handled = true;
     }
 
-    private void OpenMemberDetailFromMenu(ContextMenu menu, ViewModels.Members.MemberViewModel member, FrameworkElement anchor)
-    {
-        menu.IsOpen = false;
-        var group = EffectiveGroup;
-        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
-        {
-            if (!IsLoaded || !IsVisible || !ReferenceEquals(group, EffectiveGroup)) return;
-            OpenMemberDetailPopup(member, ResolveMemberAnchor(member, anchor), allowToggleClose: false);
-        });
-    }
-
     private void OpenMemberDetailPopup(ViewModels.Members.MemberViewModel member, FrameworkElement anchor, bool allowToggleClose, FrameworkElement? toggleRegion = null)
     {
         CloseTaskDetailPopup(restoreFocus: false);
@@ -1266,17 +1255,12 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
     private void OnRowMenuOpened(object sender, RoutedEventArgs args)
     {
-        if (sender is not ContextMenu { PlacementTarget: FrameworkElement { DataContext: ActivityRowViewModel { Member: { } member } } target } menu)
+        if (sender is not ContextMenu { PlacementTarget: FrameworkElement { DataContext: ActivityRowViewModel { Member: { } member } } } menu)
         {
             return;
         }
 
-        var openDetail = new Mvvm.RelayCommand(parameter =>
-        {
-            var selected = parameter as ViewModels.Members.MemberViewModel ?? member;
-            OpenMemberDetailFromMenu(menu, selected, ResolveMemberAnchor(selected, target));
-        }, parameter => (parameter as ViewModels.Members.MemberViewModel ?? member) is not null);
-        Members.MemberMenu.Build(menu, EffectiveGroup, member, openDetail, restarted =>
+        Members.MemberMenu.Build(menu, EffectiveGroup, member, openDetail: null, restarted: restarted =>
         {
             trackingSessionFeedback = restarted;
             if (SessionFeedback is null) return;

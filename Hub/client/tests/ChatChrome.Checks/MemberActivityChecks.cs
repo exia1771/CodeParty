@@ -15,6 +15,7 @@ using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.ViewModels.Overview;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Overview;
@@ -165,9 +166,10 @@ internal static partial class ConversationBranchChecks
             {
                 WaitFor(() => menu.Items.Count > 0, "open member context menu");
                 var headers = menu.Items.OfType<MenuItem>().Select(item => item.Header).ToArray();
-                Assert(headers.Contains(Loc.T("Member.0564")) && !headers.Contains(Loc.T("Chat.Activity.JumpToBubble"))
-                    && !headers.Contains(Loc.T("Chat.0345")) && !headers.Contains(Loc.T("Preview.0266")),
-                    "member context menu did not keep details and omit the three conversation shortcuts");
+                Assert(!headers.Contains(Loc.T("Member.0564")) && !headers.Contains(Loc.T("Chat.Activity.JumpToBubble"))
+                    && !headers.Contains(Loc.T("Chat.0345")) && !headers.Contains(Loc.T("Preview.0266"))
+                    && headers.Contains(MemberSessionAction.Title) && headers.Contains(MemberSessionAction.RetryResumeTitle),
+                    "member context menu did not omit removed items or lost existing session actions");
             }
             finally
             {
@@ -335,40 +337,62 @@ internal static partial class ConversationBranchChecks
             });
             WaitFor(() => !panel.MemberDetailPopup.IsOpen, "Esc closes member detail popup");
 
-            // Right-click context menu "查看详情" on both avatar and member row opens the same in-place Popup.
+            // Right-click context menu on avatar, member row, and chat message avatar omits 查看详情 / 模型与思考级别 / 授权浏览站点
+            // while keeping existing session actions; single-click avatar still opens the in-place Popup and auto-closes on blur / deactivation.
             foreach (var (target, label) in new (FrameworkElement, string)[] { (who, "avatar context menu"), (menuAnchor, "row context menu") })
             {
                 var ctx = target.ContextMenu!;
                 ctx.PlacementTarget = target;
                 ctx.IsOpen = true;
                 WaitFor(() => ctx.Items.Count > 0, $"open {label}");
-                var detailMenuItem = ctx.Items.OfType<MenuItem>().Single(item => Equals(item.Header, Loc.T("Member.0564")));
-                var invokeProvider = UIElementAutomationPeer.CreatePeerForElement(detailMenuItem)
-                    .GetPattern(PatternInterface.Invoke) as IInvokeProvider;
-                Assert(invokeProvider is not null, $"{label} 查看详情 missing UIA InvokeProvider");
-                invokeProvider!.Invoke();
-                AssertMemberDetailPopupOpen(fixture.Alice, who, $"{label} 查看详情");
-                if (label == "avatar context menu")
-                {
-                    step.Focus();
-                    WaitFor(() => !panel.MemberDetailPopup.IsOpen, "member detail popup closes on outside keyboard focus");
-                }
-                else
-                {
-                    var external = new Window { Width = 180, Height = 120, ShowInTaskbar = false, Title = "Synthetic external focus" };
-                    external.Show();
-                    try
-                    {
-                        external.Activate();
-                        WaitFor(() => !panel.MemberDetailPopup.IsOpen, "member detail popup closes when host window deactivates");
-                    }
-                    finally
-                    {
-                        external.Close();
-                        fixture.Window.Activate();
-                        Phase1MainWindowFixture.Drain();
-                    }
-                }
+                var headers = ctx.Items.OfType<MenuItem>().Select(item => item.Header).ToArray();
+                Assert(!headers.Contains(Loc.T("Member.0564"))
+                    && !headers.Contains(Loc.T("Chat.0345"))
+                    && !headers.Contains(Loc.T("Preview.0266"))
+                    && headers.Contains(MemberSessionAction.Title)
+                    && headers.Contains(MemberSessionAction.RetryResumeTitle),
+                    $"{label} exposed removed menu items or lost existing session actions");
+                ctx.IsOpen = false;
+                ctx.ClearValue(ContextMenu.PlacementTargetProperty);
+            }
+
+            if (((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList is { } mainMsgList
+                && Descendants<Button>(mainMsgList).FirstOrDefault(b => b.Name == "Avatar" && b.ContextMenu is not null) is { } msgAvatar)
+            {
+                var msgCtx = msgAvatar.ContextMenu!;
+                msgCtx.PlacementTarget = msgAvatar;
+                msgCtx.IsOpen = true;
+                WaitFor(() => msgCtx.Items.Count > 0, "open chat message avatar context menu");
+                var msgHeaders = msgCtx.Items.OfType<MenuItem>().Select(item => item.Header).ToArray();
+                Assert(!msgHeaders.Contains(Loc.T("Member.0564"))
+                    && !msgHeaders.Contains(Loc.T("Chat.0345"))
+                    && !msgHeaders.Contains(Loc.T("Preview.0266"))
+                    && msgHeaders.Contains(MemberSessionAction.Title)
+                    && msgHeaders.Contains(MemberSessionAction.RetryResumeTitle),
+                    "chat message avatar context menu exposed removed items or lost existing session actions");
+                msgCtx.IsOpen = false;
+                msgCtx.ClearValue(ContextMenu.PlacementTargetProperty);
+            }
+
+            Invoke(who);
+            AssertMemberDetailPopupOpen(fixture.Alice, who, "open Alice popup for outside-focus blur check");
+            step.Focus();
+            WaitFor(() => !panel.MemberDetailPopup.IsOpen, "member detail popup closes on outside keyboard focus");
+
+            Invoke(who);
+            AssertMemberDetailPopupOpen(fixture.Alice, who, "open Alice popup for host deactivation check");
+            var external = new Window { Width = 180, Height = 120, ShowInTaskbar = false, Title = "Synthetic external focus" };
+            external.Show();
+            try
+            {
+                external.Activate();
+                WaitFor(() => !panel.MemberDetailPopup.IsOpen, "member detail popup closes when host window deactivates");
+            }
+            finally
+            {
+                external.Close();
+                fixture.Window.Activate();
+                Phase1MainWindowFixture.Drain();
             }
 
             Invoke((Button)metric.FindName("ToolsCountButton"));

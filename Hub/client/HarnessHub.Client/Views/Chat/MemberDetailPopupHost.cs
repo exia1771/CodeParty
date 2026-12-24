@@ -93,9 +93,11 @@ public sealed class MemberDetailPopupHost : IDisposable
     internal static MemberDetailPopupHost? FindOpen(MemberViewModel target) =>
         ActiveHosts.FirstOrDefault(host => host.IsOpen && IsSameMember(host.member, target));
 
-    internal static void CloseFor(GroupViewModel group)
+    internal static void CloseFor(GroupViewModel group, Window? hostWindow = null)
     {
-        foreach (var host in ActiveHosts.Where(h => ReferenceEquals(h.ownerGroup, group)).ToArray())
+        foreach (var host in ActiveHosts.Where(h =>
+            ReferenceEquals(h.ownerGroup, group)
+            && (hostWindow is null || ReferenceEquals(h.hostWindow, hostWindow))).ToArray())
             host.Close(restoreFocus: false);
     }
 

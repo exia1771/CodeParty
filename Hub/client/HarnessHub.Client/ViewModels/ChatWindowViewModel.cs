@@ -45,7 +45,15 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
         OpenInMainCommand = new RelayCommand(() => InMain(null, null));
         OpenWorkspaceCommand = new RelayCommand(() => InMain(main.OpenWorkspaceCommand, null));
         // Friend cards open in this window (2026-11-08): opening them in the main window activated it and buried this one.
-        OpenMemberCommand = new RelayCommand(value => { if (value is Members.MemberViewModel member) DetailMember = member; });
+        OpenMemberCommand = new RelayCommand(value =>
+        {
+            if (value is not Members.MemberViewModel member) return;
+            var resolved = SelectedGroup.ResolveCurrentMember(member);
+            if (ReferenceEquals(detailMember, resolved))
+                OnPropertyChanged(nameof(IsMemberDetailOpen));
+            else
+                DetailMember = resolved;
+        });
         CloseMemberCommand = new RelayCommand(() => DetailMember = null);
         PopOutCommand = new RelayCommand(value =>
         {

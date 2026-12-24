@@ -58,8 +58,7 @@ public partial class ChatView : UserControl
         if (menu.PlacementTarget is Button { Tag: GroupViewModel group, CommandParameter: ViewModels.Members.MemberViewModel member } button)
         {
             var resolved = group.ResolveCurrentMember(member);
-            Members.MemberMenu.Build(menu, group, resolved, button.Command ?? ResolveOpenMemberCommand(), SetSessionFeedbackVisible,
-                openModelPicker: ReferenceEquals(group, ObservedGroup) ? () => OpenModelPickerPopup(resolved) : null,
+            Members.MemberMenu.Build(menu, group, resolved, openDetail: null, restarted: SetSessionFeedbackVisible,
                 host: DataContext as IChatHost,
                 sourceMessageId: button.DataContext switch
                 {
@@ -79,7 +78,7 @@ public partial class ChatView : UserControl
         menu.Items.Clear();
         if (ObservedGroup is { IsDirect: true, DirectFriend: { } friend })
         {
-            Members.MemberMenu.Build(menu, ObservedGroup, friend, ResolveOpenMemberCommand(), SetSessionFeedbackVisible,
+            Members.MemberMenu.Build(menu, ObservedGroup, friend, openDetail: null, restarted: SetSessionFeedbackVisible,
                 host: DataContext as IChatHost);
             if (menu.Items.Count > 0) return;
         }
@@ -101,8 +100,7 @@ public partial class ChatView : UserControl
     private void OnFallbackRecoveryMenuOpened(object sender, RoutedEventArgs args)
     {
         if (sender is not ContextMenu { PlacementTarget: FrameworkElement { DataContext: WorkspaceFailureRow row } } menu) return;
-        Members.MemberMenu.Build(menu, ObservedGroup, row.Member, ResolveOpenMemberCommand(), SetSessionFeedbackVisible,
-            openModelPicker: () => OpenModelPickerPopup(row.Member),
+        Members.MemberMenu.Build(menu, ObservedGroup, row.Member, openDetail: null, restarted: SetSessionFeedbackVisible,
             host: DataContext as IChatHost);
     }
 
@@ -564,7 +562,7 @@ public partial class ChatView : UserControl
             SubagentActivityWindow.CloseFor(previous.Background);
             CommandActivityWindow.CloseFor(previous.Background);
             BackgroundTaskDetailPopupHost.CloseFor(previous.Background);
-            MemberDetailPopupHost.CloseFor(previous);
+            MemberDetailPopupHost.CloseFor(previous, Window.GetWindow(this));
         }
         CloseModelPickerPopup(restoreFocus: false);
         if (next is not null) Dispatcher.BeginInvoke(UpdateActivityShown);
@@ -1309,6 +1307,17 @@ public partial class ChatView : UserControl
             PropertyChangedEventManager.AddHandler(owner, OnOwnerSelectionChanged, nameof(IChatHost.SelectedGroup));
         }
         MessageHistory.PrepareFor((DataContext as IChatHost)?.SelectedGroup);
+        if (DataContext is MainWindowViewModel or ChatWindowViewModel
+            || (DataContext is not null && TypeDescriptor.GetProperties(DataContext)[nameof(MainWindowViewModel.OpenMemberCommand)] is not null))
+        {
+            BindingOperations.SetBinding(MessageHistory, ChatHistoryHost.OpenMemberCommandProperty,
+                new Binding(nameof(MainWindowViewModel.OpenMemberCommand)) { Source = DataContext, Mode = BindingMode.OneWay });
+        }
+        else
+        {
+            BindingOperations.ClearBinding(MessageHistory, ChatHistoryHost.OpenMemberCommandProperty);
+            MessageHistory.OpenMemberCommand = null;
+        }
         if (DataContext is MainWindowViewModel main)
         {
             BindingOperations.SetBinding(MessageHistory, ChatHistoryHost.AvailableGroupsProperty,
@@ -1558,11 +1567,6 @@ public partial class ChatView : UserControl
             eventArgs.Handled = true;
         }
     }
-
-    private ICommand? ResolveOpenMemberCommand() =>
-        (DataContext as MainWindowViewModel)?.OpenMemberCommand
-        ?? (DataContext as ChatWindowViewModel)?.OpenMemberCommand
-        ?? ObservedGroup?.OpenMemberCommand;
 
     private ConversationWorkspaceViewModel? observedWorkspaceSessions;
     private bool trackingSessionFeedback;

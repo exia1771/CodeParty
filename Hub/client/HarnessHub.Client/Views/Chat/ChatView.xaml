@@ -487,7 +487,7 @@
                       Visibility="{Binding ShowsThreadToggle, Converter={StaticResource VisibleWhen}}" />
         </ContextMenu>
 
-        <!-- 头像右键：与成员列表、活动药丸共用 MemberMenu.Build（查看详情 / 模型与思考级别 / 会话接收端 / 克隆 / 重试恢复 / 重开原生会话）。Tag = 当前群 -->
+        <!-- 头像右键：与成员列表共用 MemberMenu.Build（旁问 / 会话接收端 / 克隆 / 重试恢复 / 重开原生会话）。Tag = 当前群 -->
         <ContextMenu x:Key="AvatarMenu" x:Shared="False" Opened="OnAvatarMenuOpened" />
 
         <!-- 话题展开 / 收起：缩进区顶部的一行 -->

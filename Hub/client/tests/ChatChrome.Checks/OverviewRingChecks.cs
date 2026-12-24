@@ -445,17 +445,21 @@ public static class OverviewRingChecks
             waiting.IsOpen = false; Drain();
 
             var menu = OpenMenu(panel, ready);
-            var details = menu.Items.OfType<MenuItem>().First();
-            Assert(Equals(details.Header, "查看详情") && details.Command is not null && ReferenceEquals(details.CommandParameter, ready),
-                "avatar menu lost 查看详情");
-            details.Command!.Execute(details.CommandParameter);
-            Assert(fixture.Opened == ready, "the member menu opened another friend's profile");
+            Assert(!menu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "查看详情")
+                    || Equals(item.Header, "模型与思考级别") || Equals(item.Header, "授权浏览站点")),
+                "avatar menu retained removed details/model/browser-sites items");
             var restart = menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, MemberSessionAction.Title));
             Assert(restart.IsEnabled, "ready friend could not reset its native session from the avatar");
             Pause(600);
             if (PresentationSource.FromVisual(menu)?.RootVisual is FrameworkElement menuRoot) Save(menuRoot, screenshots, "overview-avatar-menu.png");
             restart.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             menu.IsOpen = false;
+            var readyAvatar = AvatarButtons(panel).First(item => item.DataContext is ActivityRowViewModel r && ReferenceEquals(r.Member, ready));
+            ((IInvokeProvider)new ButtonAutomationPeer(readyAvatar).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            Assert(MemberProgress(panel).MemberDetailPopup.IsOpen && ReferenceEquals(MemberProgress(panel).MemberDetailPopup.Member, ready),
+                "single-clicking the member avatar did not open the ready friend's detail popup");
+            MemberProgress(panel).CloseMemberDetailPopup(restoreFocus: false);
             WaitFor(() => !workspace.IsBusy && requests.Count == 1);
             Assert(requests.Count == 1 && requests[0].MembershipId == ready.MembershipId && !requests[0].ChangeWorkspace,
                 "reset did not target that friend's native session through the existing request");

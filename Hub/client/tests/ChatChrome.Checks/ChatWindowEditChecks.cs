@@ -19,6 +19,7 @@ using HarnessHub.Client.Views.Overview;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.Interactions;
 using HarnessHub.Contracts.Queries;
 
 internal static class ChatWindowEditChecks
@@ -29,6 +30,7 @@ internal static class ChatWindowEditChecks
         CheckMemberPanel(output);
         CheckPopOutChatWindowEditDoesNotMinimizeOrActivateMain();
         CheckBranchChatWindowEditOwnedByBranchAndPreservesMainFlow();
+        CheckMemberDetailWindowIsolationAndFocus();
         CheckDialogHostIgnoresMinimizedOwner();
         Console.WriteLine("PASS: conversation list opens group settings, pop-out and branch settings commands preserve ownership and focus");
     }
@@ -368,6 +370,298 @@ internal static class ChatWindowEditChecks
         {
             CleanupDir(dataDir);
         }
+    }
+
+    private static void CheckMemberDetailWindowIsolationAndFocus()
+    {
+        var dataDir = TempDir();
+        try
+        {
+            var (mainWindow, vm, groupA, groupB) = CreateMainWithTwoGroups(dataDir);
+            var alice = groupB.Members[0];
+            var bob = new MemberViewModel("后端好友", "developer", Colors.SeaGreen, Colors.Teal, Presence.Idle, "", [])
+            {
+                AgentId = Guid.NewGuid(),
+                MembershipId = Guid.NewGuid(),
+                Version = 1
+            };
+            groupB.Members = [alice, bob];
+            var mainMember = groupA.Members[0];
+
+            // Wire real MainWindowViewModel OpenMember delegate on both groups to prove the fallback would
+            // have activated MainWindow if ChatHistoryHost did not route through the invoking window's host.
+            groupA.OpenMember = member => vm.DetailMember = member;
+            groupB.OpenMember = member => vm.DetailMember = member;
+
+            var now = DateTimeOffset.UtcNow;
+            groupA.Append(new MessageItemViewModel(mainMember, "主窗合成消息", now) { MessageId = Guid.NewGuid() });
+            groupB.Append(new MessageItemViewModel(alice, "独立窗合成消息 A", now) { MessageId = Guid.NewGuid() });
+            groupB.Append(new MessageItemViewModel(bob, "独立窗合成消息 B", now.AddSeconds(1)) { MessageId = Guid.NewGuid() });
+            var card = new InteractionCardViewModel(Guid.NewGuid(), Guid.NewGuid(), bob, "独立窗合成交互卡", now.AddSeconds(2), (_, _) => Task.CompletedTask);
+            card.Apply(new InteractionView
+            {
+                InteractionId = card.InteractionId,
+                MessageId = card.MessageId,
+                ProjectId = groupB.ProjectId!.Value,
+                RequesterAgentId = bob.AgentId!.Value,
+                RequesterConnectorId = Guid.NewGuid(),
+                Kind = InteractionKinds.Confirm,
+                Title = "确认合成步骤",
+                Body = "检查独立会话窗交互卡头像点击",
+                Options = [],
+                AllowText = false,
+                State = InteractionStates.Pending,
+                Version = 1,
+                CreatedAt = now.AddSeconds(2),
+                ExpiresAt = now.AddHours(1)
+            });
+            groupB.Append(card);
+
+            try
+            {
+                mainWindow.ShowActivated = true;
+                vm.SelectedGroup = groupA;
+                mainWindow.Activate();
+                WaitUntil(() => mainWindow.IsActive);
+
+                var mainActivatedCount = 0;
+                var activateRequests = 0;
+                mainWindow.Activated += (_, _) => mainActivatedCount++;
+                vm.ActivateRequested += () => activateRequests++;
+
+                // 1. Open pop-out ChatWindow for groupB while MainWindow stays visible behind it.
+                vm.PopOutCommand.Execute(groupB);
+                WaitUntil(() => mainWindow.FindOpenChatWindow(groupB) is { IsLoaded: true });
+                var popWindow = mainWindow.FindOpenChatWindow(groupB)!;
+                popWindow.ShowActivated = true;
+                popWindow.Activate();
+                WaitUntil(() => popWindow.IsActive);
+                var popChat = (ChatView)popWindow.FindName("Chat");
+                var popHistory = (ChatHistoryHost)popChat.FindName("MessageHistory");
+                WaitUntil(() => !popHistory.IsPreparing && popHistory.ActiveList is { IsLoaded: true });
+
+                Button FindMessageAvatar(ChatHistoryHost history, MemberViewModel target) =>
+                    Descendants<Button>(history.ActiveList!)
+                        .First(b => b.Name == "Avatar" && b.CommandParameter is MemberViewModel m && m.AgentId == target.AgentId);
+
+                var aliceAvatar = FindMessageAvatar(popHistory, alice);
+                var bobAvatar = FindMessageAvatar(popHistory, bob);
+                var cardAvatar = Descendants<Button>(popHistory.ActiveList!)
+                    .First(b => b.Name == "RequesterAvatar" && b.CommandParameter is MemberViewModel m && m.AgentId == bob.AgentId);
+
+                var popActivatedCount = 0;
+                popWindow.Activated += (_, _) => popActivatedCount++;
+
+                // 1a. Click message avatar in pop-out ChatWindow -> opens detail owned by popWindow, NEVER activates MainWindow.
+                mainActivatedCount = 0;
+                activateRequests = 0;
+                aliceAvatar.Focus();
+                Drain();
+                InvokeButton(aliceAvatar);
+                WaitUntil(() => popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailWindow is { IsVisible: true, IsActive: true });
+                var popDetail = popWindow.MemberDetailWindow!;
+                Assert(ReferenceEquals(popDetail.Owner, popWindow), "pop-out member detail must be owned by popWindow");
+                Assert(ReferenceEquals(popWindow.ViewModel.DetailMember, alice), "pop-out member detail opened wrong member");
+                Assert(!vm.IsMemberDetailOpen && mainWindow.FindOpenDialogWindow("member-detail") is null,
+                    "pop-out avatar click leaked into MainWindow DetailMember");
+                Assert(mainActivatedCount == 0 && activateRequests == 0 && !mainWindow.IsActive,
+                    $"pop-out avatar click activated MainWindow (activated={mainActivatedCount}, requested={activateRequests})");
+                WaitUntil(() => popDetail.IsKeyboardFocusWithin);
+
+                // 1b. Minimize detail and re-click the SAME avatar -> restores & activates popDetail without waking MainWindow.
+                popDetail.WindowState = WindowState.Minimized;
+                Drain();
+                popWindow.Activate();
+                WaitUntil(() => popWindow.IsActive);
+                mainActivatedCount = 0;
+                InvokeButton(aliceAvatar);
+                WaitUntil(() => popDetail.WindowState == WindowState.Normal && popDetail.IsActive);
+                Assert(mainActivatedCount == 0 && !mainWindow.IsActive,
+                    "re-clicking same avatar in pop-out activated MainWindow");
+
+                // 1c. Click RequesterAvatar on interaction card -> switches DetailMember in place on popWindow without waking MainWindow.
+                popWindow.Activate();
+                WaitUntil(() => popWindow.IsActive);
+                mainActivatedCount = 0;
+                InvokeButton(cardAvatar);
+                WaitUntil(() => ReferenceEquals(popWindow.ViewModel.DetailMember, bob) && popDetail.IsActive);
+                Assert(ReferenceEquals(popWindow.MemberDetailWindow, popDetail) && !vm.IsMemberDetailOpen
+                    && mainActivatedCount == 0 && !mainWindow.IsActive,
+                    "interaction card avatar click in pop-out activated MainWindow or leaked to main detail");
+
+                // 1d. Esc inside popDetail closes it and returns activation & keyboard focus to popWindow (never MainWindow).
+                mainActivatedCount = 0;
+                PressEscape(popDetail);
+                WaitUntil(() => !popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailWindow is null && popWindow.IsActive);
+                Drain();
+                Assert(mainActivatedCount == 0 && !mainWindow.IsActive,
+                    "closing pop-out member detail via Esc activated MainWindow");
+                Assert(Keyboard.FocusedElement is DependencyObject focusedAfterEsc && popWindow.IsAncestorOf(focusedAfterEsc),
+                    "closing pop-out member detail via Esc did not return keyboard focus to popWindow");
+
+                // 1e. Close via Close() while MainWindow is minimized -> keeps MainWindow minimized and returns focus to popWindow.
+                mainWindow.WindowState = WindowState.Minimized;
+                Drain();
+                popWindow.Activate();
+                WaitUntil(() => popWindow.IsActive);
+                mainActivatedCount = 0;
+                bobAvatar.Focus();
+                Drain();
+                InvokeButton(bobAvatar);
+                WaitUntil(() => popWindow.MemberDetailWindow is { IsVisible: true, IsActive: true });
+                popWindow.MemberDetailWindow!.Close();
+                WaitUntil(() => !popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailWindow is null && popWindow.IsActive);
+                Drain();
+                Assert(mainWindow.WindowState == WindowState.Minimized && mainActivatedCount == 0 && !mainWindow.IsActive,
+                    "pop-out detail open/close woke minimized MainWindow");
+                Assert(Keyboard.FocusedElement is DependencyObject focusedAfterClose && popWindow.IsAncestorOf(focusedAfterClose),
+                    "closing pop-out member detail did not return keyboard focus to popWindow");
+
+                // 1f. Pop-out floating member panel (ActivityOverflowView) in-place MemberDetailPopup:
+                //     opening, Esc closing, and MainWindow group switch isolation must never activate MainWindow.
+                mainWindow.WindowState = WindowState.Normal;
+                Drain();
+                popWindow.Activate();
+                WaitUntil(() => popWindow.IsActive);
+                var popMembersBtn = (Button)popChat.FindName("MembersAndTasksButton");
+                InvokeButton(popMembersBtn);
+                var popOverview = (OverviewPanel)popWindow.FindName("OverviewPane");
+                var popFriends = (ActivityOverflowView)popOverview.FindName("FriendsList");
+                WaitUntil(() => popFriends.IsShown);
+                var popAliceWho = Descendants<Button>(popFriends)
+                    .First(b => b.Name == "OverflowWho" && b.DataContext is ActivityRowViewModel r && ReferenceEquals(r.Member, alice));
+                mainActivatedCount = 0;
+                InvokeButton(popAliceWho);
+                WaitUntil(() => popFriends.MemberDetailPopup.IsOpen && ReferenceEquals(popFriends.MemberDetailPopup.Member, alice));
+                Assert(popFriends.MemberDetailPopup.ContentElement is { IsKeyboardFocusWithin: true }
+                    && popWindow.IsActive && !mainWindow.IsActive && mainActivatedCount == 0
+                    && !vm.IsMemberDetailOpen && !popWindow.ViewModel.IsMemberDetailOpen,
+                    "pop-out member panel detail popup activated MainWindow or missed keyboard focus");
+
+                // Switching MainWindow away from groupB (shared group) must NOT close popWindow's open MemberDetailPopup.
+                vm.SelectedGroup = groupB;
+                Drain();
+                vm.SelectedGroup = groupA;
+                Drain();
+                Assert(popFriends.MemberDetailPopup.IsOpen && ReferenceEquals(popFriends.MemberDetailPopup.Member, alice),
+                    "MainWindow conversation switch closed pop-out ChatWindow's MemberDetailPopup");
+
+                PressEscape(popFriends.MemberDetailPopup.ContentElement!);
+                WaitUntil(() => !popFriends.MemberDetailPopup.IsOpen);
+                Drain();
+                Assert(!popWindow.IsClosed && popWindow.IsActive && !mainWindow.IsActive && mainActivatedCount == 0,
+                    "Esc on pop-out MemberDetailPopup closed popWindow or activated MainWindow");
+                Assert(ReferenceEquals(Keyboard.FocusedElement, popAliceWho),
+                    "Esc on pop-out MemberDetailPopup did not restore focus to the invoking avatar button");
+                InvokeButton(popMembersBtn);
+                WaitUntil(() => !popFriends.IsShown);
+
+                // 2. Independent branch ChatWindow: message avatar AND GroupViewModel.OpenMemberCommand route to branchWindow only.
+                var branchId = Guid.NewGuid();
+                var branchMember = new MemberViewModel("分支助手", "developer", Colors.MediumPurple, Colors.SlateBlue, Presence.Idle, "", [])
+                {
+                    AgentId = Guid.NewGuid(),
+                    MembershipId = Guid.NewGuid(),
+                    Version = 1
+                };
+                var branchGroup = new GroupViewModel(groupB.Name, "分支会话", [Colors.CadetBlue, Colors.SteelBlue], [branchMember], new NullChannel())
+                {
+                    TeamId = groupB.TeamId,
+                    ProjectId = groupB.ProjectId,
+                    BranchViewSource = groupB,
+                    PinnedBranchId = branchId,
+                    OpenMember = member => vm.DetailMember = member
+                };
+                branchGroup.Append(new MessageItemViewModel(branchMember, "分支窗合成消息", now.AddSeconds(3)) { MessageId = Guid.NewGuid() });
+                vm.PopOutCommand.Execute(branchGroup);
+                WaitUntil(() => mainWindow.FindOpenChatWindow(branchGroup) is { IsLoaded: true });
+                var branchWindow = mainWindow.FindOpenChatWindow(branchGroup)!;
+                branchWindow.ShowActivated = true;
+                branchWindow.Activate();
+                WaitUntil(() => branchWindow.IsActive);
+                var branchChat = (ChatView)branchWindow.FindName("Chat");
+                var branchHistory = (ChatHistoryHost)branchChat.FindName("MessageHistory");
+                WaitUntil(() => !branchHistory.IsPreparing && branchHistory.ActiveList is { IsLoaded: true });
+                var branchAvatar = FindMessageAvatar(branchHistory, branchMember);
+
+                mainActivatedCount = 0;
+                activateRequests = 0;
+                InvokeButton(branchAvatar);
+                WaitUntil(() => branchWindow.ViewModel.IsMemberDetailOpen && branchWindow.MemberDetailWindow is { IsVisible: true, IsActive: true });
+                Assert(ReferenceEquals(branchWindow.MemberDetailWindow!.Owner, branchWindow)
+                    && !vm.IsMemberDetailOpen && mainWindow.FindOpenDialogWindow("member-detail") is null
+                    && mainActivatedCount == 0 && activateRequests == 0 && !mainWindow.IsActive,
+                    "branch ChatWindow avatar click activated MainWindow or opened detail on MainWindow");
+                PressEscape(branchWindow.MemberDetailWindow!);
+                WaitUntil(() => !branchWindow.ViewModel.IsMemberDetailOpen && branchWindow.MemberDetailWindow is null && branchWindow.IsActive);
+                Drain();
+                Assert(mainActivatedCount == 0 && !mainWindow.IsActive
+                    && Keyboard.FocusedElement is DependencyObject branchFocused && branchWindow.IsAncestorOf(branchFocused),
+                    "closing branch detail did not keep focus in branchWindow");
+
+                // Direct fallback through branchGroup.OpenMemberCommand must also stay inside branchWindow.
+                mainActivatedCount = 0;
+                branchGroup.OpenMemberCommand.Execute(branchMember);
+                WaitUntil(() => branchWindow.ViewModel.IsMemberDetailOpen && branchWindow.MemberDetailWindow is { IsVisible: true, IsActive: true });
+                Assert(!vm.IsMemberDetailOpen && mainActivatedCount == 0 && !mainWindow.IsActive,
+                    "branchGroup.OpenMemberCommand leaked to MainWindow");
+                branchWindow.MemberDetailWindow!.Close();
+                WaitUntil(() => !branchWindow.ViewModel.IsMemberDetailOpen && branchWindow.MemberDetailWindow is null);
+
+                // 3. MainWindow own friend detail open/close & focus return without activating popWindow.
+                mainWindow.Activate();
+                WaitUntil(() => mainWindow.IsActive);
+                var mainChat = (ChatView)mainWindow.FindName("ChatView");
+                var mainHistory = (ChatHistoryHost)mainChat.FindName("MessageHistory");
+                WaitUntil(() => !mainHistory.IsPreparing && mainHistory.ActiveList is { IsLoaded: true });
+                var mainAvatar = FindMessageAvatar(mainHistory, mainMember);
+
+                popActivatedCount = 0;
+                mainAvatar.Focus();
+                Drain();
+                InvokeButton(mainAvatar);
+                WaitUntil(() => vm.IsMemberDetailOpen && mainWindow.FindOpenDialogWindow("member-detail") is { IsVisible: true, IsActive: true });
+                var mainDetail = mainWindow.FindOpenDialogWindow("member-detail")!;
+                Assert(ReferenceEquals(mainDetail.Owner, mainWindow) && ReferenceEquals(vm.DetailMember, mainMember)
+                    && popActivatedCount == 0 && !popWindow.IsActive,
+                    "MainWindow avatar click did not open detail owned by MainWindow or activated popWindow");
+                WaitUntil(() => mainDetail.IsKeyboardFocusWithin);
+
+                PressEscape(mainDetail);
+                WaitUntil(() => !vm.IsMemberDetailOpen && mainWindow.FindOpenDialogWindow("member-detail") is null && mainWindow.IsActive);
+                Drain();
+                Assert(popActivatedCount == 0 && !popWindow.IsActive
+                    && Keyboard.FocusedElement is DependencyObject mainFocused && mainWindow.IsAncestorOf(mainFocused),
+                    "closing MainWindow member detail via Esc did not return activation and focus to MainWindow");
+
+                branchWindow.Close();
+                popWindow.Close();
+                Drain();
+            }
+            finally
+            {
+                mainWindow.Close();
+                Drain();
+            }
+        }
+        finally
+        {
+            CleanupDir(dataDir);
+        }
+    }
+
+    private static void PressEscape(UIElement target)
+    {
+        var source = PresentationSource.FromVisual(target)
+            ?? throw new InvalidOperationException("Escape target has no PresentationSource.");
+        var key = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Escape)
+        {
+            RoutedEvent = UIElement.PreviewKeyDownEvent
+        };
+        target.RaiseEvent(key);
+        if (key.Handled) return;
+        key.RoutedEvent = UIElement.KeyDownEvent;
+        target.RaiseEvent(key);
     }
 
     private static void CheckDialogHostIgnoresMinimizedOwner()

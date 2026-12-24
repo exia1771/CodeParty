@@ -32,6 +32,9 @@ public sealed class ChatHistoryHost : Decorator
     public static readonly DependencyProperty PopOutCommandProperty = DependencyProperty.Register(
         nameof(PopOutCommand), typeof(ICommand), typeof(ChatHistoryHost), new PropertyMetadata(null, OnCommandsChanged));
 
+    public static readonly DependencyProperty OpenMemberCommandProperty = DependencyProperty.Register(
+        nameof(OpenMemberCommand), typeof(ICommand), typeof(ChatHistoryHost), new PropertyMetadata(null, OnCommandsChanged));
+
     public static readonly DependencyProperty AvailableGroupsProperty = DependencyProperty.Register(
         nameof(AvailableGroups), typeof(IEnumerable), typeof(ChatHistoryHost), new PropertyMetadata(null, OnAvailableGroupsChanged));
 
@@ -120,6 +123,12 @@ public sealed class ChatHistoryHost : Decorator
     {
         get => (ICommand?)GetValue(PopOutCommandProperty);
         set => SetValue(PopOutCommandProperty, value);
+    }
+
+    public ICommand? OpenMemberCommand
+    {
+        get => (ICommand?)GetValue(OpenMemberCommandProperty);
+        set => SetValue(OpenMemberCommandProperty, value);
     }
 
     /// <summary>Optional owner inventory; removal evicts even an inactive conversation immediately.</summary>
@@ -350,6 +359,7 @@ public sealed class ChatHistoryHost : Decorator
         foreach (var entry in host.cache.Values)
         {
             entry.Context.PopOutCommand = host.PopOutCommand;
+            entry.Context.SetOpenMemberCommand(host.OpenMemberCommand);
         }
     }
 
@@ -424,7 +434,7 @@ public sealed class ChatHistoryHost : Decorator
                 throw new InvalidOperationException("The chat history template must contain a ListBox.");
             }
             ChatItemMotion.Attach(list, group, () => IsPreparing);
-            var context = new HistoryContext(group, PopOutCommand);
+            var context = new HistoryContext(group, PopOutCommand, OpenMemberCommand);
             list.DataContext = context;
             list.Visibility = Visibility.Hidden;
             listHost.Children.Add(list);
@@ -537,10 +547,12 @@ public sealed class ChatHistoryHost : Decorator
     private sealed class HistoryContext : ObservableObject
     {
         private ICommand? popOutCommand;
-        public HistoryContext(GroupViewModel group, ICommand? popOutCommand)
+        private ICommand? openMemberCommand;
+        public HistoryContext(GroupViewModel group, ICommand? popOutCommand, ICommand? openMemberCommand)
         {
             SelectedGroup = group;
             this.popOutCommand = popOutCommand;
+            this.openMemberCommand = openMemberCommand;
         }
 
         public GroupViewModel SelectedGroup { get; }
@@ -549,6 +561,15 @@ public sealed class ChatHistoryHost : Decorator
         {
             get => popOutCommand;
             set => SetProperty(ref popOutCommand, value);
+        }
+
+        public ICommand? OpenMemberCommand => openMemberCommand ?? SelectedGroup.OpenMemberCommand;
+
+        public void SetOpenMemberCommand(ICommand? command)
+        {
+            if (ReferenceEquals(openMemberCommand, command)) return;
+            openMemberCommand = command;
+            OnPropertyChanged(nameof(OpenMemberCommand));
         }
 
     }

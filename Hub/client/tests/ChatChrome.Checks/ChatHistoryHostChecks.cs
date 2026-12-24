@@ -23,11 +23,13 @@ internal static class ChatHistoryHostChecks
         CheckDeferredSelectionResetRace();
         var groups = new ObservableCollection<GroupViewModel>(Enumerable.Range(0, 4).Select(CreateGroup));
         var command = new RelayCommand(() => { });
+        var openMemberCommand = new RelayCommand(() => { });
         var host = new ChatHistoryHost
         {
             AvailableGroups = groups,
             SelectedGroup = groups[0],
             PopOutCommand = command,
+            OpenMemberCommand = openMemberCommand,
             HistoryTemplate = (DataTemplate)XamlReader.Parse("""
                 <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
                     <ListBox Style="{DynamicResource ChatList}" ItemsSource="{Binding SelectedGroup.TimelineItems}" />
@@ -47,6 +49,17 @@ internal static class ChatHistoryHostChecks
             Drain(host);
             var first = host.ActiveList ?? throw new InvalidOperationException("Initial history missing");
             Assert(first.Opacity == 1, "prepared history stayed hidden");
+            var openProp = first.DataContext?.GetType().GetProperty("OpenMemberCommand");
+            Assert(ReferenceEquals(openProp?.GetValue(first.DataContext), openMemberCommand),
+                "history host did not forward host OpenMemberCommand to ListBox context");
+            host.OpenMemberCommand = null;
+            Drain(host);
+            Assert(ReferenceEquals(openProp?.GetValue(first.DataContext), groups[0].OpenMemberCommand),
+                "history host did not fall back to SelectedGroup.OpenMemberCommand when host command is null");
+            host.OpenMemberCommand = openMemberCommand;
+            Drain(host);
+            Assert(ReferenceEquals(openProp?.GetValue(first.DataContext), openMemberCommand),
+                "history host did not propagate updated OpenMemberCommand to cached ListBox");
             var message = Find<SelectableMessage>(first) ?? throw new InvalidOperationException("Native message missing");
             var document = message.Document;
             host.SelectedGroup = groups[1];

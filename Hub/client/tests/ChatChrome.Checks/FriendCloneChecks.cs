@@ -802,22 +802,28 @@ internal static class FriendCloneChecks
                 var avatarItems = OpenAndRead(cloneAvatar, out var avatarMenu);
                 var avatarRetry = avatarItems.Single(i => Equals(i.Header, MemberSessionAction.RetryResumeTitle));
                 var avatarRestart = avatarItems.Single(i => Equals(i.Header, MemberSessionAction.Title));
-                var avatarModel = avatarItems.FirstOrDefault(i => Equals(i.Header, Loc.T("Chat.0345")));
                 var avatarRetryEnabled = avatarRetry.IsEnabled;
                 var avatarRetryTip = avatarRetry.ToolTip as string;
                 var avatarRestartEnabled = avatarRestart.IsEnabled;
                 var avatarRestartTip = avatarRestart.ToolTip as string;
+                Assert(!avatarItems.Any(i => Equals(i.Header, Loc.T("Member.0564"))
+                    || Equals(i.Header, Loc.T("Chat.0345"))
+                    || Equals(i.Header, Loc.T("Preview.0266"))),
+                    "chat avatar context menu still exposed removed details/model/browser-sites items");
                 avatarMenu.IsOpen = false;
                 Drain();
 
                 var listItems = OpenAndRead(listTarget, out var listMenu);
                 var listRetry = listItems.Single(i => Equals(i.Header, MemberSessionAction.RetryResumeTitle));
                 var listRestart = listItems.Single(i => Equals(i.Header, MemberSessionAction.Title));
-                var listModel = listItems.FirstOrDefault(i => Equals(i.Header, Loc.T("Chat.0345")));
                 var listRetryEnabled = listRetry.IsEnabled;
                 var listRetryTip = listRetry.ToolTip as string;
                 var listRestartEnabled = listRestart.IsEnabled;
                 var listRestartTip = listRestart.ToolTip as string;
+                Assert(!listItems.Any(i => Equals(i.Header, Loc.T("Member.0564"))
+                    || Equals(i.Header, Loc.T("Chat.0345"))
+                    || Equals(i.Header, Loc.T("Preview.0266"))),
+                    "member list context menu still exposed removed details/model/browser-sites items");
                 listMenu.IsOpen = false;
                 Drain();
 
@@ -829,33 +835,28 @@ internal static class FriendCloneChecks
                 Assert(!avatarRestartEnabled && !listRestartEnabled
                     && string.Equals(avatarRestartTip, listRestartTip, StringComparison.Ordinal),
                     "restart mismatch between chat avatar and member list");
-                Assert(avatarModel is { IsEnabled: true } && listModel is { IsEnabled: true },
-                    $"model menu missing or disabled on Stranger chat avatar or member list (avatar={avatarModel is not null}, list={listModel is not null})");
 
-                // Opening model picker from both Stranger chat avatar and member list selects the exact same clone.
-                OpenAndRead(cloneAvatar, out avatarMenu);
-                avatarMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, Loc.T("Chat.0345")))
-                    .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-                avatarMenu.IsOpen = false;
+                // Model selection moved out of the right-click menu; the composer model picker entry
+                // still resolves and selects the exact branch clone for both Stranger and live instances.
+                var liveClone = group.Members.Single(m => m.AgentId == clone.AgentId);
+                Assert(group.GetMemberModelPicker(stranger) is { MembershipId: var strangerMid } && strangerMid == clone.MembershipId,
+                    "Stranger clone no longer resolved to the branch clone model picker");
+                chat.OpenModelPickerPopup(stranger);
                 Drain();
-                WaitFor(() => chat.ModelPickerView is not null, "model picker from chat avatar");
+                WaitFor(() => chat.ModelPickerView is not null, "composer model picker for Stranger clone");
                 Assert(chat.ModelPickerPopupModel?.SelectedMember?.Member.AgentId == clone.AgentId
                     && chat.ModelPickerPopupModel?.SelectedMember?.Picker.MembershipId == clone.MembershipId,
-                    "chat avatar model picker did not select the branch clone");
+                    "composer model picker did not select the branch clone from Stranger");
                 chat.CloseModelPickerPopup(restoreFocus: false);
                 Drain();
 
-                OpenAndRead(listTarget, out listMenu);
-                listMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, Loc.T("Chat.0345")))
-                    .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-                listMenu.IsOpen = false;
+                chat.OpenModelPickerPopup(liveClone);
                 Drain();
-                WaitFor(() => ModelPickerPopupHost.FindOpen(window, group) is not null, "model picker from member list");
-                var listPickerHost = ModelPickerPopupHost.FindOpen(window, group)!;
-                Assert(listPickerHost.ViewModel?.SelectedMember?.Member.AgentId == clone.AgentId
-                    && listPickerHost.ViewModel?.SelectedMember?.Picker.MembershipId == clone.MembershipId,
-                    "member list model picker did not select the branch clone");
-                listPickerHost.Close(restoreFocus: false);
+                WaitFor(() => chat.ModelPickerView is not null, "composer model picker for live clone");
+                Assert(chat.ModelPickerPopupModel?.SelectedMember?.Member.AgentId == clone.AgentId
+                    && chat.ModelPickerPopupModel?.SelectedMember?.Picker.MembershipId == clone.MembershipId,
+                    "composer model picker did not select the branch clone from live member");
+                chat.CloseModelPickerPopup(restoreFocus: false);
                 Drain();
 
                 // Departed friend and same-name non-member avatars must never alias onto the current branch clone.

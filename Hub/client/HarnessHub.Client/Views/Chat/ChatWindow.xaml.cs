@@ -74,6 +74,7 @@ public partial class ChatWindow : Window
             OverviewPane.TileLayoutStore = null;
             if (frameSource is { IsDisposed: false } source) source.RemoveHook(OnWindowFrameMessage);
             viewModel.PropertyChanged -= OnViewModelChanged;
+            if (viewModel.IsMemberDetailOpen) viewModel.DetailMember = null;
         };
         Root.SizeChanged += (_, _) => ApplyLayout();
         Chat.Header.SizeChanged += (_, _) => UpdateChatInset();
@@ -138,6 +139,9 @@ public partial class ChatWindow : Window
     }
 
     private Shell.DialogHostWindow? memberDetailWindow;
+    private Members.MemberDetailView? memberDetailView;
+
+    internal Shell.DialogHostWindow? MemberDetailWindow => memberDetailWindow;
 
     private void OnViewModelChanged(object? sender, PropertyChangedEventArgs eventArgs)
     {
@@ -152,34 +156,37 @@ public partial class ChatWindow : Window
         {
             if (memberDetailWindow is not null)
             {
-                if (memberDetailWindow.WindowState == WindowState.Minimized)
-                {
-                    memberDetailWindow.WindowState = WindowState.Normal;
-                }
-
-                memberDetailWindow.Activate();
+                OwnedWindowFocus.ActivateAndFocus(memberDetailWindow, this,
+                    memberDetailView is { } existingView ? existingView.FocusFirst : null);
                 return;
             }
 
-            focusBeforeDetail = Keyboard.FocusedElement;
+            focusBeforeDetail = Keyboard.FocusedElement is UIElement focused && IsAncestorOf(focused) ? focused : null;
             var view = new Members.MemberDetailView();
             var window = new Shell.DialogHostWindow(this, Loc.T("Shell.0119"), view, ViewModel, 432, 640, 360, 380,
                 canClose: null,
                 onUserClose: () => ViewModel.DetailMember = null,
                 focusInitial: view.FocusFirst);
+            window.SourceInitialized += (_, _) => applyTitleBar?.Invoke(window);
             window.Closed += (_, _) =>
             {
-                if (ReferenceEquals(memberDetailWindow, window)) memberDetailWindow = null;
+                if (ReferenceEquals(memberDetailWindow, window))
+                {
+                    memberDetailWindow = null;
+                    memberDetailView = null;
+                }
+                if (ViewModel.IsMemberDetailOpen) ViewModel.DetailMember = null;
                 var target = focusBeforeDetail;
                 focusBeforeDetail = null;
                 Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
                 {
-                    if (!IsActive) return;
-                    if (target is UIElement { IsVisible: true } element) element.Focus();
+                    if (isClosed || !IsActive) return;
+                    if (target is UIElement { IsVisible: true } element && IsAncestorOf(element)) element.Focus();
                     else Chat.FocusComposer();
                 });
             };
             memberDetailWindow = window;
+            memberDetailView = view;
             window.Show();
             return;
         }
@@ -187,6 +194,7 @@ public partial class ChatWindow : Window
         if (memberDetailWindow is { } open)
         {
             memberDetailWindow = null;
+            memberDetailView = null;
             open.ForceClose();
         }
     }
