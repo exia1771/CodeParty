@@ -752,7 +752,7 @@
   "Ui.0168": "No folder info received from the receiver yet. Update and reconnect the receiver to refresh. You can enter an absolute path on that machine, or leave blank for the default workspace.",
   "Ui.0169": "The receiver has not published browsable folders. You can enter an absolute path on that machine—the receiver will perform a read-only canonical path check and ask for one-time confirmation before submitting—or leave blank for the default workspace.",
   "Ui.0170": "Selected from remote folder picker ({0})",
-  "Ui.0171": "Manually entered paths are verified read-only by the receiver using their canonical path before submitting. Paths outside published browse roots require one-time confirmation (no browse root will be added).",
+  "Ui.0171": "Manually entered paths are verified read-only by the receiver before submitting",
   "Ui.0172": "Pre-filled from the shared folder below as a candidate. Verified by the receiver before submitting; you can edit it individually.",
   "Ui.0173": "Folder type: {0}",
   "Ui.0174": "Leave blank to use the receiver's default folder, or enter the shared folder candidate ({0}) for receiver verification.",
@@ -929,8 +929,8 @@
   "Ui.0205": "This server does not support remote folder browsing yet. Enter a folder path manually.",
   "Ui.0206": "Failed to load. Click Retry or go up a level.",
   "Ui.0207": "No subfolders here. You can select this folder directly.",
-  "Ui.0208": "Showing first {0} subfolders (truncated). Double-click to open a subfolder or select this folder.",
-  "Ui.0209": "{0} subfolders. Double-click to open a subfolder or select this folder.",
+  "Ui.0208": "First {0} subfolders",
+  "Ui.0209": "{0} subfolders",
   "Ui.0210": "Enter an absolute folder path.",
   "Ui.0211": "Enter a valid Windows absolute path (e.g. D:\\Work\\Repo or \\\\server\\share).",
   "Ui.0212": "Enter a valid absolute path (e.g. /home/dev/repo or D:\\Work\\Repo).",
@@ -4928,5 +4928,9 @@
   "Trace.Row.Sent": "Sent",
   "Trace.Attachment.ClickToView": "Click to view",
   "Trace.Attachment.ImagesSummary": "{0} images · Click to view",
-  "Trace.Attachment.FilesSummary": "{0} files · Click to view"
+  "Trace.Attachment.FilesSummary": "{0} files · Click to view",
+  "Shell.CreateGroup.Basic": "Basic",
+  "Shell.CreateGroup.OptionalLocal": "Optional, local only",
+  "Shell.CreateGroup.SelectedCount": "{0} selected",
+  "Shell.CreateGroup.WorkspacePlaceholder": "Leave blank to use this receiver's default workspace"
 }
