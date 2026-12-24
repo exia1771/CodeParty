@@ -91,8 +91,13 @@
             </Setter>
         </Style>
 
-        <!-- 停止和继续为头像下方的小圆按钮，获得焦点时显示描边。 -->
+        <!-- 工作行与异常行共用轮次操作，保留等待回执期间的禁用状态。 -->
         <Style x:Key="OverflowTurnButton" TargetType="Button">
+            <Setter Property="Visibility" Value="{Binding HasTurn, Converter={StaticResource VisibleWhen}}" />
+            <Setter Property="IsEnabled" Value="{Binding TurnEnabled}" />
+            <Setter Property="ToolTip" Value="{Binding TurnTip}" />
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+            <Setter Property="AutomationProperties.Name" Value="{Binding TurnTip}" />
             <Setter Property="Width" Value="22" />
             <Setter Property="Height" Value="22" />
             <Setter Property="Cursor" Value="Hand" />
@@ -108,9 +113,25 @@
                             <Border x:Name="Face" CornerRadius="11" Background="{TemplateBinding Background}"
                                     BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
                                     SnapsToDevicePixels="True" />
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Grid Width="12" Height="12" UseLayoutRounding="False">
+                                <Border x:Name="TurnStopSquare" Width="8" Height="8" CornerRadius="1.5"
+                                        Background="{DynamicResource Brush.Danger}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <controls:HubIcon x:Name="TurnResumeIcon" Kind="Play" Width="10" Height="10"
+                                                  Foreground="{DynamicResource Brush.Presence.Working}" Visibility="Collapsed"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Grid>
                         </Grid>
                         <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding TurnAction}" Value="resume">
+                                <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                <Setter TargetName="TurnStopSquare" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="TurnResumeIcon" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
+                                <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                <Setter TargetName="TurnStopSquare" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="TurnResumeIcon" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
                             </Trigger>
@@ -305,18 +326,7 @@
                             </Grid>
                         </Button>
                         <Button x:Name="OverflowRowTurn" Grid.Row="1" Style="{StaticResource OverflowTurnButton}"
-                                Margin="0,5,0,0" HorizontalAlignment="Center" Click="OnRowTurnClick"
-                                IsEnabled="{Binding TurnEnabled}" ToolTip="{Binding TurnTip}" ToolTipService.ShowOnDisabled="True"
-                                AutomationProperties.Name="{Binding TurnTip}"
-                                Visibility="{Binding HasTurn, Converter={StaticResource VisibleWhen}}">
-                            <Grid Width="12" Height="12" UseLayoutRounding="False">
-                                <Border x:Name="TurnStopSquare" Width="8" Height="8" CornerRadius="1.5"
-                                        Background="{DynamicResource Brush.Danger}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                <controls:HubIcon x:Name="TurnResumeIcon" Kind="Play" Width="10" Height="10"
-                                                  Foreground="{DynamicResource Brush.Presence.Working}" Visibility="Collapsed"
-                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Grid>
-                        </Button>
+                                Margin="0,5,0,0" HorizontalAlignment="Center" Click="OnRowTurnClick" />
                         <Button x:Name="RecoverWorkspace" Grid.Row="2" Style="{StaticResource OverflowIconButton}"
                                 BorderBrush="{DynamicResource Brush.Warning}" Margin="0,5,0,0" HorizontalAlignment="Center"
                                 Click="OnRecoverWorkspaceClick" ToolTip="{Binding InlineText}"
@@ -412,16 +422,6 @@
                 <DataTrigger Binding="{Binding InlineIsCode}" Value="True">
                     <Setter TargetName="OverflowActivityText" Property="FontFamily" Value="{StaticResource Font.Code}" />
                 </DataTrigger>
-                <DataTrigger Binding="{Binding TurnAction}" Value="resume">
-                    <Setter TargetName="OverflowRowTurn" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                    <Setter TargetName="TurnStopSquare" Property="Visibility" Value="Collapsed" />
-                    <Setter TargetName="TurnResumeIcon" Property="Visibility" Value="Visible" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
-                    <Setter TargetName="OverflowRowTurn" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                    <Setter TargetName="TurnStopSquare" Property="Visibility" Value="Collapsed" />
-                    <Setter TargetName="TurnResumeIcon" Property="Visibility" Value="Visible" />
-                </DataTrigger>
                 <DataTrigger Binding="{Binding HasWorkspaceWarning}" Value="True">
                     <Setter TargetName="MemberSurface" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
                 </DataTrigger>
@@ -496,6 +496,7 @@
                                      ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
                         </Button.ToolTip>
                         <DockPanel x:Name="AbnormalMemberRow" VerticalAlignment="Center" LastChildFill="True">
+                            <Border DockPanel.Dock="Right" Width="{Binding ActualWidth, ElementName=AbnormalActions}" />
                             <controls:Avatar DockPanel.Dock="Left" Size="32" Margin="0,0,10,0"
                                              Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
                                              ImageSource="{Binding Member.AvatarImage}"
@@ -523,20 +524,20 @@
                             </DockPanel>
                         </DockPanel>
                     </Button>
-                    <Button x:Name="RecoverWorkspace" Style="{StaticResource OverflowIconButton}"
-                            BorderBrush="{DynamicResource Brush.Warning}" Margin="0,0,6,0"
-                            HorizontalAlignment="Right" VerticalAlignment="Center"
-                            Click="OnRecoverWorkspaceClick" ToolTip="{Binding WorkspaceFailureText}"
-                            AutomationProperties.Name="{Binding WorkspaceFailureText}"
-                            Visibility="{Binding HasWorkspaceFailure, Converter={StaticResource VisibleWhen}}">
-                        <controls:HubIcon Kind="Warning" Width="15" Height="15" Foreground="{DynamicResource Brush.Warning}" />
-                    </Button>
+                    <StackPanel x:Name="AbnormalActions" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button x:Name="OverflowRowTurn" Style="{StaticResource OverflowTurnButton}" Margin="0,0,6,0"
+                                Click="OnRowTurnClick" />
+                        <Button x:Name="RecoverWorkspace" Style="{StaticResource OverflowIconButton}"
+                                BorderBrush="{DynamicResource Brush.Warning}" Margin="0,0,6,0"
+                                Click="OnRecoverWorkspaceClick" ToolTip="{Binding WorkspaceFailureText}"
+                                AutomationProperties.Name="{Binding WorkspaceFailureText}"
+                                Visibility="{Binding HasWorkspaceFailure, Converter={StaticResource VisibleWhen}}">
+                            <controls:HubIcon Kind="Warning" Width="15" Height="15" Foreground="{DynamicResource Brush.Warning}" />
+                        </Button>
+                    </StackPanel>
                 </Grid>
             </Border>
             <DataTemplate.Triggers>
-                <DataTrigger Binding="{Binding HasWorkspaceFailure}" Value="True">
-                    <Setter TargetName="AbnormalTextGroup" Property="Margin" Value="0,0,34,0" />
-                </DataTrigger>
                 <DataTrigger Binding="{Binding HasWorkspaceSelectionIssue}" Value="True">
                     <Setter TargetName="WorkspaceWarningLine" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
                 </DataTrigger>

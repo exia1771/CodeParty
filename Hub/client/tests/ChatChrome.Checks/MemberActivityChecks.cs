@@ -1758,6 +1758,39 @@ internal static partial class ConversationBranchChecks
             Assert(abnormalWarnC.IsVisible && abnormalWarnC.Text == Loc.T("Chat.0797") && abnormalRecoverC.IsVisible,
                 "abnormal row with stale resume/pending signals lost its directory_unavailable warning or RecoverWorkspace button");
 
+            // The full-row detail action must not capture the turn or directory recovery clicks.
+            var turnC = Descendants<Button>(abnormalSurfaceC).Single(b => b.Name == "OverflowRowTurn");
+            var requests = new List<(ActivityRowViewModel Row, string? Action)>();
+            panel.TurnRequested += row => requests.Add((row, row.TurnAction));
+            Rect Bounds(FrameworkElement child) =>
+                child.TransformToAncestor(abnormalSurfaceC).TransformBounds(new Rect(child.RenderSize));
+            var turnBounds = Bounds(turnC);
+            var hit = abnormalSurfaceC.InputHitTest(new Point(turnBounds.Left + turnBounds.Width / 2,
+                turnBounds.Top + turnBounds.Height / 2)) as DependencyObject;
+            Assert(turnC.IsVisible && turnC.IsEnabled && !whoC.IsAncestorOf(turnC)
+                && hit != null && (hit == turnC || turnC.IsAncestorOf(hit))
+                && Bounds(textGroupC).Right <= turnBounds.Left && turnBounds.Right <= Bounds(abnormalRecoverC).Left
+                && AutomationProperties.GetName(turnC) == rowC.TurnTip && Equals(turnC.ToolTip, rowC.TurnTip)
+                && Descendants<HubIcon>(turnC).Single(i => i.Name == "TurnResumeIcon").IsVisible,
+                "abnormal resume action was obscured, overlapped recovery, or lost its accessible label");
+            Phase1MainWindowFixture.SaveElement(panel, output, "ui-v13-abnormal-turn.png");
+            Invoke(turnC);
+            Phase1MainWindowFixture.Drain();
+            Assert(requests.Count == 1 && requests[0] == (rowC, "resume") && !panel.MemberDetailPopup.IsOpen,
+                "abnormal resume did not target its own row exclusively");
+            rowC.SetTurn((MemberTurnAction.Resuming, false));
+            Phase1MainWindowFixture.Drain();
+            Assert(!turnC.IsEnabled && turnC.IsVisible && Equals(turnC.ToolTip, rowC.TurnTip),
+                "pending resume remained actionable or lost its feedback");
+            rowC.SetTurn((MemberTurnAction.Stop, true));
+            Phase1MainWindowFixture.Drain();
+            Assert(turnC.IsEnabled && Descendants<Border>(turnC).Single(b => b.Name == "TurnStopSquare").IsVisible,
+                "abnormal row did not switch to the available stop action");
+            Invoke(turnC);
+            Phase1MainWindowFixture.Drain();
+            Assert(requests.Count == 2 && requests[1] == (rowC, "stop") && panel.HasTurnFeedback
+                && !panel.MemberDetailPopup.IsOpen, "abnormal stop opened details or missed the turn handler");
+
             // Clear stale signals before verifying clean directory recovery to Idle ("在线").
             pendingCardC.Apply(new InteractionView
             {
@@ -1779,6 +1812,8 @@ internal static partial class ConversationBranchChecks
             rowC.SetTurn((MemberTurnAction.None, false));
             rowD.SetTurn((MemberTurnAction.None, false));
             Phase1MainWindowFixture.Drain();
+            Assert(!turnC.IsVisible && abnormalRecoverC.IsVisible,
+                "clearing turn state left a stale action or hid directory recovery");
 
             // 4. Directory recovery: C recovers to ready -> moves from Abnormal to Idle ("在线"), counts become Idle 1 / Abnormal 3.
             ApplyCWorkspace("ready", 2);
