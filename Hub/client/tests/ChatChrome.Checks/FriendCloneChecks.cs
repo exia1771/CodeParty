@@ -42,6 +42,7 @@ internal static class FriendCloneChecks
     public static void RunWindow(string? screenshots, bool windowOnly = true)
     {
         if (windowOnly) SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckCloneRoleSelection();
         var hub = new CloneHub();
         var group = new GroupViewModel("合成克隆群", "分支克隆联调测试群", [Colors.CadetBlue, Colors.SteelBlue], [],
             new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
@@ -283,6 +284,101 @@ internal static class FriendCloneChecks
             connection.Dispose();
             window.Close();
             SetPalette("Light");
+        }
+    }
+
+    private static void CheckCloneRoleSelection()
+    {
+        CheckCloneRoleSelectionForSource("architect");
+        CheckCloneRoleSelectionForSource(string.Empty);
+        CheckCloneRoleSelectionForSource("architect", failRolesFetch: true);
+        Console.WriteLine("PASS: clone role list always offers 无, keeps the source role as default, and submits an explicit empty role for 无");
+    }
+
+    private static void CheckCloneRoleSelectionForSource(string sourceRole, bool failRolesFetch = false)
+    {
+        var hub = new CloneHub(sourceRole: sourceRole) { FailRolesFetch = failRolesFetch };
+        var group = new GroupViewModel("克隆角色选项", "", [Colors.CadetBlue, Colors.SteelBlue], [],
+            new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
+        {
+            ProjectId = hub.ProjectId,
+            TeamId = hub.TeamId
+        };
+        using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        Pump(connection.StartAsync());
+        WaitFor(() => group.Branches is { IsListLoaded: true, ViewedBranchId: { } } && group.Members.Count >= 1,
+            "clone role check branch and source ready");
+
+        var owner = new Window { Width = 600, Height = 500, ShowActivated = false, ShowInTaskbar = false };
+        owner.Show();
+        CloneFriendWindow? cloneWindow = null;
+        try
+        {
+            var source = group.Members.Single(member => member.AgentId == hub.SourceAgentId);
+            cloneWindow = CloneFriendWindow.Open(owner, group, source)!;
+            var vm = (CloneFriendViewModel)cloneWindow.DataContext!;
+            WaitFor(() => !vm.IsLoading && vm.CanCreate, "clone role check preview loaded");
+
+            var expectedRoleKeys = failRolesFetch
+                ? new[] { string.Empty, "architect" }
+                : new[] { string.Empty, "architect", "reviewer" };
+            Assert(vm.Roles.Select(role => role.RoleKey).SequenceEqual(expectedRoleKeys),
+                $"unexpected clone role choices: [{string.Join(", ", vm.Roles.Select(role => role.RoleKey))}]");
+            Assert(vm.Roles[0].IsNoRole && vm.Roles[0].DisplayLabel == Loc.T("Ui.0090")
+                && vm.Roles.Count(role => role.IsNoRole) == 1,
+                "clone role list did not offer exactly one localized 无 option first");
+            if (!failRolesFetch)
+            {
+                Assert(vm.Roles.Any(role => role.RoleKey == "architect" && role.Prompt!.Contains("系统架构师职责", StringComparison.Ordinal))
+                    && vm.Roles.Any(role => role.RoleKey == "reviewer" && role.Prompt!.Contains("并发竞争", StringComparison.Ordinal)),
+                    "clone role list did not reuse the existing team roles and prompts");
+            }
+
+            var expectedSelected = sourceRole.Length == 0 ? string.Empty : sourceRole;
+            Assert(vm.SelectedRole?.RoleKey == expectedSelected,
+                $"wrong default clone role: expected '{expectedSelected}', got '{vm.SelectedRole?.RoleKey}'");
+            Assert(vm.SelectedRole?.IsNoRole == (sourceRole.Length == 0),
+                "roleless source did not select 无");
+            var roleBox = (ComboBox)cloneWindow.FindName("RoleBox");
+            Drain();
+            Assert(roleBox.Items.Count == vm.Roles.Count && Equals(roleBox.SelectedItem, vm.SelectedRole)
+                && roleBox.DisplayMemberPath == "DisplayLabel",
+                "role dropdown did not bind the clone role choices and selected default");
+            if (sourceRole.Length > 0)
+            {
+                Assert(vm.HasRolePrompt && vm.EffectivePromptSummary.Contains(vm.SelectedRole!.Prompt!, StringComparison.Ordinal),
+                    "source role prompt was not kept for a friend with a role");
+            }
+            else
+            {
+                Assert(!vm.HasRolePrompt && string.IsNullOrWhiteSpace(vm.RolePromptText)
+                    && !vm.EffectivePromptSummary.Contains("职责", StringComparison.Ordinal)
+                    && vm.EffectivePromptSummary.Contains("先给结构与关键边界", StringComparison.Ordinal),
+                    "roleless source clone kept a role prompt or blank option");
+            }
+
+            var noRole = vm.Roles.Single(role => role.IsNoRole);
+            vm.SelectedRole = noRole;
+            Drain();
+            Assert(Equals(roleBox.SelectedItem, noRole) && !vm.HasRolePrompt && string.IsNullOrWhiteSpace(vm.RolePromptText)
+                && vm.EffectivePromptSummary.Contains("先给结构与关键边界", StringComparison.Ordinal),
+                "selecting 无 did not clear the role prompt from the effective prompt");
+
+            vm.CreateCommand.Execute(null);
+            WaitFor(() => !vm.IsCreating && vm.CreatedResult is not null, "clone role check created");
+            var command = hub.CreateCalls.Single();
+            Assert(command.Role == string.Empty,
+                $"explicit 无 submitted role '{command.Role ?? "<null>"}' instead of an explicit empty key");
+            WaitFor(() => group.Members.Any(member => member.AgentId == vm.CreatedResult!.AgentId),
+                "roleless clone visible in branch members");
+            var cloneMember = group.Members.Single(member => member.AgentId == vm.CreatedResult!.AgentId);
+            Assert(cloneMember.RoleKey == string.Empty && cloneMember.Role == Loc.T("Ui.0090"),
+                $"explicit 无 clone fell back to a role: key='{cloneMember.RoleKey}', label='{cloneMember.Role}'");
+        }
+        finally
+        {
+            if (cloneWindow?.IsVisible == true) cloneWindow.Close();
+            owner.Close();
         }
     }
 
@@ -1011,10 +1107,14 @@ internal static class FriendCloneChecks
         private readonly bool isDirectHub;
         private readonly string sourceDisplayName;
 
-        public CloneHub(bool isDirect = false, string sourceName = "小岚", MetaEntriesView? entries = null)
+        public bool FailRolesFetch;
+        private readonly string sourceRole;
+
+        public CloneHub(bool isDirect = false, string sourceName = "小岚", MetaEntriesView? entries = null, string sourceRole = "architect")
         {
             isDirectHub = isDirect;
             sourceDisplayName = sourceName;
+            this.sourceRole = sourceRole;
             var now = DateTimeOffset.UtcNow;
             baseMembers.Add(new MemberView
             {
@@ -1023,8 +1123,8 @@ internal static class FriendCloneChecks
                 ParticipationConnectorId = ConnectorId,
                 ParticipationState = "ready",
                 Name = sourceDisplayName,
-                Role = "architect",
-                RoleDisplayName = "系统架构师",
+                Role = sourceRole,
+                RoleDisplayName = RoleDisplayName(sourceRole),
                 Responsibilities = "先给结构与关键边界，再动手。",
                 Permissions = ["files.read", "commands.run"],
                 Archived = false,
@@ -1098,7 +1198,9 @@ internal static class FriendCloneChecks
                 {
                     RequestId = "revoke", CommandId = Guid.NewGuid(), Data = new OkResult { Ok = true }
                 }),
-                nameof(IAdminService.GetTeamRolesAsync) => Task.FromResult(RolesResult()),
+                nameof(IAdminService.GetTeamRolesAsync) => FailRolesFetch
+                    ? Task.FromException<TeamRolesResult>(new InvalidOperationException("roles unavailable"))
+                    : Task.FromResult(RolesResult()),
                 nameof(IAdminService.GetRouteModelSettingsAsync) => Task.FromResult(ModelSettings((Guid)args![1]!, (Guid?)args[2])),
                 nameof(IAdminService.GetBranchSessionsAsync) => Task.FromResult(new BranchSessionListView
                 {
@@ -1316,11 +1418,13 @@ internal static class FriendCloneChecks
                 SourceAgentId = SourceAgentId,
                 SourceName = sourceDisplayName,
                 DefaultName = defaultName,
-                Role = "architect",
-                RoleDisplayName = "系统架构师",
-                RolePrompt = "系统架构师职责：输出模块边界、状态机与契约约束。",
+                Role = sourceRole,
+                RoleDisplayName = RoleDisplayName(sourceRole),
+                RolePrompt = RolePrompt(sourceRole),
                 AgentPreferences = "先给结构与关键边界，再动手。",
-                EffectivePrompt = "系统架构师职责 + 先给结构与关键边界，再动手。",
+                EffectivePrompt = RolePrompt(sourceRole) is { Length: > 0 } rolePrompt
+                    ? rolePrompt + "\n\n先给结构与关键边界，再动手。"
+                    : "先给结构与关键边界，再动手。",
                 PromptOverrideAllowed = true,
                 Permissions = ["files.read", "commands.run"],
                 ShowThoughts = true,
@@ -1352,7 +1456,7 @@ internal static class FriendCloneChecks
             var agentId = Guid.NewGuid();
             var membershipId = Guid.NewGuid();
             var cloneName = string.IsNullOrWhiteSpace(command.Name) ? "小岚 - 2" : command.Name.Trim();
-            var role = command.Role ?? "architect";
+            var role = command.Role ?? sourceRole;
             var member = new MemberView
             {
                 AgentId = agentId,
@@ -1361,7 +1465,7 @@ internal static class FriendCloneChecks
                 ParticipationState = "pending",
                 Name = cloneName,
                 Role = role,
-                RoleDisplayName = role == "reviewer" ? "代码审查" : "系统架构师",
+                RoleDisplayName = RoleDisplayName(role),
                 Responsibilities = command.Prompt ?? string.Empty,
                 Permissions = ["files.read", "commands.run"],
                 Archived = false,
@@ -1428,6 +1532,20 @@ internal static class FriendCloneChecks
                 ]
             };
         }
+
+        private static string? RoleDisplayName(string role) => role switch
+        {
+            "architect" => "系统架构师",
+            "reviewer" => "代码审查",
+            _ => null
+        };
+
+        private static string? RolePrompt(string role) => role switch
+        {
+            "architect" => "系统架构师职责：输出模块边界、状态机与契约约束。",
+            "reviewer" => "重点检查并发竞争、空状态与测试遗漏。",
+            _ => null
+        };
 
         public string? InitialEffectiveServiceTier { get; set; } = ModelServiceTiers.Fast;
 
