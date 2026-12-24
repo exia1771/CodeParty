@@ -84,6 +84,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--popup-escape-only"))
+            {
+                PopupEscapeChecks.Run();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--activity-flyout-badges-only"))
             {
                 ActivityFlyoutBadgeChecks.Run(output);

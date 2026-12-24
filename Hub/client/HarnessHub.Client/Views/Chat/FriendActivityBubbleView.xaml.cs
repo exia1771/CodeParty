@@ -100,6 +100,8 @@ public partial class FriendActivityBubbleView : UserControl
         RaiseEvent(new RoundFlyoutRoutedEventArgs(OpenRoundFlyoutRequestedEvent, bubble, ActivityFlyoutMode.Activity, anchor));
     }
 
+    private void OnCompactionMetricMouseButton(object sender, MouseButtonEventArgs args) => args.Handled = true;
+
     private void OnSubagentsClick(object sender, RoutedEventArgs args)
     {
         if (Bubble is not { SubagentTasks: { Count: > 0 } tasks } || sender is not FrameworkElement anchor) return;

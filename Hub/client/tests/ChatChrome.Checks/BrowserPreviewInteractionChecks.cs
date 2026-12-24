@@ -698,6 +698,11 @@ internal static class BrowserPreviewInteractionChecks
                     WaitFor(() => window.LogicalViewportWidthForTest == width, 4000, () => "fit viewport size applied");
                     CheckRoutedClick(frameImage, fitCenter, width, height, "fit");
                 }
+
+                var beforeEscape = conn2.SentInputs.Count;
+                PopupEscapeChecks.Press(surface);
+                Assert(!window.IsVisible && !conn2.SentInputs.Skip(beforeEscape).Any(input => input.Payload.Key == "Escape"),
+                    "Escape in the controlled viewport did not close the preview locally");
             }
             finally
             {
@@ -706,7 +711,7 @@ internal static class BrowserPreviewInteractionChecks
         }
         finally
         {
-            window.Close();
+            if (window.IsVisible) window.Close();
             Drain();
         }
     }

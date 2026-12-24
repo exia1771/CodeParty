@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.Localization;
@@ -28,6 +29,7 @@ public partial class UsageDashboardWindow : Window
     public UsageDashboardWindow(UsageDashboardViewModel viewModel, Action<Window>? applyTitleBar = null)
     {
         InitializeComponent();
+        HubWindowChrome.EnableEscapeClose(this);
         this.viewModel = viewModel;
         DataContext = viewModel;
         viewModel.PropertyChanged += OnViewModelPropertyChanged;

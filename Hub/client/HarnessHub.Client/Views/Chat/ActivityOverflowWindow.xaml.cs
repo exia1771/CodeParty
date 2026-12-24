@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 
@@ -29,6 +30,7 @@ public partial class ActivityOverflowWindow : Window
     private ActivityOverflowWindow(Window owner, IChatHost host, GroupViewModel group, ActivityBarLayout layout, FrameworkElement? anchor)
     {
         InitializeComponent();
+        HubWindowChrome.EnableEscapeClose(this);
         opener = owner;
         if (owner.IsLoaded) Owner = owner;
         OverflowView.CloseRequested += OnContentCloseRequested;

@@ -55,6 +55,16 @@ public static class HubWindowChrome
 
     public static void SetFrameMargin(DependencyObject target, Thickness value) => target.SetValue(FrameMarginProperty, value);
 
+    // Use the bubbling event so an editor, menu or in-window popup can consume Escape first.
+    internal static void EnableEscapeClose(Window window) => window.KeyDown += OnEscapeKeyDown;
+
+    private static void OnEscapeKeyDown(object sender, KeyEventArgs args)
+    {
+        if (args.Key != Key.Escape || Keyboard.Modifiers != ModifierKeys.None) return;
+        args.Handled = true;
+        if (!args.IsRepeat) ((Window)sender).Close();
+    }
+
     private static void OnIsEnabledChanged(DependencyObject target, DependencyPropertyChangedEventArgs args)
     {
         if (target is not Window window || args.NewValue is not true) return;

@@ -396,7 +396,10 @@ public partial class BrowserPreviewWindow
             return false;
         }
 
-        // While the viewport holds focus in active takeover, Escape / F5 / Ctrl+R belong to the remote page.
+        if (args.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
+            return true;
+
+        // During active takeover, refresh shortcuts in the viewport belong to the remote page.
         return !(ViewportSurface.IsKeyboardFocusWithin || ReferenceEquals(args.OriginalSource, ViewportSurface));
     }
 

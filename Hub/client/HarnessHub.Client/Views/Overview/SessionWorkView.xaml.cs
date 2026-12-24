@@ -346,6 +346,7 @@ public partial class SessionWorkView : UserControl
                 Content = entry,
                 Title = entry.Owner.Name + Loc.T("Work.0227")
             };
+            HubWindowChrome.EnableEscapeClose(window);
             window.SetResourceReference(BackgroundProperty, "Brush.Surface.ReadingSolid");
             window.SetResourceReference(ForegroundProperty, "Brush.Text");
             window.SetResourceReference(FontFamilyProperty, "Font.Ui");

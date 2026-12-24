@@ -111,7 +111,8 @@
             </Button>
 
             <StackPanel x:Name="CompactionMetric" Orientation="Horizontal" VerticalAlignment="Center"
-                        Margin="0,1,9,1" Background="Transparent" ToolTip="{Binding CompactionToolTip}"
+                        Margin="0,1,9,1" Background="Transparent" Cursor="Arrow" ToolTip="{Binding CompactionToolTip}"
+                        PreviewMouseDown="OnCompactionMetricMouseButton" PreviewMouseUp="OnCompactionMetricMouseButton"
                         Visibility="{Binding HasCompactionCount, Converter={StaticResource VisibleWhen}}">
                 <controls:HubIcon Kind="Layers" Width="13" Height="13" Margin="0,0,3,0"
                                   Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />

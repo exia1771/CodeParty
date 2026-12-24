@@ -614,6 +614,22 @@ internal static class ActivityFlyoutBadgeChecks
         Assert(metric.Visibility == Visibility.Collapsed, "missing compaction count became zero");
         Report(0);
         CheckValue(metric, 0);
+        Assert(metric.Cursor == Cursors.Arrow && !metric.Focusable, "compaction count should look and behave like read-only text");
+        foreach (FrameworkElement part in metric.Children)
+        {
+            var center = part.TranslatePoint(new Point(part.ActualWidth / 2, part.ActualHeight / 2), metric);
+            var hit = metric.InputHitTest(center);
+            Assert(hit is not null, "compaction icon and count should remain hit-testable for the tooltip");
+            foreach (var mouseEvent in new[] { Mouse.PreviewMouseDownEvent, Mouse.PreviewMouseUpEvent })
+            {
+                var click = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                {
+                    RoutedEvent = mouseEvent
+                };
+                hit!.RaiseEvent(click);
+                Assert(click.Handled, "clicking the compaction icon or count should leave the event handled");
+            }
+        }
         Report(12);
         CheckValue(metric, 12);
         var tiles = Descendants<OverviewTileLayout>(fixture.Window).Single(t => t.IsAncestorOf(panel));

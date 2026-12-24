@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.Localization;
@@ -87,6 +88,7 @@ public partial class ChatWindow : Window
             args.Handled = true;
         };
         PreviewKeyDown += OnPreviewKeyDown;
+        HubWindowChrome.EnableEscapeClose(this);
         viewModel.PropertyChanged += OnViewModelChanged;
     }
 

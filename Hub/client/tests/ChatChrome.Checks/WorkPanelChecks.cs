@@ -1050,21 +1050,21 @@ internal static partial class WorkPanelChecks
             var elapsedBefore = elapsed.Text;
             WaitFor(() => elapsed.Text != elapsedBefore);
             Assert(elapsed.Text.StartsWith("已运行 ", StringComparison.Ordinal), "the window's clock did not tick");
-            Escape(detached);
             Invoke(button);
             Drain();
             Assert(detached.IsVisible && window.OwnedWindows.Count == 1 && !inline.IsVisible,
-                "Escape or a repeat click dismissed or duplicated the activity window");
+                "a repeat click dismissed or duplicated the activity window");
 
             group.Work.Apply(List(update with { Revision = 3, Current = false }), Owners(a));
             Drain();
             Assert(detached.IsVisible && detached.Content is WorkPlanEntryViewModel { StatusLabel: "上次记录" }
                 && !Descendants<Border>(detached).Single(item => item.Name == "UnplannedRunningActivity").IsVisible,
                 "the detached timeline did not refresh as last known");
-            detached.Close();
+            PopupEscapeChecks.Press(commandBox);
             Drain();
-            Assert(Descendants<ContentControl>(plans).Single(item => item.Name == "InlineUnplannedTimeline").IsVisible,
-                "closing the activity window did not restore the inline timeline");
+            Assert(!detached.IsVisible
+                && Descendants<ContentControl>(plans).Single(item => item.Name == "InlineUnplannedTimeline").IsVisible,
+                "Escape did not close the activity window and restore the inline timeline");
 
             var both = View(a, "s1", 4, true, [], SamplePlan(), SampleSteps());
             both = both with { Snapshot = both.Snapshot with { UnplannedActivity = update.Snapshot.UnplannedActivity } };
