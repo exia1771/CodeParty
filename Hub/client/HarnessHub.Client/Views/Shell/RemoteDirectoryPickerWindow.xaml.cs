@@ -150,21 +150,126 @@ public partial class RemoteDirectoryPickerWindow : Window
         return best;
     }
 
+    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs args)
+    {
+        if (args.Key == Key.Escape && RootPickerPopup.IsOpen)
+        {
+            CloseRootPickerPopup(restoreToButton: true);
+            args.Handled = true;
+        }
+    }
+
+    private void OnRootPickerButtonPreviewKeyDown(object sender, KeyEventArgs args)
+    {
+        if (args.Key == Key.Escape && RootPickerPopup.IsOpen)
+        {
+            CloseRootPickerPopup(restoreToButton: true);
+            args.Handled = true;
+            return;
+        }
+
+        if (args.Key == Key.Down && !RootPickerPopup.IsOpen)
+        {
+            RootPickerButton.IsChecked = true;
+            args.Handled = true;
+        }
+    }
+
+    private void OnRootPickerPopupOpened(object? sender, EventArgs args)
+    {
+        FocusRootPickerItem();
+        if (!RootPicker.IsKeyboardFocusWithin)
+        {
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, FocusRootPickerItem);
+        }
+    }
+
+    private void FocusRootPickerItem()
+    {
+        if (!RootPickerPopup.IsOpen)
+        {
+            return;
+        }
+
+        RootPicker.ApplyTemplate();
+        RootPicker.UpdateLayout();
+
+        var targetIndex = RootPicker.SelectedIndex >= 0
+            ? RootPicker.SelectedIndex
+            : (RootPicker.Items.Count > 0 ? 0 : -1);
+
+        if (targetIndex >= 0)
+        {
+            RootPicker.ScrollIntoView(RootPicker.Items[targetIndex]);
+            RootPicker.UpdateLayout();
+            if (RootPicker.ItemContainerGenerator.ContainerFromIndex(targetIndex) is ListBoxItem item)
+            {
+                item.Focus();
+                Keyboard.Focus(item);
+                if (item.IsKeyboardFocused)
+                {
+                    return;
+                }
+            }
+        }
+
+        RootPicker.Focus();
+        Keyboard.Focus(RootPicker);
+    }
+
+    private void CloseRootPickerPopup(bool restoreToButton)
+    {
+        if (RootPickerPopup.IsOpen)
+        {
+            RootPickerPopup.IsOpen = false;
+        }
+
+        RootPickerButton.IsChecked = false;
+        if (restoreToButton)
+        {
+            RootPickerButton.Focus();
+            Keyboard.Focus(RootPickerButton);
+        }
+        else
+        {
+            AddressBox.Focus();
+            Keyboard.Focus(AddressBox);
+        }
+    }
+
     private void OnRootPickerMouseUp(object sender, MouseButtonEventArgs args)
     {
         if (args.OriginalSource is DependencyObject source && FindAncestor<ListBoxItem>(source) is not null)
         {
-            RootPickerPopup.IsOpen = false;
+            CloseRootPickerPopup(restoreToButton: false);
         }
     }
 
-    private void OnRootPickerKeyDown(object sender, KeyEventArgs args)
+    private void OnRootPickerPreviewKeyDown(object sender, KeyEventArgs args)
     {
-        if (args.Key is Key.Enter or Key.Escape)
+        if (args.Key == Key.Escape)
         {
-            RootPickerPopup.IsOpen = false;
+            CloseRootPickerPopup(restoreToButton: true);
             args.Handled = true;
-            AddressBox.Focus();
+            return;
+        }
+
+        if (args.Key == Key.Enter)
+        {
+            if (Keyboard.FocusedElement is ListBoxItem { DataContext: string focusedRoot })
+            {
+                if (!string.Equals(model.SelectedRoot, focusedRoot, StringComparison.Ordinal))
+                {
+                    model.SelectedRoot = focusedRoot;
+                }
+                else if (!string.Equals(model.CurrentFullPath, focusedRoot, StringComparison.Ordinal))
+                {
+                    _ = model.NavigateToAddressAsync(focusedRoot);
+                }
+            }
+
+            CloseRootPickerPopup(restoreToButton: false);
+            args.Handled = true;
         }
     }
 

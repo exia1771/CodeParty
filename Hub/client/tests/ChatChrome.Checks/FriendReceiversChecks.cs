@@ -615,16 +615,12 @@ internal static class FriendReceiversChecks
                 $"remote directory picker navigation bar or concise status mismatch (status='{statusText.Text}')");
             SaveWindowScreenshot(window, screenshots, "remote-picker-v13-light.png");
 
-            // Bookmark toggle opens RootPickerPopup displaying RootsHeaderText and highlighted roots.
-            rootBtn.IsChecked = true;
-            Drain();
+            // Bookmark keyboard workflow (activated window): focus RootPickerButton -> open via keyboard -> focus moves into RootPicker item ->
+            // Up/Down arrow keys switch roots -> Esc closes only the popup and restores focus to RootPickerButton -> Enter selects and closes only the popup.
             var rootPopup = (Popup)window.FindName("RootPickerPopup");
             var rootsHeader = (TextBlock)window.FindName("RootsHeaderText");
             var rootPickerList = (ListBox)window.FindName("RootPicker");
-            Assert(rootPopup.IsOpen && rootsHeader.Text == "快捷位置" && rootPickerList.Items.Count == 2,
-                "bookmark button did not open RootPickerPopup with quick-location roots");
-            rootBtn.IsChecked = false;
-            Drain();
+            var addressBox = (TextBox)window.FindName("AddressBox");
             Assert(recordedQueries[0] is { Root: "", RelativePath: "", AbsolutePath: "/opt/workspace/app" },
                 $"first absolute query mismatch: {recordedQueries[0]}");
             Assert(pickerVm.CurrentFullPath == "/real/workspace/app"
@@ -632,14 +628,67 @@ internal static class FriendReceiversChecks
                 && pickerVm.ChosenFullPath == "/real/workspace/app",
                 $"picker did not adopt CanonicalPath ({pickerVm.CurrentFullPath}, {pickerVm.AddressInput})");
 
-            // Quick-jump root picker moves to /srv/repos.
-            pickerVm.SelectedRoot = "/srv/repos";
+            static bool DispatchKey(UIElement target, Key key)
+            {
+                var source = PresentationSource.FromVisual(target)!;
+                var preview = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, key) { RoutedEvent = UIElement.PreviewKeyDownEvent };
+                target.RaiseEvent(preview);
+                if (preview.Handled) return true;
+                var down = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, key) { RoutedEvent = UIElement.KeyDownEvent };
+                target.RaiseEvent(down);
+                return down.Handled;
+            }
+
+            window.Activate();
+            Drain();
+            rootBtn.Focus();
+            Keyboard.Focus(rootBtn);
+            Drain();
+            Assert(rootBtn.IsKeyboardFocused, "RootPickerButton did not receive keyboard focus on activated picker window");
+
+            Assert(DispatchKey(rootBtn, Key.Down), "pressing Down on focused RootPickerButton did not handle opening quick locations");
+            Drain();
+            Assert(rootPopup.IsOpen && rootsHeader.Text == "快捷位置" && rootPickerList.Items.Count == 2,
+                "keyboard-opening RootPickerButton did not open RootPickerPopup with quick-location roots");
+            Assert(rootPickerList.IsKeyboardFocusWithin && Keyboard.FocusedElement is ListBoxItem,
+                $"opening RootPickerPopup left keyboard focus outside RootPicker (focused={Keyboard.FocusedElement?.GetType().Name ?? "null"})");
+
+            // Down arrow from first item (/home/dev) moves to second item (/srv/repos) and loads it.
+            DispatchKey((UIElement)Keyboard.FocusedElement!, Key.Down);
             Until(() => !pickerVm.IsLoading && pickerVm.CurrentFullPath == "/srv/repos");
-            Assert(recordedQueries[^1] is { Root: "", RelativePath: "", AbsolutePath: "/srv/repos" },
-                "quick-jump root selection did not issue AbsolutePath query");
+            Drain();
+            Assert(pickerVm.SelectedRoot == "/srv/repos" && recordedQueries[^1] is { Root: "", RelativePath: "", AbsolutePath: "/srv/repos" }
+                && rootPopup.IsOpen && Keyboard.FocusedElement is ListBoxItem { DataContext: "/srv/repos" },
+                $"Down arrow inside RootPicker did not navigate to /srv/repos (selected='{pickerVm.SelectedRoot}', focused='{((Keyboard.FocusedElement as FrameworkElement)?.DataContext) ?? "null"}')");
+
+            // Up arrow returns to /home/dev.
+            DispatchKey((UIElement)Keyboard.FocusedElement!, Key.Up);
+            Until(() => !pickerVm.IsLoading && pickerVm.CurrentFullPath == "/home/dev");
+            Drain();
+            Assert(pickerVm.SelectedRoot == "/home/dev" && rootPopup.IsOpen && Keyboard.FocusedElement is ListBoxItem { DataContext: "/home/dev" },
+                "Up arrow inside RootPicker did not navigate back to /home/dev");
+
+            // Esc closes ONLY RootPickerPopup (keeps RemoteDirectoryPickerWindow open) and restores focus to RootPickerButton.
+            var escHandled = DispatchKey((UIElement)Keyboard.FocusedElement!, Key.Escape);
+            Drain();
+            Assert(escHandled && !rootPopup.IsOpen && rootBtn.IsChecked == false && window.IsVisible
+                && ReferenceEquals(Keyboard.FocusedElement, rootBtn),
+                $"Esc inside RootPickerPopup did not close only the popup and restore focus to RootPickerButton (open={rootPopup.IsOpen}, visible={window.IsVisible}, focused={Keyboard.FocusedElement?.GetType().Name ?? "null"})");
+
+            // Reopen via Toggle (Space/Click equivalent), move to /srv/repos, and press Enter to confirm root & move focus to AddressBox without closing window.
+            ((IToggleProvider)new ToggleButtonAutomationPeer(rootBtn).GetPattern(PatternInterface.Toggle)!).Toggle();
+            Drain();
+            Assert(rootPopup.IsOpen && rootPickerList.IsKeyboardFocusWithin && Keyboard.FocusedElement is ListBoxItem { DataContext: "/home/dev" },
+                "toggling RootPickerButton did not focus currently selected root item in RootPickerPopup");
+            DispatchKey((UIElement)Keyboard.FocusedElement!, Key.Down);
+            Until(() => !pickerVm.IsLoading && pickerVm.CurrentFullPath == "/srv/repos");
+            Drain();
+            var enterRootHandled = DispatchKey((UIElement)Keyboard.FocusedElement!, Key.Enter);
+            Drain();
+            Assert(enterRootHandled && !rootPopup.IsOpen && window.IsVisible && ReferenceEquals(Keyboard.FocusedElement, addressBox),
+                "Enter inside RootPickerPopup did not close only the popup and focus AddressBox");
 
             // Editable AddressBox: paste quoted absolute path outside published roots + press Enter (must NOT close window via ConfirmButton.IsDefault).
-            var addressBox = (TextBox)window.FindName("AddressBox");
             Assert(addressBox is { IsReadOnly: false, IsEnabled: true }, "AddressBox is missing or not editable");
             addressBox.Focus();
             addressBox.Text = "  \"/var/data/project\"  ";

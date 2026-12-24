@@ -11,7 +11,7 @@
         behaviors:HubWindowChrome.UseBackdrop="False"
         FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
         Background="{DynamicResource Brush.Surface.ReadingSolid}" UseLayoutRounding="True"
-        TextOptions.TextFormattingMode="Ideal">
+        TextOptions.TextFormattingMode="Ideal" PreviewKeyDown="OnWindowPreviewKeyDown">
     <Window.Resources>
         <!-- 一体化地址栏外壳：左侧内嵌快捷位置书签按钮，右侧可编辑绝对路径输入 -->
         <Style x:Key="AddressBarShell" TargetType="Border">
@@ -210,6 +210,7 @@
 
                             <ToggleButton x:Name="RootPickerButton" Grid.Column="0" Style="{StaticResource PlacesToggleButton}"
                                           Visibility="{Binding ShowsRootPicker, Converter={StaticResource VisibleWhen}}"
+                                          PreviewKeyDown="OnRootPickerButtonPreviewKeyDown"
                                           ToolTip="{Binding RootsHeaderText}" AutomationProperties.Name="{loc:T Shell.0220}">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <controls:HubIcon Kind="Bookmark" Width="14" Height="14" Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
@@ -226,9 +227,10 @@
                         </Grid>
                     </Border>
 
-                    <!-- 快捷位置弹出层：显示 RootsHeaderText 并高亮当前根 -->
+                    <!-- 快捷位置弹出层：显示 RootsHeaderText 并高亮当前根，打开时自动聚焦列表项 -->
                     <Popup x:Name="RootPickerPopup" PlacementTarget="{Binding ElementName=AddressFrame}" Placement="Bottom"
                            VerticalOffset="4" StaysOpen="False" AllowsTransparency="True" PopupAnimation="None"
+                           Opened="OnRootPickerPopupOpened"
                            IsOpen="{Binding IsChecked, ElementName=RootPickerButton, Mode=TwoWay}">
                         <Border MinWidth="300" MaxWidth="440" MaxHeight="280" CornerRadius="10"
                                 Background="{DynamicResource Brush.Surface.Card}"
@@ -241,7 +243,8 @@
                                          ItemContainerStyle="{StaticResource RootPickerListItem}"
                                          Background="Transparent" BorderThickness="0" Padding="0"
                                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                         PreviewMouseLeftButtonUp="OnRootPickerMouseUp" KeyDown="OnRootPickerKeyDown"
+                                         KeyboardNavigation.DirectionalNavigation="Contained"
+                                         PreviewMouseLeftButtonUp="OnRootPickerMouseUp" PreviewKeyDown="OnRootPickerPreviewKeyDown"
                                          AutomationProperties.Name="{loc:T Shell.0220}">
                                     <ListBox.ItemTemplate>
                                         <DataTemplate>
