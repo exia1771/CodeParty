@@ -276,33 +276,35 @@ public sealed partial class AdminService
             sources.Add(source);
         }
 
-        public void Add(ReceiverUsageEntryState row)
+        public ReceiverRuntimeUsage AddTurn(string usageJson, string? costJson)
         {
-            var usage = JsonSerializer.Deserialize<ReceiverRuntimeUsage>(row.UsageJson, HarnessJson.Options);
-            if (usage is null) return;
+            var usage = JsonSerializer.Deserialize<ReceiverRuntimeUsage>(usageJson, HarnessJson.Options)
+                ?? throw new InvalidOperationException("Unreadable turn usage.");
             turns++;
-            cacheHits.Add(CachePair.FromUsage(usage), LedgerSource);
             input.Add(usage.InputTokens);
             output.Add(usage.OutputTokens);
+            var cost = costJson is null ? null : JsonSerializer.Deserialize<ReceiverCostEstimate>(costJson, HarnessJson.Options);
+            if (cost is { Amounts.Count: > 0 })
+            {
+                foreach (var amount in cost.Amounts)
+                {
+                    var current = costs.GetValueOrDefault(amount.Currency);
+                    costs[amount.Currency] = (current.Amount + AgentLifetimeCosts.Units(amount.Amount),
+                        current.Partial || cost.Completeness != "complete");
+                }
+            }
+            else anyMissingCost = true;
+            return usage;
+        }
+
+        public void Add(ReceiverUsageEntryState row)
+        {
+            var usage = AddTurn(row.UsageJson, row.CostJson);
+            cacheHits.Add(CachePair.FromUsage(usage), LedgerSource);
             cached.Add(usage.CachedInputTokens);
             reasoning.Add(usage.ReasoningOutputTokens);
             modelUnknown |= row.ModelId is null;
             dateUnknown |= row.OccurredAt is null;
-            if (row.CostJson is { } costJson)
-            {
-                var cost = JsonSerializer.Deserialize<ReceiverCostEstimate>(costJson, HarnessJson.Options);
-                if (cost is not null)
-                {
-                    foreach (var amount in cost.Amounts)
-                    {
-                        var current = costs.GetValueOrDefault(amount.Currency);
-                        costs[amount.Currency] = (current.Amount + AgentLifetimeCosts.Units(amount.Amount),
-                            current.Partial || cost.Completeness != "complete");
-                    }
-                }
-                else anyMissingCost = true;
-            }
-            else anyMissingCost = true;
             if (row.TurnDurationMs is > 0 and var duration)
             {
                 turnDurationMs = (turnDurationMs ?? 0) + duration;
@@ -345,6 +347,19 @@ public sealed partial class AdminService
             }
             if (at > (asOf ?? DateTimeOffset.MinValue)) asOf = at;
         }
+
+        public BranchUsageView ToBranch(Guid projectId, Guid branchId, long historyClearedAfterSeq) => new()
+        {
+            ProjectId = projectId,
+            BranchId = branchId,
+            HistoryClearedAfterSeq = historyClearedAfterSeq,
+            TurnCount = turns,
+            InputTokens = input.ToView(),
+            OutputTokens = output.ToView(),
+            CostByCurrency = CostView(),
+            CostCompleteness = costs.Count == 0 ? "unknown" :
+                anyMissingCost || costs.Values.Any(value => value.Partial) ? "partial" : "complete"
+        };
 
         public UsageDashboardModelView ToModel(string? provider, string? modelId) => new()
         {

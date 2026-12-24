@@ -93,6 +93,7 @@ public sealed class ServiceGateway
         || (connection?.Meta?.Entries ?? fixedEntries) is { ActivityAttributions: true };
 
     public bool SupportsMemberTurnHistory => (connection?.Meta?.Entries ?? fixedEntries) is { MemberTurnHistory: true };
+    public bool SupportsBranchUsage => (connection?.Meta?.Entries ?? fixedEntries) is { BranchUsage: true };
     public bool SupportsMemberTurnSnapshots => (connection?.Meta?.Entries ?? fixedEntries) is { MemberTurnSnapshots: true };
 
     /// <summary>Model request-level usage ledger query (<c>GetRequestUsageAsync</c>) advertised in Hub meta.</summary>

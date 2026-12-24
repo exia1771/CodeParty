@@ -4806,6 +4806,8 @@
   "Chat.Thread.Collapse": "收起回复",
   "Chat.Thread.JumpToQuoted": "定位原消息",
   "Chat.Composer.AttachFile": "添加附件",
+  "Chat.Composer.Usage": "本会话已上报的 {0} 轮\n输入 Token {1} · 输出 Token {2}\n{3}",
+  "Chat.Composer.PartialUsage": "* 仅含已知部分",
   "Chat.List.FilterTitle": "组合筛选",
   "Chat.List.Reset": "重置",
   "Chat.List.OnlyInvolvesMe": "仅看涉及我",

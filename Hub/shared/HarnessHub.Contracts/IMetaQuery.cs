@@ -319,6 +319,10 @@ public sealed record MetaEntriesView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ActivityAttributions { get; init; }
 
+    [JsonPropertyName("branch_usage")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool BranchUsage { get; init; }
+
     [JsonPropertyName("member_turn_history")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool MemberTurnHistory { get; init; }

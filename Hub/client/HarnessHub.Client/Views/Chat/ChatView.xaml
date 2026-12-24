@@ -14,6 +14,7 @@
              xmlns:views="clr-namespace:HarnessHub.Client.Views"
              x:Name="Root">
     <UserControl.Resources>
+        <chatViews:NarrowRowConverter x:Key="NarrowComposer" />
         <views:HalfCornerRadiusConverter x:Key="HalfCornerRadius" />
         <views:FriendBubbleTintConverter x:Key="FriendBubbleTint" />
 
@@ -2605,8 +2606,17 @@
                                 </Grid>
                             </AdornerDecorator>
                             <!-- 图标工具栏：左侧模型胶囊、会话权限与附件；右侧广播开关与发送 -->
-                            <DockPanel x:Name="ComposerToolbar" Grid.Row="5" Grid.Column="0" Grid.ColumnSpan="2" Margin="4,4,4,2" VerticalAlignment="Stretch" LastChildFill="False">
-                                <StackPanel x:Name="ComposerActions" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Grid x:Name="ComposerToolbar" Grid.Row="5" Grid.Column="0" Grid.ColumnSpan="2" Margin="4,4,4,2">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel x:Name="ComposerActions" Grid.Row="1" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                     <StackPanel x:Name="ComposerRightSlot" Orientation="Horizontal" VerticalAlignment="Center" />
                                     <ToggleButton x:Name="BranchNotifyButton" Style="{StaticResource ComposerBroadcastToggle}" Margin="0,0,8,0" VerticalAlignment="Center"
                                                   Visibility="{Binding SelectedGroup.Branches.ShowsNotifySetting, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
@@ -2641,7 +2651,7 @@
                                                 AutomationProperties.Name="{loc:T Chat.0696}"><controls:HubIcon Kind="Send" Width="15" Height="15" /></Button>
                                     </Border>
                                 </StackPanel>
-                                <StackPanel x:Name="ComposerLeftSlot" Orientation="Horizontal" VerticalAlignment="Center" Margin="0">
+                                <StackPanel x:Name="ComposerLeftSlot" Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0">
                                     <Button x:Name="ModelButton" Margin="0,0,6,0" VerticalAlignment="Center" Click="OnModelButtonClick"
                                             Visibility="{Binding SelectedGroup.HasModelPicker, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                             AutomationProperties.Name="{loc:T Chat.0345}"
@@ -2700,7 +2710,36 @@
                                         <controls:HubIcon Kind="Attach" Width="16" Height="16" />
                                     </Button>
                                 </StackPanel>
-                            </DockPanel>
+                                <Viewbox x:Name="ComposerUsageStrip" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                         DataContext="{Binding ComposerUsage, ElementName=Root}"
+                                         StretchDirection="DownOnly" ToolTip="{Binding Tooltip}" AutomationProperties.Name="{Binding Tooltip}"
+                                         Visibility="{Binding HasUsage, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                    <Viewbox.Style>
+                                        <Style TargetType="Viewbox">
+                                            <Setter Property="Grid.Row" Value="1" />
+                                            <Setter Property="Grid.Column" Value="1" />
+                                            <Setter Property="Margin" Value="0,0,10,0" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding ActualWidth, ElementName=ComposerToolbar, Converter={StaticResource NarrowComposer}, ConverterParameter=410}" Value="True">
+                                                    <Setter Property="Grid.Row" Value="0" />
+                                                    <Setter Property="Grid.Column" Value="0" />
+                                                    <Setter Property="Grid.ColumnSpan" Value="3" />
+                                                    <Setter Property="Margin" Value="0,0,4,3" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Viewbox.Style>
+                                    <StackPanel Orientation="Horizontal" TextElement.Foreground="{DynamicResource Brush.TextMuted}"
+                                                TextElement.FontSize="12" Typography.NumeralAlignment="Tabular">
+                                        <controls:HubIcon Kind="ArrowUp" Width="13" Height="13" Foreground="{DynamicResource Brush.TextMuted}" />
+                                        <TextBlock Text="{Binding Input}" Margin="1,0,8,0" />
+                                        <controls:HubIcon Kind="ArrowDown" Width="13" Height="13" Foreground="{DynamicResource Brush.TextMuted}" />
+                                        <TextBlock Text="{Binding Output}" Margin="1,0,10,0" />
+                                        <TextBlock Text="{Binding Currency}" />
+                                        <TextBlock Text="{Binding Cost}" Margin="1,0,0,0" />
+                                    </StackPanel>
+                                </Viewbox>
+                            </Grid>
                         </Grid>
                     </Border>
                     <!-- 聚焦环：叠在卡片上、低饱和柔和描边、不参与布局、不拦截鼠标 -->

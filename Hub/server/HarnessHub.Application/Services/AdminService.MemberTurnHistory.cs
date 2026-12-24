@@ -26,19 +26,8 @@ public sealed partial class AdminService
                      select new { project.TeamId, member.AgentId, branch.HistoryClearedAfterSeq }).SingleOrDefault()
             ?? throw Fail.NotFound("Project member");
 
-        // Every connector of this exact membership counts. CoveredByRun prevents double counting in
-        // aggregate dashboards, but does not invalidate a receiver's completed native turn here.
-        var scope = session.QueryNoTracking<ReceiverUsageEntryState>().Where(row =>
-            row.TeamId == route.TeamId && row.ProjectId == projectId && row.BranchId == branchId &&
-            row.MembershipId == membershipId && row.AgentId == route.AgentId);
-        if (route.HistoryClearedAfterSeq > 0)
-        {
-            // ReceiverUsageService sets ActivitySourceConfirmed only after verifying Delivered() for
-            // this branch, membership, agent and connector. Report and completion times cannot prove visibility.
-            var events = session.QueryNoTracking<EventRecord>();
-            scope = scope.Where(row => row.ActivitySourceConfirmed && events.Any(evt =>
-                evt.ProjectId == projectId && evt.EventId == row.SourceEventId && evt.Seq > route.HistoryClearedAfterSeq));
-        }
+        var scope = VisibleBranchTurns(session, route.TeamId, projectId, branchId, route.HistoryClearedAfterSeq)
+            .Where(row => row.MembershipId == membershipId && row.AgentId == route.AgentId);
 
         var total = scope.Count();
         var page = scope;

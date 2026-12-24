@@ -222,6 +222,7 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
     }
 
     GroupViewModel? IChatHost.SelectedGroup => SelectedGroup;
+    UsageDashboardViewModel IChatHost.UsageDashboard => main.UsageDashboard;
 
     public string Title => SelectedGroup.IsBranchView
         ? $"{SelectedGroup.Name} · {SelectedGroup.Branches?.ActiveTitle ?? Loc.T("Chat.0066")} · {ContractInfo.ProductName}"

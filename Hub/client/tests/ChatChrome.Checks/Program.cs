@@ -127,6 +127,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--composer-usage-only"))
+            {
+                ComposerUsageChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--composer-experience-only"))
             {
                 ComposerExperienceChecks.Run(output);
@@ -764,6 +770,7 @@ internal static class Program
             FriendConversationMenuChecks.Run();
             ReceiverCostChecks.Run(output);
             MemberTurnHistoryChecks.Run(output);
+            ComposerUsageChecks.Run(output);
             MemberRuntimeCardChecks.Run(output);
             FriendLifetimeCostChecks.Run(output);
             FriendQuotaChecks.Run(output);
@@ -1186,6 +1193,7 @@ internal static class Program
 
 public sealed class ChatFixture(GroupViewModel group, ConversationSearchViewModel? search = null) : ObservableObject, IChatHost
 {
+    public UsageDashboardViewModel? UsageDashboard { get; init; }
     private GroupViewModel selectedGroup = group;
     public GroupViewModel SelectedGroup
     {

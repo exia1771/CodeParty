@@ -111,6 +111,7 @@ public sealed class MetaQuery : IMetaQuery
                 ReceiverRequestUsage = true,
                 TimelineActivities = true,
                 ActivityAttributions = true,
+                BranchUsage = true,
                 MemberTurnHistory = true,
                 MemberTurnSnapshots = true,
                 ChatActivitySnapshots = true,

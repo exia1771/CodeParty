@@ -4,6 +4,8 @@
 
 回复楼使用 `ChatChrome.Checks -- --thread-blocks-only`，验证展开后回复紧随所属主楼、楼内时间校正、晚到回复、折叠与重开、吸顶和相邻阅读位置。轨迹视图继续按时间展示。另用 `--scroll-regression-folded-only` 验证发送确认到达前滚走不会被拉回。
 
+输入框会话总计可单跑 `ChatChrome.Checks -- --composer-usage-only`，检查所查看分支、固定窗口、迟到响应、清空历史、旧网关、币种切换、部分与未知费用、微小金额和发送按钮命中。加 `--screenshots <目录>` 可导出 `composer-usage-*.png` 合成图。
+
 输入区体验：`ChatChrome.Checks -- --composer-experience-only` 验证 420 DIP 工具栏边界、每会话草稿隔离、扩展 chip 的 Delete/Backspace 移除、附件移除后的焦点归位、阻挡发送的 Enter 提示与双窗焦点隔离；截图导出 `composer-narrow-420.png`、`composer-extension-keyboard.png`、`composer-attachment-removal.png`、`composer-blocked-send.png`、`composer-two-window-*.png`。
 
 工作面板进度：`ChatChrome.Checks -- --work-only` 验证“已完成 2/8 · 当前第 3 步”、仅保留进度环一套主进度、当前异常/运行操作优先、文件全路径 tooltip、折叠后只留当前步骤与点击浮层；截图导出 `work-panel.png`、`work-narrow.png`、`work-panel-dark.png`、`work-panel-highcontrast.png`、`work-collapsed.png`。

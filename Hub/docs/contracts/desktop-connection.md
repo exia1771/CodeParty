@@ -62,6 +62,12 @@
 
 好友头像详情通过桌面管理 RPC `IAdminService.GetMemberTurnHistoryAsync` 分页读取当前分支的原生轮次。Remote 发送 `X-HarnessHub-Member-Turn-History: 1`，客户端根据 `entries.member_turn_history` 判断可用性。旧网关缺少该字段时默认不支持。另以 `X-HarnessHub-Member-Turn-Snapshots: 1` 协商 `entries.member_turn_snapshots`，支持时才请求对应原生轮次的可选详情。详见[成员历史轮次](chat-timeline-activities.md#成员历史轮次)。
 
+分支用量通过桌面管理 RPC `IAdminService.GetBranchUsageAsync(projectId, branchId, cancellationToken)` 读取。Remote 单独发送 `X-HarnessHub-Branch-Usage: 1`，收到 `entries.branch_usage = true` 后才调用。缺少请求头或版本不匹配时，桌面连接、元数据 RPC 和 HTTP 元数据均省略此字段。旧网关缺少该字段时按不支持处理。
+
+- 仅统计该团队、项目和分支内已记账的原生轮次。项目已归档、分支已删除或不属于该项目时返回 `NOT_FOUND`。清除历史沿用[成员历史轮次](chat-timeline-activities.md#成员历史轮次)的投递证据和序号边界。已离开成员和分身在该分支的历史仍计入，无明确分支的记录不计入。
+- 按账本键 `(connector_id, entry_id)` 每轮计一次，保留 Run 覆盖的轮次，不另加 Run、请求、会话累计或生命周期费用。输入输出直接汇总各轮对应计数，缓存和推理子项不重复累加。
+- 仅返回 `project_id`、`branch_id`、`history_cleared_after_seq`、`turn_count`、`input_tokens`、`output_tokens`、`cost_by_currency` 和 `cost_completeness`。各计数独立标记完整性，费用按币种精确求和。所有轮次均有完整数据时为 `complete`，只有部分数据时为 `partial`，无已知数据时为 `unknown`（计数值为空或费用列表为空）。明确上报的零保留为零。客户端按项目、分支和清除边界核对返回值。
+
 `GET /desktop/v1/projects/{id}/events?after=<seq>` 为管理身份 SSE，保留全局持久事件游标与心跳。断流代理抛异常，调用方从最后已处理 seq 重连；客户端丢失连接不改变服务会话状态。专用桌面投影可以提供用户可见活动等信息，原有 Harness HTTP/MCP 的权限和私有思考边界保持不变。
 
 每个远程连接使用独立 `X-HarnessHub-Desktop-Session` 标识。成功连接后每 10 秒向 `/session/renew` 续租；前台分支属于该桌面会话，45 秒未续租自动清除，只按原后台空闲规则维护，不停止服务或中止正在运行的回合。多个客户端的前台状态取并集。正常异步释放通过 `DELETE /desktop/v1/session` 尽力清除；客户端崩溃也会过期。切换服务器必须取消旧连接并创建新的固定目标 Factory，连接恢复后重新报告当前窗口前台分支。

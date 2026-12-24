@@ -8,6 +8,7 @@ namespace HarnessHub.Client.ViewModels;
 public interface IChatHost
 {
     GroupViewModel? SelectedGroup { get; }
+    UsageDashboardViewModel? UsageDashboard => null;
 
     Chat.ConversationSearchViewModel? Search => null;
 

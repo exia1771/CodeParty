@@ -815,7 +815,7 @@ internal static class WindowComposerChecks
         Console.WriteLine("PASS: colour emoji layout stress (Markdown lists/tables/quotes/code, links, ZWJ/keycap/skin-tone/flag sequences, stray ZWJ/FE0F/modifiers, rewrapping)");
     }
 
-    private static void SaveElement(FrameworkElement element, string folder, string name, double scale = 1, FrameworkElement? crop = null)
+    internal static void SaveElement(FrameworkElement element, string folder, string name, double scale = 1, FrameworkElement? crop = null)
     {
         element.UpdateLayout();
         var bitmap = new RenderTargetBitmap((int)Math.Ceiling(element.ActualWidth * scale), (int)Math.Ceiling(element.ActualHeight * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);

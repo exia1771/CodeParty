@@ -328,6 +328,7 @@ public partial class ChatView : UserControl
     /// <summary>"切换到该分支" from a search hit asks the conversation's view to show the branch window.</summary>
     private void ObserveBranches(GroupViewModel? group)
     {
+        SyncComposerUsage();
         var next = group?.Branches;
         if (ReferenceEquals(observedBranches, next)) return;
         if (observedBranches is not null)
@@ -435,10 +436,12 @@ public partial class ChatView : UserControl
         SearchPalette.Closed += OnSearchPaletteClosed;
         DataContextChanged += (_, _) => BindHistoryInventory();
         DataContextChanged += (_, _) => SyncPanelToggle();
+        DataContextChanged += (_, _) => SyncComposerUsage();
         InitializeChatColumn();
         InitializeComposerResize();
         Loaded += (_, _) =>
         {
+            SyncComposerUsage();
             BindHistoryInventory();
             EnsureActivityLayout();
             UpdateActivityShown();
@@ -446,6 +449,7 @@ public partial class ChatView : UserControl
         };
         Unloaded += (_, _) =>
         {
+            ComposerUsage.Bind(null, null);
             OnRunningIndicatorUnloaded();
             CancelComposerPosition();
             ClearLocateFeedback();
@@ -463,10 +467,19 @@ public partial class ChatView : UserControl
         ActivityFlyoutContent.CloseRequested += () => CloseActivityFlyout(restoreFocus: true);
         IsVisibleChanged += (_, _) =>
         {
+            SyncComposerUsage();
             UpdateActivityShown();
             OnRunningIndicatorVisibilityChanged();
         };
         BindHistoryInventory();
+    }
+
+    public ComposerUsageViewModel ComposerUsage { get; } = new();
+
+    private void SyncComposerUsage()
+    {
+        var host = IsLoaded && IsVisible ? DataContext as IChatHost : null;
+        ComposerUsage.Bind(host?.SelectedGroup, host?.UsageDashboard);
     }
 
     public void FocusComposer() => Composer.Focus();

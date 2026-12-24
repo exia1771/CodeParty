@@ -288,6 +288,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { UsageCacheHits = false } };
         if (context.Request.Headers[DesktopProtocol.RequestUsageHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ReceiverRequestUsage = false } };
+        if (context.Request.Headers[DesktopProtocol.BranchUsageHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { BranchUsage = false } };
         if (context.Request.Headers[DesktopProtocol.MemberTurnHistoryHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { MemberTurnHistory = false } };
         if (context.Request.Headers[DesktopProtocol.MemberTurnSnapshotsHeader] != DesktopProtocol.Version)

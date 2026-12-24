@@ -4806,6 +4806,8 @@
   "Chat.Thread.Collapse": "Collapse",
   "Chat.Thread.JumpToQuoted": "Jump to original message",
   "Chat.Composer.AttachFile": "Attach files",
+  "Chat.Composer.Usage": "This conversation · {0} reported turns\nInput tokens {1} · Output tokens {2}\n{3}",
+  "Chat.Composer.PartialUsage": "* Known portion only",
   "Chat.List.FilterTitle": "Combined filters",
   "Chat.List.Reset": "Reset",
   "Chat.List.OnlyInvolvesMe": "Only involving me",

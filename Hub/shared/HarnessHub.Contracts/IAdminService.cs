@@ -226,6 +226,10 @@ public interface IAdminService
     /// <summary>Latest receivers.work snapshot of every friend in this conversation (receiver-work.md); desktop only.</summary>
     Task<ReceiverWorkListView> GetReceiverWorkAsync(Guid projectId, CancellationToken cancellationToken = default);
 
+    /// <summary>Totals for all recorded native turns visible in one conversation branch. Desktop only.</summary>
+    Task<BranchUsageView> GetBranchUsageAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Branch usage is unavailable.");
+
     /// <summary>Completed receiver turns for a single member of a conversation branch. Desktop only.</summary>
     Task<MemberTurnHistoryPage> GetMemberTurnHistoryAsync(Guid projectId, Guid branchId, Guid membershipId,
         MemberTurnHistoryQuery query, CancellationToken cancellationToken = default) =>

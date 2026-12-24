@@ -112,6 +112,77 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         var dashboard = await Admin.GetUsageDashboardAsync(receiver.TeamId, new());
         Assert.Equal(1, dashboard.TurnCount);
         Assert.Equal(150, dashboard.TotalTokens.Value);
+        Assert.Equal(1, (await Admin.GetBranchUsageAsync(receiver.ProjectId, branches.ActiveBranchId)).TurnCount);
+        Assert.Equal(0, (await Admin.GetBranchUsageAsync(receiver.ProjectId, otherBranch.BranchId)).TurnCount);
+    }
+
+    [Fact]
+    public async Task Branch_usage_distinguishes_zero_unknown_and_partial_without_adding_cache_reasoning_or_requests()
+    {
+        var receiver = await CreateAsync();
+        var branch = (await Queries.GetConversationBranchesAsync(receiver.ProjectId)).ActiveBranchId;
+        await Renew(receiver);
+        Task<BranchUsageView> Read() => Admin.GetBranchUsageAsync(receiver.ProjectId, branch);
+        var empty = await Read();
+        Assert.Equal(0, empty.TurnCount);
+        Assert.Equal(0, empty.HistoryClearedAfterSeq);
+        Assert.Null(empty.InputTokens.Value);
+        Assert.Null(empty.OutputTokens.Value);
+        Assert.Equal("unknown", empty.CostCompleteness);
+        Assert.Empty(empty.CostByCurrency);
+
+        var zero = Entry(receiver, "free", 0, 0, null, model: "m") with { BranchId = branch, Cost = RequestCost("0") };
+        await Accept(receiver, zero);
+        var free = await Read();
+        Assert.Equal(0, free.InputTokens.Value);
+        Assert.Equal(0, free.OutputTokens.Value);
+        Assert.Equal("complete", free.InputTokens.Completeness);
+        Assert.Equal("complete", free.CostCompleteness);
+        Assert.Equal("0", Assert.Single(free.CostByCurrency).Amount);
+
+        var paid = Entry(receiver, "paid", 25, 8, fixture.Clock.UtcNow, model: "m");
+        paid = paid with
+        {
+            BranchId = branch,
+            Usage = paid.Usage with { CachedInputTokens = Counter(20), ReasoningOutputTokens = Counter(6) },
+            Cost = RequestCost("0.000000000001")
+        };
+        var estimated = Entry(receiver, "estimated", 2, 4, fixture.Clock.UtcNow, model: "m");
+        estimated = estimated with
+        {
+            BranchId = branch,
+            Usage = estimated.Usage with { OutputTokens = Counter(4) with { Quality = MetricQuality.Estimated } },
+            Cost = RequestCost("1") with
+            {
+                Amounts = [new() { Currency = "CNY", Amount = "2.5" }, new() { Currency = "USD", Amount = "1" }]
+            }
+        };
+        await Accept(receiver, paid, estimated);
+        await AcceptRequests(receiver, Request(paid, "extra", 190, 80, fixture.Clock.UtcNow) with { Cost = RequestCost("8") });
+        var known = await Read();
+        Assert.Equal(3, known.TurnCount);
+        Assert.Equal(27, known.InputTokens.Value);
+        Assert.Equal(12, known.OutputTokens.Value);
+        Assert.Equal("estimated", known.OutputTokens.Quality);
+        Assert.Equal("complete", known.CostCompleteness);
+        Assert.Equal(new[] { ("CNY", "2.5"), ("USD", "1.000000000001") },
+            known.CostByCurrency.Select(cost => (cost.Currency, cost.Amount)));
+
+        var missing = Entry(receiver, "missing", 0, 1, null, model: "m");
+        await Accept(receiver, missing with
+        {
+            BranchId = branch,
+            Usage = missing.Usage with { InputTokens = new() { Quality = MetricQuality.Unknown } },
+            Cost = RequestCost("0") with { Amounts = [], Quality = "unknown", Completeness = "unknown" }
+        });
+        var partial = await Read();
+        Assert.Equal(4, partial.TurnCount);
+        Assert.Equal(27, partial.InputTokens.Value);
+        Assert.Equal("partial", partial.InputTokens.Completeness);
+        Assert.Equal(13, partial.OutputTokens.Value);
+        Assert.Equal("complete", partial.OutputTokens.Completeness);
+        Assert.Equal("partial", partial.CostCompleteness);
+        Assert.All(partial.CostByCurrency, cost => Assert.Equal("partial", cost.Completeness));
     }
 
     [Fact]
@@ -193,6 +264,11 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
             Admin.GetMemberTurnHistoryAsync(first.ProjectId, branch, first.MembershipId, new() { Limit = limit, Before = before });
         var initial = await Read();
         Assert.Equal(5, initial.TotalCount);
+        var totals = await Admin.GetBranchUsageAsync(first.ProjectId, branch);
+        Assert.Equal(5, totals.TurnCount);
+        Assert.Equal(29, totals.InputTokens.Value);
+        Assert.Equal(7, totals.OutputTokens.Value);
+        Assert.Equal("unknown", totals.CostCompleteness);
         Assert.Equal(noTime.EntryId, Assert.Single(initial.Items).Turn.EntryId);
         Assert.Null(initial.Items[0].Turn.OccurredAt);
         Assert.NotNull(initial.NextCursor);
@@ -215,6 +291,8 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
 
         var foreign = await CreateAsync();
         var foreignBranch = (await Queries.GetConversationBranchesAsync(foreign.ProjectId)).ActiveBranchId;
+        Assert.Equal(BusinessErrorCodes.NotFound, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            Admin.GetBranchUsageAsync(first.ProjectId, foreignBranch))).Code);
         Assert.Equal(BusinessErrorCodes.InvalidCursor, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
             Admin.GetMemberTurnHistoryAsync(foreign.ProjectId, foreignBranch, foreign.MembershipId, new() { Before = initial.NextCursor }))).Code);
         Assert.Equal(BusinessErrorCodes.NotFound, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
@@ -223,6 +301,8 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
             Admin.GetMemberTurnHistoryAsync(first.ProjectId, branch, foreign.MembershipId, new()))).Code);
         var project = (await Queries.GetProjectsAsync()).Projects.Single(row => row.ProjectId == first.ProjectId);
         await Admin.ArchiveProjectAsync(first.ProjectId, new() { ExpectedVersion = project.Version }, fixture.Options());
+        Assert.Equal(BusinessErrorCodes.NotFound, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            Admin.GetBranchUsageAsync(first.ProjectId, branch))).Code);
         Assert.Equal(BusinessErrorCodes.NotFound, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Read())).Code);
     }
 
@@ -259,6 +339,7 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         Assert.Empty(current.Items);
         Assert.Equal(0, current.TotalCount);
         Assert.Null(current.NextCursor);
+        Assert.Equal(21, (await Admin.GetBranchUsageAsync(receiver.ProjectId, branch)).TurnCount);
     }
 
     [Fact]
@@ -289,7 +370,8 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         var previous = await Admin.GetMemberTurnHistoryAsync(receiver.ProjectId, branch, receiver.MembershipId, new() { Limit = 1 });
         Assert.Equal(2, previous.TotalCount);
         Assert.NotNull(previous.NextCursor);
-        await Admin.ClearConversationBranchHistoryAsync(receiver.ProjectId, branch, fixture.Options());
+        var cleared = (await Admin.ClearConversationBranchHistoryAsync(receiver.ProjectId, branch, fixture.Options())).Data;
+        Assert.Equal(0, (await Admin.GetBranchUsageAsync(receiver.ProjectId, branch)).TurnCount);
         var second = await Deliver();
         var visible = Report("confirmed", second);
         await Accept(receiver, Report("late", first), Report("legacy", second, false), Report("invented", Guid.NewGuid()),
@@ -297,13 +379,17 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         var page = await Admin.GetMemberTurnHistoryAsync(receiver.ProjectId, branch, receiver.MembershipId, new());
         Assert.Equal(1, page.TotalCount);
         Assert.Equal(visible.EntryId, Assert.Single(page.Items).Turn.EntryId);
+        var totals = await Admin.GetBranchUsageAsync(receiver.ProjectId, branch);
+        Assert.Equal(cleared.HistoryClearedAfterSeq, totals.HistoryClearedAfterSeq);
+        Assert.Equal(1, totals.TurnCount);
+        Assert.Equal(10, totals.InputTokens.Value);
         Assert.Equal(BusinessErrorCodes.InvalidCursor, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
             Admin.GetMemberTurnHistoryAsync(receiver.ProjectId, branch, receiver.MembershipId, new() { Before = previous.NextCursor }))).Code);
         Assert.Equal(7, (await Admin.GetUsageDashboardAsync(receiver.TeamId, new())).TurnCount);
     }
 
     [Fact]
-    public async Task Member_turn_history_is_desktop_only_and_negotiates_metadata_with_legacy_clients()
+    public async Task Member_turn_history_and_branch_usage_are_desktop_only_and_negotiate_metadata_with_legacy_clients()
     {
         var receiver = await CreateAsync();
         await Renew(receiver);
@@ -321,9 +407,19 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         using var desktop = fixture.App.GetTestClient();
         await using var remote = new RemoteServiceFactory(new DesktopConnectionOptions
         { ServerUrl = "http://localhost", AccessToken = ServerTestFixture.DesktopToken }, desktop);
-        Assert.True((await remote.ProbeAsync()).Meta.Entries.MemberTurnHistory);
-        Assert.True((await remote.ProbeAsync()).Meta.Entries.MemberTurnSnapshots);
-        var page = await remote.Create<IAdminService>().GetMemberTurnHistoryAsync(receiver.ProjectId, branch, receiver.MembershipId, new());
+        var entries = (await remote.ProbeAsync()).Meta.Entries;
+        Assert.True(entries.MemberTurnHistory);
+        Assert.True(entries.MemberTurnSnapshots);
+        Assert.True(entries.BranchUsage);
+        var admin = remote.Create<IAdminService>();
+        var totals = await admin.GetBranchUsageAsync(receiver.ProjectId, branch);
+        Assert.Equal(receiver.ProjectId, totals.ProjectId);
+        Assert.Equal(branch, totals.BranchId);
+        Assert.Equal(1, totals.TurnCount);
+        Assert.Equal(20, totals.InputTokens.Value);
+        Assert.Equal(15, totals.OutputTokens.Value);
+        Assert.Equal("0.01", Assert.Single(totals.CostByCurrency).Amount);
+        var page = await admin.GetMemberTurnHistoryAsync(receiver.ProjectId, branch, receiver.MembershipId, new());
         var row = Assert.Single(page.Items);
         Assert.Equal(receiver.ConnectorId, row.ConnectorId);
         Assert.Equal(reported.EntryId, row.Turn.EntryId);
@@ -340,6 +436,13 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         Assert.False(legacyMeta.RootElement.GetProperty("data").GetProperty("entries").TryGetProperty("member_turn_history", out _));
         foreach (var version in new[] { null, "0", DesktopProtocol.Version })
         {
+            using var http = new HttpRequestMessage(HttpMethod.Get, "/api/v1/meta");
+            if (version is not null) http.Headers.Add(DesktopProtocol.BranchUsageHeader, version);
+            using var httpResponse = await receiver.Client.SendAsync(http);
+            httpResponse.EnsureSuccessStatusCode();
+            var httpEntries = (await httpResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("entries");
+            Assert.Equal(version == DesktopProtocol.Version, httpEntries.TryGetProperty("branch_usage", out _));
+            Assert.False(httpEntries.TryGetProperty("member_turn_history", out _));
             foreach (var useRpc in new[] { false, true })
             {
                 using var request = useRpc ? Rpc("meta", nameof(IMetaQuery.GetMeta)) :
@@ -348,6 +451,7 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
                 request.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
                 if (version is not null)
                 {
+                    request.Headers.Add(DesktopProtocol.BranchUsageHeader, version);
                     request.Headers.Add(DesktopProtocol.MemberTurnHistoryHeader, version);
                     request.Headers.Add(DesktopProtocol.MemberTurnSnapshotsHeader, version);
                 }
@@ -355,11 +459,23 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
                 response.EnsureSuccessStatusCode();
                 var root = await response.Content.ReadFromJsonAsync<JsonElement>();
                 var meta = useRpc ? root : root.GetProperty("meta");
+                Assert.Equal(version == DesktopProtocol.Version, meta.GetProperty("entries").TryGetProperty("branch_usage", out _));
+                Assert.Equal(version == DesktopProtocol.Version, meta.Deserialize<MetaView>(HarnessJson.Options)!.Entries.BranchUsage);
                 Assert.Equal(version == DesktopProtocol.Version, meta.GetProperty("entries").TryGetProperty("member_turn_history", out _));
                 Assert.Equal(version == DesktopProtocol.Version, meta.GetProperty("entries").TryGetProperty("member_turn_snapshots", out _));
                 Assert.Equal(version == DesktopProtocol.Version, meta.Deserialize<MetaView>(HarnessJson.Options)!.Entries.MemberTurnHistory);
             }
         }
+
+        using var summary = Rpc("admin", nameof(IAdminService.GetBranchUsageAsync), receiver.ProjectId, branch);
+        summary.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ServerTestFixture.DesktopToken);
+        summary.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
+        summary.Headers.Add(DesktopProtocol.BranchUsageHeader, DesktopProtocol.Version);
+        using var summaryResponse = await desktop.SendAsync(summary);
+        summaryResponse.EnsureSuccessStatusCode();
+        var body = await summaryResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(new[] { "branch_id", "cost_by_currency", "cost_completeness", "history_cleared_after_seq",
+            "input_tokens", "output_tokens", "project_id", "turn_count" }, body.EnumerateObject().Select(p => p.Name).Order());
 
         using var wire = Rpc("admin", nameof(IAdminService.GetMemberTurnHistoryAsync), receiver.ProjectId, branch,
             receiver.MembershipId, new MemberTurnHistoryQuery());
@@ -382,8 +498,12 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         var principal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(
             receiver.Client.DefaultRequestHeaders.Authorization!.Parameter!, default);
         using (fixture.GetService<IPrincipalAccessor>().Push(principal))
+        {
+            Assert.Equal(BusinessErrorCodes.Forbidden, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+                Admin.GetBranchUsageAsync(receiver.ProjectId, branch))).Code);
             Assert.Equal(BusinessErrorCodes.Forbidden, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
                 Admin.GetMemberTurnHistoryAsync(receiver.ProjectId, branch, receiver.MembershipId, new()))).Code);
+        }
 
         static HttpRequestMessage Rpc(string service, string method, params object[] args) =>
             new(HttpMethod.Post, DesktopProtocol.Path + "/rpc/" + service)
@@ -568,6 +688,11 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         });
 
         var cloneTurns = await Admin.GetMemberTurnHistoryAsync(source.ProjectId, cloneBranch.BranchId, clone.MembershipId, new());
+        var branchUsage = await Admin.GetBranchUsageAsync(source.ProjectId, cloneBranch.BranchId);
+        Assert.Equal(2, branchUsage.TurnCount);
+        Assert.Equal(35, branchUsage.InputTokens.Value);
+        Assert.Equal("partial", branchUsage.CostCompleteness);
+        Assert.Equal("8", Assert.Single(branchUsage.CostByCurrency).Amount);
         Assert.Equal(clone.ConnectorId, Assert.Single(cloneTurns.Items).ConnectorId);
         Assert.Empty((await Admin.GetMemberTurnHistoryAsync(source.ProjectId, cloneBranch.BranchId, source.MembershipId, new())).Items);
         Assert.Equal(BusinessErrorCodes.NotFound, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
@@ -586,6 +711,8 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         }, fixture.Options());
         Assert.Equal(BusinessErrorCodes.NotFound, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
             Admin.GetMemberTurnHistoryAsync(source.ProjectId, cloneBranch.BranchId, clone.MembershipId, new()))).Code);
+        Assert.Equal(BusinessErrorCodes.NotFound, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            Admin.GetBranchUsageAsync(source.ProjectId, cloneBranch.BranchId))).Code);
         var roster = (await Admin.GetTeamAgentsAsync(source.TeamId)).Agents;
         var sourceProfile = Assert.Single(roster);
         Assert.Equal(source.AgentId, sourceProfile.AgentId);
