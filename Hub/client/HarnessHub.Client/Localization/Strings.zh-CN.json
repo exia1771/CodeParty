@@ -886,6 +886,7 @@
   "Member.0061": "处理中",
   "Member.0062": "等待回应",
   "Member.0063": "已暂停",
+  "Members.Turn.Resuming": "继续中",
   "Member.0064": "状态",
   "Member.0065": "上次停止结果 {0:HH:mm} · ",
   "Member.0066": "停止请求中",

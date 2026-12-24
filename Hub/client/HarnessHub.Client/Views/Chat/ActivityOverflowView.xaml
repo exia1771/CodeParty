@@ -306,17 +306,22 @@
                                          ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
                             </Button.ToolTip>
                             <Grid Width="42" Height="42" behaviors:AvatarHover.IsEnabled="True">
-                                <controls:RingGauge Width="42" Height="42" Thickness="3"
-                                                    Value="{Binding AvatarProgressRatio}"
-                                                    TrackBrush="{DynamicResource Brush.Meter.Track}"
-                                                    FillBrush="{DynamicResource Brush.Presence.Working}"
-                                                    Visibility="{Binding ShowWorkingRing, Converter={StaticResource VisibleWhen}}" />
                                 <controls:ContextRing Thickness="3" Width="42" Height="42" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                      Value="{Binding Member.ChatRuntime.ContextRingValue, FallbackValue=NaN}"
+                                                      Value="{Binding Member.RuntimeCard.Context.UsedShare, FallbackValue=NaN}"
                                                       TrackBrush="{DynamicResource Brush.Ring.Track}"
                                                       IsSwitchingModel="{Binding IsSwitchingModel}" SwitchBrush="{DynamicResource Brush.AccentStrong}"
-                                                      AutomationProperties.ItemStatus="{Binding ModelSwitchStatus}"
-                                                      Visibility="{Binding IsSwitchingModel, Converter={StaticResource VisibleWhen}}" />
+                                                      AutomationProperties.ItemStatus="{Binding ModelSwitchStatus}">
+                                    <controls:ContextRing.Style>
+                                        <Style TargetType="controls:ContextRing">
+                                            <Setter Property="Visibility" Value="{Binding Member.RuntimeCard.Context.HasWindowUsage, Converter={StaticResource VisibleWhen}}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsSwitchingModel}" Value="True">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </controls:ContextRing.Style>
+                                </controls:ContextRing>
                                 <controls:Avatar Size="36" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
                                                  ImageSource="{Binding Member.AvatarImage}"
                                                  Connection="{Binding AvatarConnection}" ConnectionText="{Binding AvatarConnectionText}"
@@ -344,6 +349,9 @@
                                        FontSize="12" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
                                        Margin="6,0,0,0" VerticalAlignment="Center"
                                        Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}" />
+                            <TextBlock x:Name="ResumePendingText" DockPanel.Dock="Right" Text="{loc:T Members.Turn.Resuming}"
+                                       Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="6,0,0,0"
+                                       Visibility="Collapsed" />
 
                             <DockPanel LastChildFill="True" VerticalAlignment="Center">
                                 <TextBlock x:Name="OverflowName" DockPanel.Dock="Left" Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
@@ -419,6 +427,11 @@
                 </DockPanel>
             </Border>
             <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
+                    <Setter TargetName="ResumePendingText" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="OverflowElapsed" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="OverflowStateFallback" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
                 <DataTrigger Binding="{Binding InlineIsCode}" Value="True">
                     <Setter TargetName="OverflowActivityText" Property="FontFamily" Value="{StaticResource Font.Code}" />
                 </DataTrigger>

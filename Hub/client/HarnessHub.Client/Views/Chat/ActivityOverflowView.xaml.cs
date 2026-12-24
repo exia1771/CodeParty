@@ -98,6 +98,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     private readonly Dictionary<ActivityRowViewModel, MemberListSection> rowSectionState = [];
     private readonly ObservableCollection<object> groupedMemberItems = [];
     private readonly MemberSectionHeader workingHeader = new(Loc.T("Members.Section.Working"), 0, isFirst: true);
+    private readonly MemberSectionHeader pausedHeader = new(Loc.T("Member.0063"), 0, isFirst: false);
     private readonly MemberSectionHeader idleHeader = new(Loc.T("Members.Section.Idle"), 0, isFirst: false);
     private readonly MemberSectionHeader abnormalHeader = new(Loc.T("Members.Section.Abnormal"), 0, isFirst: false);
     private Border? pressedWorkingSurface;
@@ -838,47 +839,37 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
                 PropertyChangedEventManager.AddHandler(row, OnMemberRowPropertyChanged, string.Empty);
         }
 
-        var working = all.Where(row => row.ListSection == MemberListSection.Working).ToList();
-        var idle = all.Where(row => row.ListSection == MemberListSection.Idle).ToList();
-        var abnormal = all.Where(row => row.ListSection == MemberListSection.Abnormal).ToList();
+        var sections = all.ToLookup(row => row.ListSection);
+        var desired = new List<object>(all.Count + 4);
+        void AppendSection(MemberListSection section, MemberSectionHeader header, string titleKey)
+        {
+            if (!sections.Contains(section)) return;
+            var rows = sections[section];
+            header.Update(Loc.T(titleKey), rows.Count(), isFirst: desired.Count == 0);
+            desired.Add(header);
+            desired.AddRange(rows);
+        }
+        AppendSection(MemberListSection.Working, workingHeader, "Members.Section.Working");
+        AppendSection(MemberListSection.Paused, pausedHeader, "Member.0063");
+        AppendSection(MemberListSection.Idle, idleHeader, "Members.Section.Idle");
+        AppendSection(MemberListSection.Abnormal, abnormalHeader, "Members.Section.Abnormal");
 
-        var desired = new List<object>(all.Count + 3);
-        var hasSection = false;
-        if (working.Count > 0)
-        {
-            workingHeader.Update(Loc.T("Members.Section.Working"), working.Count, isFirst: !hasSection);
-            desired.Add(workingHeader);
-            desired.AddRange(working);
-            hasSection = true;
-        }
-        if (idle.Count > 0)
-        {
-            idleHeader.Update(Loc.T("Members.Section.Idle"), idle.Count, isFirst: !hasSection);
-            desired.Add(idleHeader);
-            desired.AddRange(idle);
-            hasSection = true;
-        }
-        if (abnormal.Count > 0)
-        {
-            abnormalHeader.Update(Loc.T("Members.Section.Abnormal"), abnormal.Count, isFirst: !hasSection);
-            desired.Add(abnormalHeader);
-            desired.AddRange(abnormal);
-        }
-
-        // Remove items no longer present or whose Working/Idle/Abnormal section changed (so ItemTemplateSelector swaps templates cleanly).
+        // Moving between working and paused keeps the same row controls and keyboard focus.
+        static MemberListSection TemplateFor(ActivityRowViewModel row) =>
+            row.ListSection == MemberListSection.Paused ? MemberListSection.Working : row.ListSection;
         var desiredSet = desired.ToHashSet(ReferenceEqualityComparer.Instance);
         for (var i = groupedMemberItems.Count - 1; i >= 0; i--)
         {
             var item = groupedMemberItems[i];
             if (!desiredSet.Contains(item)
-                || (item is ActivityRowViewModel r && rowSectionState.TryGetValue(r, out var prevSection) && prevSection != r.ListSection))
+                || (item is ActivityRowViewModel r && rowSectionState.TryGetValue(r, out var prevSection) && prevSection != TemplateFor(r)))
             {
                 groupedMemberItems.RemoveAt(i);
             }
         }
         for (var i = 0; i < desired.Count; i++)
         {
-            if (desired[i] is ActivityRowViewModel r) rowSectionState[r] = r.ListSection;
+            if (desired[i] is ActivityRowViewModel r) rowSectionState[r] = TemplateFor(r);
             if (i < groupedMemberItems.Count && ReferenceEquals(groupedMemberItems[i], desired[i])) continue;
             var at = groupedMemberItems.IndexOf(desired[i]);
             if (at >= 0) groupedMemberItems.Move(at, i);
@@ -1480,7 +1471,7 @@ public sealed class MemberSectionTemplateSelector : DataTemplateSelector
     public override DataTemplate? SelectTemplate(object? item, DependencyObject container) => item switch
     {
         MemberSectionHeader => HeaderTemplate,
-        ActivityRowViewModel { ListSection: MemberListSection.Working } => WorkingTemplate,
+        ActivityRowViewModel { ListSection: MemberListSection.Working or MemberListSection.Paused } => WorkingTemplate,
         ActivityRowViewModel { ListSection: MemberListSection.Abnormal } => AbnormalTemplate,
         ActivityRowViewModel => IdleTemplate,
         _ => base.SelectTemplate(item, container)

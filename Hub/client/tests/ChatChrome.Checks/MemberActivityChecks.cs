@@ -146,6 +146,11 @@ internal static partial class ConversationBranchChecks
             {
                 WaitFor(() => ReferenceEquals(runtimeTip.Content, fixture.Alice.RuntimeCard)
                     && Descendants<FrameworkElement>(runtimeTip).Any(e => e.Name == "RuntimeCardRoot"), "member avatar runtime hover card");
+                var rowRing = Descendants<ContextRing>(who).Single();
+                var hoverRing = Descendants<ContextRing>(runtimeTip).Single(g => g.Name == "AvatarContextRing");
+                Assert(rowRing.Value.Equals(fixture.Alice.RuntimeCard.Context.UsedShare) &&
+                    hoverRing.Value.Equals(rowRing.Value) && hoverRing.IsVisible == fixture.Alice.RuntimeCard.Context.HasWindowUsage,
+                    "member and tooltip avatar rings did not follow the displayed context");
             }
             finally
             {
@@ -1390,6 +1395,8 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => pauseCalls == 1 && panel.HasTurnFeedback
                 && panel.TurnFeedbackText.Contains("Opus", StringComparison.Ordinal),
                 "keyboard Stop did not send pause request or display confirmation feedback");
+            Assert(opusRow.ListSection == MemberListSection.Working && opusRow.TurnAction == "stopping",
+                "the stop request alone was mistaken for a confirmed pause");
 
             // Receiver confirms turn interrupted with CanResume -> banner updates to paused + undo "继续" button becomes visible & keyboard-activatable.
             opusPausedConfirmed = true;
@@ -1398,11 +1405,27 @@ internal static partial class ConversationBranchChecks
             Phase1MainWindowFixture.Drain();
             WaitFor(() => panel.CanUndoPause && ((Button)panel.FindName("TurnUndoResumeButton")).IsVisible,
                 "confirmed pause did not show inline undo Resume feedback button");
+            var pausedHeaders = Descendants<TextBlock>(panel)
+                .Where(t => t.Name is "SectionHeaderTitle" or "SectionHeaderCount" && t.IsVisible).Select(t => t.Text);
+            var play = Descendants<Button>(panel).Single(b => b.Name == "OverflowRowTurn" && b.DataContext == opusRow);
+            Assert(opusRow.ListSection == MemberListSection.Paused && !opusRow.IsWorkingSection &&
+                play.IsVisible && play.IsEnabled && Descendants<HubIcon>(play).Single(i => i.Name == "TurnResumeIcon").IsVisible &&
+                pausedHeaders.SequenceEqual([Loc.T("Members.Section.Working"), "1", Loc.T("Member.0063"), "1",
+                    Loc.T("Members.Section.Idle"), "3", Loc.T("Members.Section.Abnormal"), "1"]),
+                "confirmed pause did not move exactly one member into a separate section with a resume action");
+            Phase1MainWindowFixture.SaveElement(panel, output, "members-paused.png");
             var undoResumeBtn = (Button)panel.FindName("TurnUndoResumeButton");
             undoResumeBtn.Focus();
             Phase1MainWindowFixture.Drain();
             Invoke(undoResumeBtn);
             WaitFor(() => resumeCalls == 1, "keyboard undo Resume button did not trigger resume request");
+            Phase1MainWindowFixture.Drain();
+            Assert(opusRow.ListSection == MemberListSection.Paused && opusRow.TurnAction == "resuming" &&
+                !play.IsEnabled && pausedHeaders.Contains(Loc.T("Member.0063")) &&
+                Descendants<TextBlock>(panel).Any(t => t.Name == "ResumePendingText" && t.IsVisible &&
+                    t.DataContext == opusRow && t.Text == Loc.T("Members.Turn.Resuming")),
+                "resume acceptance moved the row back to work before the receiver started a new execution");
+            Phase1MainWindowFixture.SaveElement(panel, output, "members-resuming.png");
 
             // Failure feedback: next pause fails -> TurnFeedbackBanner displays error state & message.
             failNextPause = true;

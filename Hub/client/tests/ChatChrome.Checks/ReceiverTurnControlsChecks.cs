@@ -104,7 +104,12 @@ internal static class ReceiverTurnControlsChecks
             Invoke(Toggle(chat)); await Until(() => f.Commands.Count == 1 && !f.Controls.IsBusy);
             Assert(f.Group.Activity.Rows.Single().TurnAction == "stopping" && !Toggle(chat).IsEnabled, "a sent stop did not show as pending on the toggle");
             f.ReceiptState = "interrupted"; f.Apply(); await Layout();
-            Assert(f.Group.Activity.Rows.Single() is { TurnAction: "resume", Status: "paused" }, "a confirmed pause did not turn the pill's toggle into continue");
+            var paused = f.Group.Activity.Rows.Single();
+            Assert(paused is { TurnAction: "resume", Status: "paused", ListSection: MemberListSection.Paused },
+                "a confirmed pause did not turn the pill's toggle into continue");
+            paused.SetTurn((MemberTurnAction.None, false));
+            Assert(paused.ListSection == MemberListSection.Paused, "a confirmed pause was lost while controls refreshed");
+            paused.SetTurn(f.Controls.TurnFor(f.Own[0].MembershipId));
             Assert(f.Controls.IsCompactVisible && f.Controls.CompactStateText == "已暂停" && !f.Group.Thinking.IsVisible && !f.Group.Members.Single().IsBusy && f.Group.Members.Single().ChatStatusText == "已暂停", "receipt-first pause lost reopen entry or retained false thinking/busy");
             f.KeepReportedActiveWhenNoTarget = true; f.Targets = [f.Foreign]; f.Apply();
             Assert(f.Controls.IsCompactVisible && f.Controls.CompactStateText == "已暂停" && f.Controls.StatusRows.All(row => !row.StateText.Contains("不支持", StringComparison.Ordinal)), "confirmed pause was hidden or mislabeled unsupported after active target disappeared");
@@ -165,7 +170,8 @@ internal static class ReceiverTurnControlsChecks
             f.CleanupInFlight = 1; f.ConfirmPause(false); await Layout();
             var pausedRow = f.Controls.StatusRows.Single(row => row.Name == f.Own[0].AgentName);
             var play = Toggle(chat);
-            Assert(f.Group.Activity.Rows.Single().TurnAction == "resume" && play.IsVisible && !play.IsEnabled && !pausedRow.ResumeCommand.CanExecute(null),
+            Assert(f.Group.Activity.Rows.Single() is { TurnAction: "resume", ListSection: MemberListSection.Paused } &&
+                play.IsVisible && !play.IsEnabled && !pausedRow.ResumeCommand.CanExecute(null),
                 "cleanup pause did not keep a disabled continue toggle on the pill");
             Assert(f.Controls.IsCompactVisible && f.Controls.CompactStateText == "已暂停" && !f.Group.Thinking.IsVisible && !f.Group.Members.Single().IsBusy,
                 "authoritative idle cleanup produced fake thinking or hid the paused entry");
@@ -204,6 +210,8 @@ internal static class ReceiverTurnControlsChecks
             f.ResumeMessageId = acceptedMessage; f.ResumeAllowed = false;
             var next = f.Own[0] with { ActiveTurn = f.Own[0].ActiveTurn with { ExecutionId = Guid.NewGuid(), ActionId = "fixed-resumed-native-action", StartedAt = DateTimeOffset.UtcNow } };
             f.Targets = [next, f.Foreign]; f.ActivityOverride = null; f.Apply(); await Layout();
+            Assert(f.Group.Activity.Rows.Single().ListSection == MemberListSection.Working,
+                "a new execution remained in the paused section");
             Assert(f.Group.Thinking.IsVisible && f.Controls.CompactStateText == "处理中 · 原生进展未确认" && f.Controls.StatusRows.Any(row => row.StopCommand.CanExecute(null)),
                 "real resumed active input did not become independently pausable");
             stalePause.Execute(null); staleResume.Execute(null);
@@ -366,6 +374,7 @@ internal static class ReceiverTurnControlsChecks
             var workspace = new ReceiverWorkspaceReport { Generation = generation, RequestId = original.MembershipId, State = "ready" };
             return new MemberView { AgentId = original.AgentId, MembershipId = matching && MembershipChanged ? changedMembership : original.MembershipId,
                 ParticipationConnectorId = matching && ConnectorChanged ? changedConnector : original.ConnectorId, Name = original.AgentName, Role = "developer", Responsibilities = "", Permissions = [], Archived = false, Version = 1, ActiveRunCount = 0,
+                ActiveConnectorCount = 1, ConnectorLastSeenAt = DateTimeOffset.UtcNow,
                 Workspace = new ReceiverWorkspaceView { Generation = generation, RequestId = original.MembershipId, HistoryAfterEventSeq = 0, State = "ready", Applied = workspace },
                 Receiver = new ReceiverStatusView { Status = ReceiverStatus, Session = ReceiverSessionStates.Ready, Activity = ActivityOverride ?? (target is null ? ReceiverActivities.Idle : ReceiverActivities.Responding), ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = ExpiresAt,
                     ActivitySince = original.ActiveTurn.StartedAt, ActiveTurn = target?.ActiveTurn, ReceiverInstanceId = matching && ReceiverChanged ? Guid.Empty : original.ReceiverInstanceId, TurnStop = stop,

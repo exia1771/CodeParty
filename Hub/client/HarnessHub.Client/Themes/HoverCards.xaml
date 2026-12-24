@@ -153,14 +153,14 @@
     <DataTemplate x:Key="MemberRuntimeCardTemplate" DataType="{x:Type members:MemberRuntimeCardViewModel}">
         <StackPanel x:Name="RuntimeCardRoot" Width="348" TextElement.Foreground="{DynamicResource Brush.Text}"
                     AutomationProperties.Name="{Binding AccessibleText}">
-            <!-- 头部：头像（工作中叠细进度环）、名字、状态行（工作中 · 模型 · 思考级别） -->
+            <!-- 头像环与下方上下文条共用同一份分支运行快照。 -->
             <DockPanel Margin="14,14,14,12">
                 <Grid DockPanel.Dock="Left" Width="46" Height="46" Margin="-3,-3,9,-3" VerticalAlignment="Center">
-                    <controls:RingGauge Width="46" Height="46" Thickness="3"
-                                        Value="{Binding AvatarProgressRatio}"
-                                        TrackBrush="{DynamicResource Brush.Meter.Track}"
-                                        FillBrush="{DynamicResource Brush.Presence.Working}"
-                                        Visibility="{Binding ShowWorkingRing, Converter={StaticResource HoverCard.VisibleWhen}}" />
+                    <controls:ContextRing x:Name="AvatarContextRing" Width="46" Height="46" Thickness="3"
+                                          Value="{Binding Context.UsedShare}"
+                                          TrackBrush="{DynamicResource Brush.Meter.Track}"
+                                          SolidBrush="{DynamicResource Brush.Presence.Working}"
+                                          Visibility="{Binding Context.HasWindowUsage, Converter={StaticResource HoverCard.VisibleWhen}}" />
                     <controls:Avatar Size="40" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
                                      ImageSource="{Binding Member.AvatarImage}"
                                      Connection="{Binding Member.ConnectionDot}" ConnectionText="{Binding Member.ConnectionText}"

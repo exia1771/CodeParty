@@ -6,6 +6,7 @@ using HarnessHub.Contracts.Events;
 using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview.Work;
@@ -28,7 +29,7 @@ internal static class MemberRuntimeCardChecks
         CheckEmptyAndUnknown();
         CheckModelAndStale();
         CheckThroughput();
-        CheckHistoricalRuntime();
+        CheckHistoricalRuntime(screenshots);
         CheckConfiguredRouteBeforeFirstTurn();
         CheckRouteReaderDropsSupersededRead();
         CheckRouteReaderSkipsMembersWithRuntime();
@@ -194,7 +195,8 @@ internal static class MemberRuntimeCardChecks
         Assert(card.HoverStatusLine == "工作中 · claude-opus-4-6 · high"
             && !card.HoverStatusLine.Contains("（配置）", StringComparison.Ordinal),
             $"unexpected hover status line: '{card.HoverStatusLine}'");
-        Assert(card.CurrentStepFraction == "1/1" && card.ShowWorkingRing, "working hover card lost step fraction or progress ring");
+        Assert(card.CurrentStepFraction == "1/1" && !card.Context.HasWindowUsage,
+            "a plan step was mistaken for context occupancy");
         Assert(card.SummaryMetrics.Count == 3
             && card.SummaryMetrics[0].Value == "91.5%"
             && card.SummaryMetrics[1].Value == "2.82M"
@@ -246,7 +248,7 @@ internal static class MemberRuntimeCardChecks
         return null;
     }
 
-    private static void CheckHistoricalRuntime()
+    private static void CheckHistoricalRuntime(string? screenshots)
     {
         var projectId = Guid.NewGuid();
         var membershipId = Guid.NewGuid();
@@ -305,7 +307,51 @@ internal static class MemberRuntimeCardChecks
         Assert(BranchReceiverProjection.Member(member with { Workspace = workspace with { Generation = 4 } }, sessions, branchId, now)
                 .HistoricalRuntime is null,
             "history from a replaced workspace generation entered the visible member");
-        model.UpdateHistoricalRuntime(null);
+        var presenter = new ContentPresenter
+        {
+            ContentTemplate = (DataTemplate)Application.Current.FindResource("MemberRuntimeCardTemplate")
+        };
+        presenter.SetBinding(ContentPresenter.ContentProperty,
+            new System.Windows.Data.Binding(nameof(MemberViewModel.RuntimeCard)) { Source = model });
+        var surface = new Border { Child = presenter, VerticalAlignment = VerticalAlignment.Top };
+        surface.SetResourceReference(Border.BackgroundProperty, "Brush.Surface.Card");
+        var window = new Window { Content = surface, Width = 380, Height = 400, ShowActivated = false, ShowInTaskbar = false };
+        window.Show();
+        try
+        {
+            void CheckRatio(double? expected)
+            {
+                Phase1MainWindowFixture.Drain();
+                var ring = FindNamed<ContextRing>(presenter, "AvatarContextRing")!;
+                var bar = FindNamed<ContextBar>(presenter, "ContextUsageBar")!;
+                Assert(ring.IsVisible == expected.HasValue && (expected is not { } ratio ||
+                    bar.IsVisible && Math.Abs(ring.Value - ratio) < 1e-6 &&
+                    Math.Abs(ring.Value - bar.FirstShare - bar.SecondShare - bar.ThirdShare) < 1e-6),
+                    "hover avatar ring diverged from the selected branch snapshot or context bar");
+            }
+            model.UpdateCurrentPlan(Plan(ReceiverWorkPlanStatuses.InProgress));
+            CheckRatio(null);
+            var runtime = Runtime(context: true);
+            var measured = history with { Runtime = runtime };
+            model.UpdateHistoricalRuntime(measured);
+            CheckRatio(0.41);
+            model.UpdateHistoricalRuntime(measured with { Runtime = runtime with
+            {
+                Context = runtime.Context! with { UsedTokens = Counter(330_000),
+                    WindowTokens = new WindowValue { Value = 475_000, Quality = MetricQuality.Reported } }
+            } });
+            CheckRatio(330d / 475);
+            if (screenshots is not null)
+            {
+                Phase1MainWindowFixture.PumpTask(Task.Delay(500));
+                Phase1MainWindowFixture.SaveElement(surface, screenshots, "hover-context-ring.png");
+            }
+            model.UpdateCurrentPlan(null);
+            CheckRatio(330d / 475);
+            model.UpdateHistoricalRuntime(BranchReceiverProjection.Member(member, sessions, Guid.NewGuid(), now).HistoricalRuntime);
+            CheckRatio(null);
+        }
+        finally { window.Close(); }
         Assert(model.RuntimeCard.HistoricalRuntimeText is null && !ReferenceEquals(model.RuntimeCard, card),
             "the cached hover card kept a retired historical projection");
         Console.WriteLine("PASS: historical branch runtime is scoped, labeled and separate from current receiver availability");

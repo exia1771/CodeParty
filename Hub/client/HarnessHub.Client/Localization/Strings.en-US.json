@@ -886,6 +886,7 @@
   "Member.0061": "Working",
   "Member.0062": "Waiting",
   "Member.0063": "Paused",
+  "Members.Turn.Resuming": "Resuming",
   "Member.0064": "Status",
   "Member.0065": "Last stop {0:HH:mm} · ",
   "Member.0066": "Stopping…",

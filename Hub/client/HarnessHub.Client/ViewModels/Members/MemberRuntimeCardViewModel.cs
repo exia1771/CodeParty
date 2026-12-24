@@ -338,13 +338,6 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
         ? (step.Total > 0 ? $"{step.Index}/{step.Total}" : step.StepText)
         : string.Empty;
 
-    /// <summary>Progress ring ratio for the hover avatar when actively working on a plan step.</summary>
-    public double AvatarProgressRatio => CurrentStep is { Total: > 0 } step
-        ? Math.Clamp((double)step.Index / step.Total, 0, 1)
-        : double.NaN;
-
-    public bool ShowWorkingRing => HasCurrentStep && !double.IsNaN(AvatarProgressRatio);
-
     /// <summary>"Step 3 of 8 · 进行中" using the plan's own index, total and status.</summary>
     public string CurrentStepMeta => CurrentStep is { } step ? $"{step.StepText} · {step.StatusLabel}" : string.Empty;
 
