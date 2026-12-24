@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
@@ -10,6 +11,8 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using HarnessHub.Client.Behaviors;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Data.Connection;
 using HarnessHub.Client.Localization;
@@ -40,7 +43,8 @@ internal static class FriendReceiversChecks
         CheckPairingWindowIssueCopyAndRefresh();
         CheckCredentialScopeAcrossGeneration();
         CheckCreateGroupWorkflowAndRemoteDirectoryPicker();
-        CheckRemoteDirectoryPickerAddressBarThemesAndAbsoluteMode();
+        CheckCreateGroupThemeAndInlineBrowseIcons(screenshots);
+        CheckRemoteDirectoryPickerAddressBarThemesAndAbsoluteMode(screenshots);
         CheckOutsideBrowseRootVerificationAndOneTimeConfirmation();
         CheckLockedReceiverReadOnlyWindow();
         CheckConversationReceiverWorkspacesAndFailureRecovery();
@@ -396,13 +400,115 @@ internal static class FriendReceiversChecks
             "CreateGroupViewModel.Selections did not carry per-member WorkspacePath");
     }
 
+    private static void CheckCreateGroupThemeAndInlineBrowseIcons(string? screenshots)
+    {
+        using var f = new Fixture();
+        const string localFp = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        var friendA = new MemberViewModel("哈基米", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []) { AgentId = f.Agent };
+        friendA.UpdateConnection(1, DateTimeOffset.Now.AddSeconds(-5), false);
+        var friendB = new MemberViewModel("大肥鱼", "developer", Colors.Coral, Colors.IndianRed, Presence.Idle, "", []) { AgentId = f.OtherAgent };
+        friendB.UpdateConnection(1, DateTimeOffset.Now.AddSeconds(-8), false);
+        var offlineFriend = new MemberViewModel("离线成员", "developer", Colors.SlateGray, Colors.DimGray, Presence.Idle, "", []) { AgentId = Guid.NewGuid() };
+
+        f.AddExisting(f.Agent, "GN-001 · 2dba6e72", "/home/dev/code-party", isOnline: true,
+            pathKind: "posix", browseRoots: ["/home/dev"], deviceFingerprint: null, canInvite: true);
+        f.AddExisting(f.OtherAgent, "Windows 本机", @"D:\Work\Local", isOnline: true,
+            pathKind: "windows", browseRoots: [@"D:\Work"], deviceFingerprint: localFp, canInvite: true);
+
+        var create = new CreateGroupViewModel();
+        create.Offer([friendA, friendB, offlineFriend], f.Connectors, preselectedAgentId: friendA.AgentId, localDeviceFingerprint: localFp, supportsAbsoluteDirectoryBrowse: true);
+        create.Choices[0].ApplyRemotePickedWorkspace(create.Choices[0].SelectedConnector!.ConnectorId, "/home/dev/code-party");
+
+        var view = new CreateGroupDialog();
+        var host = new DialogHostWindow(null, "新建会话", view, new CreateGroupDialogHost(create), 620, 720, 440, 420)
+        {
+            ShowActivated = false,
+            ShowInTaskbar = false
+        };
+        host.Show();
+        try
+        {
+            Drain();
+            // 1. Default folder browse button is icon-only (FolderOpen), preserves ToolTip & accessible name.
+            var defaultBrowseBtn = (Button)view.FindName("BrowseDefaultFolderButton");
+            var defaultBrowseIcons = Descendants<HubIcon>(defaultBrowseBtn);
+            var defaultBrowseTexts = Descendants<TextBlock>(defaultBrowseBtn);
+            Assert(defaultBrowseBtn.IsVisible && defaultBrowseIcons.Length == 1 && defaultBrowseIcons[0].Kind == "FolderOpen"
+                && defaultBrowseTexts.Length == 0
+                && Equals(defaultBrowseBtn.ToolTip, Loc.T("Ui.0161"))
+                && AutomationProperties.GetName(defaultBrowseBtn) == Loc.T("Shell.0168"),
+                "BrowseDefaultFolderButton did not switch to icon-only FolderOpen or lost ToolTip/AutomationName");
+
+            // 2. Selected count label updates live, hidden-friends notice is shown cleanly, footer lock hint is visible.
+            var selectedCount = (TextBlock)view.FindName("SelectedCountLabel");
+            var hiddenNotice = (TextBlock)view.FindName("HiddenFriendsNotice");
+            var footerLock = (TextBlock)view.FindName("FooterLockHint");
+            Assert(selectedCount.IsVisible && selectedCount.Text == "已选 1 位"
+                && hiddenNotice.IsVisible && hiddenNotice.Text.Contains("已隐藏 1 位", StringComparison.Ordinal)
+                && footerLock.IsVisible && footerLock.Text == Loc.T("Shell.0160"),
+                $"CreateGroup header/footer theme metadata mismatch (count='{selectedCount.Text}', hidden='{hiddenNotice.Text}', lock='{footerLock.Text}')");
+
+            // 3. Per-row inline browse button is icon-only (FolderOpen) with BrowseButtonText ToolTip & Shell.0172 accessible name; WorkspaceHint renders as Caption below input.
+            var list = (ItemsControl)view.FindName("FriendChoicesList");
+            var rowBrowseButtons = Descendants<Button>(list).Where(b => b.Name == "BrowseMemberWorkspaceButton" && b.IsVisible).ToArray();
+            Assert(rowBrowseButtons.Length == 1, $"expected 1 visible per-row browse button for 1 selected friend, got {rowBrowseButtons.Length}");
+            var rowBrowseBtn = rowBrowseButtons[0];
+            Assert(Descendants<HubIcon>(rowBrowseBtn).Single().Kind == "FolderOpen"
+                && Descendants<TextBlock>(rowBrowseBtn).Length == 0
+                && Equals(rowBrowseBtn.ToolTip, create.Choices[0].BrowseButtonText)
+                && AutomationProperties.GetName(rowBrowseBtn) == Loc.F("Shell.0172", friendA.Name),
+                "per-row BrowseMemberWorkspaceButton did not switch to icon-only FolderOpen or lost ToolTip/AutomationName");
+            var hintTexts = Descendants<TextBlock>(list).Where(t => t.Name == "WorkspaceHintText" && t.IsVisible).ToArray();
+            Assert(hintTexts.Length == 1 && hintTexts[0].Text == create.Choices[0].WorkspaceHint,
+                "WorkspaceHint did not render as visible caption below selected friend's workspace input");
+
+            // Unchecked row dims avatar and receiver selector; selecting second friend updates count to 2.
+            var unselectedAvatar = Descendants<Avatar>(list).Last();
+            var unselectedCombo = Descendants<ComboBox>(list).Last();
+            Assert(unselectedAvatar.Opacity < 0.9 && unselectedCombo.Opacity < 0.9,
+                $"unchecked friend row did not dim avatar ({unselectedAvatar.Opacity}) or receiver selector ({unselectedCombo.Opacity})");
+
+            create.Choices[1].IsSelected = true;
+            Drain();
+            Assert(selectedCount.Text == "已选 2 位"
+                && Descendants<Button>(list).Count(b => b.Name == "BrowseMemberWorkspaceButton" && b.IsVisible) == 2,
+                "selecting second friend did not update SelectedCountLabel or reveal its icon browse button");
+            SaveWindowScreenshot(host, screenshots, "new-session-v13-light.png");
+
+            foreach (var (paletteName, shotName) in new[] { ("Dark", "new-session-v13-dark.png"), ("HighContrast", "new-session-v13-hc.png") })
+            {
+                var dict = new ResourceDictionary { Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{paletteName}.xaml") };
+                Application.Current.Resources.MergedDictionaries.Add(dict);
+                try
+                {
+                    Drain();
+                    SaveWindowScreenshot(host, screenshots, shotName);
+                }
+                finally
+                {
+                    Application.Current.Resources.MergedDictionaries.Remove(dict);
+                    Drain();
+                }
+            }
+
+            host.Width = 440;
+            Drain();
+            SaveWindowScreenshot(host, screenshots, "new-session-v13-narrow.png");
+        }
+        finally
+        {
+            host.ForceClose();
+            Drain();
+        }
+    }
+
     /// <summary>
     /// 2026-11-24: RemoteDirectoryPickerWindow editable address bar (paste absolute path + Enter, Esc revert),
     /// themed ListBoxItem selection across Light / Dark / HighContrast, absolute-path browse mode
     /// (AbsolutePath / CanonicalPath, quick-jump roots, out-of-root navigation, POSIX &amp; Windows parent navigation,
     /// error display, late-response isolation), and legacy Hub / legacy receiver (browse_unsupported) fallback.
     /// </summary>
-    private static void CheckRemoteDirectoryPickerAddressBarThemesAndAbsoluteMode()
+    private static void CheckRemoteDirectoryPickerAddressBarThemesAndAbsoluteMode(string? screenshots = null)
     {
         using var f = new Fixture();
         var recordedQueries = new List<ReceiverDirectoryQuery>();
@@ -452,6 +558,14 @@ internal static class FriendReceiversChecks
                 {
                     new ReceiverDirectoryEntry { Name = "sub-1", RelativePath = "sub-1" }
                 },
+                "/var/data/project/sub-1" => new[]
+                {
+                    new ReceiverDirectoryEntry { Name = "leaf-a", RelativePath = "leaf-a" }
+                },
+                "/home/dev/.local/share/harnesshub-antigravity/workspace/very-deep-organization/code-party-monorepo/target-tail-dir" => new[]
+                {
+                    new ReceiverDirectoryEntry { Name = "tail-child", RelativePath = "tail-child" }
+                },
                 "/fast/b" => new[]
                 {
                     new ReceiverDirectoryEntry { Name = "fast-child", RelativePath = "fast-child" }
@@ -484,6 +598,33 @@ internal static class FriendReceiversChecks
             // Started at DefaultWorkspace with AbsolutePath query (Root="", RelativePath=""), adopted CanonicalPath.
             Assert(pickerVm.IsAbsoluteBrowseMode && pickerVm.ShowsRootPicker && pickerVm.RootsHeaderText == "快捷位置",
                 "absolute mode did not configure quick-location root picker");
+            Assert(HubWindowChrome.GetTitleSubtitle(window) == pickerVm.ConnectorLabel
+                && Descendants<TextBlock>(window).Any(t => t.Name == "CaptionSubtitleText" && t.IsVisible && t.Text == pickerVm.ConnectorLabel),
+                "receiver label was not moved into the title bar subtitle");
+            var upBtn = (Button)window.FindName("UpButton");
+            var refreshBtn = (Button)window.FindName("RefreshButton");
+            var rootBtn = (ToggleButton)window.FindName("RootPickerButton");
+            var statusText = (TextBlock)window.FindName("StatusText");
+            Assert(Descendants<HubIcon>(upBtn).Single().Kind == "ArrowUp" && Descendants<TextBlock>(upBtn).Length == 0
+                && Equals(upBtn.ToolTip, Loc.T("Shell.0224"))
+                && Descendants<HubIcon>(refreshBtn).Single().Kind == "Refresh" && Descendants<TextBlock>(refreshBtn).Length == 0
+                && Equals(refreshBtn.ToolTip, Loc.T("Shell.0226"))
+                && rootBtn.IsVisible && Descendants<HubIcon>(rootBtn).Any(i => i.Kind == "Bookmark")
+                && window.FindName("GoButton") is null
+                && statusText.IsVisible && statusText.Text == "2 个子目录" && !statusText.Text.Contains("双击进入", StringComparison.Ordinal),
+                $"remote directory picker navigation bar or concise status mismatch (status='{statusText.Text}')");
+            SaveWindowScreenshot(window, screenshots, "remote-picker-v13-light.png");
+
+            // Bookmark toggle opens RootPickerPopup displaying RootsHeaderText and highlighted roots.
+            rootBtn.IsChecked = true;
+            Drain();
+            var rootPopup = (Popup)window.FindName("RootPickerPopup");
+            var rootsHeader = (TextBlock)window.FindName("RootsHeaderText");
+            var rootPickerList = (ListBox)window.FindName("RootPicker");
+            Assert(rootPopup.IsOpen && rootsHeader.Text == "快捷位置" && rootPickerList.Items.Count == 2,
+                "bookmark button did not open RootPickerPopup with quick-location roots");
+            rootBtn.IsChecked = false;
+            Drain();
             Assert(recordedQueries[0] is { Root: "", RelativePath: "", AbsolutePath: "/opt/workspace/app" },
                 $"first absolute query mismatch: {recordedQueries[0]}");
             Assert(pickerVm.CurrentFullPath == "/real/workspace/app"
@@ -560,15 +701,86 @@ internal static class FriendReceiversChecks
                 }
             }
 
-            // Error display: invalid relative input, not_found, permission_denied, private_directory.
+            // Double-click directory entry enters subdirectory cleanly.
+            var firstItem = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0);
+            firstItem.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = Control.MouseDoubleClickEvent
+            });
+            Until(() => !pickerVm.IsLoading && pickerVm.CurrentFullPath == "/var/data/project/sub-1");
+            Drain();
+            Assert(pickerVm.Entries.Single().Name == "leaf-a" && pickerVm.CanConfirm,
+                "double-clicking a directory row did not enter the subdirectory");
+
+            // Long path prioritizes showing tail end in both AddressBox (scrolled to right) and footer ChosenPathText (left-trimmed with ellipsis).
+            const string longPath = "/home/dev/.local/share/harnesshub-antigravity/workspace/very-deep-organization/code-party-monorepo/target-tail-dir";
+            Wait(pickerVm.NavigateToAddressAsync(longPath));
+            Drain();
+            var chosenPathText = (TextBlock)window.FindName("ChosenPathText");
+            var addressScroll = Descendants<ScrollViewer>(addressBox).FirstOrDefault(sv => sv.Name == "PART_ContentHost");
+            Assert(chosenPathText.Text.StartsWith('…') && chosenPathText.Text.EndsWith("target-tail-dir", StringComparison.Ordinal)
+                && AutomationProperties.GetName(chosenPathText).Contains(longPath, StringComparison.Ordinal)
+                && addressScroll is { ScrollableWidth: > 0, HorizontalOffset: > 0 },
+                $"long path did not prioritize showing tail end (footer='{chosenPathText.Text}', offset={addressScroll?.HorizontalOffset:0.#}/{addressScroll?.ScrollableWidth:0.#})");
+            SaveWindowScreenshot(window, screenshots, "remote-picker-v13-longpath.png");
+
+            // Empty directory displays centered empty state without bottom count.
+            Wait(pickerVm.NavigateToAddressAsync("/var/empty-dir"));
+            Drain();
+            Assert(((FrameworkElement)window.FindName("EmptyStatePanel")).IsVisible
+                && !((FrameworkElement)window.FindName("DirectoryList")).IsVisible
+                && !((FrameworkElement)window.FindName("StatusText")).IsVisible
+                && pickerVm.CanConfirm,
+                "empty directory did not show centered empty state while keeping Confirm enabled");
+            SaveWindowScreenshot(window, screenshots, "remote-picker-v13-empty.png");
+
+            // Error display: invalid relative input, not_found + centered ErrorStatePanel & Retry recovery, permission_denied, private_directory.
             Wait(pickerVm.NavigateToAddressAsync("relative/path"));
             Assert(!pickerVm.CanConfirm && pickerVm.Error is not null && pickerVm.Error.Contains("绝对路径", StringComparison.Ordinal),
                 "relative path input did not show validation error");
 
             nextErrorCode = "not_found";
             Wait(pickerVm.NavigateToAddressAsync("/var/data/missing"));
-            Assert(!pickerVm.CanConfirm && pickerVm.Error == "目录不存在，请检查路径后重试。",
-                "not_found error message mismatch: " + pickerVm.Error);
+            Drain();
+            var retryBtn = (Button)window.FindName("RetryButton");
+            Assert(!pickerVm.CanConfirm && pickerVm.Error == "目录不存在，请检查路径后重试。"
+                && ((FrameworkElement)window.FindName("ErrorStatePanel")).IsVisible
+                && ((TextBlock)window.FindName("ErrorText")).Text == pickerVm.Error
+                && retryBtn.IsVisible,
+                "not_found error message or centered ErrorStatePanel/RetryButton mismatch: " + pickerVm.Error);
+            SaveWindowScreenshot(window, screenshots, "remote-picker-v13-error.png");
+            // Retry succeeds via RetryButton (RefreshCommand) and returns to loaded state.
+            ((IInvokeProvider)new ButtonAutomationPeer(retryBtn).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Until(() => !pickerVm.IsLoading && pickerVm.IsDirectoryLoaded && pickerVm.Error is null);
+            Drain();
+            Assert(pickerVm.CanConfirm && !((FrameworkElement)window.FindName("ErrorStatePanel")).IsVisible,
+                "clicking RetryButton did not recover from failed directory read");
+
+            // Dark, HighContrast & Narrow (400px MinWidth) picker screenshots.
+            foreach (var (paletteName, shotName) in new[] { ("Dark", "remote-picker-v13-dark.png"), ("HighContrast", "remote-picker-v13-hc.png") })
+            {
+                Wait(pickerVm.NavigateToAddressAsync("/var/data/project"));
+                Drain();
+                pickerVm.SelectedEntry = pickerVm.Entries[0];
+                var dict = new ResourceDictionary { Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{paletteName}.xaml") };
+                Application.Current.Resources.MergedDictionaries.Add(dict);
+                try
+                {
+                    Drain();
+                    SaveWindowScreenshot(window, screenshots, shotName);
+                }
+                finally
+                {
+                    Application.Current.Resources.MergedDictionaries.Remove(dict);
+                    Drain();
+                }
+            }
+            window.Width = 400;
+            Wait(pickerVm.NavigateToAddressAsync(longPath));
+            Drain();
+            SaveWindowScreenshot(window, screenshots, "remote-picker-v13-narrow.png");
+            window.Width = 520;
+            Drain();
 
             nextErrorCode = "permission_denied";
             Wait(pickerVm.NavigateToAddressAsync("/root/secret"));
@@ -1648,7 +1860,7 @@ internal static class FriendReceiversChecks
                     var form = FindVisualChild<CreateGroupDialog>(host!)!;
                     Assert(FindVisualChild<Button>(form, button => button.ToolTip as string == "关闭（Esc）") is null,
                         "the create-group body duplicates window close");
-                    Assert(FindVisualChild<Button>(form, button => Equals(button.Content, "浏览远程目录")) is { Visibility: Visibility.Collapsed },
+                    Assert(FindVisualChild<Button>(form, button => button.Name == "BrowseMemberWorkspaceButton" && Equals(button.ToolTip, "浏览远程目录")) is { Visibility: Visibility.Collapsed },
                         "the form shows a browse control before the receiver has advertised roots");
                     Assert(shell.CreateGroup.Choices[0].WorkspaceHint.Contains("尚未收到接收端的目录信息", StringComparison.Ordinal),
                         "the form does not explain missing directory information");
@@ -1656,7 +1868,7 @@ internal static class FriendReceiversChecks
                     var updatedConnector = originalConnector with { ReceiverPathKind = "posix", ReceiverBrowseRoots = ["/work"] };
                     shell.CreateGroup.Offer([friend], [updatedConnector], preserveSelection: true);
                     host!.UpdateLayout();
-                    Assert(FindVisualChild<Button>(form, button => Equals(button.Content, "浏览远程目录")) is { IsVisible: true, IsEnabled: true },
+                    Assert(FindVisualChild<Button>(form, button => button.Name == "BrowseMemberWorkspaceButton" && Equals(button.ToolTip, "浏览远程目录")) is { IsVisible: true, IsEnabled: true },
                         "the browse control does not appear when the same receiver advertises roots");
                     Assert(shell.CreateGroup.Choices[0] is { IsSelected: true, WorkspacePath: "/work/manual" },
                         "refresh discarded the selected member or manually entered directory");
@@ -3077,6 +3289,18 @@ internal static class FriendReceiversChecks
     private sealed class Channel : IMessageChannel
     {
         public Task<SendOutcome> SendAsync(MessageItemViewModel message) => Task.FromResult(new SendOutcome(SendState.Received));
+    }
+
+    private static T[] Descendants<T>(DependencyObject root) where T : DependencyObject =>
+        FindVisualChildren<T>(root, _ => true).ToArray();
+
+    private static void SaveWindowScreenshot(Window window, string? screenshots, string fileName) =>
+        ModelPickerWindowChecks.Save(window, screenshots, fileName);
+
+    private sealed class CreateGroupDialogHost(CreateGroupViewModel createGroup)
+    {
+        public CreateGroupViewModel CreateGroup { get; } = createGroup;
+        public ICommand CloseCreateGroupCommand { get; } = new RelayCommand(() => { });
     }
 
     private sealed class EditFriendDialogHost(

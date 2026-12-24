@@ -491,6 +491,10 @@ public sealed class InviteFriendsViewModel : FormViewModel
     public void ClearOutsideRootConfirmation() => PendingOutsideRootConfirmation = null;
 
     public bool HasChoices => Choices.Count > 0;
+
+    public int SelectedCount => Choices.Count(choice => choice.IsSelected);
+
+    public string SelectedCountText => Loc.F("Shell.CreateGroup.SelectedCount", SelectedCount);
     public int HiddenUnavailableCount
     {
         get => hiddenUnavailableCount;
@@ -649,6 +653,10 @@ public sealed class CreateGroupViewModel : FormViewModel
 
     public bool HasChoices => Choices.Count > 0;
 
+    public int SelectedCount => Choices.Count(choice => choice.IsSelected);
+
+    public string SelectedCountText => Loc.F("Shell.CreateGroup.SelectedCount", SelectedCount);
+
     public int HiddenUnavailableCount
     {
         get => hiddenUnavailableCount;
@@ -752,7 +760,7 @@ public sealed class CreateGroupViewModel : FormViewModel
                 choice.RestoreSelection(previous[friend.AgentId].FirstOrDefault());
             else
                 choice.IsSelected = preselectedAgentId is { } target ? friend.AgentId == target : choice.CanInvite;
-            choice.SelectionStateChanged += ClearOutsideRootConfirmation;
+            choice.SelectionStateChanged += OnChoiceSelectionStateChanged;
             Choices.Add(choice);
         }
 
@@ -767,7 +775,16 @@ public sealed class CreateGroupViewModel : FormViewModel
 
         HiddenUnavailableCount = hidden;
         OnPropertyChanged(nameof(HasChoices));
+        OnPropertyChanged(nameof(SelectedCount));
+        OnPropertyChanged(nameof(SelectedCountText));
         CommandManager.InvalidateRequerySuggested();
+    }
+
+    private void OnChoiceSelectionStateChanged()
+    {
+        ClearOutsideRootConfirmation();
+        OnPropertyChanged(nameof(SelectedCount));
+        OnPropertyChanged(nameof(SelectedCountText));
     }
 
     public void SetError(string? message)
@@ -803,6 +820,8 @@ public sealed class CreateGroupViewModel : FormViewModel
         Name = string.Empty;
         Folder = string.Empty;
         HiddenUnavailableCount = 0;
+        OnPropertyChanged(nameof(SelectedCount));
+        OnPropertyChanged(nameof(SelectedCountText));
     }
 }
 
