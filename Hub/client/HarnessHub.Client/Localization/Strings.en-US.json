@@ -4905,6 +4905,8 @@
   "Member.Card.HistoryScope": "Completed turns reported for this member in this branch. May include multiple native sessions.",
   "Member.Card.LoadedTotal": "Loaded subtotal",
   "Member.Card.HistoryTotal": "Total",
+  "Member.Card.ContextCompacted": "Compacted {0}×",
+  "Member.Card.ContextCompactionLastKnown": "Last reported compaction count for this session",
   "Member.Card.HistoryTotals": "Input and output tokens and elapsed time for loaded turns. * indicates partial coverage.",
   "Member.Card.HistoryChanged": "Turn history changed. Reload to continue.",
   "Member.Card.ShowHistory": "Expand",

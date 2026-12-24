@@ -117,6 +117,8 @@
 
 桌面 `BranchSessionView.runtime` 是该会话经过校验的运行指标（沿用 `ReceiverRuntime`，包括本次会话的 Token、上下文与费用）。仅当前会话身份及活租约下的报告可提供；缺报、过期或尚无计量时为 null。界面切换所显示分支时重新计算全景，不能借用基础会话或其他分支的指标；公开 `session_summary` 与 Harness 参与上下文不增加此字段。
 
+会话历史快照保留同一会话绑定最后一次已上报的 `context.compaction_count`。后续上报缺少次数时保留该值，已确认的 0 可以覆盖旧值。悬停卡优先显示当前计数，再读取该会话的历史值，只显示大于 0 的次数。旧次数不作为当前上下文占用。
+
 桌面 `BranchSessionView.last_outcome` 与 `error` 使用同一报告身份围栏，类型分别为 `ReceiverOutcome` 与 `ReceiverError`。基础会话取顶层报告，其他会话取各自的 `branch_sessions[]` 元素。报告没有对应字段时保持 null，禁止借用其他会话或解释通用 `unknown` 为特定中断原因。两字段仅供桌面读取，不进入公开汇总、事件或 Harness 参与上下文。
 
 当当前会话报告有排队消息、没有在途回合或待用户处理项，并且当前租约、会话代次与模型选择对应的回执为 `failed/catalog_changed` 时，桌面视图显示 `activity=blocked` 与 `error.code=model_unavailable`。队列计数保留。该错误由桌面查询据现有回执得出，接收端报告格式及公开汇总保持原有语义。收到新模型选择后，旧回执不再阻挡桌面显示实际队列状态。

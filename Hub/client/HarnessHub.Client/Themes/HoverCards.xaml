@@ -294,6 +294,12 @@
                 </WrapPanel>
             </StackPanel>
 
+            <TextBlock x:Name="ContextCompactionCount" Text="{Binding ContextCompactionText}" FontSize="11"
+                       HorizontalAlignment="Right" Margin="14,1,14,0"
+                       Foreground="{DynamicResource Brush.TextSubtle}" Opacity="{Binding NumbersOpacity}"
+                       ToolTip="{Binding ContextCompactionToolTip}"
+                       Visibility="{Binding ContextCompactionText, Converter={StaticResource HoverCard.VisibleWhen}}" />
+
             <!-- 额度：每项一行，百分比取整；不显示“另有 N 项” -->
             <StackPanel x:Name="HoverQuota" Margin="14,12,14,0"
                         Visibility="{Binding HasHoverQuota, Converter={StaticResource HoverCard.VisibleWhen}}">

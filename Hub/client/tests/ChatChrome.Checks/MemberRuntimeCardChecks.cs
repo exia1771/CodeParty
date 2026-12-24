@@ -329,8 +329,25 @@ internal static class MemberRuntimeCardChecks
                     Math.Abs(ring.Value - bar.FirstShare - bar.SecondShare - bar.ThirdShare) < 1e-6),
                     "hover avatar ring diverged from the selected branch snapshot or context bar");
             }
+            void CheckCompaction(long? expected)
+            {
+                Phase1MainWindowFixture.Drain();
+                var label = FindNamed<TextBlock>(presenter, "ContextCompactionCount")!;
+                var text = expected is { } count ? Loc.F("Member.Card.ContextCompacted", count) : null;
+                Assert(label.IsVisible == expected.HasValue && (text is null ||
+                    label.Text == text && model.RuntimeCard.AccessibleText.Contains(text, StringComparison.Ordinal)),
+                    "the avatar card did not show only the known positive compaction count");
+                var bar = FindNamed<ContextBar>(presenter, "ContextUsageBar")!;
+                if (label.IsVisible && bar.IsVisible)
+                {
+                    var right = label.TranslatePoint(new Point(label.ActualWidth, 0), bar);
+                    Assert(Math.Abs(right.X - bar.ActualWidth) < 1 && right.Y >= bar.ActualHeight,
+                        "the compaction count did not line up below the end of the context bar");
+                }
+            }
             model.UpdateCurrentPlan(Plan(ReceiverWorkPlanStatuses.InProgress));
             CheckRatio(null);
+            CheckCompaction(null);
             var runtime = Runtime(context: true);
             var measured = history with { Runtime = runtime };
             model.UpdateHistoricalRuntime(measured);
@@ -338,9 +355,11 @@ internal static class MemberRuntimeCardChecks
             model.UpdateHistoricalRuntime(measured with { Runtime = runtime with
             {
                 Context = runtime.Context! with { UsedTokens = Counter(330_000),
-                    WindowTokens = new WindowValue { Value = 475_000, Quality = MetricQuality.Reported } }
+                    WindowTokens = new WindowValue { Value = 475_000, Quality = MetricQuality.Reported },
+                    CompactionCount = 3 }
             } });
             CheckRatio(330d / 475);
+            CheckCompaction(3);
             if (screenshots is not null)
             {
                 Phase1MainWindowFixture.PumpTask(Task.Delay(500));
@@ -348,8 +367,24 @@ internal static class MemberRuntimeCardChecks
             }
             model.UpdateCurrentPlan(null);
             CheckRatio(330d / 475);
+            void Report(ReceiverRuntime? sample) => model.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Activity = ReceiverActivities.Responding, Session = ReceiverSessionStates.Ready,
+                Runtime = sample, ReportedAt = now, ExpiresAt = now.AddMinutes(5)
+            }, true, now));
+            Report(runtime);
+            CheckRatio(0.41);
+            CheckCompaction(3);
+            Assert(model.RuntimeCard.ContextCompactionToolTip == Loc.T("Member.Card.ContextCompactionLastKnown"),
+                "last known compactions were not labeled as a saved count");
+            Report(runtime with { Context = runtime.Context! with { CompactionCount = 0 } });
+            CheckCompaction(null);
+            Report(runtime with { Context = runtime.Context! with { CompactionCount = 4 } });
+            CheckCompaction(4);
             model.UpdateHistoricalRuntime(BranchReceiverProjection.Member(member, sessions, Guid.NewGuid(), now).HistoricalRuntime);
+            Report(null);
             CheckRatio(null);
+            CheckCompaction(null);
         }
         finally { window.Close(); }
         Assert(model.RuntimeCard.HistoricalRuntimeText is null && !ReferenceEquals(model.RuntimeCard, card),

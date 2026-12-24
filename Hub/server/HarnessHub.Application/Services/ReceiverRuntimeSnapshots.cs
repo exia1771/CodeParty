@@ -3,6 +3,7 @@ using System.Text.Json;
 using HarnessHub.Application.Abstractions;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
+using HarnessHub.Contracts.Telemetry;
 using HarnessHub.Domain;
 
 namespace HarnessHub.Application.Services;
@@ -121,6 +122,24 @@ internal static class ReceiverRuntimeSnapshots
             row = session.Query<ReceiverRuntimeSnapshot>().SingleOrDefault(item => item.ProjectId == member.ProjectId &&
                 item.MembershipId == key.MembershipId && item.BranchId == key.BranchId && item.ConnectorId == key.ConnectorId &&
                 item.Generation == key.Generation && item.SessionKey == key.SessionKey);
+        }
+
+        if (row is not null)
+        {
+            if (summary.ObservedAt < row.ObservedAt) return;
+            if (summary.Context?.CompactionCount is null &&
+                ReadRuntime(row.RuntimeJson)?.Context?.CompactionCount is { } count)
+            {
+                // The count belongs to the session. Keep it across observations that lack a
+                // count, without carrying past occupancy into a new observation.
+                var context = summary.Context ?? new ReceiverRuntimeContext
+                {
+                    UsedTokens = new CounterValue { Quality = MetricQuality.Unknown },
+                    WindowTokens = new WindowValue { Quality = MetricQuality.Unknown },
+                    Basis = ContextBasis.Unknown
+                };
+                summary = summary with { Context = context with { CompactionCount = count } };
+            }
         }
 
         var json = JsonSerializer.Serialize(summary, HarnessJson.Options);

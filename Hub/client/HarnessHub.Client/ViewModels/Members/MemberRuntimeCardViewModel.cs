@@ -56,6 +56,13 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
     public MemberViewModel Member { get; }
 
     public SessionContextViewModel Context { get; }
+    private long? CurrentCompactionCount => Runtime?.Runtime.Context?.CompactionCount;
+    public string? ContextCompactionText =>
+        (CurrentCompactionCount ?? Member.HistoricalRuntime?.Runtime.Context?.CompactionCount) is > 0 and { } count
+            ? Loc.F("Member.Card.ContextCompacted", count) : null;
+    public string? ContextCompactionToolTip =>
+        ContextCompactionText is not null && (CurrentCompactionCount is null || IsHistorical)
+            ? Loc.T("Member.Card.ContextCompactionLastKnown") : null;
     // Composition is only painted when all three parts are known. Otherwise the occupancy bar stays used / remaining.
     public double ContextFirstShare => Context.HasComposition ? Context.UsedShare * Context.SystemShare : Context.UsedShare;
     public double ContextSecondShare => Context.HasComposition ? Context.UsedShare * Context.ToolsShare : 0;
@@ -348,7 +355,8 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
 
     public bool HasSummaryMetrics => SummaryMetrics.Count > 0;
 
-    public bool HasHoverContext => Context.HasContext;
+    public bool HasHoverContext => Runtime?.Runtime.Context is { } context
+        && (context.UsedTokens.Value is not null || context.WindowTokens.Value is not null || Context.HasAnyKnownBreakdown);
 
     public bool HasHoverQuota => HoverQuotaMeters.Count > 0;
 
@@ -448,6 +456,7 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
             parts.Add(ReasoningAccessibleText);
             parts.Add(CacheHitAccessibleText);
             parts.Add(ContextAccessibleText);
+            if (ContextCompactionText is { } compactions) parts.Add(compactions);
             parts.Add(SessionTokensIsMissing
                 ? Loc.T("Member.0299")
                 : $"{SessionLabel} Token {SessionTokensValue}");

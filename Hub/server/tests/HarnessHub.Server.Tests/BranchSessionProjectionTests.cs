@@ -160,6 +160,54 @@ public sealed class BranchSessionProjectionTests(ServerTestFixture fixture) : IC
     }
 
     [Fact]
+    public async Task Compaction_count_survives_partial_observations_within_one_session_binding()
+    {
+        var route = await RouteAsync();
+        var branch = await OpenBranchAsync(route);
+        var branchId = branch.BranchId;
+        var baseId = route.Binding.BranchId!.Value;
+        var runtime = Runtime(120, 60, "0.12");
+        var primary = runtime with { Context = runtime.Context! with { CompactionCount = 2 } };
+        var extra = runtime with { Context = runtime.Context! with { CompactionCount = 7 } };
+        var element = Element(branch);
+        await ReportAsync(route, element with { Runtime = extra }, baseRuntime: primary);
+
+        var next = Runtime(300, 42, "0.30");
+        await ReportAsync(route, element with { Runtime = next with { Context = null } }, baseRuntime: next);
+        var primaryView = await BranchAsync(route, baseId);
+        Assert.Null(primaryView.Runtime!.Context!.CompactionCount);
+        Assert.Equal(2, primaryView.HistoricalRuntime!.Runtime.Context!.CompactionCount);
+        Assert.Equal(42, primaryView.HistoricalRuntime.Runtime.Context.UsedTokens.Value);
+        var branchView = await BranchAsync(route, branchId);
+        Assert.Null(branchView.Runtime!.Context);
+        Assert.Equal(7, branchView.HistoricalRuntime!.Runtime.Context!.CompactionCount);
+        Assert.Null(branchView.HistoricalRuntime.Runtime.Context.UsedTokens.Value);
+
+        var outdated = runtime with { ObservedAt = runtime.ObservedAt.AddSeconds(-1),
+            Context = runtime.Context! with { CompactionCount = 99 } };
+        await ReportAsync(route, element with { Runtime = outdated });
+        Assert.Equal(7, (await BranchAsync(route, branchId)).HistoricalRuntime!.Runtime.Context!.CompactionCount);
+
+        var updated = Runtime(350, 45, "0.35");
+        await ReportAsync(route, element with { Runtime = updated with
+        {
+            Context = updated.Context! with { CompactionCount = 8 }
+        } }, baseRuntime: updated with { Context = updated.Context! with { CompactionCount = 0 } });
+        Assert.Equal(8, (await BranchAsync(route, branchId)).HistoricalRuntime!.Runtime.Context!.CompactionCount);
+        Assert.Equal(0, (await BranchAsync(route, baseId)).HistoricalRuntime!.Runtime.Context!.CompactionCount);
+
+        await Admin.CloseBranchSessionsForRestartAsync();
+        var closed = await BranchAsync(route, branchId);
+        Assert.Equal(8, closed.HistoricalRuntime!.Runtime.Context!.CompactionCount);
+        await Admin.RequestReceiverSessionAsync(route.ProjectId, new RequestReceiverSessionCommand
+        {
+            MembershipId = route.MembershipId, BranchId = branchId, ExpectedGeneration = branch.SessionGeneration
+        }, fixture.Options());
+        await ReportAsync(route, element with { Runtime = extra });
+        AssertNullHistory(await BranchAsync(route, branchId));
+    }
+
+    [Fact]
     public async Task Runtime_history_survives_restart_without_restoring_turn_activity_or_inventing_session_usage()
     {
         var route = await RouteAsync();

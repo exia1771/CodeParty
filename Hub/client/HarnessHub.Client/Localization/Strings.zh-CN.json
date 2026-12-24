@@ -4905,6 +4905,8 @@
   "Member.Card.HistoryScope": "只含这位好友在当前分支上报的已完成轮次，可能跨多个原生会话。",
   "Member.Card.LoadedTotal": "已加载合计",
   "Member.Card.HistoryTotal": "合计",
+  "Member.Card.ContextCompacted": "已压缩 {0} 次",
+  "Member.Card.ContextCompactionLastKnown": "本会话最后一次上报的压缩次数",
   "Member.Card.HistoryTotals": "已加载轮次的输入、输出 Token 和耗时合计。* 表示只有部分轮次提供了这项数据。",
   "Member.Card.HistoryChanged": "轮次记录已变化，请重新读取。",
   "Member.Card.ShowHistory": "展开",
