@@ -15,6 +15,7 @@ using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
+using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Members;
@@ -126,6 +127,8 @@ internal static class MemberTurnHistoryChecks
         var read = f.NextRead();
         Assert(read.Query.IncludeSnapshots, "snapshot-capable service did not receive the opt-in");
         var entry = Entry(Guid.NewGuid(), 1);
+        const string command = "dotnet test --nologo --filter DuplicateCommandText";
+        const string activeStep = "运行真实 WPF 校验与全套整窗截图";
         var row = entry with
         {
             Turn = entry.Turn with
@@ -140,9 +143,10 @@ internal static class MemberTurnHistoryChecks
                     OutputTokens = Counter(44_918), ElapsedMs = Counter(1_488_000)
                 }
             },
-            Snapshot = new([new("git status", "completed", 250)],
-                [new("Prepare fixture", "completed"), new("Build fixture", "in_progress"), new("Review", "pending")],
-                ["helper-A", "helper-B"], 2, ["Synthetic input"])
+            Snapshot = new([new(command, "completed", 10_000), new(command, "running", 10_000)],
+                [new("对齐活动快照边界与历史保留", "completed"), new("气泡内历史导航与任意条目跳转", "completed"),
+                 new("迁移上下文环、速率与居中收窄输入卡", "completed"), new(activeStep, "in_progress")],
+                ["布局检查", "键盘回归"], 2, ["请核对窄窗口下的任务清单和命令详情。"])
         };
         read.Result.SetResult(new MemberTurnHistoryPage { Items = [row, Entry(entry.ConnectorId, 2)], TotalCount = 2 });
         Until(() => f.View.Card.HistoryCount == 2, "snapshot page did not load");
@@ -154,12 +158,14 @@ internal static class MemberTurnHistoryChecks
         var labels = Program.Descendants<TextBlock>(f.View).Where(b => b.IsVisible).Select(b => b.Text).ToArray();
         Assert(new[] { "35.3M tok", "44.9k tok", "34.9M tok", "14.9k tok", "24.8 min", "30.2 tok/s", "$0.48" }
             .All(labels.Contains) && !labels.Contains("35,329,460"), "detail units or token precision are incorrect");
-        Assert(labels.Contains("2/3") && labels.Contains("Build fixture") &&
-            !labels.Intersect(["Prepare fixture", "helper-A", "git status", "Synthetic input"]).Any() &&
+        Assert(labels.Contains("4/4") && labels.Contains(activeStep) &&
+            !labels.Intersect([row.Snapshot.Tasks[0].Text, "布局检查", command, row.Snapshot.Messages[0]]).Any() &&
             current.DetailMetrics.Count() == 6 && labels.Count(t => t == "$0.48") == 1,
             "snapshot summary was expanded, showed the wrong step or repeated the cost");
         SaveElement(f.View, screenshots, "member-turn-snapshot-narrow.png");
         var buttons = SnapshotButtons(f.View);
+        Assert(!Program.Descendants<FrameworkElement>(buttons["Tasks"]).Any(item => item.Name == "StepChevron"),
+            "step summary retained a dropdown arrow");
         Assert(buttons.Count == 4 && buttons.Values.All(t => !string.IsNullOrEmpty(AutomationProperties.GetName(t))
             && t.ToolTip != null && t.IsTabStop && t.FontSize >= 13), "snapshot controls were missing or inaccessible");
         var body = Program.Descendants<Border>(f.View).Single(b => b.Name == "TurnDetailBody" && b.DataContext == current);
@@ -173,34 +179,43 @@ internal static class MemberTurnHistoryChecks
             Environment.TickCount, Key.Enter) { RoutedEvent = Keyboard.KeyDownEvent });
         Drain();
         var plan = Records(f.View);
-        Assert(Shows(plan, "Prepare fixture") && Shows(plan, "Review") && !Shows(plan, "git status") &&
-            Program.Descendants<TextBlock>(plan).Count(t => t.Name == "StepText") == 3, "wrong flyout step list");
+        Assert(!f.DetailGroup.Work.IsWatched && row.Snapshot.Tasks.All(t => Shows(plan, t.Text)) && !Shows(plan, command) &&
+            Program.Descendants<TextBlock>(plan).Count(t => t.Name == "StepText") == 4, "wrong flyout step list");
+        SaveElement(plan, screenshots, "member-history-plan.png");
         SaveRecords(f.View, plan, screenshots, "member-turn-steps-narrow.png");
         Escape(plan);
         Assert(f.View.SnapshotPopup.Current == null && buttons["Tasks"].IsKeyboardFocused && f.Window.IsVisible,
             "Escape failed to dismiss the step popup and restore the trigger");
         Invoke(buttons["Terminal"]);
         var commands = Records(f.View);
-        Assert(Program.Descendants<TextBox>(commands).Single(b => b.Name == "CommandText").Text == "git status"
-            && !Shows(commands, "Review"), "command popup was not scoped to the saved commands");
+        SaveRecords(f.View, commands, screenshots, "member-turn-tools-narrow.png");
+        Assert(ExpandCommand(commands, 1).Text == command && !Shows(commands, activeStep) && !f.DetailGroup.Work.IsWatched
+            && ((ActivityFlyoutViewModel)commands.DataContext).DisplayItems is [{ IsExpanded: false }, { IsExpanded: true, IsRunning: false }],
+            "command popup was not scoped to a single saved item");
+        SaveElement(commands, screenshots, "member-history-command-expanded.png");
         SaveRecords(f.View, commands, screenshots, "member-turn-commands-narrow.png");
         Invoke(buttons["Bot"]);
         var agents = Records(f.View);
-        Assert(Shows(agents, "helper-A") && Shows(agents, "helper-B") && !commands.IsVisible, "wrong subagent popup");
+        Assert(Shows(agents, "布局检查") && Shows(agents, "键盘回归") && !commands.IsVisible, "wrong subagent popup");
         SaveRecords(f.View, agents, screenshots, "member-turn-agents-narrow.png");
+        Invoke((Button)agents.FindName("FlyoutClose"));
+        Assert(f.View.SnapshotPopup.Current == null && buttons["Bot"].IsKeyboardFocused, "close did not restore its trigger");
+        Invoke(buttons["Bot"]);
+        Records(f.View);
         Invoke(buttons["Bot"]);
         Assert(f.View.SnapshotPopup.Current == null, "same trigger did not dismiss its popup");
         Invoke(buttons["Chat"]);
         var messages = Records(f.View);
-        Assert(Shows(messages, "Synthetic input") && !Shows(messages, "helper-A") && current.IsExpanded && f.Reads.IsEmpty
-            && body.ActualHeight == height && !Shows(f.View, "Synthetic input"), "popup expanded the row or reloaded data");
+        Assert(Program.Descendants<TextBox>(messages).Any(t => t.Name == "QuoteSourceText" && t.Text == row.Snapshot.Messages[0] && t.IsReadOnly)
+            && !Shows(messages, "布局检查") && current.IsExpanded && f.Reads.IsEmpty
+            && body.ActualHeight == height && !Shows(f.View, row.Snapshot.Messages[0]), "popup expanded the row or reloaded data");
         SaveRecords(f.View, messages, screenshots, "member-turn-messages-narrow.png");
         Invoke(button);
         Assert(f.View.SnapshotPopup.Current == null, "collapsing a turn left its popup on screen");
         var old = f.View.Card.Turns[2];
         Invoke(Program.Descendants<Button>(f.View).Single(b => b.Name == "CompletedTurnButton" && b.DataContext == old));
         Assert(old.IsExpanded && old.DetailMetrics.Any() && old.SnapshotPlan == null && old.SnapshotMetrics.Count == 0 &&
-            !Program.Descendants<TextBlock>(f.View).Any(b => b.IsVisible && b.Text.Contains("helper-A")),
+            !Program.Descendants<TextBlock>(f.View).Any(b => b.IsVisible && b.Text.Contains("布局检查")),
             "legacy usage was hidden or inherited another turn's snapshot");
         Invoke(button);
         Invoke(SnapshotButtons(f.View)["Chat"]);
@@ -291,7 +306,7 @@ internal static class MemberTurnHistoryChecks
         Assert(popup.IsOpen && agents.IsKeyboardFocused && view.SnapshotPopup.Current == null, "inner Escape closed the avatar");
         var terminal = SnapshotButtons(view)["Terminal"];
         Invoke(terminal);
-        var command = Program.Descendants<TextBox>(Records(view)).Single(b => b.Name == "CommandText");
+        var command = ExpandCommand(Records(view));
         command.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
             { RoutedEvent = Mouse.PreviewMouseDownEvent });
         command.Focus();
@@ -307,11 +322,11 @@ internal static class MemberTurnHistoryChecks
             $"wrong popup state on row change: inner={view.SnapshotPopup.Current?.IsOpen}, outer={popup.IsOpen}");
         var other = Program.Descendants<Button>(view).Last(b => b.IsVisible && b.DataContext is MemberDetailTurnViewModel.Section { Icon: "Terminal" });
         Invoke(other);
-        Assert(Program.Descendants<TextBox>(Records(view)).Single(b => b.Name == "CommandText").Text == "git diff",
+        Assert(ExpandCommand(Records(view)).Text == "git diff",
             "two native turns shared command content");
         Invoke(SnapshotButtons(view)["Chat"]);
         var longCard = Records(view);
-        var scroll = Program.Descendants<ScrollViewer>(longCard).Single();
+        var scroll = (ScrollViewer)longCard.FindName("RecordScroll");
         scroll.ScrollToBottom();
         Drain();
         Assert(scroll.ScrollableHeight > 0 && scroll.VerticalOffset > 0 && scroll.ScrollableWidth == 0 && popup.IsOpen,
@@ -560,11 +575,27 @@ internal static class MemberTurnHistoryChecks
         Program.Descendants<Button>(view).Where(b => b.IsVisible && b.DataContext is MemberDetailTurnViewModel.Section)
             .GroupBy(b => ((MemberDetailTurnViewModel.Section)b.DataContext).Icon).ToDictionary(g => g.Key, g => g.First());
 
-    private static FrameworkElement Records(MemberDetailView view)
+    private static TextBox ExpandCommand(ActivityFlyoutView panel, int index = 0)
+    {
+        var item = ((ActivityFlyoutViewModel)panel.DataContext).DisplayItems[index];
+        Assert(!item.IsRunning && !item.IsExpanded && item.TimeTip == null && string.IsNullOrEmpty(item.OffsetText),
+            "native command invented live state or a recorded start time");
+        var toggle = Program.Descendants<ToggleButton>(panel).Single(b => b.Name == "RowToggle" && b.DataContext == item);
+        ((IToggleProvider)new ToggleButtonAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)!).Toggle();
+        Drain();
+        Assert(item.IsExpanded && Program.Descendants<FrameworkElement>(panel).Any(t => t.Name == "StatusIcon"),
+            "shared command timeline did not expand with its status icon");
+        return Program.Descendants<TextBox>(panel).Single(b => b.Name == "CommandText");
+    }
+
+    private static ActivityFlyoutView Records(MemberDetailView view)
     {
         Until(() => view.SnapshotPopup.Current is { IsOpen: true, Child.IsVisible: true }, "snapshot popup did not open");
-        var card = (FrameworkElement)view.SnapshotPopup.Current!.Child;
-        Assert(card.ActualWidth is > 0 and <= 320 && card.ActualHeight <= 324, "snapshot exceeded its compact bounds");
+        var card = (ActivityFlyoutView)view.SnapshotPopup.Current!.Child;
+        Assert(card is { DataContext: ActivityFlyoutViewModel { IsTurnSnapshot: true, IsHistoricalRound: true, CanPopOut: false } }
+            && card.ActualWidth > 0 && card.ActualWidth <= view.ActualWidth + 1 && card.ActualHeight <= 662 &&
+            ((Button)card.FindName("FlyoutClose")).IsVisible && !((Button)card.FindName("FlyoutPopOut")).IsVisible &&
+            ((FrameworkElement)card.FindName("FlyoutIdentity")).ContextMenu == null, "expected one read-only activity flyout");
         return card;
     }
 
@@ -607,6 +638,7 @@ internal static class MemberTurnHistoryChecks
 
     private static void Escape(FrameworkElement target)
     {
+        if (target is ActivityFlyoutView panel) target = (Button)panel.FindName("FlyoutClose");
         target.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(target)!,
             Environment.TickCount, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
         Drain();

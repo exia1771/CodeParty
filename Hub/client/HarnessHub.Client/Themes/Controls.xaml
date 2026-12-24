@@ -1326,6 +1326,26 @@
         </Setter>
     </Style>
 
+    <!-- Text-only chat records can also be shown without live actions in a saved turn. -->
+    <DataTemplate x:Key="ChatQuoteBody">
+        <Border Background="{DynamicResource Brush.InfoSoft}" CornerRadius="7" Padding="10,7">
+            <TextBox x:Name="QuoteSourceText" Style="{StaticResource SelectableText}"
+                     Text="{Binding Mode=OneWay}" IsTabStop="True" />
+        </Border>
+    </DataTemplate>
+
+    <DataTemplate x:Key="ChatSubagentName">
+        <DockPanel>
+            <Border Width="18" Height="18" CornerRadius="5" Margin="0,0,7,0"
+                    Background="{DynamicResource Brush.Timeline.SubagentSoft}" VerticalAlignment="Center">
+                <controls:HubIcon Kind="Bot" Width="11" Height="11" Foreground="{DynamicResource Brush.Timeline.Subagent}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+            <TextBlock x:Name="SubagentTitleText" Text="{Binding}" FontWeight="SemiBold"
+                       Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" VerticalAlignment="Center" />
+        </DockPanel>
+    </DataTemplate>
+
     <Style x:Key="FormTextBox" TargetType="TextBox">
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
         <Setter Property="CaretBrush" Value="{DynamicResource Brush.AccentStrong}" />

@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Client.Views.Chat;
 
@@ -133,29 +134,10 @@ public partial class MemberDetailView : UserControl
 
     private void OnSnapshotClick(object sender, RoutedEventArgs args)
     {
-        if (sender is not Button { DataContext: MemberDetailTurnViewModel.Section section } anchor) return;
-        // Use the chat flyout's read-only content, never its live work subscription or commands.
-        var template = section.Icon switch
-        {
-            "Tasks" => "FlyoutStepContent",
-            "Terminal" => "SnapshotCommand",
-            _ => null
-        };
-        if (template is not null)
-        {
-            var records = new ItemsControl
-            {
-                Focusable = false, ItemsSource = section.Items, ItemTemplate = (DataTemplate)FindResource(template)
-            };
-            records.Resources["WorkTimeline.Font.Code"] = 13.5;
-            records.Resources["WorkTimeline.Font.Body"] = 14d;
-            SnapshotPopup.Open(anchor, args, section.Icon, section.Heading, [], records, history: true);
-        }
-        else
-        {
-            var rows = section.Items.Select((item, i) => (section.Icon, (i + 1).ToString(), item.Text)).ToArray();
-            SnapshotPopup.Open(anchor, args, section.Icon, section.Heading, rows, history: true);
-        }
+        if (sender is not Button { DataContext: MemberDetailTurnViewModel.Section section } anchor ||
+            observedMember is not { } member || observedGroup is not { } group) return;
+        SnapshotPopup.OpenFlyout(anchor, anchor.Tag as FrameworkElement ?? anchor, args, () => new ActivityFlyoutView(
+            new ActivityFlyoutViewModel(group, member, section), ActualWidth));
     }
 
     private void OnTurnRowClick(object sender, RoutedEventArgs args)

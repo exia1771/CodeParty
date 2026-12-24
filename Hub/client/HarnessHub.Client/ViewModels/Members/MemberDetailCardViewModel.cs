@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Contracts.Receivers;
@@ -467,21 +468,16 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
         HasCost || HasElapsed || Timestamp is not null || lastSnapshot.Activity is not null);
 
     public sealed record Metric(string Label, string Value, string? Hint = null);
-    public sealed record SnapshotItem(string Text, string? Detail = null, string? Status = null, int Index = 0, int Total = 0)
+    public sealed record Section(ActivityFlyoutMode Mode, string TurnKey, MemberTurnSnapshotView Snapshot,
+        string Heading, string Count, string? StepText = null)
     {
-        public string IndexText => Index.ToString(CultureInfo.CurrentCulture);
-        public bool IsFirst => Index == 1;
-        public bool IsLast => Index == Total;
-        public string? StatusLabel => Detail;
-        public bool IsCompleted => Status == ReceiverWorkPlanStatuses.Completed;
-        public bool IsInProgress => Status == ReceiverWorkPlanStatuses.InProgress;
-        public bool IsLastActive => false; // A saved step never represents a stale live connection.
-        public string StatusIcon => WorkText.ItemStatusIcon(Status ?? string.Empty);
-    }
-
-    public sealed record Section(string Heading, string Icon, string Count, IEnumerable<SnapshotItem> Items,
-        string? StepText = null)
-    {
+        public string Icon => Mode switch
+        {
+            ActivityFlyoutMode.Plan => "Tasks",
+            ActivityFlyoutMode.Activity => "Terminal",
+            ActivityFlyoutMode.Subagents => "Bot",
+            _ => "Chat"
+        };
         public string Caption => $"{Heading} {Count} {StepText}".TrimEnd();
     }
 
@@ -516,28 +512,19 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
                 i => tasks[i].Status == ReceiverWorkPlanStatuses.InProgress, -1);
             if (index < 0) index = Enumerable.Range(0, tasks.Count).FirstOrDefault(
                 i => tasks[i].Status == ReceiverWorkPlanStatuses.Pending, tasks.Count - 1);
-            SnapshotPlan = new(Loc.T("Chat.List.Tasks"), "Tasks", $"{index + 1}/{tasks.Count}",
-                tasks.Select((t, i) => new SnapshotItem(t.Text, WorkText.PlanStatusLabel(t.Status), t.Status, i + 1, tasks.Count)),
-                tasks[index].Text);
+            SnapshotPlan = new(ActivityFlyoutMode.Plan, Key, activity, Loc.T("Chat.List.Tasks"),
+                $"{index + 1}/{tasks.Count}", tasks[index].Text);
         }
 
         var metrics = new List<Section>();
         if (activity.Commands.Count > 0)
-            metrics.Add(new(Loc.T("Chat.List.Tool.command"), "Terminal", activity.Commands.Count.ToString(),
-                activity.Commands.Select(c => new SnapshotItem(c.Preview ?? Loc.T("Chat.List.Tool.command"),
-                    WorkText.ItemStatusLabel(c.Status) + (c.DurationMs is { } ms ? $" · {MetricText.ReadableDuration(ms)}" : ""), c.Status))));
-        var labels = activity.SubagentLabels;
-        var agents = Math.Max(labels.Count, activity.SubagentCount ?? 0);
+            metrics.Add(new(ActivityFlyoutMode.Activity, Key, activity,
+                Loc.T("Chat.List.Tool.command"), activity.Commands.Count.ToString()));
+        var agents = Math.Max(activity.SubagentLabels.Count, activity.SubagentCount ?? 0);
         if (agents > 0)
-        {
-            var items = labels.Select(label => new SnapshotItem(label));
-            if (agents > labels.Count)
-                items = items.Append(new(Loc.F("Member.Card.UnnamedAgents", agents - labels.Count)));
-            metrics.Add(new(Loc.T("Chat.List.Subagents"), "Bot", agents.ToString(), items));
-        }
+            metrics.Add(new(ActivityFlyoutMode.Subagents, Key, activity, Loc.T("Chat.List.Subagents"), agents.ToString()));
         if (activity.Messages.Count > 0)
-            metrics.Add(new(Loc.T("Member.Card.Received"), "Chat", activity.Messages.Count.ToString(),
-                activity.Messages.Select(text => new SnapshotItem(text))));
+            metrics.Add(new(ActivityFlyoutMode.Messages, Key, activity, Loc.T("Member.Card.Received"), activity.Messages.Count.ToString()));
         SnapshotMetrics = metrics;
     }
 

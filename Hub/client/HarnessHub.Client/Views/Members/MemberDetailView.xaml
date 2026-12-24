@@ -12,10 +12,6 @@
              behaviors:HubWindowChrome.TitleIcon="Person"
              x:Name="Root" Focusable="True" IsTabStop="False" FocusVisualStyle="{x:Null}">
     <UserControl.Resources>
-        <ResourceDictionary>
-        <ResourceDictionary.MergedDictionaries>
-            <ResourceDictionary Source="pack://application:,,,/HarnessHub.Client;component/Views/Overview/WorkTimelineTemplates.xaml" />
-        </ResourceDictionary.MergedDictionaries>
         <Style x:Key="CardCaption" TargetType="TextBlock">
             <Setter Property="FontSize" Value="11.5" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
@@ -149,16 +145,6 @@
             <Setter Property="AutomationProperties.Name" Value="{Binding Caption}" />
             <Setter Property="ToolTip" Value="{Binding Caption}" />
         </Style>
-        <DataTemplate x:Key="SnapshotCommand">
-            <StackPanel Margin="0,4,0,7">
-                <StackPanel Orientation="Horizontal">
-                    <controls:HubIcon Kind="{Binding StatusIcon}" Width="14" Height="14" VerticalAlignment="Center"
-                                      Foreground="{DynamicResource Brush.TextMuted}" />
-                    <TextBlock Text="{Binding Detail}" FontSize="13" Margin="6,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
-                </StackPanel>
-                <ContentPresenter Content="{Binding Text}" ContentTemplate="{StaticResource TimelineCommandTemplate}" />
-            </StackPanel>
-        </DataTemplate>
 
         <!-- 进行中的轮次置顶，已完成的轮次可原位展开用量和历史快照。 -->
         <DataTemplate x:Key="TurnRowTemplate" DataType="{x:Type members:MemberDetailTurnViewModel}">
@@ -282,13 +268,12 @@
                             <StackPanel DataContext="{Binding SnapshotPlan}"
                                         Visibility="{Binding Converter={StaticResource VisibleWhen}}">
                                 <Button Click="OnSnapshotClick" x:Name="SnapshotStep" Style="{StaticResource SnapshotButton}"
+                                        Tag="{Binding ElementName=TurnDetailBody}"
                                               HorizontalContentAlignment="Stretch" Margin="0,2,0,2">
                                     <DockPanel>
                                         <TextBlock Text="{Binding Count}" FontSize="13.5" FontWeight="SemiBold"
                                                    Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.AccentStrong}"
                                                    Margin="0,0,6,0" VerticalAlignment="Center" />
-                                        <controls:HubIcon x:Name="StepChevron" Kind="ChevronDown" Width="13" Height="13"
-                                                          DockPanel.Dock="Right" Margin="4,0,0,0" VerticalAlignment="Center" />
                                         <TextBlock Text="{Binding StepText}" FontSize="14" Foreground="{DynamicResource Brush.Text}"
                                                    TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                     </DockPanel>
@@ -324,7 +309,6 @@
                 </StackPanel>
             </Border>
         </DataTemplate>
-        </ResourceDictionary>
     </UserControl.Resources>
 
     <Border Style="{StaticResource Secondary.CanvasSurface}">

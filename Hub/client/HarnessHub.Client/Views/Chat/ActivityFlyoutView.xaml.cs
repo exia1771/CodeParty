@@ -64,6 +64,21 @@ public partial class ActivityFlyoutView : UserControl
         };
     }
 
+    internal ActivityFlyoutView(ActivityFlyoutViewModel snapshot, double availableWidth) : this()
+    {
+        // A nested flyout must not resize the live panel or open a live member menu.
+        FlyoutRoot.Width = Math.Clamp(availableWidth - 28, 320, 400);
+        FlyoutRoot.Height = double.NaN;
+        if (snapshot.Records.Count > 0) FlyoutRoot.MinHeight = 0;
+        FitActivityList();
+        FlyoutHeader.PreviewMouseLeftButtonDown -= OnHeaderMouseDown;
+        FlyoutIdentity.ContextMenu = null;
+        ResizeEdges.Visibility = Visibility.Collapsed;
+        // Saved commands have turn attribution only. Keep the plan nodes, without step drill-down.
+        PlanSteps.ItemTemplate = (DataTemplate)FindResource("FlyoutStepContent");
+        DataContext = snapshot;
+    }
+
     /// <summary>The header's pop-out button: open this friend's details window.</summary>
     public event Action? PopOutRequested;
 

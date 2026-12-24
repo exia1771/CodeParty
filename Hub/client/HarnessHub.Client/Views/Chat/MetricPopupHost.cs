@@ -40,7 +40,13 @@ internal sealed class MetricPopupHost
     /// 点击外部收起会失效。StaysOpen=False 的浮窗被同一次按下收起后，这次点击仍会交给徽标，所以再点同一个徽标是收起而不是立刻重开。
     /// </summary>
     public void Open(object sender, RoutedEventArgs args, string icon, string title,
-        IReadOnlyList<(string Icon, string Label, string Value)> rows, FrameworkElement? records = null, bool history = false)
+        IReadOnlyList<(string Icon, string Label, string Value)> rows) =>
+        OpenCore(sender, args, () => BuildMetricCard(icon, title, rows));
+
+    public void OpenFlyout(FrameworkElement anchor, FrameworkElement placement, RoutedEventArgs args, Func<ActivityFlyoutView> create) =>
+        OpenCore(anchor, args, create, placement);
+
+    private void OpenCore(object sender, RoutedEventArgs args, Func<FrameworkElement> create, FrameworkElement? placement = null)
     {
         if (sender is not FrameworkElement anchor) return;
         args.Handled = true;
@@ -61,20 +67,21 @@ internal sealed class MetricPopupHost
         }
 
         Close();
+        var content = create();
         var popup = new MetricPopup
         {
-            PlacementTarget = anchor,
+            PlacementTarget = placement ?? anchor,
             Placement = PlacementMode.Bottom,
             VerticalOffset = 4,
             StaysOpen = false,
             AllowsTransparency = true,
-            PopupAnimation = history ? PopupAnimation.None : PopupAnimation.Fade,
-            Child = BuildMetricCard(icon, title, rows, records, history)
+            PopupAnimation = content is ActivityFlyoutView ? PopupAnimation.None : PopupAnimation.Fade,
+            Child = content
         };
-        if (history)
+        if (content is ActivityFlyoutView flyout)
         {
             // Keep the card within the avatar view even for the last icon in a narrow row.
-            var origin = anchor.TranslatePoint(new Point(), owner).X;
+            var origin = (placement ?? anchor).TranslatePoint(new Point(), owner).X;
             popup.Placement = PlacementMode.Custom;
             popup.VerticalOffset = 0;
             popup.CustomPopupPlacementCallback = (size, target, _) =>
@@ -87,11 +94,19 @@ internal sealed class MetricPopupHost
                     new CustomPopupPlacement(new Point(left, -size.Height - 4), PopupPrimaryAxis.Horizontal)
                 ];
             };
-            popup.Child.PreviewKeyDown += OnMetricHostPreviewKeyDown;
+            flyout.CloseRequested += CloseFlyout;
+            void CloseFlyout()
+            {
+                if (ReferenceEquals(metricPopup, popup)) DismissAndFocus();
+            }
             popup.Opened += (_, _) =>
             {
-                if (ReferenceEquals(metricPopup, popup) && popup.Child is Border { Child: ScrollViewer scroll })
-                    scroll.Focus();
+                if (ReferenceEquals(metricPopup, popup)) flyout.FocusFirst();
+            };
+            popup.Closed += (_, _) =>
+            {
+                flyout.CloseRequested -= CloseFlyout;
+                (flyout.DataContext as IDisposable)?.Dispose();
             };
         }
         popup.Dismissed += () =>
@@ -234,21 +249,19 @@ internal sealed class MetricPopupHost
         }
     }
 
-    private static Border BuildMetricCard(string icon, string title, IReadOnlyList<(string Icon, string Label, string Value)> rows,
-        FrameworkElement? records, bool history)
+    private static Border BuildMetricCard(string icon, string title, IReadOnlyList<(string Icon, string Label, string Value)> rows)
     {
-        var grid = new Grid { MinWidth = history ? 250 : 220, MaxWidth = history ? 294 : 320 };
+        var grid = new Grid { MinWidth = 220, MaxWidth = 320 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var titleIcon = new HubIcon { Kind = icon, Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, history ? 6 : 0) };
+        var titleIcon = new HubIcon { Kind = icon, Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(titleIcon, 0);
         var titleText = new TextBlock
         {
-            Text = title, FontSize = history ? 14 : 12.5, FontWeight = FontWeights.SemiBold,
+            Text = title, FontSize = 12.5, FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(6, 0, 0, 6), VerticalAlignment = VerticalAlignment.Center
         };
         Grid.SetColumn(titleText, 1);
@@ -264,11 +277,11 @@ internal sealed class MetricPopupHost
             var glyph = new HubIcon { Kind = rowIcon, Width = 13, Height = 13, Margin = new Thickness(0, 2, 0, 0), VerticalAlignment = VerticalAlignment.Top };
             Grid.SetRow(glyph, row);
             Grid.SetColumn(glyph, 0);
-            var name = new TextBlock { Text = label, FontSize = history ? 13.5 : 12, Margin = new Thickness(6, 1, 12, 0), VerticalAlignment = VerticalAlignment.Top };
+            var name = new TextBlock { Text = label, FontSize = 12, Margin = new Thickness(6, 1, 12, 0), VerticalAlignment = VerticalAlignment.Top };
             name.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
             Grid.SetRow(name, row);
             Grid.SetColumn(name, 1);
-            var text = new TextBlock { Text = value, FontSize = history ? 13.5 : 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0), VerticalAlignment = VerticalAlignment.Top };
+            var text = new TextBlock { Text = value, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0), VerticalAlignment = VerticalAlignment.Top };
             text.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Text");
             Grid.SetRow(text, row);
             Grid.SetColumn(text, 2);
@@ -278,29 +291,7 @@ internal sealed class MetricPopupHost
             row++;
         }
 
-        if (records is not null)
-        {
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            Grid.SetRow(records, row);
-            Grid.SetColumnSpan(records, 3);
-            grid.Children.Add(records);
-        }
-        var card = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 10, 12, 10), BorderThickness = new Thickness(1), Child = history ? null : grid };
-        if (history)
-        {
-            var scroll = new ScrollViewer
-            {
-                Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, MaxHeight = 300
-            };
-            scroll.SetResourceReference(FrameworkElement.StyleProperty, "DialogScrollViewer");
-            card.Child = scroll;
-            scroll.Focusable = true;
-            scroll.FocusVisualStyle = null;
-            card.Width = 312;
-            card.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Brush.Text");
-            System.Windows.Automation.AutomationProperties.SetName(card, title);
-        }
+        var card = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 10, 12, 10), BorderThickness = new Thickness(1), Child = grid };
         card.SetResourceReference(Border.BackgroundProperty, "Brush.Surface.Card");
         card.SetResourceReference(Border.BorderBrushProperty, "Brush.Border");
         card.SetResourceReference(UIElement.EffectProperty, "Effect.Floating");
