@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using System.Windows.Threading;
 using HarnessHub.Client.Controls;
 
@@ -73,7 +74,9 @@ internal sealed class MetricPopupHost
             PlacementTarget = placement ?? anchor,
             Placement = PlacementMode.Bottom,
             VerticalOffset = 4,
-            StaysOpen = false,
+            // A nested flyout must let the parent detail receive its own clicks.
+            // WPF's outside-click capture can drop focus between the two popup windows.
+            StaysOpen = content is ActivityFlyoutView,
             AllowsTransparency = true,
             PopupAnimation = content is ActivityFlyoutView ? PopupAnimation.None : PopupAnimation.Fade,
             Child = content
@@ -99,12 +102,24 @@ internal sealed class MetricPopupHost
             {
                 if (ReferenceEquals(metricPopup, popup)) DismissAndFocus();
             }
+            UIElement? parentSurface = null;
+            MouseButtonEventHandler dismissOnParentPress = (_, press) =>
+            {
+                if (!ReferenceEquals(metricPopup, popup)
+                    || IsWithin(press.OriginalSource, anchor)
+                    || IsWithin(press.OriginalSource, flyout)) return;
+                Close();
+            };
             popup.Opened += (_, _) =>
             {
-                if (ReferenceEquals(metricPopup, popup)) flyout.FocusFirst();
+                if (!ReferenceEquals(metricPopup, popup)) return;
+                parentSurface = PresentationSource.FromVisual(owner)?.RootVisual as UIElement ?? owner;
+                parentSurface.AddHandler(Mouse.PreviewMouseDownEvent, dismissOnParentPress, true);
+                flyout.FocusFirst();
             };
             popup.Closed += (_, _) =>
             {
+                parentSurface?.RemoveHandler(Mouse.PreviewMouseDownEvent, dismissOnParentPress);
                 flyout.CloseRequested -= CloseFlyout;
                 (flyout.DataContext as IDisposable)?.Dispose();
             };
@@ -229,7 +244,13 @@ internal sealed class MetricPopupHost
 
     private static bool IsWithin(object? source, DependencyObject ancestor)
     {
-        for (var node = source as DependencyObject; node is not null; node = VisualTreeHelper.GetParent(node))
+        for (var node = source as DependencyObject; node is not null; node = node switch
+        {
+            Visual or Visual3D => VisualTreeHelper.GetParent(node),
+            FrameworkContentElement content => content.Parent,
+            ContentElement content => ContentOperations.GetParent(content),
+            _ => null
+        })
         {
             if (ReferenceEquals(node, ancestor)) return true;
         }

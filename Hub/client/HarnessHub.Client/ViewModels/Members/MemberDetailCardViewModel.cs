@@ -582,6 +582,10 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
 
     internal void Apply(MemberDetailCardViewModel.TurnSnapshot snapshot, bool nextShowTopDivider, bool nextExpanded, bool notify = true)
     {
+        var previousActivity = lastSnapshot.Activity;
+        var sameActivity = SameActivity(previousActivity, snapshot.Activity);
+        if (sameActivity && snapshot.Activity is not null)
+            snapshot = snapshot with { Activity = previousActivity };
         if (notify && snapshot == lastSnapshot && nextShowTopDivider == showTopDivider && nextExpanded == isExpanded) return;
         lastSnapshot = snapshot;
         var nextToolCountText = snapshot.ToolCount is > 0 ? snapshot.ToolCount.Value.ToString(CultureInfo.InvariantCulture) : null;
@@ -602,12 +606,27 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
         toolCountText = nextToolCountText;
         costText = snapshot.CostText;
         isCostPartial = snapshot.IsCostPartial;
-        isExpanded = nextExpanded && CanExpand;
-        UpdateSections();
+        var expanded = nextExpanded && CanExpand;
+        // Keeping the section instances preserves the popup's anchors when the live row moves
+        // or a fresh page contains the same historical records.
+        if (expanded != isExpanded || !sameActivity)
+        {
+            isExpanded = expanded;
+            UpdateSections();
+        }
 
         if (notify)
         {
             OnPropertyChanged(string.Empty);
         }
     }
+
+    private static bool SameActivity(MemberTurnSnapshotView? previous, MemberTurnSnapshotView? next) =>
+        previous == next ||
+        (previous is not null && next is not null &&
+         previous.SubagentCount == next.SubagentCount &&
+         previous.Commands.SequenceEqual(next.Commands) &&
+         previous.Tasks.SequenceEqual(next.Tasks) &&
+         previous.SubagentLabels.SequenceEqual(next.SubagentLabels, StringComparer.Ordinal) &&
+         previous.Messages.SequenceEqual(next.Messages, StringComparer.Ordinal));
 }

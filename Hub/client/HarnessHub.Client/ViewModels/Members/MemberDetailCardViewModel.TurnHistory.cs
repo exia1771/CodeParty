@@ -30,7 +30,12 @@ public sealed partial class MemberDetailCardViewModel
     private bool historyExpanded;
 
     public int HistoryCount { get; private set; }
-    public string HistorySummary { get; private set; } = string.Empty;
+    public string HistorySummary => HistoryCount == 0 ? string.Empty : string.Join("   ", new[]
+    {
+        Loc.F("Member.Card.HistoryTotalTurns", HistoryCount),
+        input.Display("↑ ", history.Count), output.Display("↓ ", history.Count),
+        duration.Display("", history.Count, milliseconds: true)
+    }.OfType<string>());
     public string? HistoryError { get; private set; }
     public bool IsReadingHistory => historyRead is not null;
     public bool ShowTurnSection => HasTurns || IsReadingHistory || HistoryError is not null;
@@ -112,7 +117,6 @@ public sealed partial class MemberDetailCardViewModel
         historyExpanded = false;
         nextCursor = retryCursor = null;
         HistoryCount = 0;
-        HistorySummary = string.Empty;
         input = output = duration = default;
     }
 
@@ -145,11 +149,6 @@ public sealed partial class MemberDetailCardViewModel
             }
             nextCursor = page.NextCursor;
             HistoryCount = page.TotalCount;
-            HistorySummary = string.Join("   ", new[]
-            {
-                input.Display("↑ ", history.Count), output.Display("↓ ", history.Count),
-                duration.Display("", history.Count, milliseconds: true)
-            }.OfType<string>());
         }
         catch (OperationCanceledException) when (read.IsCancellationRequested || scope.Branches.Gateway.Generation != scope.Generation) { }
         catch (Exception exception)

@@ -39,6 +39,7 @@ internal static class MemberTurnHistoryChecks
             CheckSnapshot(screenshots);
             CheckLateReads();
             CheckPopup(screenshots);
+            CheckPopupLiveRefresh();
             CheckFallback();
             CheckClearedEmptyAndReopen(screenshots);
             CheckClearedAndRetry();
@@ -66,7 +67,9 @@ internal static class MemberTurnHistoryChecks
             && card.Turns[1].Key.Contains(rows[0].Turn.EntryId) && card.Turns[3].Key.Contains(rows[2].Turn.EntryId)
             && toggle.IsVisible && !more.IsVisible && caption.IsVisible && caption.Text.Contains("20/22"),
             "collapsed history, live row or scoped count is incorrect");
-        Assert(card.SessionTokensCompactText == "35k" && card.HistorySummary.Contains("↑ 2k")
+        Assert(card.SessionTokensCompactText == "35k"
+            && ((TextBlock)f.View.FindName("TurnHistorySummary")).Text.StartsWith(Loc.F("Member.Card.HistoryTotalTurns", 22), StringComparison.Ordinal)
+            && card.HistorySummary.Contains("↑ 2k")
             && card.HistorySummary.Contains("↓ 200") && card.HistorySummary.Contains("25 s")
             && !card.HistorySummary.Contains('*'), "the summary did not cover the entire loaded page");
         var latest = card.Turns[1];
@@ -248,7 +251,8 @@ internal static class MemberTurnHistoryChecks
         previousBranch.Result.SetResult(new MemberTurnHistoryPage { Items = [Entry(Guid.NewGuid(), 43)], TotalCount = 1 });
         previousMember.Result.SetResult(new MemberTurnHistoryPage { Items = [Entry(Guid.NewGuid(), 44)], TotalCount = 1 });
         Drain();
-        Assert(card.Turns.Single().Key.Contains(only.Turn.EntryId) && card.HistorySummary.Trim() == "↓ 10",
+        Assert(card.Turns.Single().Key.Contains(only.Turn.EntryId)
+            && card.HistorySummary == $"{Loc.F("Member.Card.HistoryTotalTurns", 1)}   ↓ 10",
             "late results crossed scope or missing input and duration appeared as zero");
 
         f.DetailMember = ContractMapping.ToMember(f.Hub.MemberOf("小岚") with { MembershipId = Guid.NewGuid() }, []);
@@ -314,6 +318,14 @@ internal static class MemberTurnHistoryChecks
         Drain();
         Assert(command.IsReadOnly && command.SelectedText == "git log" && popup.IsOpen && view.SnapshotPopup.Current?.IsOpen == true,
             "selecting read-only command content closed the parent popup");
+        var details = Program.Descendants<Border>(view).Single(b => b.Name == "TurnDetailBody" && b.IsVisible);
+        details.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+            { RoutedEvent = Mouse.PreviewMouseDownEvent });
+        Drain();
+        Assert(popup.IsOpen && view.SnapshotPopup.Current == null && terminal.IsKeyboardFocused,
+            "clicking the parent detail should only close the command flyout and return focus");
+        Invoke(terminal);
+        command = ExpandCommand(Records(view));
         Escape(command);
         Assert(popup.IsOpen && terminal.IsKeyboardFocused, "Escape did not return from command content");
         Invoke(terminal);
@@ -350,6 +362,7 @@ internal static class MemberTurnHistoryChecks
             SaveRecords(view, translated, screenshots, "member-turn-popup-dark-en.png");
             Escape(translated);
             Assert(view.Card.HistoryCaption.Contains("branch", StringComparison.OrdinalIgnoreCase)
+                && view.Card.HistorySummary.StartsWith("Turns 5", StringComparison.Ordinal)
                 && view.Card.HistoryCount == 5 && view.Card.Turns.Count == 6 && f.Reads.IsEmpty,
                 "language switch reloaded the ledger, lost expansion or did not translate the caption");
             SaveElement(popup.ContentElement!, screenshots, "member-turns-popup-dark-en.png");
@@ -369,6 +382,51 @@ internal static class MemberTurnHistoryChecks
         Assert(card.HistoryCount == 0 && card.HistorySummary.Length == 0 && card.HistoryCaption == Loc.T("Member.Card.TurnRunning")
             && card.Turns.Count == 1 && card.Turns[0].IsRunning && card.SessionTokensCompactText == "35k",
             $"cleared branch leaked the last runtime turn or lost live/session metrics ({context})");
+    }
+
+    private static void CheckPopupLiveRefresh()
+    {
+        using var f = new Fixture(snapshots: true);
+        f.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = [], TotalCount = 0 });
+        Until(() => !f.View.Card.IsReadingHistory, "fixture header did not settle");
+        f.Window.Activate();
+        Drain();
+        using var popup = new MemberDetailPopupHost();
+        var anchor = (FrameworkElement)f.View.FindName("MemberNameText");
+        Assert(popup.Open(f.Window, f, f.DetailGroup, f.DetailMember, anchor), "could not open the live member card");
+        var view = popup.DetailContent!;
+        var connector = Guid.NewGuid();
+        var entry = Entry(connector, 1);
+        MemberTurnUsageView HistoryEntry() => entry with { Snapshot = new([new("git status", "completed", 350)], [], [], null, []) };
+        f.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = [HistoryEntry()], TotalCount = 1 });
+        Until(() => view.Card.Turns.Count == 2, "live and completed rows did not load");
+        var completed = view.Card.Turns[1];
+        Invoke(Program.Descendants<Button>(view).Single(b => b.Name == "CompletedTurnButton" && b.DataContext == completed));
+        var terminal = SnapshotButtons(view)["Terminal"];
+        Invoke(terminal);
+        var records = Records(view);
+        var command = ExpandCommand(records);
+        Keyboard.Focus(command);
+        command.SelectAll();
+        Drain();
+        Assert(command.IsKeyboardFocused && popup.IsOpen, "could not focus the completed command while the friend was active");
+
+        var now = DateTimeOffset.UtcNow;
+        f.DetailMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Idle,
+            ReportedAt = now, ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+        // Both the fixture window and its avatar popup observe the completion.
+        f.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = [HistoryEntry()], TotalCount = 1 });
+        f.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = [HistoryEntry()], TotalCount = 1 });
+        Until(() => !view.Card.IsReadingHistory && !f.View.Card.IsReadingHistory, "completion refresh did not settle");
+        Assert(popup.IsOpen && view.Card.Turns.SingleOrDefault() == completed
+            && ReferenceEquals(SnapshotButtons(view)["Terminal"], terminal)
+            && ReferenceEquals(view.SnapshotPopup.Current?.Child, records)
+            && command.IsKeyboardFocused && command.SelectedText == "git status",
+            "the live turn ending or the refreshed ledger dismissed the inspected historical command");
     }
 
     private static void CheckClearedEmptyAndReopen(string? screenshots)
@@ -432,7 +490,8 @@ internal static class MemberTurnHistoryChecks
         var missing = row with { Turn = row.Turn with { Cost = null, TurnDurationMs = null } };
         f.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = [missing], TotalCount = 1 });
         Until(() => card.HistoryCount == 1 && card.HistoryError is null, "retry did not restore the card");
-        Assert(!card.Turns[^1].HasCost && !card.Turns[^1].HasElapsed && card.HistorySummary == "↑ 100   ↓ 10",
+        Assert(!card.Turns[^1].HasCost && !card.Turns[^1].HasElapsed
+            && card.HistorySummary == $"{Loc.F("Member.Card.HistoryTotalTurns", 1)}   ↑ 100   ↓ 10",
             "missing cost or duration was rendered as zero");
     }
 
