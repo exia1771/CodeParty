@@ -2607,16 +2607,12 @@
                             </AdornerDecorator>
                             <!-- 图标工具栏：左侧模型胶囊、会话权限与附件；右侧广播开关与发送 -->
                             <Grid x:Name="ComposerToolbar" Grid.Row="5" Grid.Column="0" Grid.ColumnSpan="2" Margin="4,4,4,2">
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <StackPanel x:Name="ComposerActions" Grid.Row="1" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                <StackPanel x:Name="ComposerActions" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                     <StackPanel x:Name="ComposerRightSlot" Orientation="Horizontal" VerticalAlignment="Center" />
                                     <ToggleButton x:Name="BranchNotifyButton" Style="{StaticResource ComposerBroadcastToggle}" Margin="0,0,8,0" VerticalAlignment="Center"
                                                   Visibility="{Binding SelectedGroup.Branches.ShowsNotifySetting, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
@@ -2651,7 +2647,7 @@
                                                 AutomationProperties.Name="{loc:T Chat.0696}"><controls:HubIcon Kind="Send" Width="15" Height="15" /></Button>
                                     </Border>
                                 </StackPanel>
-                                <StackPanel x:Name="ComposerLeftSlot" Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0">
+                                <StackPanel x:Name="ComposerLeftSlot" Orientation="Horizontal" VerticalAlignment="Center" Margin="0">
                                     <Button x:Name="ModelButton" Margin="0,0,6,0" VerticalAlignment="Center" Click="OnModelButtonClick"
                                             Visibility="{Binding SelectedGroup.HasModelPicker, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                             AutomationProperties.Name="{loc:T Chat.0345}"
@@ -2710,21 +2706,15 @@
                                         <controls:HubIcon Kind="Attach" Width="16" Height="16" />
                                     </Button>
                                 </StackPanel>
-                                <Viewbox x:Name="ComposerUsageStrip" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                <Viewbox x:Name="ComposerUsageStrip" Grid.Column="1" Margin="0,0,10,0" HorizontalAlignment="Right" VerticalAlignment="Center"
                                          DataContext="{Binding ComposerUsage, ElementName=Root}"
-                                         StretchDirection="DownOnly" ToolTip="{Binding Tooltip}" AutomationProperties.Name="{Binding Tooltip}"
-                                         Visibility="{Binding HasUsage, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                         StretchDirection="DownOnly" ToolTip="{Binding Tooltip}" AutomationProperties.Name="{Binding Tooltip}">
                                     <Viewbox.Style>
                                         <Style TargetType="Viewbox">
-                                            <Setter Property="Grid.Row" Value="1" />
-                                            <Setter Property="Grid.Column" Value="1" />
-                                            <Setter Property="Margin" Value="0,0,10,0" />
+                                            <Setter Property="Visibility" Value="{Binding HasUsage, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding ActualWidth, ElementName=ComposerToolbar, Converter={StaticResource NarrowComposer}, ConverterParameter=410}" Value="True">
-                                                    <Setter Property="Grid.Row" Value="0" />
-                                                    <Setter Property="Grid.Column" Value="0" />
-                                                    <Setter Property="Grid.ColumnSpan" Value="3" />
-                                                    <Setter Property="Margin" Value="0,0,4,3" />
+                                                    <Setter Property="Visibility" Value="Collapsed" />
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>

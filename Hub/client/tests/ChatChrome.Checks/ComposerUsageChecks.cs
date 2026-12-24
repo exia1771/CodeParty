@@ -43,11 +43,12 @@ internal static class ComposerUsageChecks
         Wait(() => main.Strip.IsVisible, "main totals");
         Assert(usage.Input == "168M" && usage.Output == "170k" && usage.Currency == "¥" && usage.Cost == "34.00",
             $"unexpected totals {usage.Input} {usage.Output} {usage.Currency} {usage.Cost}");
-        main.CheckLayout(false);
+        var singleRowHeight = main.CheckLayout(false);
         main.Save(output, "composer-usage-light.png");
         main.Window.Width = 520;
         Drain();
         main.CheckLayout(false);
+        main.Save(output, "composer-usage-520.png");
 
         using var pinned = f.Open(hub.B2);
         var other = pinned.Chat.ComposerUsage;
@@ -57,10 +58,20 @@ internal static class ComposerUsageChecks
         f.Dashboard.SelectedDisplayCurrency = "USD";
         Assert(usage.Cost == "4.25" && other.Cost == "1.50*" && usage.Currency == "$" && f.Reads.IsEmpty,
             "currency switch failed or reloaded the ledger");
-        main.Window.Width = 360;
-        Drain();
-        main.CheckLayout(true);
-        main.Save(output, "composer-usage-narrow.png");
+        var savedNarrow = false;
+        foreach (var width in new[] { 360, 520, 360, 820 })
+        {
+            main.Window.Width = width;
+            Drain();
+            var height = main.CheckLayout(width == 360);
+            Assert(Math.Abs(height - singleRowHeight) < 0.5, $"resize to {width} changed card height {singleRowHeight} -> {height}");
+            Assert(usage.HasUsage && usage.Cost == "4.25" && f.Reads.IsEmpty, "resize lost totals or reloaded the ledger");
+            if (width == 360 && !savedNarrow)
+            {
+                main.Save(output, "composer-usage-narrow.png");
+                savedNarrow = true;
+            }
+        }
         var dark = new ResourceDictionary
         {
             Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Palette.Dark.xaml")
@@ -186,7 +197,7 @@ internal static class ComposerUsageChecks
                 output, name, crop: Find("ComposerCardHost"));
         }
 
-        public void CheckLayout(bool narrow)
+        public double CheckLayout(bool narrow)
         {
             var group = ((ChatFixture)Chat.DataContext).SelectedGroup;
             group.Draft = "合成输入";
@@ -194,7 +205,7 @@ internal static class ComposerUsageChecks
             Window.UpdateLayout();
             var toolbar = Find("ComposerToolbar");
             Rect Bounds(FrameworkElement element) => element.TransformToAncestor(toolbar).TransformBounds(new Rect(element.RenderSize));
-            var strip = Bounds(Strip);
+            var strip = Strip.IsVisible ? Bounds(Strip) : Rect.Empty;
             var send = Find("SendButton");
             var actions = Bounds(Find("ComposerActions"));
             var card = Find("ComposerCardHost");
@@ -202,16 +213,22 @@ internal static class ComposerUsageChecks
             var hit = Chat.InputHitTest(send.TranslatePoint(new Point(send.ActualWidth / 2, send.ActualHeight / 2), Chat)) as DependencyObject;
             Assert(hit != null && (hit == send || send.IsAncestorOf(hit)) && send.IsEnabled
                 && new Rect(Chat.RenderSize).Contains(cardBounds) && Bounds(send).Right <= toolbar.ActualWidth + 1
-                && Bounds(send).Bottom <= toolbar.ActualHeight + 1 && strip.Right <= toolbar.ActualWidth + 1,
+                && Bounds(send).Bottom <= toolbar.ActualHeight + 1,
                 $"clipped or obstructed: card {cardBounds}, toolbar {toolbar.RenderSize}, send {Bounds(send)}, hit {hit}");
-            Assert(Strip.IsVisible && !Strip.Focusable && send.IsVisible && send.Focusable && Bounds(send).Width >= 33 &&
-                   strip.Width > 90 && strip.Height >= 12 && strip.Left >= 0 && strip.Right <= toolbar.ActualWidth + 1 &&
-                   !strip.IntersectsWith(actions) && !strip.IntersectsWith(Bounds(Find("ComposerLeftSlot"))) &&
-                   (narrow ? strip.Bottom <= actions.Top : strip.Right <= actions.Left),
-                $"composer layout {strip}, actions {actions}, width {toolbar.ActualWidth}");
+            Assert(send.IsVisible && send.Focusable && Bounds(send).Width >= 33 && Bounds(send).Height >= 33
+                && Math.Abs(toolbar.ActualHeight - actions.Height) < 0.5, "toolbar gained a row or shrank send");
+            if (narrow)
+                Assert(toolbar.ActualWidth < 410 && Strip.Visibility == Visibility.Collapsed && !Strip.IsVisible,
+                    "narrow toolbar still reserves space for usage");
+            else
+                Assert(toolbar.ActualWidth >= 410 && Strip.IsVisible && !Strip.Focusable &&
+                       strip.Width > 90 && strip.Height >= 12 && strip.Left >= Bounds(Find("ComposerLeftSlot")).Right &&
+                       strip.Right <= actions.Left && strip.Top >= actions.Top && strip.Bottom <= actions.Bottom,
+                    $"composer layout {strip}, actions {actions}, width {toolbar.ActualWidth}");
             Console.WriteLine($"Card {cardBounds}, toolbar {toolbar.RenderSize}, usage {strip}, send {Bounds(send)}");
             group.Draft = "";
             Drain();
+            return cardBounds.Height;
         }
 
         public void Dispose()

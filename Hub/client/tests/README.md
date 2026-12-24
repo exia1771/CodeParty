@@ -4,7 +4,7 @@
 
 回复楼使用 `ChatChrome.Checks -- --thread-blocks-only`，验证展开后回复紧随所属主楼、楼内时间校正、晚到回复、折叠与重开、吸顶和相邻阅读位置。轨迹视图继续按时间展示。另用 `--scroll-regression-folded-only` 验证发送确认到达前滚走不会被拉回。
 
-输入框会话总计可单跑 `ChatChrome.Checks -- --composer-usage-only`，检查所查看分支、固定窗口、迟到响应、清空历史、旧网关、币种切换、部分与未知费用、微小金额和发送按钮命中。加 `--screenshots <目录>` 可导出 `composer-usage-*.png` 合成图。
+输入框会话总计可单跑 `ChatChrome.Checks -- --composer-usage-only`，检查所查看分支、固定窗口、迟到响应、清空历史、旧网关、币种切换、部分与未知费用、微小金额和发送按钮命中。工具栏宽度低于 410 DIP 时整组隐藏，反复缩放时底栏保持单行。加 `--screenshots <目录>` 可导出 `composer-usage-*.png` 合成图。
 
 输入区体验：`ChatChrome.Checks -- --composer-experience-only` 验证 420 DIP 工具栏边界、每会话草稿隔离、扩展 chip 的 Delete/Backspace 移除、附件移除后的焦点归位、阻挡发送的 Enter 提示与双窗焦点隔离；截图导出 `composer-narrow-420.png`、`composer-extension-keyboard.png`、`composer-attachment-removal.png`、`composer-blocked-send.png`、`composer-two-window-*.png`。
 
