@@ -616,9 +616,10 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
-            if (args.Contains("--clone-only"))
+            if (args.Contains("--clone-only") || args.Contains("--clone-window-only"))
             {
-                FriendCloneChecks.Run(output);
+                if (args.Contains("--clone-only")) FriendCloneChecks.Run(output);
+                else FriendCloneChecks.RunWindow(output);
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }

@@ -4,34 +4,66 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
         xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
-        Title="{loc:T Member.0582}" Width="490" Height="600" MinWidth="380" MinHeight="380"
+        Title="{loc:T Member.0582}" Width="500" Height="660" MinWidth="380" MinHeight="380"
         behaviors:HubWindowChrome.TitleIcon="People"
         WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
         behaviors:HubWindowChrome.UseBackdrop="False"
         FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
         Background="{DynamicResource Brush.Surface.ReadingSolid}" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Ideal">
+    <Window.Resources>
+        <Style x:Key="CloneGroupTitle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Margin" Value="4,0,4,6" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="CloneField" TargetType="TextBlock">
+            <Setter Property="Width" Value="92" />
+            <Setter Property="Padding" Value="0,0,6,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+    </Window.Resources>
     <Border Style="{StaticResource Secondary.CanvasSurface}">
-        <DockPanel>
-            <Border DockPanel.Dock="Top" Style="{StaticResource Secondary.HeaderBar}">
-                <TextBlock Text="{Binding HeaderSubtitle}" Style="{StaticResource Secondary.PageLead}" Margin="0" />
+        <DockPanel FocusManager.FocusedElement="{Binding ElementName=NameBox}">
+            <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="1">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Common.Cancel}" Click="OnCancelClick" Margin="0,0,8,0"
+                            IsCancel="True" AutomationProperties.Name="{loc:T Member.0585}" />
+                    <Button x:Name="CreateButton" Style="{StaticResource CardPrimaryButton}" Content="{Binding CreateButtonText}"
+                            Command="{Binding CreateCommand}" IsDefault="True" AutomationProperties.Name="{loc:T Member.0008}" />
+                </StackPanel>
             </Border>
 
-            <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
-                <DockPanel>
-                    <Button Style="{StaticResource GhostButton}" Content="{loc:T Member.0583}" Command="{Binding ReloadCommand}"
-                            DockPanel.Dock="Left" AutomationProperties.Name="{loc:T Member.0584}" />
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Common.Cancel}" Click="OnCancelClick" Margin="0,0,8,0"
-                                IsCancel="True" AutomationProperties.Name="{loc:T Member.0585}" />
-                        <Button x:Name="CreateButton" Style="{StaticResource CardPrimaryButton}" Content="{Binding CreateButtonText}"
-                                Command="{Binding CreateCommand}" IsDefault="True" AutomationProperties.Name="{loc:T Member.0008}" />
-                    </StackPanel>
-                </DockPanel>
-            </Border>
-
-            <ScrollViewer Style="{StaticResource DialogScrollViewer}" Padding="22,14,22,18">
+            <ScrollViewer Style="{StaticResource DialogScrollViewer}" Padding="18,14,18,18" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="0"
+                          HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
+                    <Border Style="{StaticResource Secondary.SectionPanel}" Padding="14,12" Margin="0,0,0,14"
+                            AutomationProperties.Name="{Binding HeaderSubtitle}">
+                        <DockPanel>
+                            <controls:Avatar x:Name="SourceAvatar" Size="40" Margin="0,0,12,0" VerticalAlignment="Center"
+                                             Initial="{Binding SourceMember.Initial}" ImageSource="{Binding SourceMember.AvatarImage}"
+                                             StartColor="{Binding SourceMember.StartColor}" EndColor="{Binding SourceMember.EndColor}" />
+                            <StackPanel VerticalAlignment="Center">
+                                <WrapPanel>
+                                    <TextBlock x:Name="SourceNameText" Text="{Binding SourceName}" ToolTip="{Binding SourceName}"
+                                               FontWeight="SemiBold" FontSize="14" MaxWidth="130" VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <controls:HubIcon Kind="ArrowRight" Width="14" Height="14" Margin="7,0" VerticalAlignment="Center"
+                                                      Foreground="{DynamicResource Brush.TextMuted}" />
+                                    <TextBlock Text="{loc:T Clone.Temporary}" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center" />
+                                    <Border Margin="8,1,0,1" Background="{DynamicResource Brush.AccentSoft}" Padding="8,3" CornerRadius="10">
+                                        <TextBlock x:Name="BranchScope" Text="{loc:F Clone.Scope, Path=BranchTitle}"
+                                                   ToolTip="{Binding BranchTitle}" FontSize="11.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.AccentStrong}" MaxWidth="170" TextTrimming="CharacterEllipsis" />
+                                    </Border>
+                                </WrapPanel>
+                                <TextBlock Text="{loc:T Clone.SourceHint}" Style="{StaticResource Secondary.Hint}" FontSize="12" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
                     <Border Style="{StaticResource Secondary.InsetPanel}" Margin="0,0,0,10"
                             Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}">
                         <TextBlock Text="{loc:T Member.0586}" Style="{StaticResource Secondary.Hint}" />
@@ -43,57 +75,76 @@
                         <TextBlock Text="{Binding Error}" Foreground="{DynamicResource Brush.Danger}" FontSize="12.5" TextWrapping="Wrap" />
                     </Border>
 
-                    <Border Style="{StaticResource Secondary.InsetPanel}" Margin="0,0,0,10"
+                    <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,10"
                             Visibility="{Binding HasWarnings, Converter={StaticResource VisibleWhen}}">
                         <TextBlock Text="{Binding WarningsText}" Style="{StaticResource Secondary.Hint}" />
                     </Border>
 
-                    <!-- 基本配置字段组 -->
-                    <Border Style="{StaticResource Secondary.SectionPanel}" Margin="0,0,0,12">
+                    <TextBlock Text="{loc:T Clone.Basic}" Style="{StaticResource CloneGroupTitle}" />
+                    <Border Style="{StaticResource Secondary.SectionPanel}" Padding="14,8" Margin="0,0,0,10">
                         <StackPanel>
-                            <TextBlock Text="{loc:T Member.0587}" Style="{StaticResource Secondary.FieldLabel}" />
-                            <TextBox x:Name="NameBox" Style="{StaticResource FormTextBox}" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
-                                     IsEnabled="{Binding IsCreating, Converter={StaticResource Not}}"
-                                     AutomationProperties.Name="{loc:T Member.0588}" MaxLength="80" />
-
-                            <TextBlock Text="{loc:T Ui.0126}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
-                            <ComboBox x:Name="RoleBox" Style="{StaticResource Secondary.ComboBox}"
-                                      ItemsSource="{Binding Roles}" SelectedItem="{Binding SelectedRole}"
-                                      DisplayMemberPath="DisplayLabel" AutomationProperties.Name="{loc:T Member.0589}" />
-
-                            <TextBlock Text="{loc:T Member.0590}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
-                            <ComboBox x:Name="ModelBox" Style="{StaticResource Secondary.ComboBox}"
-                                      ItemsSource="{Binding Models}" SelectedItem="{Binding SelectedModel}"
-                                      DisplayMemberPath="Subtitle" ToolTip="{Binding SelectedModel.Subtitle}"
-                                      ToolTipService.ShowsToolTipOnKeyboardFocus="True" AutomationProperties.Name="{loc:T Member.0591}" />
-
-                            <Grid Margin="0,10,0,0">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="10" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0" Visibility="{Binding HasEffortOptions, Converter={StaticResource VisibleWhen}}">
-                                    <TextBlock Text="{loc:T Member.0592}" Style="{StaticResource Secondary.FieldLabel}" />
-                                    <ComboBox Style="{StaticResource Secondary.ComboBox}"
-                                              ItemsSource="{Binding EffortOptions}" SelectedItem="{Binding SelectedEffort}"
-                                              AutomationProperties.Name="{loc:T Member.0592}" />
-                                </StackPanel>
-                                <StackPanel Grid.Column="2" Visibility="{Binding HasSpeedOptions, Converter={StaticResource VisibleWhen}}">
-                                    <TextBlock Text="{loc:T Member.0593}" Style="{StaticResource Secondary.FieldLabel}" />
-                                    <ComboBox Style="{StaticResource Secondary.ComboBox}"
-                                              ItemsSource="{Binding SpeedOptions}" SelectedItem="{Binding SelectedSpeed}"
-                                              DisplayMemberPath="Label" AutomationProperties.Name="{loc:T Member.0593}" />
-                                </StackPanel>
-                            </Grid>
+                            <DockPanel Margin="0,4">
+                                <TextBlock Text="{loc:T Member.0587}" Style="{StaticResource CloneField}" />
+                                <TextBox x:Name="NameBox" Style="{StaticResource FormTextBox}" Padding="5,3" MinHeight="34" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
+                                         IsEnabled="{Binding IsCreating, Converter={StaticResource Not}}"
+                                         AutomationProperties.Name="{loc:T Member.0588}" MaxLength="80" />
+                            </DockPanel>
+                            <DockPanel Margin="0,4">
+                                <TextBlock Text="{loc:T Ui.0126}" Style="{StaticResource CloneField}" />
+                                <ComboBox x:Name="RoleBox" Style="{StaticResource Secondary.ComboBox}" MinHeight="34"
+                                          ItemsSource="{Binding Roles}" SelectedItem="{Binding SelectedRole}"
+                                          DisplayMemberPath="DisplayLabel" AutomationProperties.Name="{loc:T Member.0589}" />
+                            </DockPanel>
                         </StackPanel>
                     </Border>
 
-                    <!-- 个人补充提示词 -->
-                    <Border Style="{StaticResource Secondary.SectionPanel}" Margin="0,0,0,12">
+                    <DockPanel Height="32" Margin="4,0,4,6">
+                        <Button x:Name="ReloadButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30"
+                                Command="{Binding ReloadCommand}" ToolTip="{loc:T Member.0583}" AutomationProperties.Name="{loc:T Member.0584}">
+                            <controls:HubIcon Kind="Refresh" />
+                        </Button>
+                        <TextBlock Text="{loc:T Chat.0433}" Style="{StaticResource CloneGroupTitle}" Margin="0" />
+                    </DockPanel>
+                    <Border Style="{StaticResource Secondary.SectionPanel}" CornerRadius="12" Padding="14,8" Margin="0,0,0,14">
                         <StackPanel>
-                            <TextBlock Text="{loc:T Member.0594}" Style="{StaticResource Secondary.FieldLabel}" />
-                            <TextBox x:Name="PromptBox" Style="{StaticResource FormTextBox}" Text="{Binding Prompt, UpdateSourceTrigger=PropertyChanged}"
+                            <DockPanel Margin="0,4">
+                                <TextBlock Text="{loc:T Chat.0433}" Style="{StaticResource CloneField}" />
+                                <ComboBox x:Name="ModelBox" Style="{StaticResource Secondary.ComboBox}" MinHeight="34"
+                                          ItemsSource="{Binding Models}" SelectedItem="{Binding SelectedModel}"
+                                          TextSearch.TextPath="Subtitle" ToolTip="{Binding SelectedModel.Subtitle}"
+                                          ToolTipService.ShowsToolTipOnKeyboardFocus="True" AutomationProperties.Name="{loc:T Member.0591}">
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding Subtitle}" TextWrapping="Wrap" />
+                                        </DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                </ComboBox>
+                            </DockPanel>
+                            <DockPanel Margin="0,4" Visibility="{Binding HasEffortOptions, Converter={StaticResource VisibleWhen}}">
+                                <TextBlock Text="{loc:T Chat.0728}" Style="{StaticResource CloneField}" />
+                                <ListBox x:Name="EffortPicker" Style="{StaticResource Secondary.SegmentedList}" Margin="0"
+                                         ItemsSource="{Binding EffortOptions}" SelectedItem="{Binding SelectedEffort}"
+                                         AutomationProperties.Name="{loc:T Chat.0728}">
+                                    <ListBox.ItemContainerStyle>
+                                        <Style TargetType="ListBoxItem" BasedOn="{StaticResource Secondary.SegmentedListItem}">
+                                            <Setter Property="Padding" Value="6,5" />
+                                        </Style>
+                                    </ListBox.ItemContainerStyle>
+                                </ListBox>
+                            </DockPanel>
+                            <DockPanel Margin="0,4" Visibility="{Binding HasSpeedOptions, Converter={StaticResource VisibleWhen}}">
+                                <TextBlock Text="{loc:T Member.0593}" Style="{StaticResource CloneField}" />
+                                <ComboBox x:Name="SpeedBox" Style="{StaticResource Secondary.ComboBox}" MinHeight="34"
+                                          ItemsSource="{Binding SpeedOptions}" SelectedItem="{Binding SelectedSpeed}"
+                                          DisplayMemberPath="Label" AutomationProperties.Name="{loc:T Member.0593}" />
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Text="{loc:T Member.0594}" Style="{StaticResource CloneGroupTitle}" />
+                    <Border Style="{StaticResource Secondary.SectionPanel}" Padding="14,12" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBox x:Name="PromptBox" Style="{StaticResource FormTextBox}" Padding="5,4" Text="{Binding Prompt, UpdateSourceTrigger=PropertyChanged}"
                                      AcceptsReturn="True" TextWrapping="Wrap" MinHeight="72" MaxHeight="160" VerticalScrollBarVisibility="Auto"
                                      IsReadOnly="{Binding PromptOverrideAllowed, Converter={StaticResource Not}}"
                                      ToolTip="{Binding PromptHint}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
@@ -101,7 +152,7 @@
                         </StackPanel>
                     </Border>
 
-                    <Border Style="{StaticResource Secondary.InsetPanel}">
+                    <Border Style="{StaticResource Secondary.SectionPanel}" Padding="14,12">
                         <StackPanel>
                             <TextBlock Text="{loc:T Member.0596}" Style="{StaticResource Secondary.SectionTitle}" FontSize="12.5" Margin="0,0,0,4" />
                             <TextBlock Text="{Binding EffectivePromptSummary}" Style="{StaticResource Secondary.Hint}" Margin="0,0,0,6" />
