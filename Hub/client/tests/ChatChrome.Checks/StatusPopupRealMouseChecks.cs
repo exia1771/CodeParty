@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -260,9 +259,7 @@ internal static class StatusPopupRealMouseChecks
     // ---------- helpers ----------
 
     private static Popup? MetricPopup(FriendActivityBubbleView view) =>
-        (Popup?)typeof(FriendActivityBubbleView)
-            .GetField("metricPopup", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(view);
+        view.MetricPopup;
 
     private static bool Closed(Popup? popup) => popup is null || !popup.IsOpen;
 

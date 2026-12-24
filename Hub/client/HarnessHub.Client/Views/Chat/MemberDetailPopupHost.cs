@@ -280,6 +280,7 @@ public sealed class MemberDetailPopupHost : IDisposable
         var restoreHost = hostWindow;
         try
         {
+            detailView?.SnapshotPopup.Close();
             if (popup.IsOpen) popup.IsOpen = false;
             CleanupActive();
         }
@@ -400,7 +401,7 @@ public sealed class MemberDetailPopupHost : IDisposable
     private void OnCardPreviewKeyDown(object sender, KeyEventArgs args)
     {
         if (args.Key != Key.Escape || !sessionActive) return;
-        Close(restoreFocus: true);
+        if (detailView?.SnapshotPopup.DismissAndFocus() != true) Close(restoreFocus: true);
         args.Handled = true;
     }
 
@@ -537,6 +538,7 @@ public sealed class MemberDetailPopupHost : IDisposable
     private bool IsInsideContentOrOwnedMenu(DependencyObject? node)
     {
         if (cardRoot is null || node is null) return false;
+        if (detailView?.SnapshotPopup.Current is { IsOpen: true, Child: { } child } && IsWithin(child, node)) return true;
         if (IsWithin(cardRoot, node)) return true;
 
         for (var current = node; current is not null; current = GetTreeParent(current))

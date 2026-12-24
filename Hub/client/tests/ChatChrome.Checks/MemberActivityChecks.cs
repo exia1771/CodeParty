@@ -484,9 +484,7 @@ internal static partial class ConversationBranchChecks
     }
 
     private static Popup? MetricPopupOf(FriendActivityBubbleView view) =>
-        (Popup?)typeof(FriendActivityBubbleView)
-            .GetField("metricPopup", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(view);
+        view.MetricPopup;
 
     private static void AssertBorderlessMemberChromeAndFocus(Button button)
     {

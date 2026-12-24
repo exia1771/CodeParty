@@ -467,19 +467,22 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
         HasCost || HasElapsed || Timestamp is not null || lastSnapshot.Activity is not null);
 
     public sealed record Metric(string Label, string Value, string? Hint = null);
-    public sealed record SnapshotItem(string Text, string? Detail = null);
-
-    public sealed class Section(string heading, string icon, string count, IEnumerable<SnapshotItem> items,
-        string? stepText = null) : ObservableObject
+    public sealed record SnapshotItem(string Text, string? Detail = null, string? Status = null, int Index = 0, int Total = 0)
     {
-        private bool isOpen;
-        public string Heading => heading;
-        public string Icon => icon;
-        public string Count => count;
-        public string? StepText => stepText;
+        public string IndexText => Index.ToString(CultureInfo.CurrentCulture);
+        public bool IsFirst => Index == 1;
+        public bool IsLast => Index == Total;
+        public string? StatusLabel => Detail;
+        public bool IsCompleted => Status == ReceiverWorkPlanStatuses.Completed;
+        public bool IsInProgress => Status == ReceiverWorkPlanStatuses.InProgress;
+        public bool IsLastActive => false; // A saved step never represents a stale live connection.
+        public string StatusIcon => WorkText.ItemStatusIcon(Status ?? string.Empty);
+    }
+
+    public sealed record Section(string Heading, string Icon, string Count, IEnumerable<SnapshotItem> Items,
+        string? StepText = null)
+    {
         public string Caption => $"{Heading} {Count} {StepText}".TrimEnd();
-        public IEnumerable<SnapshotItem> Items => items;
-        public bool IsOpen { get => isOpen; set => SetProperty(ref isOpen, value); }
     }
 
     public IEnumerable<Metric> DetailMetrics
@@ -501,8 +504,6 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
 
     private void UpdateSections()
     {
-        var previousPlan = SnapshotPlan;
-        var previousMetrics = SnapshotMetrics;
         SnapshotPlan = null;
         SnapshotMetrics = [];
         if (!IsExpanded || lastSnapshot.Activity is not { } activity) return;
@@ -516,15 +517,15 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
             if (index < 0) index = Enumerable.Range(0, tasks.Count).FirstOrDefault(
                 i => tasks[i].Status == ReceiverWorkPlanStatuses.Pending, tasks.Count - 1);
             SnapshotPlan = new(Loc.T("Chat.List.Tasks"), "Tasks", $"{index + 1}/{tasks.Count}",
-                tasks.Select(t => new SnapshotItem(t.Text, WorkText.PlanStatusLabel(t.Status))), tasks[index].Text)
-                { IsOpen = previousPlan?.IsOpen == true };
+                tasks.Select((t, i) => new SnapshotItem(t.Text, WorkText.PlanStatusLabel(t.Status), t.Status, i + 1, tasks.Count)),
+                tasks[index].Text);
         }
 
         var metrics = new List<Section>();
         if (activity.Commands.Count > 0)
             metrics.Add(new(Loc.T("Chat.List.Tool.command"), "Terminal", activity.Commands.Count.ToString(),
                 activity.Commands.Select(c => new SnapshotItem(c.Preview ?? Loc.T("Chat.List.Tool.command"),
-                    WorkText.ItemStatusLabel(c.Status) + (c.DurationMs is { } ms ? $" · {MetricText.ReadableDuration(ms)}" : "")))));
+                    WorkText.ItemStatusLabel(c.Status) + (c.DurationMs is { } ms ? $" · {MetricText.ReadableDuration(ms)}" : ""), c.Status))));
         var labels = activity.SubagentLabels;
         var agents = Math.Max(labels.Count, activity.SubagentCount ?? 0);
         if (agents > 0)
@@ -537,8 +538,6 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
         if (activity.Messages.Count > 0)
             metrics.Add(new(Loc.T("Member.Card.Received"), "Chat", activity.Messages.Count.ToString(),
                 activity.Messages.Select(text => new SnapshotItem(text))));
-        foreach (var metric in metrics)
-            metric.IsOpen = previousMetrics.Any(m => m.Icon == metric.Icon && m.IsOpen);
         SnapshotMetrics = metrics;
     }
 

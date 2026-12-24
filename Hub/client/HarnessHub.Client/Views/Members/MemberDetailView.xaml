@@ -10,8 +10,12 @@
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              xmlns:members="clr-namespace:HarnessHub.Client.ViewModels.Members"
              behaviors:HubWindowChrome.TitleIcon="Person"
-             x:Name="Root">
+             x:Name="Root" Focusable="True" IsTabStop="False" FocusVisualStyle="{x:Null}">
     <UserControl.Resources>
+        <ResourceDictionary>
+        <ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary Source="pack://application:,,,/HarnessHub.Client;component/Views/Overview/WorkTimelineTemplates.xaml" />
+        </ResourceDictionary.MergedDictionaries>
         <Style x:Key="CardCaption" TargetType="TextBlock">
             <Setter Property="FontSize" Value="11.5" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
@@ -139,42 +143,21 @@
             </StackPanel>
         </DataTemplate>
 
-        <Style x:Key="SnapshotToggle" TargetType="ToggleButton" BasedOn="{StaticResource InlineMetricBtn}">
-            <Setter Property="KeyboardNavigation.AcceptsReturn" Value="True" />
-            <Setter Property="IsChecked" Value="{Binding IsOpen, Mode=TwoWay}" />
+        <Style x:Key="SnapshotButton" TargetType="Button" BasedOn="{StaticResource InlineMetricBtn}">
+            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="MinHeight" Value="26" />
             <Setter Property="AutomationProperties.Name" Value="{Binding Caption}" />
             <Setter Property="ToolTip" Value="{Binding Caption}" />
-            <Style.Triggers>
-                <Trigger Property="IsChecked" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                </Trigger>
-            </Style.Triggers>
         </Style>
-        <DataTemplate x:Key="SnapshotItems">
-            <Border x:Name="Records" Visibility="Collapsed" Margin="4,4,0,5" Padding="9,0,0,0"
-                    BorderThickness="2,0,0,0" BorderBrush="{DynamicResource Brush.BorderHairline}">
-                <StackPanel>
-                    <TextBlock Text="{Binding Heading}" Style="{StaticResource CardCaption}" FontWeight="SemiBold" />
-                    <ItemsControl x:Name="RecordList" Focusable="False">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <StackPanel Margin="0,3,0,2">
-                                    <TextBlock Text="{Binding Text}" TextWrapping="Wrap" FontSize="12" LineHeight="18"
-                                               Foreground="{DynamicResource Brush.Text}" />
-                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource CardCaption}" TextWrapping="Wrap"
-                                               Visibility="{Binding Detail, Converter={StaticResource VisibleWhen}}" />
-                                </StackPanel>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+        <DataTemplate x:Key="SnapshotCommand">
+            <StackPanel Margin="0,4,0,7">
+                <StackPanel Orientation="Horizontal">
+                    <controls:HubIcon Kind="{Binding StatusIcon}" Width="14" Height="14" VerticalAlignment="Center"
+                                      Foreground="{DynamicResource Brush.TextMuted}" />
+                    <TextBlock Text="{Binding Detail}" FontSize="13" Margin="6,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
                 </StackPanel>
-            </Border>
-            <DataTemplate.Triggers>
-                <DataTrigger Binding="{Binding IsOpen}" Value="True">
-                    <Setter TargetName="Records" Property="Visibility" Value="Visible" />
-                    <Setter TargetName="RecordList" Property="ItemsSource" Value="{Binding Items}" />
-                </DataTrigger>
-            </DataTemplate.Triggers>
+                <ContentPresenter Content="{Binding Text}" ContentTemplate="{StaticResource TimelineCommandTemplate}" />
+            </StackPanel>
         </DataTemplate>
 
         <!-- 进行中的轮次置顶，已完成的轮次可原位展开用量和历史快照。 -->
@@ -288,8 +271,8 @@
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <StackPanel MinWidth="66" Margin="0,0,15,5" ToolTip="{Binding Hint}">
-                                            <TextBlock Text="{Binding Label}" FontSize="10.5" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                            <TextBlock Text="{Binding Value}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"
+                                            <TextBlock Text="{Binding Label}" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                            <TextBlock Text="{Binding Value}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"
                                                        Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Text}" />
                                         </StackPanel>
                                     </DataTemplate>
@@ -298,19 +281,18 @@
                             <!-- 仅展示本轮保存的记录；不连接当前活动的定位或执行操作。 -->
                             <StackPanel DataContext="{Binding SnapshotPlan}"
                                         Visibility="{Binding Converter={StaticResource VisibleWhen}}">
-                                <ToggleButton x:Name="SnapshotStep" Style="{StaticResource SnapshotToggle}"
+                                <Button Click="OnSnapshotClick" x:Name="SnapshotStep" Style="{StaticResource SnapshotButton}"
                                               HorizontalContentAlignment="Stretch" Margin="0,2,0,2">
                                     <DockPanel>
-                                        <TextBlock Text="{Binding Count}" FontSize="12" FontWeight="SemiBold"
+                                        <TextBlock Text="{Binding Count}" FontSize="13.5" FontWeight="SemiBold"
                                                    Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.AccentStrong}"
                                                    Margin="0,0,6,0" VerticalAlignment="Center" />
                                         <controls:HubIcon x:Name="StepChevron" Kind="ChevronDown" Width="13" Height="13"
                                                           DockPanel.Dock="Right" Margin="4,0,0,0" VerticalAlignment="Center" />
-                                        <TextBlock Text="{Binding StepText}" FontSize="12.5" Foreground="{DynamicResource Brush.Text}"
+                                        <TextBlock Text="{Binding StepText}" FontSize="14" Foreground="{DynamicResource Brush.Text}"
                                                    TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                     </DockPanel>
-                                </ToggleButton>
-                                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource SnapshotItems}" />
+                                </Button>
                             </StackPanel>
                             <ItemsControl ItemsSource="{Binding SnapshotMetrics}" Focusable="False">
                                 <ItemsControl.ItemsPanel>
@@ -318,14 +300,14 @@
                                 </ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <ToggleButton x:Name="SnapshotMetric" Style="{StaticResource SnapshotToggle}">
+                                        <Button Click="OnSnapshotClick" x:Name="SnapshotMetric" Style="{StaticResource SnapshotButton}">
                                             <StackPanel Orientation="Horizontal">
-                                                <controls:HubIcon x:Name="MetricIcon" Kind="{Binding Icon}" Width="13" Height="13"
+                                                <controls:HubIcon x:Name="MetricIcon" Kind="{Binding Icon}" Width="15" Height="15"
                                                                   VerticalAlignment="Center" Margin="0,0,4,0"
                                                                   Foreground="{DynamicResource Brush.Info}" />
-                                                <TextBlock Text="{Binding Count}" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                                                <TextBlock Text="{Binding Count}" FontSize="13.5" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
                                             </StackPanel>
-                                        </ToggleButton>
+                                        </Button>
                                         <DataTemplate.Triggers>
                                             <DataTrigger Binding="{Binding Icon}" Value="Terminal">
                                                 <Setter TargetName="MetricIcon" Property="Foreground" Value="{DynamicResource Brush.Timeline.Background}" />
@@ -337,18 +319,12 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
-                            <ItemsControl ItemsSource="{Binding SnapshotMetrics}" Focusable="False"
-                                          ItemTemplate="{StaticResource SnapshotItems}" />
                         </StackPanel>
                     </Border>
                 </StackPanel>
             </Border>
-            <DataTemplate.Triggers>
-                <DataTrigger Binding="{Binding SnapshotPlan.IsOpen}" Value="True">
-                    <Setter TargetName="StepChevron" Property="Kind" Value="ChevronUp" />
-                </DataTrigger>
-            </DataTemplate.Triggers>
         </DataTemplate>
+        </ResourceDictionary>
     </UserControl.Resources>
 
     <Border Style="{StaticResource Secondary.CanvasSurface}">

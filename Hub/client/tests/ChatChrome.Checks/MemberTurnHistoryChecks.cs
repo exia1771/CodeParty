@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
@@ -158,38 +159,54 @@ internal static class MemberTurnHistoryChecks
             current.DetailMetrics.Count() == 6 && labels.Count(t => t == "$0.48") == 1,
             "snapshot summary was expanded, showed the wrong step or repeated the cost");
         SaveElement(f.View, screenshots, "member-turn-snapshot-narrow.png");
-        var toggles = Program.Descendants<ToggleButton>(f.View)
-            .Where(t => t.IsVisible && t.DataContext is MemberDetailTurnViewModel.Section)
-            .ToDictionary(t => ((MemberDetailTurnViewModel.Section)t.DataContext).Icon);
-        Assert(toggles.Count == 4 && toggles.Values.All(t => !string.IsNullOrEmpty(AutomationProperties.GetName(t))
-            && t.ToolTip != null && t.IsTabStop), "snapshot controls were missing or inaccessible");
-        bool Visible(string text) => Program.Descendants<TextBlock>(f.View).Any(t => t.IsVisible && t.Text == text);
+        var buttons = SnapshotButtons(f.View);
+        Assert(buttons.Count == 4 && buttons.Values.All(t => !string.IsNullOrEmpty(AutomationProperties.GetName(t))
+            && t.ToolTip != null && t.IsTabStop && t.FontSize >= 13), "snapshot controls were missing or inaccessible");
+        var body = Program.Descendants<Border>(f.View).Single(b => b.Name == "TurnDetailBody" && b.DataContext == current);
+        var height = body.ActualHeight;
         f.Window.Activate();
-        toggles["Tasks"].BringIntoView();
-        Keyboard.Focus(toggles["Tasks"]);
+        buttons["Tasks"].BringIntoView();
+        Keyboard.Focus(buttons["Tasks"]);
         Drain();
-        Assert(toggles["Tasks"].IsKeyboardFocused, "step summary could not receive keyboard focus");
-        toggles["Tasks"].RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(toggles["Tasks"])!,
+        Assert(buttons["Tasks"].IsKeyboardFocused, "step summary could not receive keyboard focus");
+        buttons["Tasks"].RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(buttons["Tasks"])!,
             Environment.TickCount, Key.Enter) { RoutedEvent = Keyboard.KeyDownEvent });
         Drain();
-        Assert(Visible("Prepare fixture") && Visible("Review") && !Visible("git status"), "step toggle leaked other records");
-        SaveElement(f.View, screenshots, "member-turn-steps-narrow.png");
-        Toggle(toggles["Terminal"]);
-        Assert(Visible("git status") && Visible("Review") && !Visible("helper-A"), "command toggle changed another category");
-        Toggle(toggles["Tasks"]);
-        Toggle(toggles["Bot"]);
-        Toggle(toggles["Chat"]);
-        Assert(!Visible("Prepare fixture") && Visible("git status") && Visible("helper-A") && Visible("helper-B")
-            && Visible("Synthetic input") && current.IsExpanded && f.Reads.IsEmpty, "native turn records were missing or reloaded");
-        Program.Descendants<TextBlock>(f.View).Single(t => t.IsVisible && t.Text == "Synthetic input").BringIntoView();
-        Drain();
-        SaveElement(f.View, screenshots, "member-turn-records-narrow.png");
+        var plan = Records(f.View);
+        Assert(Shows(plan, "Prepare fixture") && Shows(plan, "Review") && !Shows(plan, "git status") &&
+            Program.Descendants<TextBlock>(plan).Count(t => t.Name == "StepText") == 3, "wrong flyout step list");
+        SaveRecords(f.View, plan, screenshots, "member-turn-steps-narrow.png");
+        Escape(plan);
+        Assert(f.View.SnapshotPopup.Current == null && buttons["Tasks"].IsKeyboardFocused && f.Window.IsVisible,
+            "Escape failed to dismiss the step popup and restore the trigger");
+        Invoke(buttons["Terminal"]);
+        var commands = Records(f.View);
+        Assert(Program.Descendants<TextBox>(commands).Single(b => b.Name == "CommandText").Text == "git status"
+            && !Shows(commands, "Review"), "command popup was not scoped to the saved commands");
+        SaveRecords(f.View, commands, screenshots, "member-turn-commands-narrow.png");
+        Invoke(buttons["Bot"]);
+        var agents = Records(f.View);
+        Assert(Shows(agents, "helper-A") && Shows(agents, "helper-B") && !commands.IsVisible, "wrong subagent popup");
+        SaveRecords(f.View, agents, screenshots, "member-turn-agents-narrow.png");
+        Invoke(buttons["Bot"]);
+        Assert(f.View.SnapshotPopup.Current == null, "same trigger did not dismiss its popup");
+        Invoke(buttons["Chat"]);
+        var messages = Records(f.View);
+        Assert(Shows(messages, "Synthetic input") && !Shows(messages, "helper-A") && current.IsExpanded && f.Reads.IsEmpty
+            && body.ActualHeight == height && !Shows(f.View, "Synthetic input"), "popup expanded the row or reloaded data");
+        SaveRecords(f.View, messages, screenshots, "member-turn-messages-narrow.png");
         Invoke(button);
+        Assert(f.View.SnapshotPopup.Current == null, "collapsing a turn left its popup on screen");
         var old = f.View.Card.Turns[2];
         Invoke(Program.Descendants<Button>(f.View).Single(b => b.Name == "CompletedTurnButton" && b.DataContext == old));
         Assert(old.IsExpanded && old.DetailMetrics.Any() && old.SnapshotPlan == null && old.SnapshotMetrics.Count == 0 &&
             !Program.Descendants<TextBlock>(f.View).Any(b => b.IsVisible && b.Text.Contains("helper-A")),
             "legacy usage was hidden or inherited another turn's snapshot");
+        Invoke(button);
+        Invoke(SnapshotButtons(f.View)["Chat"]);
+        Records(f.View);
+        PumpTask(f.Branches.RequestSwitchToAsync(f.Hub.B2));
+        Until(() => f.View.SnapshotPopup.Current == null && !SnapshotButtons(f.View).Any(), "branch switch left old snapshot open");
     }
 
     private static void CheckLateReads()
@@ -247,7 +264,9 @@ internal static class MemberTurnHistoryChecks
         var view = popup.DetailContent!;
         var connector = Guid.NewGuid();
         var entries = Enumerable.Range(1, 5).Select(i => Entry(connector, i, partial: i == 2)).ToArray();
-        entries[0] = entries[0] with { Snapshot = new([], [], [], 3, []) };
+        entries[0] = entries[0] with { Snapshot = new([new("git log", "completed", 350)], [], [], 3, []) };
+        entries[1] = entries[1] with { Snapshot = new([new("git diff", "completed", 150)], [], [], null,
+            Enumerable.Range(1, 24).Select(i => $"Synthetic item {i} " + new string('x', 75)).ToArray()) };
         f.NextRead().Result.SetResult(new MemberTurnHistoryPage { Items = entries, TotalCount = entries.Length });
         Until(() => view.Card.CanToggleHistory, "avatar popup history did not load");
         var toggle = (Button)view.FindName("ToggleTurnHistoryButton");
@@ -262,11 +281,41 @@ internal static class MemberTurnHistoryChecks
             "history expansion closed the avatar popup, invented elapsed time or added scrolling");
         SaveElement(popup.ContentElement!, screenshots, "member-turns-popup.png");
         Invoke(Program.Descendants<Button>(view).Single(b => b.Name == "CompletedTurnButton" && b.DataContext == view.Card.Turns[1]));
-        var agents = Program.Descendants<ToggleButton>(view).Single(t => t.IsVisible && t.Name == "SnapshotMetric");
+        var agents = SnapshotButtons(view)["Bot"];
         agents.BringIntoView();
-        Toggle(agents);
-        Assert(popup.IsOpen && Program.Descendants<TextBlock>(view).Any(t => t.IsVisible && t.Text == Loc.F("Member.Card.UnnamedAgents", 3)),
+        Invoke(agents);
+        var card = Records(view);
+        Assert(popup.IsOpen && Shows(card, Loc.F("Member.Card.UnnamedAgents", 3)),
             "count-only launch records were lost or closed the popup");
+        Escape(card);
+        Assert(popup.IsOpen && agents.IsKeyboardFocused && view.SnapshotPopup.Current == null, "inner Escape closed the avatar");
+        var terminal = SnapshotButtons(view)["Terminal"];
+        Invoke(terminal);
+        var command = Program.Descendants<TextBox>(Records(view)).Single(b => b.Name == "CommandText");
+        command.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+            { RoutedEvent = Mouse.PreviewMouseDownEvent });
+        command.Focus();
+        command.SelectAll();
+        Drain();
+        Assert(command.IsReadOnly && command.SelectedText == "git log" && popup.IsOpen && view.SnapshotPopup.Current?.IsOpen == true,
+            "selecting read-only command content closed the parent popup");
+        Escape(command);
+        Assert(popup.IsOpen && terminal.IsKeyboardFocused, "Escape did not return from command content");
+        Invoke(terminal);
+        Invoke(Program.Descendants<Button>(view).Single(b => b.Name == "CompletedTurnButton" && b.DataContext == view.Card.Turns[2]));
+        Assert(view.SnapshotPopup.Current == null && popup.IsOpen,
+            $"wrong popup state on row change: inner={view.SnapshotPopup.Current?.IsOpen}, outer={popup.IsOpen}");
+        var other = Program.Descendants<Button>(view).Last(b => b.IsVisible && b.DataContext is MemberDetailTurnViewModel.Section { Icon: "Terminal" });
+        Invoke(other);
+        Assert(Program.Descendants<TextBox>(Records(view)).Single(b => b.Name == "CommandText").Text == "git diff",
+            "two native turns shared command content");
+        Invoke(SnapshotButtons(view)["Chat"]);
+        var longCard = Records(view);
+        var scroll = Program.Descendants<ScrollViewer>(longCard).Single();
+        scroll.ScrollToBottom();
+        Drain();
+        Assert(scroll.ScrollableHeight > 0 && scroll.VerticalOffset > 0 && scroll.ScrollableWidth == 0 && popup.IsOpen,
+            "long records did not stay within a single scrollable card");
         var previous = AppLocalization.Current.Choice;
         var palette = new ResourceDictionary
         {
@@ -277,12 +326,20 @@ internal static class MemberTurnHistoryChecks
         {
             AppLocalization.Current.Apply(LanguageChoice.EnUs);
             Drain();
-            Assert(Program.Descendants<TextBlock>(view).Any(t => t.IsVisible && t.Text == Loc.F("Member.Card.UnnamedAgents", 3)),
-                "language change lost expanded count-only records");
+            Assert(view.SnapshotPopup.Current == null, "stale localized popup survived a language switch");
+            Assert(popup.IsOpen && SnapshotButtons(view).ContainsKey("Bot"),
+                $"language switch detached records: outer={popup.IsOpen}, turns={view.Card.Turns.Count}, expanded={view.Card.Turns.Count(t => t.IsExpanded)}, buttons={SnapshotButtons(view).Count}, focus={Keyboard.FocusedElement?.GetType().Name}");
+            Invoke(SnapshotButtons(view)["Bot"]);
+            var translated = Records(view);
+            Assert(Shows(translated, Loc.F("Member.Card.UnnamedAgents", 3)), "count-only record was not localized");
+            SaveRecords(view, translated, screenshots, "member-turn-popup-dark-en.png");
+            Escape(translated);
             Assert(view.Card.HistoryCaption.Contains("branch", StringComparison.OrdinalIgnoreCase)
                 && view.Card.HistoryCount == 5 && view.Card.Turns.Count == 6 && f.Reads.IsEmpty,
                 "language switch reloaded the ledger, lost expansion or did not translate the caption");
             SaveElement(popup.ContentElement!, screenshots, "member-turns-popup-dark-en.png");
+            Escape(popup.ContentElement!);
+            Assert(!popup.IsOpen, "second Escape did not close the avatar popup");
         }
         finally
         {
@@ -499,10 +556,59 @@ internal static class MemberTurnHistoryChecks
         }
     }
 
-    private static void Toggle(ToggleButton button)
+    private static Dictionary<string, Button> SnapshotButtons(MemberDetailView view) =>
+        Program.Descendants<Button>(view).Where(b => b.IsVisible && b.DataContext is MemberDetailTurnViewModel.Section)
+            .GroupBy(b => ((MemberDetailTurnViewModel.Section)b.DataContext).Icon).ToDictionary(g => g.Key, g => g.First());
+
+    private static FrameworkElement Records(MemberDetailView view)
     {
-        Assert(button.IsEnabled && button.IsVisible, $"{button.Name} is unavailable");
-        ((IToggleProvider)new ToggleButtonAutomationPeer(button).GetPattern(PatternInterface.Toggle)!).Toggle();
+        Until(() => view.SnapshotPopup.Current is { IsOpen: true, Child.IsVisible: true }, "snapshot popup did not open");
+        var card = (FrameworkElement)view.SnapshotPopup.Current!.Child;
+        Assert(card.ActualWidth is > 0 and <= 320 && card.ActualHeight <= 324, "snapshot exceeded its compact bounds");
+        return card;
+    }
+
+    // Popup windows use separate presentation sources. Render only the two synthetic visuals at
+    // their actual relative positions, without capturing any surrounding desktop content.
+    private static void SaveRecords(MemberDetailView view, FrameworkElement card, string? directory, string name)
+    {
+        var origin = view.PointFromScreen(card.PointToScreen(default));
+        Assert(origin.X >= -1 && origin.X + card.ActualWidth <= view.ActualWidth + 1,
+            $"popup spilled outside the narrow card: {origin.X} + {card.ActualWidth} / {view.ActualWidth}");
+        if (directory == null) return;
+        var top = Math.Min(0, origin.Y);
+        var bounds = new Size(view.ActualWidth, Math.Max(view.ActualHeight, origin.Y + card.ActualHeight) - top);
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            dc.DrawRectangle((Brush)view.FindResource("Brush.Surface.ReadingSolid"), null, new Rect(bounds));
+            void Draw(FrameworkElement element, double left, double y, double margin)
+            {
+                // Include popup shadows outside the bounds without scaling down the UI.
+                var box = new Rect(element.RenderSize);
+                box.Inflate(margin, margin);
+                var brush = new VisualBrush(element) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = box };
+                box.Offset(Math.Round(left), Math.Round(y));
+                dc.DrawRectangle(brush, null, box);
+            }
+            Draw(view, 0, -top, 0);
+            Draw(card, origin.X, origin.Y - top, 32);
+        }
+        var image = new RenderTargetBitmap((int)Math.Ceiling(bounds.Width), (int)Math.Ceiling(bounds.Height), 96, 96, PixelFormats.Pbgra32);
+        image.Render(visual);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(image));
+        using var output = System.IO.File.Create(System.IO.Path.Combine(directory, name));
+        encoder.Save(output);
+    }
+
+    private static bool Shows(FrameworkElement root, string text) =>
+        Program.Descendants<TextBlock>(root).Any(t => t.IsVisible && t.Text == text);
+
+    private static void Escape(FrameworkElement target)
+    {
+        target.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(target)!,
+            Environment.TickCount, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
         Drain();
     }
 

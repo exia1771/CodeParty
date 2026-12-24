@@ -5,6 +5,7 @@ using System.Windows.Input;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Client.Views.Chat;
 
 namespace HarnessHub.Client.Views.Members;
 
@@ -17,12 +18,14 @@ public partial class MemberDetailView : UserControl
     public MemberDetailView()
     {
         InitializeComponent();
+        SnapshotPopup = new MetricPopupHost(this);
         DataContextChanged += OnDataContextChanged;
         Loaded += (_, _) => AttachAndRefresh();
         Unloaded += (_, _) => DetachAll();
     }
 
     public MemberDetailCardViewModel Card { get; } = new();
+    internal MetricPopupHost SnapshotPopup { get; }
 
     public void FocusFirst() => MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
 
@@ -53,6 +56,7 @@ public partial class MemberDetailView : UserControl
 
         if (!ReferenceEquals(observedMember, nextMember))
         {
+            SnapshotPopup.Close();
             if (observedMember is not null) observedMember.PropertyChanged -= OnMemberPropertyChanged;
             observedMember = nextMember;
             if (observedMember is not null) observedMember.PropertyChanged += OnMemberPropertyChanged;
@@ -60,6 +64,7 @@ public partial class MemberDetailView : UserControl
 
         if (!ReferenceEquals(observedGroup, nextGroup))
         {
+            SnapshotPopup.Close();
             DetachGroupListeners();
             observedGroup = nextGroup;
             AttachGroupListeners();
@@ -126,8 +131,36 @@ public partial class MemberDetailView : UserControl
 
     private void OnWorkChanged(WorkChange _) => Card.Refresh(observedMember, observedGroup, IsLoaded);
 
+    private void OnSnapshotClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { DataContext: MemberDetailTurnViewModel.Section section } anchor) return;
+        // Use the chat flyout's read-only content, never its live work subscription or commands.
+        var template = section.Icon switch
+        {
+            "Tasks" => "FlyoutStepContent",
+            "Terminal" => "SnapshotCommand",
+            _ => null
+        };
+        if (template is not null)
+        {
+            var records = new ItemsControl
+            {
+                Focusable = false, ItemsSource = section.Items, ItemTemplate = (DataTemplate)FindResource(template)
+            };
+            records.Resources["WorkTimeline.Font.Code"] = 13.5;
+            records.Resources["WorkTimeline.Font.Body"] = 14d;
+            SnapshotPopup.Open(anchor, args, section.Icon, section.Heading, [], records, history: true);
+        }
+        else
+        {
+            var rows = section.Items.Select((item, i) => (section.Icon, (i + 1).ToString(), item.Text)).ToArray();
+            SnapshotPopup.Open(anchor, args, section.Icon, section.Heading, rows, history: true);
+        }
+    }
+
     private void OnTurnRowClick(object sender, RoutedEventArgs args)
     {
+        SnapshotPopup.Close();
         if (sender is FrameworkElement { DataContext: MemberDetailTurnViewModel turn } && turn.CanExpand)
         {
             Card.ToggleTurn(turn);
