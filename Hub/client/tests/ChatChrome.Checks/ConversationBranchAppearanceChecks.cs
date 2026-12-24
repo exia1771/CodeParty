@@ -102,7 +102,7 @@ internal static partial class ConversationBranchChecks
                 }
             }
             CheckManagerRows(chat.OpenBranches()!, hub, screenshots);
-            Console.WriteLine("PASS: branch rows, keyboard, selection, friend layout, light/dark surfaces and glass toggles");
+            Console.WriteLine("PASS: branch rows, keyboard, selection, split and stacked member lists, light/dark surfaces and glass toggles");
         }
         finally
         {
@@ -124,10 +124,29 @@ internal static partial class ConversationBranchChecks
                 Environment.TickCount, key) { RoutedEvent = routed });
             Drain();
         }
+        var list = (ListBox)dialog.FindName("BranchList");
+        var memberScroll = (ScrollViewer)dialog.FindName("MemberScroll");
         var members = (ItemsControl)dialog.FindName("MemberList");
+        var heading = (TextBlock)dialog.FindName("MembersHeading");
         var grid = Descendants<UniformGrid>(members).Single();
-        Assert(grid.Columns == 2 && Descendants<Avatar>(members).Count() == model.Members.Count,
-            "wide friend layout did not show both columns and avatars");
+        Rect Bounds(FrameworkElement element) => element.TransformToAncestor(dialog).TransformBounds(new Rect(element.RenderSize));
+        Assert(Bounds(list).Right < Bounds(memberScroll).Left && Bounds(memberScroll).Top < Bounds(list).Bottom &&
+            grid.Columns == 1 && Descendants<Avatar>(members).Count() == model.Members.Count,
+            "default branch manager did not place members beside the branch list");
+        var status = Descendants<TextBlock>(members).First(text => text.Name == "MemberStatus");
+        var initialStatus = status.Text;
+        Invoke(Action("ViewButton", hub.B2));
+        WaitFor(() => model.ViewedBranchId == hub.B2 && heading.Text.Contains(Row(model, hub.B2).Title, StringComparison.Ordinal)
+            && status.Text != initialStatus && status.DataContext is BranchMemberStatusViewModel { Phase: BranchMemberPhase.Closed },
+            "member heading and status on the viewed branch");
+        Save(dialog, screenshots, "branch-split-viewed.png");
+        Invoke(Action("ViewButton", hub.B1));
+        WaitFor(() => model.ViewedBranchId == hub.B1 && heading.Text == model.MembersHeading && status.Text == initialStatus,
+            "member list after returning to the first branch");
+        dialog.Width = 1160;
+        Drain();
+        Assert(grid.Columns == 2 && Bounds(list).Right < Bounds(memberScroll).Left,
+            "wide member pane did not show both columns beside the branch list");
         var friend = Descendants<Border>(members).First(b => b.Name == "MemberRow");
         var menu = friend.ContextMenu!;
         menu.PlacementTarget = friend;
@@ -136,9 +155,19 @@ internal static partial class ConversationBranchChecks
         Assert(menu.IsOpen && menu.Items.Count > 0, "branch member context menu did not resolve its member");
         menu.IsOpen = false;
         dialog.Width = dialog.MinWidth;
+        dialog.Height = dialog.MinHeight;
+        Drain();
+        Assert(grid.Columns == 1 && Bounds(list).Bottom < Bounds(memberScroll).Top && memberScroll.ViewportHeight > 0
+            && Bounds(memberScroll).Bottom <= dialog.ActualHeight && memberScroll.ScrollableHeight > 0,
+            "narrow member list was not reachable below the branch list");
+        memberScroll.ScrollToBottom();
+        Drain();
+        Assert(memberScroll.VerticalOffset > 0 && Bounds(Descendants<Border>(members).Last(b => b.Name == "MemberRow")).Bottom
+            <= Bounds(memberScroll).Bottom + 1, "narrow member list could not scroll to the last friend");
+        Save(dialog, screenshots, "branch-minimum-last-member.png");
+        memberScroll.ScrollToTop();
         dialog.Height = 560;
         Drain();
-        Assert(grid.Columns == 1, "narrow friend layout retained two columns");
         var second = Action("ViewButton", hub.B2);
         var container = Descendants<Border>(dialog).Single(b => b.Name == "Row" && b.DataContext == second.DataContext);
         Assert(container.InputHitTest(new Point(20, 18)) is DependencyObject titleHit && second.IsAncestorOf(titleHit) &&
@@ -170,6 +199,13 @@ internal static partial class ConversationBranchChecks
             "multi-select still offers switching or lost the current-branch fence");
         Invoke((Button)dialog.FindName("SelectAllButton"));
         WaitFor(() => model.SelectedCount == 4, "select all except current");
+        dialog.Width = 900;
+        Drain();
+        Assert(Bounds(list).Right < Bounds(memberScroll).Left && model.ViewedBranchId == hub.B1 &&
+            Descendants<CheckBox>(dialog).Count(box => box.Name == "SelectBox" && box.IsChecked == true) == 4,
+            "returning to split view lost selected branches or switched the viewed branch");
+        dialog.Width = dialog.MinWidth;
+        Drain();
         var requested = false;
         var confirm = model.Confirm;
         model.Confirm = _ => { requested = true; return Task.FromResult(false); };

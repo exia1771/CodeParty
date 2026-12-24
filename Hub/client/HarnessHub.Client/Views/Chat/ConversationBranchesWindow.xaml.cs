@@ -88,13 +88,19 @@ public partial class ConversationBranchesWindow : Window
         if (Model.SaveRenameCommand.CanExecute(item)) Model.SaveRenameCommand.Execute(item);
     }
 
-    private void OnListsSizeChanged(object sender, SizeChangedEventArgs args) => SizeBranchList();
+    private void OnListsSizeChanged(object sender, SizeChangedEventArgs args) => ArrangeLists();
 
-    private void OnMembersVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args) => SizeBranchList();
+    private void OnMembersVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args) => ArrangeLists();
 
-    // A short list leaves the rest of the viewport to friends. No friends means no split.
-    private void SizeBranchList() =>
-        BranchCard.MaxHeight = MemberScroll.IsVisible ? Lists.ActualHeight * 0.6 : double.PositiveInfinity;
+    private void ArrangeLists()
+    {
+        // Keep room for the row actions and the member status. At narrow widths each list scrolls in its own row.
+        var split = MemberScroll.IsVisible && Lists.ActualWidth >= 700;
+        DockPanel.SetDock(BranchCard, split ? Dock.Left : Dock.Top);
+        BranchCard.Width = split ? Lists.ActualWidth * 0.56 : double.NaN;
+        BranchCard.MaxHeight = !split && MemberScroll.IsVisible ? Lists.ActualHeight * 0.6 : double.PositiveInfinity;
+        MemberScroll.Margin = split ? new Thickness(16, 0, 0, 0) : new Thickness(0, 12, 0, 0);
+    }
 
     private void OnMemberGridSizeChanged(object sender, SizeChangedEventArgs args)
     {

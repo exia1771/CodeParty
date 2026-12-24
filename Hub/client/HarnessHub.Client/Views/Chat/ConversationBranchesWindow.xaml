@@ -4,13 +4,13 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
-        Title="{loc:T Chat.0066}" Width="520" Height="800" MinWidth="360" MinHeight="420" WindowStartupLocation="CenterOwner"
+        Title="{loc:T Chat.0066}" Width="900" Height="640" MinWidth="360" MinHeight="420" WindowStartupLocation="CenterOwner"
         behaviors:HubWindowChrome.TitleIcon="Branch"
         FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}" Background="{DynamicResource Brush.Surface.ReadingSolid}">
     <!-- 会话分支窗口（2026-11-04；2026-11-05 改为 CB-C2，branch-sessions §11）：每个分支各自运行。
          每行写出这个分支的会话状态（运行中 N / 后台运行中 · 剩余 N 分钟 / 未开启）和不支持多会话的好友；
          “查看”只改这个窗口显示的分支，“新窗口”把它弹到自己的窗口，“设为主分支”只在有好友的接收端不支持多会话时出现。
-         下方是每位好友在正在看的分支里的会话：只显示服务端 / 接收端确认过的状态，待确认不写成运行中。 -->
+         右侧（窄窗下方）显示当前查看分支里的好友会话，只显示服务端 / 接收端确认过的状态，待确认不写成运行中。 -->
     <Window.Resources>
         <Style x:Key="SessionDot" TargetType="Ellipse">
             <Setter Property="Width" Value="7" />
@@ -341,7 +341,7 @@
 
             <ScrollViewer x:Name="MemberScroll" IsVisibleChanged="OnMembersVisibilityChanged" Style="{StaticResource DialogScrollViewer}"
                           Visibility="{Binding HasMembers, Converter={StaticResource VisibleWhen}}">
-                <StackPanel x:Name="MembersSection" Margin="0,12,0,0">
+                <StackPanel x:Name="MembersSection">
                     <DockPanel Margin="4,0,4,7">
                         <TextBlock DockPanel.Dock="Right" Text="{Binding ReadySummary}" Style="{StaticResource Text.Caption}"
                                    Visibility="{Binding HasProgress, Converter={StaticResource CollapsedWhen}}" VerticalAlignment="Center" />
