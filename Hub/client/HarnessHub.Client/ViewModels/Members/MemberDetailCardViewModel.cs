@@ -28,6 +28,7 @@ public sealed partial class MemberDetailCardViewModel : ObservableObject
         {
             self.Refresh(self.member, self.group, self.historyScope is not null);
             self.NotifyHistoryChanged();
+            foreach (var turn in self.Turns.Where(turn => turn.IsExpanded)) turn.RefreshDetailLabels();
         });
     }
 
@@ -375,16 +376,12 @@ public sealed partial class MemberDetailCardViewModel : ObservableObject
         var rate = sample.OutputTokens.Value!.Value * 1000d / elapsedMs;
         if (!double.IsFinite(rate) || rate < 0) return (null, null);
 
-        var formatted = rate >= 100
-            ? Math.Round(rate, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture)
-            : rate >= 10
-                ? rate.ToString("0.#", CultureInfo.InvariantCulture)
-                : rate.ToString("0.##", CultureInfo.InvariantCulture);
+        var formatted = MetricText.ReadableTokenRate(rate);
 
         var estimated = sample.OutputTokens.Quality == MetricQuality.Estimated
             || sample.ElapsedMs.Quality == MetricQuality.Estimated;
-        var value = estimated ? $"≈{formatted}" : formatted;
-        return (value, "tok/s");
+        var parts = formatted.Split(' ', 2);
+        return (estimated ? $"≈{parts[0]}" : parts[0], parts[1]);
     }
 
     internal readonly record struct TurnSnapshot(
@@ -404,7 +401,8 @@ public sealed partial class MemberDetailCardViewModel : ObservableObject
         bool IsCostPartial,
         string? ExactInput = null,
         string? ExactOutput = null,
-        string? Timestamp = null);
+        string? Timestamp = null,
+        MemberTurnSnapshotView? Activity = null);
 }
 
 public sealed class MemberDetailTurnViewModel : ObservableObject
@@ -447,14 +445,10 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
     public bool HasOutput => !string.IsNullOrEmpty(outputText);
 
     public string? CachedText => cachedText;
-    public bool HasInputDetail => HasInput || HasCached;
-    public bool HasOutputDetail => HasOutput || HasReasoning;
     public bool HasCached => !string.IsNullOrEmpty(cachedText);
-    public string CachedSuffixText => HasCached ? Loc.F("Member.Card.CacheShort", cachedText!) : string.Empty;
 
     public string? ReasoningText => reasoningText;
     public bool HasReasoning => !string.IsNullOrEmpty(reasoningText);
-    public string ReasoningSuffixText => HasReasoning ? Loc.F("Member.Card.ReasoningShort", reasoningText!) : string.Empty;
 
     public string? ThroughputValue => throughputValue;
     public string? ThroughputUnit => throughputUnit;
@@ -469,10 +463,50 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
     public bool IsCostPartial => isCostPartial;
 
     public string? Timestamp => lastSnapshot.Timestamp;
-    public string? ExactInput => lastSnapshot.ExactInput ?? InputText;
-    public string? ExactOutput => lastSnapshot.ExactOutput ?? OutputText;
-    public bool HasDetailMetrics => HasInput || HasOutput || HasThroughput || HasCached || HasReasoning;
-    public bool CanExpand => !isRunning && (HasDetailMetrics || Timestamp is not null);
+    public bool CanExpand => !isRunning && (HasInput || HasOutput || HasThroughput || HasCached || HasReasoning ||
+        HasCost || HasElapsed || Timestamp is not null || lastSnapshot.Activity is not null);
+
+    public sealed record Metric(string Label, string Value, string? Hint = null);
+    public sealed record Section(string Heading, string Text);
+
+    public IEnumerable<Metric> DetailMetrics
+    {
+        get
+        {
+            if (!IsExpanded) yield break;
+            if (HasInput) yield return new(Loc.T("Usage.0002"), $"{InputText} tok", lastSnapshot.ExactInput);
+            if (HasOutput) yield return new(Loc.T("Usage.0003"), $"{OutputText} tok", lastSnapshot.ExactOutput);
+            if (HasCached) yield return new(Loc.T("Members.Card.CacheShort"), $"{CachedText} tok");
+            if (HasReasoning) yield return new(Loc.T("Member.Card.Reasoning"), $"{ReasoningText} tok");
+            if (HasElapsed) yield return new(Loc.T("Chat.Activity.Elapsed"), ElapsedText);
+            if (HasThroughput) yield return new(Loc.T("Member.Card.Throughput"), ThroughputCompactText);
+            if (HasCost) yield return new(Loc.T("Member.0554"), IsCostPartial ? $"{CostText}*" : CostText!,
+                IsCostPartial ? Loc.T("Member.Card.PartialCostTip") : null);
+        }
+    }
+
+    public IEnumerable<Section> SnapshotSections
+    {
+        get
+        {
+            if (!IsExpanded || lastSnapshot.Activity is not { } activity) yield break;
+            if (activity.Messages.Count > 0)
+                yield return new(Loc.T("Member.Card.Received"), string.Join("\n", activity.Messages));
+            if (activity.Commands.Count > 0)
+                yield return new(Loc.T("Chat.List.Tool.command"), string.Join("\n", activity.Commands.Select(command =>
+                    string.Join(" · ", new[] { command.Preview, WorkText.ItemStatusLabel(command.Status),
+                        command.DurationMs is { } ms ? MetricText.ReadableDuration(ms) : null }.OfType<string>()))));
+            if (activity.Tasks.Count > 0)
+                yield return new(Loc.T("Chat.List.Tasks"), string.Join("\n", activity.Tasks.Select(task =>
+                    $"{WorkText.PlanStatusLabel(task.Status)} · {task.Text}")));
+            var labels = activity.SubagentLabels;
+            if (labels.Count > 0 || activity.SubagentCount is > 0)
+            {
+                var count = activity.SubagentCount > labels.Count ? $" · {activity.SubagentCount}" : "";
+                yield return new(Loc.T("Chat.List.Subagents") + count, string.Join("\n", labels));
+            }
+        }
+    }
 
     public bool IsExpanded
     {
@@ -482,9 +516,16 @@ public sealed class MemberDetailTurnViewModel : ObservableObject
             var next = value && CanExpand;
             if (SetProperty(ref isExpanded, next))
             {
-                OnPropertyChanged(nameof(ToggleToolTip));
+                RefreshDetailLabels();
             }
         }
+    }
+
+    internal void RefreshDetailLabels()
+    {
+        OnPropertyChanged(nameof(ToggleToolTip));
+        OnPropertyChanged(nameof(DetailMetrics));
+        OnPropertyChanged(nameof(SnapshotSections));
     }
 
     public string? ToggleToolTip => !CanExpand

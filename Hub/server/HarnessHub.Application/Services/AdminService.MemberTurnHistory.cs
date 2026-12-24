@@ -113,7 +113,8 @@ public sealed partial class AdminService
         var commands = activity.Where(a => a.Kind == "tool").GroupBy(a => a.ActivityId)
             .Select(group => group.Last()).OrderBy(a => a.StartedAt)
             .Select(a => new MemberTurnCommandView(a.CommandPreview, a.Status, a.DurationMs)).ToArray();
-        var plan = activity.LastOrDefault(a => a.Kind == "plan");
+        // Clearing the live checklist does not erase the work observed in this native turn.
+        var plan = activity.LastOrDefault(a => a.Kind == "plan" && a.StepsTotal > 0 && a.PlanEntriesJson != null);
         var tasks = (ReadSnapshotJson<ReceiverWorkPlanEntry[]>(plan?.PlanEntriesJson) ?? [])
             .Select(e => new MemberTurnTaskView(e.Text, e.Status)).ToArray();
         var received = proof.MessageIds.Select(id => messages.GetValueOrDefault(id)).OfType<string>().ToArray();

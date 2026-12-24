@@ -645,13 +645,22 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
                 Snapshot = work.Snapshot with
                 {
                     Steps = [step with { Items = [step.Items[0], item] }],
-                    Plan = [work.Snapshot.Plan[0] with { Text = $"Task {n}" }],
+                    Plan = [work.Snapshot.Plan[0] with { Text = $"Task {n}", Status = ReceiverWorkPlanStatuses.Completed,
+                        CompletedAt = At.AddSeconds(n) }],
                     PlanUpdatedAt = At.AddSeconds(n)
                 },
                 TimelineAttribution = [new() { ItemId = item.Id, TurnKey = key, SourceEventId = trigger }],
                 TimelinePlanSourceEventId = trigger, TimelinePlanTurnKey = key
             })).Accepted);
         }
+        var clear = Command(route, "work-session", 3);
+        Assert.True((await SyncAsync(route, clear with
+        {
+            Snapshot = clear.Snapshot with { Plan = [], Steps = [], PlanUpdatedAt = At.AddSeconds(3) },
+            TimelinePlanSourceEventId = trigger, TimelinePlanTurnKey = Hash("timeline-2")
+        })).Accepted);
+        var timeline = await Admin.GetTimelineActivitiesAsync(project, branch, new());
+        Assert.Contains(timeline.Items, item => item.TurnKey == Hash("timeline-2") && item.Subtype == "cleared");
         using var remote = new RemoteServiceFactory(new DesktopConnectionOptions
             { ServerUrl = "http://localhost", AccessToken = ServerTestFixture.DesktopToken }, fixture.Client);
         var admin = remote.Create<IAdminService>();
@@ -668,7 +677,7 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
             Assert.Equal(sync.Entries[n - 1].EntryId, row.Turn.EntryId);
             var snapshot = Assert.IsType<MemberTurnSnapshotView>(row.Snapshot);
             Assert.Equal($"echo {n}", Assert.Single(snapshot.Commands).Preview);
-            Assert.Equal($"Task {n}", Assert.Single(snapshot.Tasks).Text);
+            Assert.Equal(new MemberTurnTaskView($"Task {n}", "completed"), Assert.Single(snapshot.Tasks));
             Assert.Equal($"helper-{n}", Assert.Single(snapshot.SubagentLabels));
             Assert.Equal(n == 1 ? "Synthetic start" : "Synthetic follow-up", Assert.Single(snapshot.Messages));
             Assert.DoesNotContain(FakeThought, JsonSerializer.Serialize(snapshot));

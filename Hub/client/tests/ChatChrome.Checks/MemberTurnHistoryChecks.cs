@@ -32,6 +32,7 @@ internal static class MemberTurnHistoryChecks
         try
         {
             CheckPages(screenshots);
+            CheckSnapshot(screenshots);
             CheckLateReads();
             CheckPopup(screenshots);
             CheckFallback();
@@ -47,6 +48,7 @@ internal static class MemberTurnHistoryChecks
         using var f = new Fixture();
         var card = f.View.Card;
         var first = f.NextRead();
+        Assert(!first.Query.IncludeSnapshots, "older service received an unknown query field");
         Assert(card.IsReadingHistory && card.Turns.Count == 2 && card.Turns[0].IsRunning && card.Turns[1].InputText == "101",
             "the pending request hid live and latest metrics");
         var connector = Guid.NewGuid();
@@ -72,7 +74,15 @@ internal static class MemberTurnHistoryChecks
         var rowButton = Program.Descendants<Button>(f.View).Single(b => b.Name == "CompletedTurnButton" && b.DataContext == latest);
         Invoke(rowButton);
         Assert(latest.IsExpanded, "the completed turn did not open inline");
+        var list = (ItemsControl)f.View.FindName("MemberTurnsList");
+        Assert(toggle.Content is HarnessHub.Client.Controls.HubIcon { Kind: "ChevronDown" } &&
+            System.Windows.Automation.AutomationProperties.GetName(toggle) == card.HistoryToggleText &&
+            toggle.TranslatePoint(new Point(), f.View).Y >= list.TranslatePoint(new Point(0, list.ActualHeight), f.View).Y - 1,
+            "history toggle was not a labelled icon below the list");
         Invoke(toggle);
+        Assert(toggle.Content is HarnessHub.Client.Controls.HubIcon { Kind: "ChevronUp" } &&
+            System.Windows.Automation.AutomationProperties.GetName(toggle) == card.HistoryToggleText,
+            "expanded toggle did not update its icon and accessible name");
         Assert(card.Turns.Count == 21 && more.IsVisible && f.Reads.IsEmpty
             && ReferenceEquals(latest, card.Turns[1]) && latest.IsExpanded, "expanding lost the selected row or fetched another page");
         ModelPickerWindowChecks.Save(f.Window, screenshots, "member-turn-history-expanded.png");
@@ -104,6 +114,51 @@ internal static class MemberTurnHistoryChecks
             "collapsing discarded loaded history");
         Invoke(toggle);
         Assert(card.Turns.Count == 23 && f.Reads.IsEmpty && latest.IsExpanded, "reopening refetched history or lost row state");
+    }
+
+    private static void CheckSnapshot(string? screenshots)
+    {
+        using var f = new Fixture(snapshots: true);
+        f.Window.Width = 360;
+        var read = f.NextRead();
+        Assert(read.Query.IncludeSnapshots, "snapshot-capable service did not receive the opt-in");
+        var entry = Entry(Guid.NewGuid(), 1);
+        var row = entry with
+        {
+            Turn = entry.Turn with
+            {
+                Usage = Usage(35_329_460, 44_918) with
+                    { CachedInputTokens = Counter(34_900_000), ReasoningOutputTokens = Counter(14_900) },
+                TurnDurationMs = 1_488_000,
+                OutputThroughput = new ReceiverOutputThroughput
+                {
+                    SampleId = "synthetic", TimingBasis = ReceiverTimingBases.TurnWall,
+                    Scope = ReceiverThroughputScopes.Turn, TokenBasis = ReceiverTokenBases.MainLoopOutput,
+                    OutputTokens = Counter(44_918), ElapsedMs = Counter(1_488_000)
+                }
+            },
+            Snapshot = new([new("git status", "completed", 250)], [new("Build fixture", "in_progress")],
+                ["helper-A", "helper-B"], 2, ["Synthetic input"])
+        };
+        read.Result.SetResult(new MemberTurnHistoryPage { Items = [row, Entry(entry.ConnectorId, 2)], TotalCount = 2 });
+        Until(() => f.View.Card.HistoryCount == 2, "snapshot page did not load");
+        var current = f.View.Card.Turns[1];
+        var button = Program.Descendants<Button>(f.View).Single(b => b.Name == "CompletedTurnButton" && b.DataContext == current);
+        Invoke(button);
+        button.BringIntoView();
+        Drain();
+        var labels = Program.Descendants<TextBlock>(f.View).Where(b => b.IsVisible).Select(b => b.Text).ToArray();
+        Assert(new[] { "35.3M tok", "44.9k tok", "34.9M tok", "14.9k tok", "24.8 min", "30.2 tok/s", "$0.48" }
+            .All(labels.Contains) && !labels.Contains("35,329,460"), "detail units or token precision are incorrect");
+        Assert(current.SnapshotSections.Count() == 4 && new[] { "git status", "helper-A", "helper-B", "Build fixture", "Synthetic input" }
+            .All(part => labels.Any(label => label.Contains(part))), "a native turn detail section was missing");
+        SaveElement(f.View, screenshots, "member-turn-snapshot-narrow.png");
+        Invoke(button);
+        var old = f.View.Card.Turns[2];
+        Invoke(Program.Descendants<Button>(f.View).Single(b => b.Name == "CompletedTurnButton" && b.DataContext == old));
+        Assert(old.IsExpanded && old.DetailMetrics.Any() && !old.SnapshotSections.Any() &&
+            !Program.Descendants<TextBlock>(f.View).Any(b => b.IsVisible && b.Text.Contains("helper-A")),
+            "legacy usage was hidden or inherited another turn's snapshot");
     }
 
     private static void CheckLateReads()
@@ -338,7 +393,7 @@ internal static class MemberTurnHistoryChecks
         private MemberViewModel member;
         public MemberViewModel DetailMember { get => member; set => SetProperty(ref member, value); }
 
-        public Fixture(bool supported = true, bool cleared = false)
+        public Fixture(bool supported = true, bool cleared = false, bool snapshots = false)
         {
             if (cleared)
             {
@@ -354,7 +409,8 @@ internal static class MemberTurnHistoryChecks
             });
             var gateway = new ServiceGateway(Hub.Queries, Hub.Commands, admin, Hub.Events, entries: new MetaEntriesView
             {
-                Http = true, Mcp = true, A2a = false, EventStream = true, ConversationBranches = true, MemberTurnHistory = supported
+                Http = true, Mcp = true, A2a = false, EventStream = true, ConversationBranches = true, MemberTurnHistory = supported,
+                MemberTurnSnapshots = snapshots
             });
             member = ContractMapping.ToMember(Hub.MemberOf("小岚"), []);
             var other = ContractMapping.ToMember(Hub.MemberOf("阿澈"), []);
