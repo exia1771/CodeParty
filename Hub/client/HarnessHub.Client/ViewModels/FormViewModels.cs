@@ -491,10 +491,6 @@ public sealed class InviteFriendsViewModel : FormViewModel
     public void ClearOutsideRootConfirmation() => PendingOutsideRootConfirmation = null;
 
     public bool HasChoices => Choices.Count > 0;
-
-    public int SelectedCount => Choices.Count(choice => choice.IsSelected);
-
-    public string SelectedCountText => Loc.F("Shell.CreateGroup.SelectedCount", SelectedCount);
     public int HiddenUnavailableCount
     {
         get => hiddenUnavailableCount;
