@@ -80,6 +80,7 @@ public sealed record CreateFriendCloneCommand : FriendCloneSource
     [JsonPropertyName("prompt")]
     public string? Prompt { get; init; }
 
+    /// <summary>Omitted inherits the source friend's role. Empty string explicitly creates the clone with 无角色.</summary>
     [JsonPropertyName("role")]
     public string? Role { get; init; }
 

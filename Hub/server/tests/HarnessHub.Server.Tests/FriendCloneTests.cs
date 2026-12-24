@@ -143,6 +143,63 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
         Assert.DoesNotContain(otherIntents, item => item.AgentId == clone.Data.AgentId);
     }
 
+    [Fact]
+    public async Task Explicit_empty_role_clears_the_source_role_and_a_roleless_source_stays_roleless()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var projectId = world.Project.ProjectId;
+        var branchId = world.Project.ActiveBranchId!.Value;
+        var source = (await Queries.GetMembersAsync(projectId)).Members
+            .Single(member => member.AgentId == world.Developer.Agent.AgentId);
+        var previewQuery = new FriendClonePreviewQuery
+        {
+            SourceMembershipId = source.MembershipId,
+            BranchId = branchId,
+            ExpectedBranchRevision = world.Project.BranchRevision
+        };
+
+        var preview = await Admin.GetFriendClonePreviewAsync(projectId, previewQuery);
+        Assert.Equal("developer", preview.Role);
+        Assert.NotNull(preview.RoleDisplayName);
+
+        var clone = (await Admin.CreateFriendCloneAsync(projectId, new CreateFriendCloneCommand
+        {
+            SourceMembershipId = source.MembershipId,
+            BranchId = branchId,
+            ExpectedBranchRevision = world.Project.BranchRevision,
+            Name = "Explicit no-role clone",
+            Role = string.Empty
+        }, fixture.Options())).Data;
+        var cloneMember = Assert.Single((await Queries.GetBranchMembersAsync(projectId, branchId)).Members,
+            member => member.AgentId == clone.AgentId);
+        Assert.Equal(string.Empty, cloneMember.Role);
+        Assert.Null(cloneMember.RoleDisplayName);
+        await using (var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None))
+        {
+            Assert.Equal(string.Empty, read.QueryNoTracking<Agent>().Single(agent => agent.Id == clone.AgentId).Role);
+        }
+
+        var cleared = (await Admin.UpdateAgentAsync(world.Developer.Agent.AgentId,
+            new UpdateAgentCommand { ExpectedVersion = world.Developer.Agent.Version, Role = string.Empty },
+            fixture.Options())).Data;
+        Assert.Equal(string.Empty, cleared.Role);
+        var rolelessPreview = await Admin.GetFriendClonePreviewAsync(projectId, previewQuery);
+        Assert.Equal(string.Empty, rolelessPreview.Role);
+        Assert.Null(rolelessPreview.RoleDisplayName);
+
+        var inherited = (await Admin.CreateFriendCloneAsync(projectId, new CreateFriendCloneCommand
+        {
+            SourceMembershipId = source.MembershipId,
+            BranchId = branchId,
+            ExpectedBranchRevision = world.Project.BranchRevision,
+            Name = "Roleless source clone"
+        }, fixture.Options())).Data;
+        var inheritedMember = Assert.Single((await Queries.GetBranchMembersAsync(projectId, branchId)).Members,
+            member => member.AgentId == inherited.AgentId);
+        Assert.Equal(string.Empty, inheritedMember.Role);
+        Assert.Null(inheritedMember.RoleDisplayName);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

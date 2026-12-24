@@ -16,9 +16,16 @@ namespace HarnessHub.Client.ViewModels;
 
 public sealed record CloneRoleChoice(string RoleKey, string DisplayName, string? Prompt)
 {
-    public string DisplayLabel => string.Equals(DisplayName, RoleKey, StringComparison.OrdinalIgnoreCase)
-        ? DisplayName
-        : $"{DisplayName} ({RoleKey})";
+    /// <summary>The first choice: no role, no role prompt. The empty key is the clone contract's explicit no-role value.</summary>
+    public static CloneRoleChoice NoRole { get; } = new(string.Empty, string.Empty, string.Empty);
+
+    public bool IsNoRole => RoleKey.Length == 0;
+
+    public string DisplayLabel => IsNoRole
+        ? Loc.T("Ui.0090")
+        : string.Equals(DisplayName, RoleKey, StringComparison.OrdinalIgnoreCase)
+            ? DisplayName
+            : $"{DisplayName} ({RoleKey})";
 
     public override string ToString() => DisplayLabel;
 }
@@ -186,7 +193,7 @@ public sealed class CloneFriendViewModel : ObservableObject
         }
     }
 
-    public string? RolePromptText => SelectedRole?.Prompt ?? preview?.RolePrompt;
+    public string? RolePromptText => SelectedRole is { } role ? role.Prompt : preview?.RolePrompt;
     public bool HasRolePrompt => !string.IsNullOrWhiteSpace(RolePromptText);
 
     public IReadOnlyList<CloneModelChoice> Models
@@ -324,16 +331,19 @@ public sealed class CloneFriendViewModel : ObservableObject
         Name = loaded.DefaultName;
         Prompt = loaded.AgentPreferences ?? string.Empty;
 
-        var roleChoices = (rolesResult?.Roles ?? [])
-            .Select(role => new CloneRoleChoice(role.RoleKey, role.DisplayName, role.Prompt))
-            .ToList();
-        if (!roleChoices.Any(role => string.Equals(role.RoleKey, loaded.Role, StringComparison.Ordinal)))
+        var sourceRoleKey = string.IsNullOrWhiteSpace(loaded.Role) ? string.Empty : loaded.Role;
+        var roleChoices = new List<CloneRoleChoice> { CloneRoleChoice.NoRole };
+        roleChoices.AddRange((rolesResult?.Roles ?? [])
+            .Where(role => !string.IsNullOrWhiteSpace(role.RoleKey))
+            .Select(role => new CloneRoleChoice(role.RoleKey, role.DisplayName, role.Prompt)));
+        if (sourceRoleKey.Length > 0
+            && !roleChoices.Any(role => string.Equals(role.RoleKey, sourceRoleKey, StringComparison.Ordinal)))
         {
-            roleChoices.Insert(0, new CloneRoleChoice(loaded.Role, loaded.RoleDisplayName ?? loaded.Role, loaded.RolePrompt));
+            roleChoices.Insert(1, new CloneRoleChoice(sourceRoleKey, loaded.RoleDisplayName ?? sourceRoleKey, loaded.RolePrompt));
         }
         Roles = roleChoices;
-        SelectedRole = roleChoices.FirstOrDefault(role => string.Equals(role.RoleKey, loaded.Role, StringComparison.Ordinal))
-            ?? roleChoices.FirstOrDefault();
+        SelectedRole = roleChoices.FirstOrDefault(role => string.Equals(role.RoleKey, sourceRoleKey, StringComparison.Ordinal))
+            ?? CloneRoleChoice.NoRole;
 
         var modelChoices = new List<CloneModelChoice>();
         var supportsServiceTiers = modelSettings?.Supported == true;
@@ -477,7 +487,8 @@ public sealed class CloneFriendViewModel : ObservableObject
             BranchId = branchId,
             ExpectedBranchRevision = expectedBranchRevision,
             Name = trimmedName,
-            Role = SelectedRole?.RoleKey,
+            // Explicitly send the empty key for 无: omitting role (null) inherits the source role.
+            Role = SelectedRole?.RoleKey ?? string.Empty,
             Prompt = promptValue,
             Model = modelValue
         };
