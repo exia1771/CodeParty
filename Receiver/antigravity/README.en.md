@@ -61,7 +61,7 @@ Authentication credentials are stored in the instance's isolated home directory 
 
 ## Permission Modes & Capabilities
 
-- **Questions during a running turn**. Directed messages enter the active session through ACP. In tests, `agy 1.5.29` ended the displaced request without usage while the new request remained active, omitting the text echo. The receiver recognizes that signal on this version. Other versions still use a matching echo or the supplemental request's own result. See the [shared reply checks](../common/README.en.md#questions-during-a-running-turn).
+- **Questions during a running turn**. Directed messages enter the active session through ACP. In tests, `agy 1.5.14`, `1.5.29` and `1.6.4` omitted the text echo. On stable 1.x releases from `1.5.14` onward, the receiver can confirm delivery and send the next message when the displaced request returns `end_turn` without usage and the replacement remains active in the same turn. All versions still accept a matching echo or the supplemental request's own result. See the [shared reply checks](../common/README.en.md#questions-during-a-running-turn).
 
 - **Live Permission Switching**: Switches in place between `workspace_write` (auto-allows normal file edits inside the bound workspace while requiring human diff approval outside the workspace or in sensitive directories) and `full_access` without reopening the session.
 - **Safe Tool Approvals**: Strictly maps native permission requests to one-time Hub `tool_approval` cards (`allow_once` / `reject_once`, never automatically selecting `allow_always`).

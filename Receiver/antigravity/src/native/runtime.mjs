@@ -104,6 +104,14 @@ const INLINE_APPROVAL_CREDENTIAL = /(?:bearer\s+(?!\[redacted\])\S+|(?:token|pas
 
 const nativeError = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 
+// 1.5.9 can end the old RPC before echoing queued input. 1.5.14 is the
+// earliest verified no-echo release. Keep unknown and older builds on the
+// matching echo / supplemental result path.
+function supportsPromptHandoff(version) {
+  const match = /^1\.(\d+)\.(\d+)$/.exec(version);
+  return !!match && (Number(match[1]) > 5 || (Number(match[1]) === 5 && Number(match[2]) >= 14));
+}
+
 /**
  * Appended to Antigravity's system prompt for every route session: its final answer is
  * invisible; the Hub MCP tools (`harnesshub`) and local attachment bridge (`harnesshub_local`)
@@ -2204,10 +2212,10 @@ export class NativeRuntime extends EventEmitter {
     // since a native rejection can precede the previous RPC's completion.
     replacement.catch(() => {});
     turn.promptPromise = replacement;
-    // agy 1.5.29 no longer echoes live input. It acknowledges a replacement
-    // by ending the displaced RPC without usage while the new one stays open.
+    // Without an echo, agy acknowledges a replacement by ending the
+    // displaced RPC without usage while the new one stays open.
     // A normal result with usage, cancellation or a stale token proves nothing.
-    if (this.agentInfo?.version === '1.5.29') {
+    if (supportsPromptHandoff(this.agentInfo?.version)) {
       previous.then(result => {
         if (result?.stopReason !== 'end_turn' || result.usage !== undefined || turn.stopping
           || turn.steerReceipt !== receipt || turn.promptPromise !== replacement

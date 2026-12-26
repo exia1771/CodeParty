@@ -247,9 +247,11 @@ test('Antigravity handles the latest directed update ahead of the queued chat ba
   assert.match(prompts[1], /以已收到的最新信息为准/);
 });
 
-async function busyUserQuestion(t) {
-  const f = await recoveryFixture(t, fakeHub({ steering: true }));
-  const done = Promise.withResolvers();
+async function busyUserQuestion(t, { handoff = false } = {}) {
+  const f = await recoveryFixture(t, fakeHub({ steering: true }), ({ peer }) => {
+    if (handoff) peer.version = '1.6.4';
+  });
+  let done = Promise.withResolvers();
   const token = { active: true };
   const prompts = [], steers = [];
   let thread;
@@ -262,7 +264,10 @@ async function busyUserQuestion(t) {
   f.peer.activePrompt = () => token;
   f.peer.steerPrompt = (sessionId, input) => {
     steers.push(input[0].text);
-    f.peer.sendUpdate(sessionId, { sessionUpdate: 'user_message_chunk', content: input[0] });
+    if (handoff) {
+      done.resolve({ stopReason: 'end_turn' });
+      done = Promise.withResolvers();
+    } else f.peer.sendUpdate(sessionId, { sessionUpdate: 'user_message_chunk', content: input[0] });
     return done.promise;
   };
   f.hub.message();
@@ -286,6 +291,28 @@ async function busyUserQuestion(t) {
   };
   return { ...f, prompts, steers, output, tool, finish };
 }
+
+test('Antigravity reports both directed messages while still busy after a no-echo reminder', async t => {
+  const f = await busyUserQuestion(t, { handoff: true });
+  const reported = (event, message) => f.hub.reports.some(({ steered_input: input }) =>
+    input?.event_id === event && input.message_id === message);
+  await until(() => reported(ids[10], ids[11]));
+  f.tool(1);
+  f.tool(2);
+  await until(() => f.logs.some(entry => entry.event === 'turn-steer-reminder' && entry.accepted));
+  f.hub.messages.set(ids[14], { message_id: ids[14], kind: 'text', author_kind: 'user', author_agent_id: null,
+    body: 'Synthetic second question', created_at: '2026-11-01T00:02:00Z' });
+  f.hub.events.push({ event_id: ids[12], event_seq: 3, event_type: 'message.created',
+    payload: JSON.stringify({ message_id: ids[14], steer_active_turn: true }), acknowledged_at: null });
+  await until(() => reported(ids[12], ids[14]));
+  assert.equal(f.store.event(eventId).state, 'in_flight');
+  assert.equal(f.store.event(ids[12]).reason, 'native_steered');
+  assert.equal(f.steers.length, 3);
+  assert.match(f.steers[2], /Synthetic second question/);
+  f.output('2026-11-01T00:03:00Z');
+  await f.finish();
+  assert.equal(f.prompts.length, 1);
+});
 
 test('busy Antigravity checks a user question after tools and never creates a second Inbox receipt', async t => {
   const f = await busyUserQuestion(t);

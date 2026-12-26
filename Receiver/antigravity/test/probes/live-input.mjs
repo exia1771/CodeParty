@@ -137,10 +137,10 @@ async function probeRawText() {
   stage.echoBeforeMainResult = stage.wireOrder.indexOf('supplement-echo') < stage.wireOrder.indexOf('main-result');
   assert.equal(mainFinished, true);
   assert.equal(steerFinished, false);
-  if (evidence.version === '1.5.29') {
+  if (!stage.steerEchoWhileModelHeld) {
     assert.equal(stage.hasSteerInModelInput, true);
     assert.deepEqual(stage.wireOrder, ['main-result']);
-  } else assert.equal(stage.steerEchoWhileModelHeld, true);
+  }
   stage.release();
   await Promise.all([main, steer]);
   assert.equal(stage.mainResultValues.stopReason, 'end_turn');
@@ -280,7 +280,7 @@ async function probeAdapter() {
   stage.secondHoldMs = process.argv.includes('--long-hold') ? 11000 : 700;
   await delay(stage.secondHoldMs);
   stage.secondAcceptedWhileHeld = secondAccepted;
-  assert.equal(secondAccepted, evidence.version === '1.5.29' ? true : null);
+  if (!evidence.stages[0].steerEchoWhileModelHeld) assert.equal(secondAccepted, true);
   assert.equal(adapterFinished, false);
   assert.equal(runtime.threads.get(adapterSession).active?.id, ownedTurn);
   stage.sameOwnedTurnWhileHeld = true;

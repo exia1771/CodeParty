@@ -262,19 +262,36 @@ test('two supplemental inputs keep one logical turn through the last native resu
   assert.equal(usage.inputTokens, 17);
 });
 
-test('agy 1.5.29 releases successive steers on displaced RPCs without a user echo', async t => {
-  const f = await runtimeFixture(t, '1.5.29');
+for (const version of ['1.5.14', '1.5.29', '1.6.4']) {
+  test(`agy ${version} releases successive steers on displaced RPCs without a user echo`, async t => {
+    const f = await runtimeFixture(t, version);
+    const main = f.runtime.prompt(f.threadId, 'Synthetic main');
+    await until(() => f.runtime.steerTarget(f.threadId));
+    const turnId = f.runtime.steerTarget(f.threadId);
+    for (const text of ['one', 'two', 'three']) {
+      const prior = f.sent.at(-1).id;
+      const accepted = f.runtime.steer(f.threadId, turnId, text);
+      f.reply(prior, { stopReason: 'end_turn' });
+      await until(() => f.runtime.steerTarget(f.threadId) === turnId);
+      assert.equal(await accepted, true);
+    }
+    f.reply(f.sent.at(-1).id, { stopReason: 'end_turn', usage: { inputTokens: 17, outputTokens: 3 } });
+    assert.equal((await main).status, 'completed');
+  });
+}
+
+test('agy 1.5.9 waits for the matching echo even after the previous RPC ends', async t => {
+  const f = await runtimeFixture(t, '1.5.9');
   const main = f.runtime.prompt(f.threadId, 'Synthetic main');
   await until(() => f.runtime.steerTarget(f.threadId));
   const turnId = f.runtime.steerTarget(f.threadId);
-  for (const text of ['one', 'two', 'three']) {
-    const prior = f.sent.at(-1).id;
-    const accepted = f.runtime.steer(f.threadId, turnId, text);
-    f.reply(prior, { stopReason: 'end_turn' });
-    await until(() => f.runtime.steerTarget(f.threadId) === turnId);
-    assert.equal(await accepted, true);
-  }
-  f.reply(f.sent.at(-1).id, { stopReason: 'end_turn', usage: { inputTokens: 17, outputTokens: 3 } });
+  const accepted = f.runtime.steer(f.threadId, turnId, 'one');
+  f.reply(f.sent[0].id, { stopReason: 'end_turn' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.runtime.steerTarget(f.threadId), null);
+  echo(f, 'one');
+  assert.equal(await accepted, true);
+  f.reply(f.sent.at(-1).id);
   assert.equal((await main).status, 'completed');
 });
 

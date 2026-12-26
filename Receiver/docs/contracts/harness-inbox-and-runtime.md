@@ -39,7 +39,7 @@
 | [Codex](../../codex-app-server/src/native/runtime.mjs) | `turn/steer` 返回的 `turnId` 必须与请求中的 `expectedTurnId` 一致。 |
 | [Claude Code](../../claude-code/src/native/runtime.mjs) | 依赖 `msg_lifecycle_v1`，按输入 UUID 关联 `command_lifecycle` 回执。明确取消该输入时回队。 |
 | [MiniMax Code](../../minimax-code/src/native/runtime.mjs) | `mcode/session/steer` 携带事件 ID 作为 `clientRequestId`。回执须有 `mode = steered` 和非空 `turnId`。区分尚未就绪和目标已变化。 |
-| [Antigravity](../../antigravity/src/native/runtime.mjs) | 绑定活跃请求，按补充内容回显或对应替换 RPC 的终态确认。原生端可能在取消时保留已接收的输入，需分别判断收件和执行结果。 |
+| [Antigravity](../../antigravity/src/native/runtime.mjs) | 绑定活跃请求，按补充内容回显、[无回显版本的请求切换](antigravity-receiver.md)或对应替换 RPC 的终态确认。原生端可能在取消时保留已接收的输入，需分别判断收件和执行结果。 |
 | [DeepSeek](../../dsh-acp/src/acp/extension-inventory.mjs) | 私有桥按事件 ID 追踪每条输入。仅进入原生队列时仍是 `queued`，匹配到 `user/message` 后才是 `accepted`。 |
 
 **已有适配器的差异**。DeepSeek 私有桥按事件 ID 查询投递状态。若始终无法确认，[原生实现](../../dsh-acp/src/native/runtime.mjs)可能抛出 `STEERING_UNCONFIRMED`，与公共层识别的 `STEER_UNCONFIRMED` 不同。[现有测试](../../dsh-acp/test/branches.test.mjs)覆盖了回队另开一轮的行为，存在重复投递风险。新适配器应按上表区分明确拒绝与未知结果。

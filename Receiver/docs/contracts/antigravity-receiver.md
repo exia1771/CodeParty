@@ -74,7 +74,8 @@ Antigravity CLI 1.5.13 注册 MCP 工具时，用 `mcp_<ServerName>_<ToolName>` 
    - 当原生声明 `promptCapabilities.image` 时，随文本块附带 `{ type: "image", data: "<base64>", mimeType }` 视觉输入块。
    - `turn_steering` 开启且有受管活跃回合时，公共连接器独立拉取 Inbox，经 runtime `steerTarget` / `steer` 投递标记 `steer_active_turn` 的定向消息，包括仅附件消息。原生声明图片能力时用 `session/prompt` 图片块传入可用图片，其他附件提供 ID 和 `attachments_cache` 读取方式。分支引用和广播走普通队列。沿用源动作与幂等序号，插入消息先撤销旧操作授权，保留租约、路由、停止和审批门禁。
    - agy 1.5.9 的隔离 loopback 探针确认：忙时第二个 `session/prompt` 会使旧 RPC 先返回 `end_turn`（无 usage），随后回显补充 `user_message_chunk`，新 RPC 负责执行与最终 usage。peer 为这些 RPC 共用活跃 token，runtime 发送时即跟随替换 promise，旧 RPC 结束不等于受管回合结束；停止确认也跟随替换或拒绝后恢复的原 RPC。
-   - 插入接受以当前回合的完整精确文本回显或该替换 RPC 的成功终态确认，不能把写入管道当已读。连续补充可能等上一模型调用返回才回显；等待期间事件保持 in_flight，不因独立的回执超时重排。等待受原生 prompt 终态、配置的 prompt_timeout_ms、停止/关闭/故障约束。明确原生拒绝时恢复原 prompt；同一时间只等待一个插入确认。渠道与插入提示要求需要回应时下一工具先 `messages_send` 公开简短回应，优先于 task.md 与后续业务操作；提示遵循情况需真实模型验收。
+   - 隔离探针在 agy 1.5.14、1.5.29、1.6.4 上观察到追加文本进入模型请求但没有回显。从 1.5.14 起的 1.x 稳定版可通过请求切换确认收件。旧 RPC 必须返回不带 `usage` 的 `end_turn`，同一活跃 token 下的替换请求仍在等待，且回合未停止。此时即可上报 `steered_input` 并继续收件，无需等待任务结束。
+   - 各版本均可通过当前回合的完整精确文本回显或该替换 RPC 的成功终态确认收件，不能把写入管道当已读。连续补充可能等上一模型调用返回才回显；等待期间事件保持 in_flight，不因独立的回执超时重排。等待受原生 prompt 终态、配置的 prompt_timeout_ms、停止/关闭/故障约束。明确原生拒绝时恢复原 prompt；同一时间只等待一个插入确认。渠道与插入提示要求需要回应时下一工具先 `messages_send` 公开简短回应，优先于 task.md 与后续业务操作；提示遵循情况需真实模型验收。
    - 原生 `cancelled` 的成功 RPC 响应也确认请求已接收，不代表执行成功。agy 1.5.9 取消执行后仍可能在下一次输入回显已排队的补充文本并保留于模型上下文；收到该终态即消费投递事件，避免取消后自动重发，主回合与停止回执仍为 interrupted。已经停止或失效的执行不会因此建立新的操作范围。取消不承诺清空原生会话历史。
 2. 权限请求隔离（`session/request_permission`）：
    - **严格单次选项**：仅选择 `kind === "allow_once"` 或 `kind === "reject_once"`；缺失时返回 `cancelled`（fail-closed），绝不回退选择 `allow_always` / `reject_always`。
