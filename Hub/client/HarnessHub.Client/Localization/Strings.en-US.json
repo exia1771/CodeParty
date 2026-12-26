@@ -12,6 +12,7 @@
   "Settings.TimelineFont": "Timeline body font",
   "Settings.FontSize": "{0} size (8–72 px)",
   "Settings.FontReset": "Reset {0} size",
+  "Settings.ChatFontUseInComposer": "Also use in message input",
   "Settings.AttachLongPastes": "Attach long pasted text",
   "Settings.AttachLongPastesHint": "Pastes beyond either limit become text files and can be restored to the message.",
   "Settings.PasteCharacterLimit": "Character limit",

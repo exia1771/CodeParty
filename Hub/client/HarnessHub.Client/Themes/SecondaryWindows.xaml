@@ -13,55 +13,55 @@
     <!-- ==================== 排版与标题层级 ==================== -->
 
     <Style x:Key="Secondary.PageTitle" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="{DynamicResource Font.Display}" />
-        <Setter Property="FontSize" Value="18.5" />
+        <Setter Property="FontFamily" Value="{DynamicResource Font.MenuDisplay}" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuPageTitle}" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
         <Setter Property="TextTrimming" Value="CharacterEllipsis" />
     </Style>
 
     <Style x:Key="Secondary.PageLead" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuCaption}" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
         <Setter Property="TextWrapping" Value="Wrap" />
         <Setter Property="Margin" Value="0,3,0,0" />
     </Style>
 
     <Style x:Key="Secondary.SectionTitle" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="14.5" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuLead}" />
         <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
     </Style>
 
     <Style x:Key="Secondary.SectionSubhead" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuCaption}" />
         <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
     </Style>
 
     <Style x:Key="Secondary.FieldLabel" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="13.5" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuBody}" />
         <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
         <Setter Property="Margin" Value="0,0,0,6" />
     </Style>
 
     <Style x:Key="Secondary.Hint" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuCaption}" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
         <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
 
     <Style x:Key="Secondary.FieldError" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuCaption}" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
         <Setter Property="TextWrapping" Value="Wrap" />
         <Setter Property="Margin" Value="0,6,0,0" />
     </Style>
 
     <Style x:Key="Secondary.MetricValue" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="{DynamicResource Font.Display}" />
-        <Setter Property="FontSize" Value="18" />
+        <Setter Property="FontFamily" Value="{DynamicResource Font.MenuDisplay}" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuMetric}" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
         <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
@@ -216,7 +216,7 @@
     <Style x:Key="Secondary.MonitorCodeBox" TargetType="TextBox">
         <Setter Property="IsReadOnly" Value="True" />
         <Setter Property="FontFamily" Value="{DynamicResource Font.Code}" />
-        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuSub}" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
         <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
         <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
@@ -350,7 +350,7 @@
     <Style x:Key="Secondary.ReadOnlyCodeBox" TargetType="TextBox">
         <Setter Property="IsReadOnly" Value="True" />
         <Setter Property="FontFamily" Value="{DynamicResource Font.Code}" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuCaption}" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
         <Setter Property="SelectionBrush" Value="{DynamicResource Brush.Accent}" />
         <Setter Property="Padding" Value="10,7" />
@@ -377,7 +377,7 @@
     <!-- 可编辑多行等宽文本块（JSON / 配置编辑，主题感知） -->
     <Style x:Key="Secondary.CodeEditorBox" TargetType="TextBox">
         <Setter Property="FontFamily" Value="{DynamicResource Font.Code}" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuCaption}" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
         <Setter Property="CaretBrush" Value="{DynamicResource Brush.AccentStrong}" />
         <Setter Property="SelectionBrush" Value="{DynamicResource Brush.Accent}" />
@@ -567,7 +567,7 @@
     <Style x:Key="Secondary.SegmentedListItem" TargetType="ListBoxItem">
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuCaption}" />
         <Setter Property="Padding" Value="11,5" />
         <Setter Property="FocusVisualStyle" Value="{DynamicResource FocusRing}" />
         <Setter Property="Template">

@@ -146,12 +146,14 @@ public partial class App : System.Windows.Application
             settings.MenuFont.Restore(saved.MenuFont, saved.MenuFontSize, saved.MenuChineseFont);
             settings.ChatFont.Restore(saved.ChatFont, saved.ChatFontSize, saved.ChatChineseFont);
             settings.TimelineFont.Restore(saved.TimelineFont, saved.TimelineFontSize, saved.TimelineChineseFont);
+            settings.UseChatFontForComposer = saved.UseChatFontForComposer ?? false;
         }
 
         settings.PropertyChanged += (_, changed) =>
         {
             if (changed.PropertyName is nameof(SettingsViewModel.CloseToTray)
-                or nameof(SettingsViewModel.TextFonts) or nameof(SettingsViewModel.TimelineRenderCount)
+                or nameof(SettingsViewModel.TextFonts) or nameof(SettingsViewModel.UseChatFontForComposer)
+                or nameof(SettingsViewModel.TimelineRenderCount)
                 or nameof(SettingsViewModel.AttachLongPastes) or nameof(SettingsViewModel.PasteCharacterLimit) or nameof(SettingsViewModel.PasteLineLimit))
             {
                 WindowPreferencesStore.Save(directory,
@@ -160,7 +162,7 @@ public partial class App : System.Windows.Application
                         settings.MenuFont.Family, settings.MenuFont.Size, settings.ChatFont.Family, settings.ChatFont.Size,
                         settings.TimelineFont.Family, settings.TimelineFont.Size,
                         settings.MenuFont.ChineseFamily, settings.ChatFont.ChineseFamily, settings.TimelineFont.ChineseFamily,
-                        settings.TimelineRenderCount));
+                        settings.TimelineRenderCount, settings.UseChatFontForComposer));
             }
         };
     }

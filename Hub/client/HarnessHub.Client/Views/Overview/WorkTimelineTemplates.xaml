@@ -6,12 +6,7 @@
                     xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
                     xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
                     xmlns:work="clr-namespace:HarnessHub.Client.ViewModels.Overview.Work">
-        <!-- Preserve default typography in other hosts; ActivityFlyoutView overrides just these resources. -->
-        <sys:Double x:Key="WorkTimeline.Font.Small">10.5</sys:Double>
-        <sys:Double x:Key="WorkTimeline.Font.Caption">11</sys:Double>
-        <sys:Double x:Key="WorkTimeline.Font.Code">11.5</sys:Double>
-        <sys:Double x:Key="WorkTimeline.Font.Body">12</sys:Double>
-        <sys:Double x:Key="WorkTimeline.Font.Title">12.5</sys:Double>
+        <!-- WorkTimeline.Font.* live in Themes/Controls.xaml and scale with MenuFont via FontAppearance; ActivityFlyoutView overrides them locally. -->
 
         <DataTemplate x:Key="FlyoutStepContent">
                 <Grid MinHeight="42" AutomationProperties.ItemStatus="{Binding StatusLabel}">
@@ -26,12 +21,12 @@
                     </Grid>
                     <Grid Width="25" Height="25" IsHitTestVisible="False">
                         <Ellipse x:Name="Node" Fill="{DynamicResource Brush.Surface.Card}" Stroke="{DynamicResource Brush.TextSubtle}" StrokeThickness="1.5" />
-                        <TextBlock x:Name="NodeIndex" Text="{Binding IndexText}" FontSize="12.5" FontWeight="SemiBold" FontFamily="{StaticResource Font.Code}"
+                        <TextBlock x:Name="NodeIndex" Text="{Binding IndexText}" FontSize="{DynamicResource Size.MenuCaption}" FontWeight="SemiBold" FontFamily="{StaticResource Font.Code}"
                                    HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
                         <controls:HubIcon x:Name="NodeCheck" Kind="Check" Width="13" Height="13" Foreground="{DynamicResource Brush.OnAccent}" Visibility="Collapsed" />
                         <Ellipse x:Name="NodeCore" Width="10" Height="10" Fill="{DynamicResource Brush.AccentStrong}" Visibility="Collapsed" />
                     </Grid>
-                    <TextBlock x:Name="StepText" Grid.Column="1" Text="{Binding Text}" Margin="10,7,6,7" FontSize="15.5" TextWrapping="Wrap" MaxHeight="{DynamicResource FlyoutStep.MaxHeight}"
+                    <TextBlock x:Name="StepText" Grid.Column="1" Text="{Binding Text}" Margin="10,7,6,7" FontSize="{DynamicResource Size.MenuHeading}" TextWrapping="Wrap" MaxHeight="{DynamicResource FlyoutStep.MaxHeight}"
                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
                 </Grid>
                 <DataTemplate.Triggers>

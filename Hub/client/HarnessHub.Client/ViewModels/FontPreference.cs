@@ -17,17 +17,20 @@ public sealed class FontPreference : ObservableObject
     private readonly string labelKey;
     private string family = string.Empty;
     private string chineseFamily = string.Empty;
-    private FontFamily? resolved;
-    private (string Chinese, string Latin, string System) resolvedFor;
+    private readonly Dictionary<string, FontFamily> resolvedByBase = new(StringComparer.Ordinal);
+    private (string Chinese, string Latin) resolvedFor;
     private double size;
 
-    public FontPreference(string labelKey, double defaultSize)
+    public FontPreference(string labelKey, double defaultSize, bool showsComposerToggle = false)
     {
         this.labelKey = labelKey;
         size = defaultSize;
+        ShowsComposerToggle = showsComposerToggle;
         ResetSize = new RelayCommand(() => Size = defaultSize);
         ObserveLanguage(nameof(Label), nameof(SizeLabel), nameof(ResetLabel), nameof(ChineseLabel), nameof(EnglishLabel));
     }
+
+    public bool ShowsComposerToggle { get; }
 
     public string Label => Loc.T(labelKey);
     public string ChineseLabel => $"{Label} · {Loc.T("Settings.ChineseFont")}";
@@ -58,8 +61,13 @@ public sealed class FontPreference : ObservableObject
     internal FontFamily Resolve(FontFamily ui)
     {
         if (ChineseFamily.Length == 0 && Family.Length == 0) return ui;
-        var key = (ChineseFamily, Family, ui.Source);
-        if (resolved is not null && resolvedFor == key) return resolved;
+        var key = (ChineseFamily, Family);
+        if (resolvedFor != key)
+        {
+            resolvedByBase.Clear();
+            resolvedFor = key;
+        }
+        if (resolvedByBase.TryGetValue(ui.Source, out var cached)) return cached;
         string Target(string name) => name.Length == 0 ? ui.Source : $"{name}, {ui.Source}";
         // WPF maps each character before doing glyph fallback. Han, CJK punctuation and
         // full-width forms must win even when the Latin font contains Chinese glyphs.
@@ -70,8 +78,8 @@ public sealed class FontPreference : ObservableObject
             Target = Target(ChineseFamily)
         });
         font.FamilyMaps.Add(new FontFamilyMap { Target = Target(Family) });
-        resolvedFor = key;
-        return resolved = font;
+        resolvedByBase[ui.Source] = font;
+        return font;
     }
 
     public double Size

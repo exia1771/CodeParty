@@ -19,7 +19,7 @@
                 </Grid>
                 <controls:HubIcon x:Name="PillIcon" Kind="{Binding StatusIcon}" Width="11" Height="11" Margin="0,0,4,0"
                                   Foreground="{DynamicResource Brush.Warning}" />
-                <TextBlock x:Name="PillText" Text="{Binding StatusText}" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"
+                <TextBlock x:Name="PillText" Text="{Binding StatusText}" FontSize="{DynamicResource Size.MenuTiny}" FontWeight="SemiBold" VerticalAlignment="Center"
                            Foreground="{DynamicResource Brush.Warning}" />
             </StackPanel>
         </Border>
