@@ -48,8 +48,9 @@ internal static class FontAppearanceChecks
             Assert(Equals(app.FindResource("Font.Menu"), baseUi), "default Font.Menu must equal Font.Ui");
             Assert(Equals(app.FindResource("Font.MenuDisplay"), baseDisplay), "default Font.MenuDisplay must equal Font.Display");
             Assert(Equals(app.FindResource("Font.Composer"), baseUi), "default Font.Composer must follow Font.Menu");
-            Assert(DoubleRes("Size.Menu") == 13.0 && DoubleRes("Size.MenuSub") == 12.0 && DoubleRes("Size.MenuHeading") == 15.5,
-                $"unexpected default Menu derived sizes: Menu={DoubleRes("Size.Menu")}, Sub={DoubleRes("Size.MenuSub")}, Heading={DoubleRes("Size.MenuHeading")}");
+            Assert(DoubleRes("Size.Menu") == 13.0 && DoubleRes("Size.MenuSub") == 12.0 && DoubleRes("Size.MenuHeading") == 15.5
+                && DoubleRes("Size.MenuCaption") == 12.5 && DoubleRes("Line.MenuCaption") == 19.0,
+                $"unexpected default Menu derived sizes: Menu={DoubleRes("Size.Menu")}, Sub={DoubleRes("Size.MenuSub")}, Heading={DoubleRes("Size.MenuHeading")}, CaptionLine={DoubleRes("Line.MenuCaption")}");
             Assert(DoubleRes("Size.Composer") == 13.5 && DoubleRes("Size.ComposerHint") == 13.0 && DoubleRes("Line.Composer") == 22.0,
                 $"unexpected default Composer sizes: Size={DoubleRes("Size.Composer")}, Hint={DoubleRes("Size.ComposerHint")}, Line={DoubleRes("Line.Composer")}");
             Assert(DoubleRes("Size.ChatBody") == 14.5 && DoubleRes("Size.TimelineBody") == 13.0 && DoubleRes("Size.TimelineName") == 15.0,
@@ -105,8 +106,9 @@ internal static class FontAppearanceChecks
             ];
             for (var i = 1; i < menuLadder.Length; i++)
                 Assert(menuLadder[i] > menuLadder[i - 1], $"Menu size ladder not strictly monotonic at index {i}: {menuLadder[i - 1]} -> {menuLadder[i]}");
-            Assert(DoubleRes("Size.MenuHeading") == 19.5 && DoubleRes("Size.MenuPageTitle") == 22.5 && DoubleRes("Size.MenuSub") == 16.0,
-                $"Menu derived sizes at m=17 mismatch: Heading={DoubleRes("Size.MenuHeading")}, PageTitle={DoubleRes("Size.MenuPageTitle")}, Sub={DoubleRes("Size.MenuSub")}");
+            Assert(DoubleRes("Size.MenuHeading") == 19.5 && DoubleRes("Size.MenuPageTitle") == 22.5 && DoubleRes("Size.MenuSub") == 16.0
+                && DoubleRes("Size.MenuCaption") == 16.5 && DoubleRes("Line.MenuCaption") == 25.0,
+                $"Menu derived sizes at m=17 mismatch: Heading={DoubleRes("Size.MenuHeading")}, PageTitle={DoubleRes("Size.MenuPageTitle")}, Sub={DoubleRes("Size.MenuSub")}, CaptionLine={DoubleRes("Line.MenuCaption")}");
             Assert(DoubleRes("WorkTimeline.Font.Body") == 16.0 && DoubleRes("WorkTimeline.Font.Title") == 16.5,
                 "WorkTimeline.Font.* did not track MenuFont size");
 
@@ -266,8 +268,15 @@ internal static class FontAppearanceChecks
                 try
                 {
                     var expectedMenuFontBefore = (FontFamily)Application.Current.FindResource("Font.Ui");
+                    Assert(Equals(settingsWindow.FontFamily, expectedMenuFontBefore) && settingsWindow.FontSize == 12.0,
+                        $"default AllSettingsWindow root font/size mismatch (size={settingsWindow.FontSize})");
+                    Assert(Equals(flyoutHost.FontFamily, expectedMenuFontBefore) && flyoutHost.FontSize == 12.0,
+                        $"default HubWindow root font/size mismatch (size={flyoutHost.FontSize})");
                     Assert(Equals(tip.FontFamily, expectedMenuFontBefore) && tip.FontSize == 12.5,
                         "default ToolTip did not start on Font.Menu / Size.MenuCaption");
+                    Assert(Equals(releaseNotes.FontFamily, expectedMenuFontBefore)
+                        && releaseNotes.FontSize == 12.5 && releaseNotes.LineHeight == 19.0,
+                        $"default ReleaseNotesText density mismatch (size={releaseNotes.FontSize}, line={releaseNotes.LineHeight})");
                     Assert(Equals(flyout.Resources["WorkTimeline.Font.Body"], 15.0),
                         $"default ActivityFlyoutView WorkTimeline.Font.Body mismatch: {flyout.Resources["WorkTimeline.Font.Body"]}");
 
@@ -280,8 +289,8 @@ internal static class FontAppearanceChecks
                     Drain();
 
                     var expectedMenu = (FontFamily)Application.Current.FindResource("Font.Menu");
-                    Assert(ReferenceEquals(settingsWindow.FontFamily, expectedMenu) && settingsWindow.FontSize == 17.0,
-                        "AllSettingsWindow root did not update live to Font.Menu / 17");
+                    Assert(ReferenceEquals(settingsWindow.FontFamily, expectedMenu) && settingsWindow.FontSize == 16.0,
+                        $"AllSettingsWindow root did not update live to Font.Menu / Size.MenuSub (16), got {settingsWindow.FontSize}");
                     Assert(ReferenceEquals(navFirst.FontFamily, expectedMenu) && navFirst.FontSize == 17.0 && navMcp.FontSize == 16.0,
                         $"left rail did not update live (top={navFirst.FontSize}, sub={navMcp.FontSize})");
                     Assert(ReferenceEquals(themeTitle.FontFamily, expectedMenu) && themeTitle.FontSize == 19.5,
@@ -300,12 +309,12 @@ internal static class FontAppearanceChecks
                         "ServerUrlBox lost Font.Code monospace exception");
                     Assert(ReferenceEquals(releaseNotes.FontFamily, expectedMenu)
                         && releaseNotes.FontSize == 16.5
-                        && releaseNotes.LineHeight == Math.Round(17.0 * 1.6),
-                        $"ReleaseNotesText did not follow MenuFont/Size/LineHeight (size={releaseNotes.FontSize}, line={releaseNotes.LineHeight})");
+                        && releaseNotes.LineHeight == 25.0,
+                        $"ReleaseNotesText did not follow MenuFont/Size/Line.MenuCaption (size={releaseNotes.FontSize}, line={releaseNotes.LineHeight})");
                     Assert(ReferenceEquals(tip.FontFamily, expectedMenu) && tip.FontSize == 16.5,
                         $"open ToolTip did not update live (size={tip.FontSize})");
-                    Assert(ReferenceEquals(flyoutHost.FontFamily, expectedMenu) && flyoutHost.FontSize == 17.0,
-                        "HubWindow style did not update live");
+                    Assert(ReferenceEquals(flyoutHost.FontFamily, expectedMenu) && flyoutHost.FontSize == 16.0,
+                        $"HubWindow style did not update live to Font.Menu / Size.MenuSub (16), got {flyoutHost.FontSize}");
                     Assert(Equals(flyout.Resources["WorkTimeline.Font.Body"], 19.0) && Equals(flyout.Resources["WorkTimeline.Font.Title"], 19.5),
                         $"open ActivityFlyoutView did not update local WorkTimeline.Font.* live (Body={flyout.Resources["WorkTimeline.Font.Body"]})");
 

@@ -33,6 +33,7 @@
     <sys:Double x:Key="Size.MenuCompact">11.5</sys:Double>
     <sys:Double x:Key="Size.MenuSub">12</sys:Double>
     <sys:Double x:Key="Size.MenuCaption">12.5</sys:Double>
+    <sys:Double x:Key="Line.MenuCaption">19</sys:Double>
     <sys:Double x:Key="Size.Menu">13</sys:Double>
     <sys:Double x:Key="Line.Menu">21</sys:Double>
     <sys:Double x:Key="Size.MenuBody">13.5</sys:Double>
@@ -870,7 +871,7 @@
     <Style x:Key="HubWindow" TargetType="Window">
         <Setter Property="WindowStyle" Value="SingleBorderWindow" />
         <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
-        <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuSub}" />
         <Setter Property="behaviors:HubWindowChrome.IsEnabled" Value="True" />
         <Setter Property="WindowChrome.WindowChrome">
             <Setter.Value>
@@ -957,7 +958,7 @@
         <Setter Property="Background" Value="{DynamicResource Brush.Liquid.Floating}" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
         <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
-        <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuSub}" />
         <Setter Property="UseLayoutRounding" Value="True" />
         <Setter Property="behaviors:HubWindowChrome.IsEnabled" Value="True" />
         <Setter Property="behaviors:HubWindowChrome.UseBackdrop" Value="False" />
@@ -1568,7 +1569,7 @@
     <!-- @ 提及候选：浮在输入框光标上方的小卡片 -->
     <Style x:Key="MentionPopupCard" TargetType="Border">
         <Setter Property="TextElement.FontFamily" Value="{DynamicResource Font.Menu}" />
-        <Setter Property="TextElement.FontSize" Value="{DynamicResource Size.Menu}" />
+        <Setter Property="TextElement.FontSize" Value="{DynamicResource Size.MenuSub}" />
         <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
         <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
         <Setter Property="BorderThickness" Value="1" />

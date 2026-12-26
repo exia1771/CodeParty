@@ -17,7 +17,7 @@
         WindowStartupLocation="CenterOwner"
         behaviors:HubWindowChrome.UseBackdrop="False"
         FontFamily="{DynamicResource Font.Menu}"
-        FontSize="{DynamicResource Size.Menu}"
+        FontSize="{DynamicResource Size.MenuSub}"
         Foreground="{DynamicResource Brush.Text}"
         Background="{DynamicResource Brush.Surface.ReadingSolid}"
         UseLayoutRounding="True"
@@ -860,7 +860,7 @@
                                                                                             <ColumnDefinition Width="Auto" SharedSizeGroup="PresetRuleState" />
                                                                                         </Grid.ColumnDefinitions>
                                                                                         <TextBlock Grid.Column="0" Text="{Binding TaskText}" Style="{StaticResource Text.Body}"
-                                                                                                   LineHeight="{DynamicResource Line.MenuBody}" LineStackingStrategy="BlockLineHeight"
+                                                                                                   LineHeight="{DynamicResource Line.MenuCaption}" LineStackingStrategy="BlockLineHeight"
                                                                                                    MaxHeight="{Binding LineHeight, RelativeSource={RelativeSource Self}, Converter={StaticResource Scale}, ConverterParameter=2}"
                                                                                                    TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
                                                                                                    VerticalAlignment="Top" Margin="0,0,12,0"
@@ -1772,7 +1772,7 @@
                                             <TextBlock Text="{loc:T Settings.0462}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,0,0,4" />
                                             <controls:SelectableMessage x:Name="ReleaseNotesText" HorizontalAlignment="Stretch"
                                                                         behaviors:RichText.Text="{Binding ReleaseNotesText}"
-                                                                        FontSize="{DynamicResource Size.MenuCaption}" LineHeight="{DynamicResource Line.Menu}" Foreground="{DynamicResource Brush.Text}"
+                                                                        FontSize="{DynamicResource Size.MenuCaption}" LineHeight="{DynamicResource Line.MenuCaption}" Foreground="{DynamicResource Brush.Text}"
                                                                         AutomationProperties.Name="{loc:T Settings.0462}" />
                                         </StackPanel>
                                     </Border>

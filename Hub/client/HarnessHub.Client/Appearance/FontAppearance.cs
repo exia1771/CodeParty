@@ -42,8 +42,10 @@ public static class FontAppearance
         SetDouble(resources, "Size.MenuTiny", Math.Max(8.0, m - 2.5));
         SetDouble(resources, "Size.MenuSmall", Math.Max(8.5, m - 2.0));
         SetDouble(resources, "Size.MenuCompact", Math.Max(9.0, m - 1.5));
+        var menuCaption = Math.Max(10.0, m - 0.5);
         SetDouble(resources, "Size.MenuSub", Math.Max(9.5, m - 1.0));
-        SetDouble(resources, "Size.MenuCaption", Math.Max(10.0, m - 0.5));
+        SetDouble(resources, "Size.MenuCaption", menuCaption);
+        SetDouble(resources, "Line.MenuCaption", Math.Round(menuCaption * 1.52));
         SetDouble(resources, "Size.Menu", m);
         SetDouble(resources, "Line.Menu", Math.Round(m * 1.6));
         SetDouble(resources, "Size.MenuBody", m + 0.5);
