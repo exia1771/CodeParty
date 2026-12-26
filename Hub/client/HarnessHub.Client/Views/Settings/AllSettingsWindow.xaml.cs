@@ -31,6 +31,12 @@ public partial class AllSettingsWindow : Window
         if (sequence == copySequence) IdentityNotice.Text = string.Empty;
     }
 
+    private void ClearPresetFilter(object sender, RoutedEventArgs args)
+    {
+        PresetSearchBox.Clear();
+        PresetSearchBox.Focus();
+    }
+
     private void OnCallNameLostFocus(object sender, KeyboardFocusChangedEventArgs args)
         => _ = viewModel.AllSettings.Profile.CommitPendingAsync();
 
@@ -100,6 +106,11 @@ public partial class AllSettingsWindow : Window
                     || e.OriginalSource is System.Windows.Media.Visual target
                     && PresentationSource.FromVisual(target) != PresentationSource.FromVisual(this)) return;
                 e.Handled = true;
+                if (PresetSearchBox.IsKeyboardFocusWithin && PresetSearchBox.Text.Length > 0)
+                {
+                    PresetSearchBox.Clear();
+                    return;
+                }
                 if (SettingsSearchBox.IsKeyboardFocusWithin && viewModel.AllSettings.HasSearchText)
                 {
                     viewModel.AllSettings.SearchText = string.Empty;
@@ -416,14 +427,7 @@ public partial class AllSettingsWindow : Window
         AppearanceLanguageRow.Padding = selectorRowPadding;
         FontOptions.Tag = ActualWidth < 820;
         PasteLimits.Columns = ActualWidth < 800 ? 1 : 2;
-        foreach (var actions in new[] { ProviderActions, PresetActions })
-        {
-            System.Windows.Controls.DockPanel.SetDock(actions, narrow ? System.Windows.Controls.Dock.Bottom : System.Windows.Controls.Dock.Right);
-            actions.Margin = narrow ? new Thickness(0, 8, 0, 0) : new Thickness(10, 0, 0, 0);
-        }
         ServerIdentityCard.Tag = narrow;
-        System.Windows.Controls.DockPanel.SetDock(UpdateHeaderActions, narrow ? System.Windows.Controls.Dock.Bottom : System.Windows.Controls.Dock.Right);
-        UpdateHeaderActions.Margin = narrow ? new Thickness(0, 8, 0, 0) : new Thickness(14, 0, 0, 0);
         System.Windows.Controls.DockPanel.SetDock(UpdateSourceSegment, narrow ? System.Windows.Controls.Dock.Bottom : System.Windows.Controls.Dock.Right);
         UpdateSourceSegment.Width = narrow ? double.NaN : 312;
         UpdateSourceSegment.HorizontalAlignment = narrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;

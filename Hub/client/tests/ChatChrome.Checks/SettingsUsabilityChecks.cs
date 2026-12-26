@@ -97,24 +97,25 @@ internal static class SettingsUsabilityChecks
             {
                 AppLocalization.Current.Apply(choice);
                 Drain();
-                CheckHint(window, "SearchHelp", "Settings.0311");
-                CheckHint(window, "DecisionHelp", "Settings.0353");
-                var browser = CheckHint(window, "BrowserUseHelp", "Settings.0548");
+                var panel = (FrameworkElement)window.FindName("LabPanel");
+                var shared = (FrameworkElement)window.FindName("LabHeader");
+                var search = (TextBox)window.FindName("SettingsSearchBox");
+                var labText = Descendants<TextBlock>(panel).Where(t => t.IsVisible).Select(t => t.Text).ToArray();
+                Assert(!Descendants<SettingsHint>(panel).Any() && window.FindName("SearchHelp") is null
+                    && AutomationProperties.GetHelpText(search) == Loc.T("Settings.0311"),
+                    "search and lab rows should not repeat inline info icons");
+                Assert(labText.Count(t => t == Loc.T("Settings.LabHint")) == 1
+                    && Descendants<TextBlock>(shared).Any(t => t.Text == Loc.T("Settings.LabHint"))
+                    && labText.Contains(Loc.T("Settings.0354")) && labText.Contains(Loc.T("Settings.0549")),
+                    "lab switches must share a single summary and retain their distinct purposes");
+                if (model.AllSettings.ShowsDecisionLabHubUnsupported && model.AllSettings.ShowsBrowserUseLabHubUnsupported)
+                    Assert(labText.Count(t => t == Loc.T("Settings.LabUnsupported")) == 1,
+                        "unsupported capabilities should share one notice");
                 foreach (var key in new[] { "Settings.0354", "Settings.0549", "Settings.Appearance.SeeThroughHint", "Settings.0311",
                              "Settings.0477", "Settings.0478", "Settings.0388", "Settings.0403", "KeyVault.GrantEditor.Purposes" })
                     Assert(!Loc.T(key).Contains('（') && !Loc.T(key).Contains('('), $"trailing parenthesis returned to {key}");
                 var locale = choice == LanguageChoice.EnUs ? "en" : "zh";
                 SaveElement(window, screenshots, $"settings-lab-{(narrow ? "560" : "920")}-{locale}.png");
-                if (narrow)
-                {
-                    window.Activate();
-                    browser.Focus();
-                    Drain();
-                    Assert(browser.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous))
-                        && Keyboard.FocusedElement is UIElement previousStop
-                        && previousStop.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next))
-                        && browser.IsKeyboardFocused, "Tab should reach the Browser Use hint");
-                }
             }
         }
         finally
@@ -604,7 +605,14 @@ internal static class SettingsUsabilityChecks
                 Assert(model.AllSettings.IsProxyCategory, "clicking the connection mode should open proxy settings");
                 model.AllSettings.Server.IsHttpProxy = true;
                 Drain();
-                CheckHint(window, "ClientProxyHelp", "Settings.0389");
+                var help = CheckHint(window, "ClientProxyHelp", "Settings.0389");
+                window.Activate();
+                help.Focus();
+                Drain();
+                Assert(help.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous))
+                    && Keyboard.FocusedElement is UIElement previousStop
+                    && previousStop.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next))
+                    && help.IsKeyboardFocused, "Tab should reach the proxy hint");
                 Assert(Descendants<TextBlock>(window).Any(t => t.IsVisible && t.Text == Loc.T("Settings.0388")),
                     "proxy address format and port requirement must stay visible");
                 SaveElement(window, screenshots, "settings-proxy.png");

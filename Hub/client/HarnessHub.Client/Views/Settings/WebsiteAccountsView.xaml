@@ -12,27 +12,21 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock Grid.Column="0" Text="{Binding StatusText}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold"
-                               Margin="0,0,12,0" VerticalAlignment="Center" TextWrapping="Wrap"
-                               Visibility="{Binding HasStatusText, Converter={StaticResource VisibleWhen}}" />
+                    <TextBlock Text="{loc:T KeyVault.Website.Sites}" FontSize="{DynamicResource Size.MenuBody}"
+                               FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button x:Name="RefreshWebsitesButton" Style="{StaticResource IconButton}" Width="32" Height="32" Margin="0,0,8,0"
-                                Command="{Binding RefreshCommand}" ToolTip="{loc:T KeyVault.Refresh}"
-                                AutomationProperties.Name="{loc:T KeyVault.Refresh}">
-                            <controls:HubIcon Kind="Refresh" Width="13" Height="13" />
-                        </Button>
-                        <Button x:Name="AddWebsiteAccountButton" Style="{StaticResource CardPrimaryButton}" MinWidth="112"
-                                Command="{Binding NewAccountCommand}"
-                                AutomationProperties.Name="{loc:T KeyVault.Website.Add}">
-                            <StackPanel Orientation="Horizontal">
-                                <controls:HubIcon Kind="Add" Width="11" Height="11" Margin="0,0,6,0"
-                                                  Foreground="{DynamicResource Brush.OnAccent}" />
-                                <TextBlock Text="{loc:T KeyVault.Website.Add}" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
+                        <Button x:Name="RefreshWebsitesButton" Style="{StaticResource IconButton}" Width="32" Height="32" FontSize="14"
+                                Content="&#xE72C;" Command="{Binding RefreshCommand}" ToolTip="{loc:T KeyVault.Refresh}"
+                                ToolTipService.ShowsToolTipOnKeyboardFocus="True" AutomationProperties.Name="{loc:T KeyVault.Refresh}" />
+                        <Button x:Name="AddWebsiteAccountButton" Style="{StaticResource IconButton}" Width="32" Height="32" FontSize="14" Margin="4,0,0,0"
+                                Content="&#xE710;" Foreground="{DynamicResource Brush.AccentStrong}" Command="{Binding NewAccountCommand}"
+                                ToolTip="{loc:T KeyVault.Website.Add}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                AutomationProperties.Name="{loc:T KeyVault.Website.Add}" />
                     </StackPanel>
                 </Grid>
             </Border>
+            <TextBlock Text="{Binding StatusText}" Margin="16,12" TextWrapping="Wrap"
+                       Visibility="{Binding HasStatusText, Converter={StaticResource VisibleWhen}}" />
             <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="16,12"
                     Visibility="{Binding IsUnavailable, Converter={StaticResource VisibleWhen}}">
                 <TextBlock Text="{Binding UnavailableText}" TextWrapping="Wrap" />
@@ -47,23 +41,15 @@
                     <DataTemplate>
                         <Border Style="{StaticResource Secondary.FlatRow}" Padding="16,14,16,4">
                             <StackPanel>
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <controls:HubIcon Kind="Globe" Width="16" Height="16" Margin="0,0,8,0" Foreground="{DynamicResource Brush.AccentStrong}" />
-                                        <TextBlock Text="{Binding DisplayOrigin}" FontSize="{DynamicResource Size.MenuHeading}" FontWeight="SemiBold"
-                                                   TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                        <Border Style="{StaticResource Secondary.Badge}" Padding="6,1" VerticalAlignment="Center"
-                                                Visibility="{Binding IsHttpOnly, Converter={StaticResource VisibleWhen}}">
-                                            <TextBlock Text="{loc:T KeyVault.Website.HttpBadge}" Style="{StaticResource Text.Caption}" />
-                                        </Border>
-                                    </WrapPanel>
-                                    <TextBlock Grid.Column="1" Text="{Binding CountLabel}"
-                                               Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="8,0,0,0" />
-                                </Grid>
+                                <WrapPanel VerticalAlignment="Center">
+                                    <controls:HubIcon Kind="Globe" Width="16" Height="16" Margin="0,0,8,0" Foreground="{DynamicResource Brush.AccentStrong}" />
+                                    <TextBlock Text="{Binding DisplayOrigin}" FontSize="{DynamicResource Size.MenuHeading}" FontWeight="SemiBold"
+                                               TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <Border Style="{StaticResource Secondary.Badge}" Padding="6,1" VerticalAlignment="Center"
+                                            Visibility="{Binding IsHttpOnly, Converter={StaticResource VisibleWhen}}">
+                                        <TextBlock Text="{loc:T KeyVault.Website.HttpBadge}" Style="{StaticResource Text.Caption}" />
+                                    </Border>
+                                </WrapPanel>
 
                                 <ItemsControl ItemsSource="{Binding Accounts}" Margin="0,8,0,0">
                                     <ItemsControl.ItemTemplate>

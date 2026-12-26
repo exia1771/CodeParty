@@ -27,24 +27,16 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
+                                <TextBlock Text="{loc:T KeyVault.Entries}" FontSize="{DynamicResource Size.MenuBody}"
+                                           FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Button x:Name="RefreshCredentialsButton" Style="{StaticResource IconButton}" Width="32" Height="32" Margin="0,0,8,0"
-                                            Command="{Binding RefreshCommand}" ToolTip="{loc:T KeyVault.Refresh}"
-                                            AutomationProperties.Name="{loc:T KeyVault.Refresh}">
-                                        <controls:HubIcon Kind="Refresh" Width="13" Height="13" />
-                                    </Button>
-                                    <Button x:Name="NewEntryButton" Style="{StaticResource CardPrimaryButton}" Command="{Binding NewEntryCommand}"
-                                            MinWidth="112" AutomationProperties.Name="{loc:T KeyVault.New}">
-                                        <StackPanel Orientation="Horizontal">
-                                            <controls:HubIcon Kind="Add" Width="11" Height="11" Margin="0,0,6,0"
-                                                              Foreground="{DynamicResource Brush.OnAccent}" />
-                                            <TextBlock Text="{loc:T KeyVault.New}" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </Button>
+                                    <Button x:Name="RefreshCredentialsButton" Style="{StaticResource IconButton}" Width="32" Height="32" FontSize="14"
+                                            Content="&#xE72C;" Command="{Binding RefreshCommand}" ToolTip="{loc:T KeyVault.Refresh}"
+                                            ToolTipService.ShowsToolTipOnKeyboardFocus="True" AutomationProperties.Name="{loc:T KeyVault.Refresh}" />
+                                    <Button x:Name="NewEntryButton" Style="{StaticResource IconButton}" Width="32" Height="32" FontSize="14" Margin="4,0,0,0"
+                                            Content="&#xE710;" Foreground="{DynamicResource Brush.AccentStrong}" Command="{Binding NewEntryCommand}"
+                                            ToolTip="{loc:T KeyVault.New}" ToolTipService.ShowsToolTipOnKeyboardFocus="True" AutomationProperties.Name="{loc:T KeyVault.New}" />
                                 </StackPanel>
-                                <TextBlock Grid.Column="0" Text="{Binding StatusText}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold"
-                                           Margin="0,0,12,0" VerticalAlignment="Center" TextWrapping="Wrap"
-                                           Visibility="{Binding HasStatusText, Converter={StaticResource VisibleWhen}}" />
                             </Grid>
                         </Border>
                         <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="16,12"

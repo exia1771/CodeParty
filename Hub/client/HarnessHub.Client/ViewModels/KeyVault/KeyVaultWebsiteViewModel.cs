@@ -61,8 +61,6 @@ public sealed record KeyVaultWebsiteGroup(
     /// <summary>Normalized origin(s) in this site group; non-default ports stay visible.</summary>
     public string DisplayOrigin => string.Join(" · ", Origins.Select(NormalizeOrigin).Distinct(StringComparer.Ordinal));
 
-    public string CountLabel => Loc.F("KeyVault.Website.AccountCount", Accounts.Count);
-
     private static string NormalizeOrigin(string origin) =>
         WebsiteOriginPolicy.TryNormalizeWebsiteStorageOrigin(origin, out var normalized, out _)
             ? normalized
@@ -654,7 +652,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         if (!opened || busy) return;
         if (pendingFocusSiteOrigin is not null && Groups.Count > 0)
             _ = ApplyFocusSiteOrigin(pendingFocusSiteOrigin);
-        StatusText = Groups.Count > 0 ? Loc.F("KeyVault.Website.Loaded", Groups.Count) : string.Empty;
+        StatusText = string.Empty;
         pendingFocusSiteOrigin = null;
     }
 
@@ -664,8 +662,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         pendingFocusAccountLabel = string.IsNullOrWhiteSpace(accountLabel) ? null : accountLabel.Trim();
         if (pendingFocusAccountLabel is null || !opened || busy) return;
         _ = TryFocusAccountLabel(pendingFocusAccountLabel, out var notice);
-        StatusText = notice
-            ?? (Groups.Count > 0 ? Loc.F("KeyVault.Website.Loaded", Groups.Count) : string.Empty);
+        StatusText = notice ?? string.Empty;
         pendingFocusAccountLabel = null;
     }
 
@@ -763,7 +760,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             OnPropertyChanged(nameof(ShowsDeviceBindingSummary));
             OnPropertyChanged(nameof(SelectedDeviceBindingsSummary));
             CommandManager.InvalidateRequerySuggested();
-            StatusText = focusNotice ?? (Groups.Count > 0 ? Loc.F("KeyVault.Website.Loaded", Groups.Count) : string.Empty);
+            StatusText = focusNotice ?? string.Empty;
             OnPropertyChanged(nameof(HasGroups));
             OnPropertyChanged(nameof(ShowsEmptyState));
         }
@@ -1096,8 +1093,6 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
                     selectedAccount = matchedGroup.Accounts.FirstOrDefault(a => a.AccountId == id) ?? selectedAccount;
             }
         }
-        if (opened)
-            StatusText = Loc.F("KeyVault.Website.Loaded", Groups.Count);
     }
 
     private readonly record struct ConnectionStamp(long Generation, long CapabilityEpoch);

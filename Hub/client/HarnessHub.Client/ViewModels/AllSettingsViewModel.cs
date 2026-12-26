@@ -81,6 +81,7 @@ public sealed class AllSettingsViewModel : ObservableObject
         DecisionPresets = decisionPresets;
         ServerProxy = serverProxy;
         Nav = new SettingsNavFilter(this);
+        ObserveLanguage(nameof(LabSupportNotice));
         ClearSearchCommand = new RelayCommand(() => SearchText = string.Empty);
     }
 
@@ -192,6 +193,14 @@ public sealed class AllSettingsViewModel : ObservableObject
     /// <summary>实验室页在当前 Hub 不支持 Browser Use 实时观察时展示明确说明。</summary>
     public bool ShowsBrowserUseLabHubUnsupported => supportsBrowserPreviews is not null && !supportsBrowserPreviews();
 
+    public string LabSupportNotice => (ShowsDecisionLabHubUnsupported, ShowsBrowserUseLabHubUnsupported) switch
+    {
+        (true, true) => Loc.T("Settings.LabUnsupported"),
+        (true, false) => Loc.T("Settings.0355"),
+        (false, true) => Loc.T("Settings.0550"),
+        _ => string.Empty
+    };
+
     public void OnConnectionChanged()
     {
         OnPropertyChanged(nameof(SupportsDecisionApi));
@@ -200,6 +209,7 @@ public sealed class AllSettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowsDecisionLabHubUnsupported));
         OnPropertyChanged(nameof(SupportsBrowserUse));
         OnPropertyChanged(nameof(ShowsBrowserUseLabHubUnsupported));
+        OnPropertyChanged(nameof(LabSupportNotice));
         KeyVault?.OnConnectionChanged();
         OnPropertyChanged(nameof(SupportsKeyVault));
         Nav.Refresh();

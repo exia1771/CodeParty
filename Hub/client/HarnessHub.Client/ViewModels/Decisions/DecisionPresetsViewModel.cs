@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Windows.Data;
 using System.Windows.Input;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
@@ -25,6 +26,8 @@ public sealed class DecisionPresetsViewModel : ObservableObject
     private bool opened, loading;
     private long epoch;
     private string? error;
+    private string filterText = string.Empty;
+    private ListCollectionView? filteredItems;
 
     public DecisionPresetsViewModel(ServiceGateway gateway, Func<Task<Guid?>> resolveTeam)
     {
@@ -36,6 +39,27 @@ public sealed class DecisionPresetsViewModel : ObservableObject
     }
 
     public ObservableCollection<DecisionPresetItem> Items { get; } = [];
+
+    // Keep the catalog and its editable/expanded rows intact. Only this page filters the view.
+    public ListCollectionView FilteredItems => filteredItems ??= new ListCollectionView(Items)
+    {
+        Filter = row => ((DecisionPresetItem)row).Name.Contains(filterText.Trim(), StringComparison.OrdinalIgnoreCase)
+    };
+
+    public string FilterText
+    {
+        get => filterText;
+        set
+        {
+            if (!SetProperty(ref filterText, value)) return;
+            filteredItems?.Refresh();
+            OnPropertyChanged(nameof(ShowsNoMatches));
+        }
+    }
+
+    public bool ShowsNoMatches => IsSupported && !loading && !HasError && Items.Count > 0
+        && !string.IsNullOrWhiteSpace(filterText) && FilteredItems.IsEmpty;
+
     public ICommand NewCommand { get; }
     public ICommand RefreshCommand { get; }
     public ICommand DismissErrorCommand { get; }
@@ -53,7 +77,9 @@ public sealed class DecisionPresetsViewModel : ObservableObject
         get => error;
         private set
         {
-            if (SetProperty(ref error, value)) OnPropertyChanged(nameof(HasError));
+            if (!SetProperty(ref error, value)) return;
+            OnPropertyChanged(nameof(HasError));
+            OnPropertyChanged(nameof(ShowsNoMatches));
         }
     }
 
@@ -75,6 +101,7 @@ public sealed class DecisionPresetsViewModel : ObservableObject
         epoch++;
         loading = false;
         CancelAllConfirmations();
+        FilterText = string.Empty;
         Changed();
     }
 
@@ -90,6 +117,7 @@ public sealed class DecisionPresetsViewModel : ObservableObject
         loading = false;
         catalog = null;
         teamId = null;
+        FilterText = string.Empty;
         Items.Clear();
         Error = null;
         Changed();
@@ -113,6 +141,7 @@ public sealed class DecisionPresetsViewModel : ObservableObject
             if (owner != epoch) return;
             if (team != teamId)
             {
+                if (teamId is not null) FilterText = string.Empty;
                 teamId = team;
                 catalog = null;
                 Items.Clear();
@@ -168,6 +197,13 @@ public sealed class DecisionPresetsViewModel : ObservableObject
             }
         }
 
+        CatalogChanged();
+    }
+
+    private void CatalogChanged()
+    {
+        // An in-place rename can move a row into or out of the filtered view.
+        if (!string.IsNullOrWhiteSpace(filterText)) filteredItems?.Refresh();
         Changed();
     }
 
@@ -195,7 +231,7 @@ public sealed class DecisionPresetsViewModel : ObservableObject
         }
 
         row.ApplyDetail(value);
-        Changed();
+        CatalogChanged();
         _ = RefreshAsync();
     }
 
@@ -289,7 +325,7 @@ public sealed class DecisionPresetsViewModel : ObservableObject
 
     private void Changed()
     {
-        foreach (var name in new[] { nameof(IsSupported), nameof(IsUnsupported), nameof(ShowsNoTeam), nameof(IsLoading), nameof(IsEmpty) })
+        foreach (var name in new[] { nameof(IsSupported), nameof(IsUnsupported), nameof(ShowsNoTeam), nameof(IsLoading), nameof(IsEmpty), nameof(ShowsNoMatches) })
         {
             OnPropertyChanged(name);
         }
