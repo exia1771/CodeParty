@@ -513,6 +513,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--font-appearance-only"))
+            {
+                FontAppearanceChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--overview-only"))
             {
                 OverviewRingChecks.Run(output);

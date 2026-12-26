@@ -81,6 +81,7 @@ public sealed class AllSettingsViewModel : ObservableObject
         DecisionPresets = decisionPresets;
         ServerProxy = serverProxy;
         Nav = new SettingsNavFilter(this);
+        ObserveLanguage(nameof(LabSupportNotice));
         ClearSearchCommand = new RelayCommand(() => SearchText = string.Empty);
     }
 
@@ -192,6 +193,14 @@ public sealed class AllSettingsViewModel : ObservableObject
     /// <summary>实验室页在当前 Hub 不支持 Browser Use 实时观察时展示明确说明。</summary>
     public bool ShowsBrowserUseLabHubUnsupported => supportsBrowserPreviews is not null && !supportsBrowserPreviews();
 
+    public string LabSupportNotice => (ShowsDecisionLabHubUnsupported, ShowsBrowserUseLabHubUnsupported) switch
+    {
+        (true, true) => Loc.T("Settings.LabUnsupported"),
+        (true, false) => Loc.T("Settings.0355"),
+        (false, true) => Loc.T("Settings.0550"),
+        _ => string.Empty
+    };
+
     public void OnConnectionChanged()
     {
         OnPropertyChanged(nameof(SupportsDecisionApi));
@@ -200,6 +209,7 @@ public sealed class AllSettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowsDecisionLabHubUnsupported));
         OnPropertyChanged(nameof(SupportsBrowserUse));
         OnPropertyChanged(nameof(ShowsBrowserUseLabHubUnsupported));
+        OnPropertyChanged(nameof(LabSupportNotice));
         KeyVault?.OnConnectionChanged();
         OnPropertyChanged(nameof(SupportsKeyVault));
         Nav.Refresh();
@@ -500,7 +510,7 @@ public sealed class SettingsNavFilter : ObservableObject
     private static readonly Entry[] Entries =
     [
         new(SettingsCategory.Profile, "我", "Me", null, ["称呼", "名字", "昵称", "个人资料", "profile", "name", "display name"]),
-        new(SettingsCategory.Appearance, "外观", "Appearance", null, ["字体", "字号", "中文字体", "英文字体", "Chinese font", "English font", "菜单字体", "会话正文字体", "轨迹正文字体", "font", "font size", "主题", "浅色", "深色", "玻璃", "透视", "动态效果", "柔光", "好友状态", "语言", "中文", "英文", "简体中文", "English", "theme", "light", "dark", "language", "locale", "glass", "motion", "activity"]),
+        new(SettingsCategory.Appearance, "外观", "Appearance", null, ["字体", "字号", "中文字体", "英文字体", "Chinese font", "English font", "菜单字体", "会话正文字体", "轨迹正文字体", "同时用于输入框", "输入框", "composer", "message input", "font", "font size", "主题", "浅色", "深色", "玻璃", "透视", "动态效果", "柔光", "好友状态", "语言", "中文", "英文", "简体中文", "English", "theme", "light", "dark", "language", "locale", "glass", "motion", "activity"]),
         new(SettingsCategory.Input, "聊天输入", "Chat Input", null, ["Enter", "发送", "会话分支", "快速列表", "长文本", "粘贴", "附件", "字符", "行数", "send", "input", "branch", "quick list", "paste", "attachment", "characters", "lines"]),
         new(SettingsCategory.Roles, "角色管理", "Roles", null, ["角色", "提示词", "role", "prompt"]),
         new(SettingsCategory.Extensions, "MCP", "MCP", ExtensionsGroup, ["共享 MCP", "服务器", "server", "shared mcp", "extension"]),

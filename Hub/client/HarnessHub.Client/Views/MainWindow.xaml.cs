@@ -447,33 +447,15 @@ public partial class MainWindow : Window
             : Loc.T("Shell.0118");
     }
 
-    private static void ApplyFonts(SettingsViewModel settings)
-    {
-        var resources = Application.Current.Resources;
-        var ui = (FontFamily)Application.Current.FindResource("Font.Ui");
-        void Apply(string key, FontPreference preference)
-        {
-            var font = preference.Resolve(ui);
-            if (!ReferenceEquals(resources[$"Font.{key}"], font))
-                resources[$"Font.{key}"] = font;
-            if (!Equals(resources[$"Size.{key}"], preference.Size))
-            {
-                resources[$"Size.{key}"] = preference.Size;
-                resources[$"Line.{key}"] = Math.Round(preference.Size * 1.6);
-            }
-        }
-        Apply("Menu", settings.MenuFont);
-        resources["Size.MenuSub"] = Math.Max(11.0, settings.MenuFont.Size - 1.0);
-        Apply("ChatBody", settings.ChatFont);
-        Apply("TimelineBody", settings.TimelineFont);
-        resources["Size.TimelineName"] = settings.TimelineFont.Size + 2;
-    }
+    private static void ApplyFonts(SettingsViewModel settings) =>
+        FontAppearance.Apply(settings);
 
     private void OnSettingsChanged(object? sender, PropertyChangedEventArgs eventArgs)
     {
         switch (eventArgs.PropertyName)
         {
             case nameof(SettingsViewModel.TextFonts):
+            case nameof(SettingsViewModel.UseChatFontForComposer):
                 ApplyFonts(viewModel.Settings);
                 break;
             case nameof(SettingsViewModel.Theme):

@@ -15,6 +15,7 @@ public sealed class SettingsViewModel : ObservableObject
     private bool isAmbientMotion;
     private bool closeToTray = true;
     private bool enterSends = true;
+    private bool useChatFontForComposer;
     private bool attachLongPastes = true;
     private int pasteCharacterLimit = 1000;
     public const int DefaultTimelineRenderCount = 20;
@@ -36,9 +37,15 @@ public sealed class SettingsViewModel : ObservableObject
     }
 
     public FontPreference MenuFont { get; } = new("Settings.MenuFont", 13);
-    public FontPreference ChatFont { get; } = new("Settings.ChatFont", 14.5);
+    public FontPreference ChatFont { get; } = new("Settings.ChatFont", 14.5, showsComposerToggle: true);
     public FontPreference TimelineFont { get; } = new("Settings.TimelineFont", 13);
     public IReadOnlyList<FontPreference> TextFonts { get; }
+
+    public bool UseChatFontForComposer
+    {
+        get => useChatFontForComposer;
+        set => SetProperty(ref useChatFontForComposer, value);
+    }
 
     public IReadOnlyList<int> TimelineRenderCountChoices { get; } = [10, 20, 50, 100, 200];
 

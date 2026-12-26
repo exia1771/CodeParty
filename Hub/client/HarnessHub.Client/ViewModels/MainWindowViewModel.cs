@@ -128,6 +128,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     internal ServiceGateway Gateway => gateway;
     internal ServiceGateway GatewayForTest => gateway;
 
+    internal Task WaitForPreferenceSavesAsync() =>
+        Task.WhenAll(labStore.WaitForPendingSavesAsync(), languageStore.WaitForPendingSavesAsync());
+
     private MainWindowViewModel(
         string productName,
         ServiceGateway gateway,

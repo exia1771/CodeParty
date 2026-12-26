@@ -6,6 +6,8 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -42,6 +44,170 @@ internal static class SettingsUsabilityChecks
         CheckAmbientMotionOcclusionAndSuppression();
         CheckServerConnectionWindow(screenshots);
         Console.WriteLine("PASS: settings usability (appearance hierarchy/hints zh+en/light+dark+hc/narrow560, left nav 1st/2nd hierarchy, ambient drift occlusion gate, redesigned server connection UI & 初始化 flow)");
+    }
+
+    private static void CheckInputLayout(AllSettingsWindow window, MainWindowViewModel model, string? screenshots, bool narrow)
+    {
+        var input = (RadioButton)window.FindName("InputCategory");
+        var appearance = (RadioButton)window.FindName("FirstCategory");
+        ((ISelectionItemProvider)new RadioButtonAutomationPeer(input).GetPattern(PatternInterface.SelectionItem)!).Select();
+        Drain();
+        var limits = (UniformGrid)window.FindName("PasteLimits");
+        var chars = (ComboBox)window.FindName("PasteCharacterLimit");
+        var lines = (ComboBox)window.FindName("PasteLineLimit");
+        var branch = (ComboBox)window.FindName("BranchQuickListLimit");
+        Assert(model.AllSettings.IsInput && limits.IsVisible && branch.IsVisible && limits.Columns == (narrow ? 1 : 2),
+            "paste limits must reflow while all three selectors stay accessible");
+        var first = chars.TranslatePoint(new Point(0, 0), limits);
+        var second = lines.TranslatePoint(new Point(0, 0), limits);
+        Assert(narrow ? second.Y >= first.Y + chars.ActualHeight && Math.Abs(second.X - first.X) <= 1
+            : second.X >= first.X + chars.ActualWidth && Math.Abs(second.Y - first.Y) <= 1,
+            "paste controls overlap or have different baselines");
+        SaveElement(window, screenshots, narrow ? "settings-input-narrow.png" : "settings-input.png");
+        CheckLabHints(window, model, screenshots, narrow);
+        ((ISelectionItemProvider)new RadioButtonAutomationPeer(appearance).GetPattern(PatternInterface.SelectionItem)!).Select();
+        Drain();
+    }
+
+    internal static SettingsHint CheckHint(FrameworkElement host, string name, string key)
+    {
+        var hint = (SettingsHint)host.FindName(name);
+        var text = Loc.T(key);
+        var peer = UIElementAutomationPeer.CreatePeerForElement(hint);
+        Assert(hint.IsVisible && hint.Focusable && KeyboardNavigation.GetIsTabStop(hint)
+            && hint.IsHitTestVisible && ToolTipService.GetIsEnabled(hint)
+            && ToolTipService.GetShowsToolTipOnKeyboardFocus(hint) == true
+            && Equals(hint.ToolTip, text) && !string.IsNullOrWhiteSpace(text)
+            && !string.IsNullOrWhiteSpace(peer?.GetName()) && peer?.GetHelpText() == text,
+            $"{name} must expose the localized hint to mouse, keyboard and automation");
+        Assert(hint.TranslatePoint(new Point(hint.ActualWidth, 0), host).X <= host.ActualWidth + 1,
+            $"{name} should remain inside the window");
+        return hint;
+    }
+
+    private static void CheckLabHints(AllSettingsWindow window, MainWindowViewModel model, string? screenshots, bool narrow)
+    {
+        model.AllSettings.Category = SettingsCategory.Lab;
+        Drain();
+        Assert(((CheckBox)window.FindName("BrowserUseToggle")).IsVisible, "laboratory controls unavailable");
+        var previous = AppLocalization.Current.Choice;
+        try
+        {
+            foreach (var choice in new[] { LanguageChoice.ZhCn, LanguageChoice.EnUs })
+            {
+                AppLocalization.Current.Apply(choice);
+                Drain();
+                var panel = (FrameworkElement)window.FindName("LabPanel");
+                var shared = (FrameworkElement)window.FindName("LabHeader");
+                var search = (TextBox)window.FindName("SettingsSearchBox");
+                var labText = Descendants<TextBlock>(panel).Where(t => t.IsVisible).Select(t => t.Text).ToArray();
+                Assert(!Descendants<SettingsHint>(panel).Any() && window.FindName("SearchHelp") is null
+                    && AutomationProperties.GetHelpText(search) == Loc.T("Settings.0311"),
+                    "search and lab rows should not repeat inline info icons");
+                Assert(labText.Count(t => t == Loc.T("Settings.LabHint")) == 1
+                    && Descendants<TextBlock>(shared).Any(t => t.Text == Loc.T("Settings.LabHint"))
+                    && labText.Contains(Loc.T("Settings.0354")) && labText.Contains(Loc.T("Settings.0549")),
+                    "lab switches must share a single summary and retain their distinct purposes");
+                if (model.AllSettings.ShowsDecisionLabHubUnsupported && model.AllSettings.ShowsBrowserUseLabHubUnsupported)
+                    Assert(labText.Count(t => t == Loc.T("Settings.LabUnsupported")) == 1,
+                        "unsupported capabilities should share one notice");
+                foreach (var key in new[] { "Settings.0354", "Settings.0549", "Settings.Appearance.SeeThroughHint", "Settings.0311",
+                             "Settings.0477", "Settings.0478", "Settings.0388", "Settings.0403", "KeyVault.GrantEditor.Purposes" })
+                    Assert(!Loc.T(key).Contains('（') && !Loc.T(key).Contains('('), $"trailing parenthesis returned to {key}");
+                var locale = choice == LanguageChoice.EnUs ? "en" : "zh";
+                SaveElement(window, screenshots, $"settings-lab-{(narrow ? "560" : "920")}-{locale}.png");
+            }
+        }
+        finally
+        {
+            AppLocalization.Current.Apply(previous);
+            Drain();
+        }
+    }
+
+    private static void CheckSizePicker(AllSettingsWindow window, MainWindowViewModel model, ItemsControl fonts, string? screenshots)
+    {
+        var picker = Descendants<FontSizePicker>(fonts).ElementAt(1);
+        var trigger = (ToggleButton)picker.FindName("SizeToggle");
+        var input = (TextBox)picker.FindName("FontPixels");
+        var popup = (Popup)picker.FindName("SizePopup");
+        var slider = (Slider)picker.FindName("SizeSlider");
+        var presets = (UniformGrid)picker.FindName("Presets");
+        var font = model.Settings.ChatFont;
+        var original = font.Size;
+        void Press(Key key)
+        {
+            var source = PresentationSource.FromVisual(slider) ?? throw new InvalidOperationException("size popup has no HWND");
+            slider.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, key)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Drain();
+        }
+        void Toggle()
+        {
+            ((IToggleProvider)new ToggleButtonAutomationPeer(trigger).GetPattern(PatternInterface.Toggle)!).Toggle();
+            Drain();
+        }
+        Toggle();
+        Assert(popup.IsOpen && slider.IsVisible && slider.Minimum == 8 && slider.Maximum == 72
+            && slider.Value == original && original == 14.5, "font slider lost the fractional default or configured range");
+        var range = (IRangeValueProvider)new SliderAutomationPeer(slider).GetPattern(PatternInterface.RangeValue)!;
+        var track = (Track)slider.Template.FindName("PART_Track", slider);
+        var thumb = track.Thumb;
+        var sample = Descendants<TextBlock>(fonts).Where(t => t.Name == "Sample").ElementAt(1);
+        thumb.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+        range.SetValue(15);
+        range.SetValue(16.5);
+        Drain();
+        Assert(sample.FontSize == 16.5 && font.Size == original,
+            "drag preview must not reflow the entire app or persist intermediate values");
+        thumb.RaiseEvent(new DragCompletedEventArgs(0, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
+        Drain();
+        Assert(font.Size == 16.5 && input.Text == "16.5" && Equals(window.FindResource("Size.ChatBody"), 16.5)
+            && model.Settings.MenuFont.Size == 13 && model.Settings.TimelineFont.Size == 13,
+            "slider must update only the selected area and its text box");
+        var preset = presets.Children.OfType<Button>().Single(b => Equals(b.Content, 16));
+        preset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Drain();
+        Assert(font.Size == 16 && slider.Value == 16, "font presets are disconnected from the actual size");
+        SaveElement((FrameworkElement)popup.Child, screenshots, "settings-slider.png");
+        Press(Key.Escape);
+        Assert(!popup.IsOpen && window.IsVisible && font.Size == original, "Esc must cancel the open slider only");
+        Toggle();
+        range.SetValue(15.5);
+        Press(Key.Enter);
+        Assert(!popup.IsOpen && font.Size == 15.5 && input.Text == "15.5", "Enter must retain the slider value");
+        input.SelectAll();
+        input.SelectedText = "14.5";
+        Drain();
+        Assert(font.Size == original && slider.Value == original, "typing must keep fractional sizes and re-sync the slider");
+    }
+
+    private static void CheckNavGap(AllSettingsWindow window, string? screenshots, string name)
+    {
+        var current = (RadioButton)window.FindName("FirstCategory");
+        var next = (RadioButton)window.FindName("InputCategory");
+        var hover = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+        var previous = next.IsMouseOver;
+        try
+        {
+            next.SetValue(hover, true);
+            Drain();
+            var selected = (Border)current.Template.FindName("Frame", current);
+            var over = (Border)next.Template.FindName("Frame", next);
+            var gap = over.TranslatePoint(new Point(0, 0), window).Y
+                - selected.TranslatePoint(new Point(0, selected.ActualHeight), window).Y;
+            Assert(current.IsChecked == true && next.IsChecked == false && selected.Margin.Bottom == 2 && over.Margin.Top == 2
+                && Math.Abs(gap - 4) <= 1 / VisualTreeHelper.GetDpi(window).DpiScaleY
+                && over.Background == next.FindResource("Brush.Hover")
+                && ((Border)current.Template.FindName("Marker", current)).IsVisible,
+                $"selected and hovered rows need distinct fills and a 4 DIP gap, measured {gap:F1}");
+            Assert(next.InputHitTest(new Point(8, 1)) != null
+                && current.InputHitTest(new Point(8, current.ActualHeight - 1)) != null,
+                "recessing the visual must not introduce dead hit areas");
+            SaveElement(window, screenshots, name);
+        }
+        finally { next.SetValue(hover, previous); }
     }
 
     private static void CheckAppearanceAndNavigationHierarchy(string? screenshots)
@@ -108,6 +274,15 @@ internal static class SettingsUsabilityChecks
                         $"FontCard[{i}] size delta between title and sub-item too small ({areaLabels[i].FontSize} vs {cnLabels[i].FontSize})");
                 }
 
+                CheckSizePicker(window, model, fontOptions, screenshots);
+                CheckInputLayout(window, model, screenshots, narrow: false);
+                CheckNavGap(window, screenshots, "settings-light-hover.png");
+                model.Settings.Theme = ThemeChoice.Dark;
+                Drain();
+                CheckNavGap(window, screenshots, "settings-dark-hover.png");
+                model.Settings.Theme = ThemeChoice.Light;
+                Drain();
+
                 // 2. Left navigation 1st-level vs 2nd-level hierarchy (size, weight, foreground, and MenuFont sync).
                 var navFirst = (RadioButton)window.FindName("FirstCategory");
                 var navServer = (RadioButton)window.FindName("ServerCategory");
@@ -163,6 +338,10 @@ internal static class SettingsUsabilityChecks
                 window.Width = 560;
                 window.UpdateLayout();
                 Drain();
+                scroll.ScrollToTop();
+                Drain();
+                CheckInputLayout(window, model, screenshots, narrow: true);
+                CheckNavGap(window, screenshots, "settings-narrow-hover.png");
                 AssertHintsAndTogglesFit(window, hints, toggles, "zh-narrow560");
                 Save(window, screenshots, "usability-appearance-zh-narrow560.png");
 
@@ -425,6 +604,18 @@ internal static class SettingsUsabilityChecks
                 Invoke(editProxy);
                 Assert(model.AllSettings.IsProxyCategory, "clicking the connection mode should open proxy settings");
                 model.AllSettings.Server.IsHttpProxy = true;
+                Drain();
+                var help = CheckHint(window, "ClientProxyHelp", "Settings.0389");
+                window.Activate();
+                help.Focus();
+                Drain();
+                Assert(help.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous))
+                    && Keyboard.FocusedElement is UIElement previousStop
+                    && previousStop.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next))
+                    && help.IsKeyboardFocused, "Tab should reach the proxy hint");
+                Assert(Descendants<TextBlock>(window).Any(t => t.IsVisible && t.Text == Loc.T("Settings.0388")),
+                    "proxy address format and port requirement must stay visible");
+                SaveElement(window, screenshots, "settings-proxy.png");
                 model.AllSettings.Server.ProxyAddressDraft = "http://127.0.0.1:7890";
                 model.AllSettings.IsServerCategory = true;
                 Drain();
@@ -463,6 +654,7 @@ internal static class SettingsUsabilityChecks
 
     private static void AssertHintsAndTogglesFit(Window window, TextBlock[] hints, CheckBox[] toggles, string label)
     {
+        CheckHint(window, "TransparencyHelp", "Settings.Appearance.SeeThroughRequirements");
         var scroll = (ScrollViewer)window.FindName("ContentScroll");
         foreach (var h in hints)
         {
@@ -506,13 +698,15 @@ internal static class SettingsUsabilityChecks
         }
     }
 
-    private static void Save(Window window, string? folder, string name)
+    private static void Save(Window window, string? folder, string name) =>
+        SaveElement((FrameworkElement)window.Content, folder, name);
+
+    private static void SaveElement(FrameworkElement content, string? folder, string name)
     {
         if (string.IsNullOrWhiteSpace(folder)) return;
         Directory.CreateDirectory(folder);
-        window.UpdateLayout();
+        content.UpdateLayout();
         Drain();
-        var content = (FrameworkElement)window.Content;
         var bitmap = new RenderTargetBitmap(
             Math.Max(1, (int)Math.Ceiling(content.ActualWidth)),
             Math.Max(1, (int)Math.Ceiling(content.ActualHeight)),

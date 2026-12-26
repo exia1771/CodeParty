@@ -18,7 +18,7 @@
 
     <!-- 共享卡片里的数值：缺失时显示“—”并转成次要色，未知永远不会看起来像 0。Tag 由每一行绑定到对应的 IsMissing。 -->
     <Style x:Key="RuntimeCard.Value" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuSub}" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
         <Setter Property="TextWrapping" Value="Wrap" />
         <Setter Property="VerticalAlignment" Value="Center" />
@@ -30,7 +30,7 @@
     </Style>
 
     <Style x:Key="RuntimeCard.BadgeText" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="10.5" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuTiny}" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
         <Setter Property="TextWrapping" Value="NoWrap" />
         <Setter Property="TextTrimming" Value="CharacterEllipsis" />
@@ -43,9 +43,9 @@
     </Style>
 
     <Style x:Key="RuntimeCard.Metric" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="26" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuKpiLarge}" />
         <Setter Property="FontWeight" Value="Bold" />
-        <Setter Property="FontFamily" Value="{StaticResource Font.Display}" />
+        <Setter Property="FontFamily" Value="{DynamicResource Font.MenuDisplay}" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
         <Setter Property="TextWrapping" Value="NoWrap" />
         <Style.Triggers>
@@ -56,7 +56,7 @@
     </Style>
 
     <Style x:Key="RuntimeCard.Footer" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="11" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuSmall}" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
         <Setter Property="TextWrapping" Value="Wrap" />
         <Style.Triggers>
@@ -69,7 +69,8 @@
     <!-- 外壳：ToolTip 用 Template="{StaticResource HoverCardTemplate}"，并设 HasDropShadow=False / 透明底 / 无边框 -->
     <ControlTemplate x:Key="HoverCardTemplate" TargetType="ToolTip">
         <controls:LiquidBorder Margin="12" CornerRadius="16" Padding="14,12" MaxWidth="320" Background="{DynamicResource Brush.Tip}"
-                BorderBrush="{DynamicResource Brush.Liquid.Rim}" BorderThickness="1">
+                BorderBrush="{DynamicResource Brush.Liquid.Rim}" BorderThickness="1"
+                TextElement.FontFamily="{DynamicResource Font.Menu}" TextElement.FontSize="{DynamicResource Size.MenuCaption}">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="20" ShadowDepth="4" Direction="270" Opacity="0.18" Color="{DynamicResource Color.Shadow}" />
             </Border.Effect>
@@ -80,7 +81,8 @@
     <!-- 共享头像悬浮提示外壳：圆角 12、白底细边框。 -->
     <ControlTemplate x:Key="RuntimeCardTemplate" TargetType="ToolTip">
         <Border Margin="12" CornerRadius="12" Padding="0" MaxWidth="376" Background="{DynamicResource Brush.Tip}"
-                BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}" BorderThickness="1">
+                BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}" BorderThickness="1"
+                TextElement.FontFamily="{DynamicResource Font.Menu}" TextElement.FontSize="{DynamicResource Size.MenuCaption}">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.16" Color="{DynamicResource Color.Shadow}" />
             </Border.Effect>
@@ -93,20 +95,20 @@
         <StackPanel TextElement.Foreground="{DynamicResource Brush.Text}">
             <!-- 有执行记录：显示执行的运行报告 -->
             <StackPanel DataContext="{Binding PrimaryRun}" Visibility="{Binding Converter={StaticResource HoverCard.VisibleWhen}, FallbackValue=Collapsed}">
-                <TextBlock Text="{Binding TaskTitle}" FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding TaskTitle}" FontWeight="SemiBold" FontSize="{DynamicResource Size.Menu}" TextWrapping="Wrap" />
                 <TextBlock Text="{Binding ActivityLine}" Style="{DynamicResource Text.Caption}" Margin="0,2,0,8" />
                 <TextBlock Style="{DynamicResource Text.Caption}"><Run Text="{loc:T Ui.0134}" /><Run Text="{Binding ContextText, Mode=OneWay}" /><Run Text=" " /><Run Text="{Binding ContextPercentText, Mode=OneWay}" /></TextBlock>
                 <TextBlock Text="{Binding UsageLine}" Style="{DynamicResource Text.Caption}" />
                 <TextBlock Style="{DynamicResource Text.Caption}"><Run Text="{loc:T Ui.0135}" /><Run Text="{Binding CostText, Mode=OneWay}" /></TextBlock>
                 <TextBlock Text="{Binding SubAgentSummary}" Style="{DynamicResource Text.Caption}" />
                 <TextBlock Text="{Binding UpdatedText}" Style="{DynamicResource Text.Caption}" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,6,0,0" />
-                <TextBlock Text="{Binding (controls:HoverCard.Hint), RelativeSource={RelativeSource Self}}" FontSize="11.5" Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,2,0,0"
+                <TextBlock Text="{Binding (controls:HoverCard.Hint), RelativeSource={RelativeSource Self}}" FontSize="{DynamicResource Size.MenuCompact}" Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,2,0,0"
                            Visibility="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource HoverCard.VisibleWhen}}" />
             </StackPanel>
             <!-- 没有执行：用接收端自述的聊天运行信息（最近一轮） -->
             <StackPanel Visibility="{Binding HasRuns, Converter={StaticResource HoverCard.CollapsedWhen}, FallbackValue=Collapsed}">
                 <StackPanel DataContext="{Binding ChatRuntime}" Visibility="{Binding Converter={StaticResource HoverCard.VisibleWhen}, FallbackValue=Collapsed}">
-                    <TextBlock Text="{loc:T Ui.0136}" FontWeight="SemiBold" FontSize="13" />
+                    <TextBlock Text="{loc:T Ui.0136}" FontWeight="SemiBold" FontSize="{DynamicResource Size.Menu}" />
                     <TextBlock Style="{DynamicResource Text.Caption}" Margin="0,2,0,0"><Run Text="{loc:T Ui.0137}" /><Run Text="{Binding ChatModelText, Mode=OneWay}" /></TextBlock>
                     <TextBlock Text="{Binding ChatReasoningText}" Style="{DynamicResource Text.Caption}" />
                     <TextBlock Style="{DynamicResource Text.Caption}"><Run Text="{loc:T Ui.0134}" /><Run Text="{Binding ChatContextText, Mode=OneWay}" /><Run Text=" " /><Run Text="{Binding ContextPercentText, Mode=OneWay}" /></TextBlock>
@@ -120,7 +122,7 @@
                     <TextBlock Text="{Binding SessionCostLine}" Style="{DynamicResource Text.Caption}" TextWrapping="Wrap"
                                AutomationProperties.HelpText="{Binding ChatCostAccessibleText}" />
                     <TextBlock Text="{Binding UpdatedText}" Style="{DynamicResource Text.Caption}" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,6,0,0" />
-                    <TextBlock Text="{Binding (controls:HoverCard.Hint), RelativeSource={RelativeSource Self}}" FontSize="11.5" Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,2,0,0"
+                    <TextBlock Text="{Binding (controls:HoverCard.Hint), RelativeSource={RelativeSource Self}}" FontSize="{DynamicResource Size.MenuCompact}" Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,2,0,0"
                                Visibility="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource HoverCard.VisibleWhen}}" />
                 </StackPanel>
             </StackPanel>
@@ -128,14 +130,14 @@
             <StackPanel Margin="0,8,0,0" DataContext="{Binding ChatRuntime}"
                         Visibility="{Binding Converter={StaticResource HoverCard.VisibleWhen}, FallbackValue=Collapsed}">
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Right" Text="{Binding ChatCacheHitText}" FontWeight="SemiBold" FontSize="12"
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding ChatCacheHitText}" FontWeight="SemiBold" FontSize="{DynamicResource Size.MenuSub}"
                                Foreground="{DynamicResource Brush.Text}" />
                     <TextBlock Text="{Binding CacheHitLabel}" Style="{DynamicResource Text.Caption}" VerticalAlignment="Center" />
                 </DockPanel>
                 <controls:QuotaBar x:Name="CacheHitBar" Height="5" Margin="0,4,0,0" Ratio="{Binding CacheHitBarRatio}"
                                    TrackBrush="{DynamicResource Brush.Meter.Track}" FillBrush="{DynamicResource Brush.Meter.Fill}" AutomationProperties.Name="{Binding CacheHitBarAccessibleText}"
                                    Visibility="{Binding HasCacheHitBar, Converter={StaticResource HoverCard.VisibleWhen}}" />
-                <TextBlock Text="{Binding ChatCacheHitNote}" FontSize="11" TextWrapping="Wrap"
+                <TextBlock Text="{Binding ChatCacheHitNote}" FontSize="{DynamicResource Size.MenuSmall}" TextWrapping="Wrap"
                            Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,3,0,0" />
             </StackPanel>
             <!-- 剩余额度槽位（receiver-quotas.md §5）：账号级，和有没有执行 / 聊天运行信息无关；没有上报就整块不出现 -->
@@ -168,16 +170,16 @@
                 </Grid>
                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Stretch">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
-                        <TextBlock x:Name="NameText" Text="{Binding Name}" FontSize="14" FontWeight="SemiBold"
+                        <TextBlock x:Name="NameText" Text="{Binding Name}" FontSize="{DynamicResource Size.MenuMedium}" FontWeight="SemiBold"
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxWidth="188"
                                    HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
                         <Border CornerRadius="6" Padding="5,0" Margin="6,0,0,0" VerticalAlignment="Center"
                                 Background="{DynamicResource Brush.WarningSoft}"
                                 Visibility="{Binding HasQuality, Converter={StaticResource HoverCard.VisibleWhen}}">
-                            <TextBlock Text="{Binding QualityText}" FontSize="10.5" Foreground="{DynamicResource Brush.Warning}" />
+                            <TextBlock Text="{Binding QualityText}" FontSize="{DynamicResource Size.MenuTiny}" Foreground="{DynamicResource Brush.Warning}" />
                         </Border>
                     </StackPanel>
-                    <TextBlock x:Name="StatusLineText" Text="{Binding HoverStatusLine}" FontSize="12" Margin="0,2,0,0"
+                    <TextBlock x:Name="StatusLineText" Text="{Binding HoverStatusLine}" FontSize="{DynamicResource Size.MenuSub}" Margin="0,2,0,0"
                                HorizontalAlignment="Left" TextWrapping="Wrap"
                                Foreground="{DynamicResource Brush.TextSubtle}"
                                Visibility="{Binding HasHoverStatusLine, Converter={StaticResource HoverCard.VisibleWhen}}" />
@@ -190,10 +192,10 @@
                     BorderBrush="{DynamicResource Brush.SelectedOutline}" BorderThickness="1"
                     Visibility="{Binding HasCurrentStep, Converter={StaticResource HoverCard.VisibleWhen}}">
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Left" Text="{Binding CurrentStepFraction}" FontSize="12" FontWeight="SemiBold"
+                    <TextBlock DockPanel.Dock="Left" Text="{Binding CurrentStepFraction}" FontSize="{DynamicResource Size.MenuSub}" FontWeight="SemiBold"
                                Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,0,8,0"
                                Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
-                    <TextBlock Text="{Binding CurrentStepTitle}" FontSize="12" Foreground="{DynamicResource Brush.Text}"
+                    <TextBlock Text="{Binding CurrentStepTitle}" FontSize="{DynamicResource Size.MenuSub}" Foreground="{DynamicResource Brush.Text}"
                                TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
                 </DockPanel>
             </Border>
@@ -225,13 +227,13 @@
                                     </Style>
                                 </Border.Style>
                                 <StackPanel>
-                                    <TextBlock Text="{Binding Label}" FontSize="10.5" Foreground="{DynamicResource Brush.TextSubtle}"
+                                    <TextBlock Text="{Binding Label}" FontSize="{DynamicResource Size.MenuTiny}" Foreground="{DynamicResource Brush.TextSubtle}"
                                                TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
                                     <DockPanel HorizontalAlignment="Left" Margin="0,2,0,0">
-                                        <TextBlock DockPanel.Dock="Right" Text="*" FontSize="14.5" FontWeight="Bold" Margin="1,0,0,0"
+                                        <TextBlock DockPanel.Dock="Right" Text="*" FontSize="{DynamicResource Size.MenuLead}" FontWeight="Bold" Margin="1,0,0,0"
                                                    Foreground="{DynamicResource Brush.Data.Partial}"
                                                    Visibility="{Binding IsPartial, Converter={StaticResource HoverCard.VisibleWhen}}" />
-                                        <TextBlock Text="{Binding Value}" FontSize="14.5" FontWeight="SemiBold"
+                                        <TextBlock Text="{Binding Value}" FontSize="{DynamicResource Size.MenuLead}" FontWeight="SemiBold"
                                                    Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Text}"
                                                    TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
                                     </DockPanel>
@@ -246,9 +248,9 @@
             <StackPanel x:Name="ContextComposition" Margin="14,12,14,0" Opacity="{Binding NumbersOpacity}"
                         Visibility="{Binding HasHoverContext, Converter={StaticResource HoverCard.VisibleWhen}}">
                 <DockPanel Margin="0,0,0,3">
-                    <TextBlock DockPanel.Dock="Right" Text="{Binding Context.WindowText}" FontSize="11"
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding Context.WindowText}" FontSize="{DynamicResource Size.MenuSmall}"
                                Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}" />
-                    <TextBlock Text="{loc:T Ui.0143}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}" />
+                    <TextBlock Text="{loc:T Ui.0143}" FontSize="{DynamicResource Size.MenuSmall}" Foreground="{DynamicResource Brush.TextSubtle}" />
                 </DockPanel>
                 <controls:ContextBar x:Name="ContextUsageBar" Height="12" FirstLabel="{loc:T Ui.0140}"
                                      FirstShare="{Binding ContextFirstShare}"
@@ -276,25 +278,25 @@
                     <StackPanel Orientation="Horizontal" Margin="0,0,12,2"
                                 Visibility="{Binding HasSystemTokens, Converter={StaticResource HoverCard.VisibleWhen}}">
                         <Rectangle Width="7" Height="7" RadiusX="2" RadiusY="2" Fill="{DynamicResource Brush.Usage.CacheWrite}" VerticalAlignment="Center" Margin="0,0,4,0" />
-                        <TextBlock Text="{Binding SystemText}" FontSize="11.5" Typography.NumeralAlignment="Tabular"
+                        <TextBlock Text="{Binding SystemText}" FontSize="{DynamicResource Size.MenuCompact}" Typography.NumeralAlignment="Tabular"
                                    Foreground="{DynamicResource Brush.TextMuted}" AutomationProperties.Name="{Binding SystemText}" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Margin="0,0,12,2"
                                 Visibility="{Binding HasToolsTokens, Converter={StaticResource HoverCard.VisibleWhen}}">
                         <Rectangle Width="7" Height="7" RadiusX="2" RadiusY="2" Fill="{DynamicResource Brush.Usage.CacheRead}" VerticalAlignment="Center" Margin="0,0,4,0" />
-                        <TextBlock Text="{Binding ToolsText}" FontSize="11.5" Typography.NumeralAlignment="Tabular"
+                        <TextBlock Text="{Binding ToolsText}" FontSize="{DynamicResource Size.MenuCompact}" Typography.NumeralAlignment="Tabular"
                                    Foreground="{DynamicResource Brush.TextMuted}" AutomationProperties.Name="{Binding ToolsText}" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,2"
                                 Visibility="{Binding HasMessageTokens, Converter={StaticResource HoverCard.VisibleWhen}}">
                         <Rectangle Width="7" Height="7" RadiusX="2" RadiusY="2" Fill="{DynamicResource Brush.Usage.Output}" VerticalAlignment="Center" Margin="0,0,4,0" />
-                        <TextBlock Text="{Binding MessageText}" FontSize="11.5" Typography.NumeralAlignment="Tabular"
+                        <TextBlock Text="{Binding MessageText}" FontSize="{DynamicResource Size.MenuCompact}" Typography.NumeralAlignment="Tabular"
                                    Foreground="{DynamicResource Brush.TextMuted}" AutomationProperties.Name="{Binding MessageText}" />
                     </StackPanel>
                 </WrapPanel>
             </StackPanel>
 
-            <TextBlock x:Name="ContextCompactionCount" Text="{Binding ContextCompactionText}" FontSize="11"
+            <TextBlock x:Name="ContextCompactionCount" Text="{Binding ContextCompactionText}" FontSize="{DynamicResource Size.MenuSmall}"
                        HorizontalAlignment="Right" Margin="14,1,14,0"
                        Foreground="{DynamicResource Brush.TextSubtle}" Opacity="{Binding NumbersOpacity}"
                        ToolTip="{Binding ContextCompactionToolTip}"
@@ -303,7 +305,7 @@
             <!-- 额度：每项一行，百分比取整；不显示“另有 N 项” -->
             <StackPanel x:Name="HoverQuota" Margin="14,12,14,0"
                         Visibility="{Binding HasHoverQuota, Converter={StaticResource HoverCard.VisibleWhen}}">
-                <TextBlock Text="{loc:T Member.0004}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,0,0,4" />
+                <TextBlock Text="{loc:T Member.0004}" FontSize="{DynamicResource Size.MenuSmall}" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,0,0,4" />
                 <ItemsControl ItemsSource="{Binding HoverQuotaMeters}" Focusable="False">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate DataType="{x:Type members:QuotaMeterViewModel}">
@@ -313,7 +315,7 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" MinWidth="38" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="{Binding Label}" FontSize="12"
+                                <TextBlock Grid.Column="0" Text="{Binding Label}" FontSize="{DynamicResource Size.MenuSub}"
                                            Foreground="{DynamicResource Brush.TextMuted}"
                                            TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
                                 <controls:QuotaBar x:Name="HoverMeterBar" Grid.Column="1" Height="4" Margin="8,0"
@@ -321,7 +323,7 @@
                                                    TrackBrush="{DynamicResource Brush.Meter.Track}" FillBrush="{DynamicResource Brush.Meter.Fill}"
                                                    Visibility="{Binding HasRatio, Converter={StaticResource HoverCard.VisibleWhen}}" />
                                 <TextBlock x:Name="HoverMeterValue" Grid.Column="2" Text="{Binding CompactValueText}"
-                                           FontSize="12" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"
+                                           FontSize="{DynamicResource Size.MenuSub}" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"
                                            HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
                             </Grid>
                             <DataTemplate.Triggers>
@@ -349,14 +351,14 @@
             <DockPanel x:Name="HoverFooterWarning" Margin="14,10,14,12"
                        ToolTip="{Binding HoverFooterWarningTip}"
                        Visibility="{Binding HasHoverFooterWarning, Converter={StaticResource HoverCard.VisibleWhen}}">
-                <TextBlock DockPanel.Dock="Right" Text="{Binding HoverFooterWarningTime}" FontSize="11.5"
+                <TextBlock DockPanel.Dock="Right" Text="{Binding HoverFooterWarningTime}" FontSize="{DynamicResource Size.MenuCompact}"
                            Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextFaint}"
                            Margin="8,0,0,0" VerticalAlignment="Center"
                            Visibility="{Binding HoverFooterWarningTime, Converter={StaticResource HoverCard.VisibleWhen}}" />
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <controls:HubIcon Kind="Warning" Width="13" Height="13" Margin="0,0,6,0"
                                       Foreground="{DynamicResource Brush.Warning}" VerticalAlignment="Center" />
-                    <TextBlock Text="{Binding HoverFooterWarningText}" FontSize="11.5"
+                    <TextBlock Text="{Binding HoverFooterWarningText}" FontSize="{DynamicResource Size.MenuCompact}"
                                Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" VerticalAlignment="Center" />
                 </StackPanel>
             </DockPanel>

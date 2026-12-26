@@ -3117,7 +3117,7 @@ internal static class ChatRedesignPhase1Checks
 
     private static string ChineseChoice(FontPreference font) => font.Families.Contains("SimSun") ? "SimSun" : "Segoe UI";
 
-    private static void CheckFontSettings(Phase1MainWindowFixture fixture, string? output)
+    internal static void CheckFontSettings(Phase1MainWindowFixture fixture, string? output)
     {
         var shell = fixture.Shell;
         var settings = shell.Settings;
@@ -3178,8 +3178,9 @@ internal static class ChatRedesignPhase1Checks
             Phase1MainWindowFixture.SaveElement(window, output, "fonts-narrow.png");
             foreach (var font in settings.TextFonts)
             {
-                var reset = Descendants<Button>(options).Single(b => b.Command == font.ResetSize);
-                InvokeButton(reset);
+                Assert(!Descendants<Button>(options).Any(b => b.Command == font.ResetSize),
+                    "appearance should not expose the removed reset action");
+                font.ResetSize.Execute(null);
                 Assert(font.Family.Length > 0 && font.ChineseFamily == han, "size reset cleared a font selection");
                 font.ChineseFamily = string.Empty;
                 font.Family = string.Empty;

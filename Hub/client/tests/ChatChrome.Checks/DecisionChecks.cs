@@ -40,6 +40,7 @@ internal static class DecisionChecks
         CheckLabPersistence();
         CheckBrowserUseLabGate(screenshots);
         CheckProvidersAndPresets(screenshots);
+        CheckPresetNameFilter(screenshots);
         CheckPresetFreeTextAlignmentAndLegacyHub(screenshots);
         CheckServerProxy();
         CheckGroupRulesAndImport(screenshots);
@@ -90,7 +91,8 @@ internal static class DecisionChecks
                 Assert(!first.Main.AllSettings.IsDecisionApiEnabled && !first.Main.AllSettings.ShowsDecisionNav,
                     "fresh Main view model did not hide Decision");
                 first.Main.AllSettings.IsDecisionApiEnabled = true;
-                Until(() => new LabPreferencesStore(directory).Load().DecisionApiEnabled);
+                Wait(first.Main.WaitForPreferenceSavesAsync());
+                Assert(store.Load().DecisionApiEnabled, "DecisionApi enabled=true was not persisted");
                 Assert(first.Main.AllSettings.ShowsDecisionNav && first.Main.AllSettings.ShowsDecisionServerProxy,
                     "enabled experiment failed to expose supported settings");
                 Assert(first.CatalogReads == 0 && first.PresetReads == 0 && first.ProxyReads == 0,
@@ -107,7 +109,8 @@ internal static class DecisionChecks
                 Assert(reopened.Main.AllSettings.IsDecisionApiEnabled && reopened.Main.AllSettings.ShowsDecisionNav,
                     "new view model with same local data did not restore lab visibility");
                 reopened.Main.AllSettings.IsDecisionApiEnabled = false;
-                Until(() => !new LabPreferencesStore(directory).Load().DecisionApiEnabled);
+                Wait(reopened.Main.WaitForPreferenceSavesAsync());
+                Assert(!store.Load().DecisionApiEnabled, "DecisionApi enabled=false was not persisted");
             }
             using var closed = new Fixture(supportsDecisionApi: true, dataDirectory: directory);
             Assert(!closed.Main.AllSettings.IsDecisionApiEnabled && !closed.Main.AllSettings.ShowsDecisionNav
@@ -263,12 +266,18 @@ internal static class DecisionChecks
                 Assert(toggle.IsVisible && toggle.IsChecked == false, "BrowserUseToggle is not visible or initially off");
                 ((IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)!).Toggle();
                 Drain();
-                Until(() => new LabPreferencesStore(directory).Load().BrowserUseEnabled);
+                Wait(f.Main.WaitForPreferenceSavesAsync());
+                Assert(store.Load().BrowserUseEnabled, "BrowserUse enabled=true was not persisted");
                 Assert(all.IsBrowserUseEnabled && f.Main.IsBrowserUseEnabled && popOutVm.IsBrowserUseEnabled,
                     "enabling Browser Use lab did not update main and pop-out hosts");
                 Assert(mainBtn.Visibility == Visibility.Visible && popBtn.Visibility == Visibility.Visible,
                     "enabling Browser Use lab did not reveal BrowserPreviewButton");
                 Save(settingsWindow, screenshots, "settings-lab-browser-use.png");
+                settingsWindow.Width = 560;
+                Drain();
+                Assert(!((TextBlock)settingsWindow.FindName("LabHubUnsupportedNote")).IsVisible,
+                    "a capable Hub should not show compatibility warnings");
+                Save(settingsWindow, screenshots, "labs-enabled-560-zh.png");
 
                 // Open a BrowserPreviewWindow bound to the same gateway, plus an independent static WebPreviewWindow.
                 var previewWin = BrowserPreviewWindow.OpenWithSource(
@@ -288,7 +297,8 @@ internal static class DecisionChecks
                 // Turning Browser Use off immediately closes open BrowserPreviewWindow and hides both buttons without closing WebPreviewWindow.
                 ((IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)!).Toggle();
                 Drain();
-                Until(() => !new LabPreferencesStore(directory).Load().BrowserUseEnabled);
+                Wait(f.Main.WaitForPreferenceSavesAsync());
+                Assert(!store.Load().BrowserUseEnabled, "BrowserUse enabled=false was not persisted");
                 Assert(BrowserPreviewWindow.OpenCount == 0 && !previewWin.IsVisible,
                     "disabling Browser Use did not close already open BrowserPreviewWindow");
                 Assert(mainBtn.Visibility == Visibility.Collapsed && popBtn.Visibility == Visibility.Collapsed,
@@ -297,7 +307,8 @@ internal static class DecisionChecks
 
                 // Re-enable to verify persistence across restart.
                 all.IsBrowserUseEnabled = true;
-                Until(() => new LabPreferencesStore(directory).Load().BrowserUseEnabled);
+                Wait(f.Main.WaitForPreferenceSavesAsync());
+                Assert(store.Load().BrowserUseEnabled, "BrowserUse enabled=true was not persisted");
 
                 staticWin.Close();
                 settingsWindow.Close();
@@ -318,8 +329,9 @@ internal static class DecisionChecks
                 var settingsWindow = new AllSettingsWindow(oldHub.Main, _ => { }) { ShowActivated = false, ShowInTaskbar = false };
                 settingsWindow.Show();
                 Drain();
-                Assert(((FrameworkElement)settingsWindow.FindName("BrowserUseLabHubUnsupportedNote")).IsVisible,
-                    "BrowserUseLabHubUnsupportedNote was not shown on old Hub");
+                var note = (TextBlock)settingsWindow.FindName("LabHubUnsupportedNote");
+                Assert(note.IsVisible && note.Text == Loc.T("Settings.0550"),
+                    "the shared lab header should identify the unavailable Browser Use feature");
                 settingsWindow.Close();
             }
 
@@ -619,17 +631,25 @@ internal static class DecisionChecks
         item.IsActive = true;
         Until(() => vm.HasActive && !vm.IsSwitching);
         Assert(item.IsActive && f.ActiveProviderId == item.ProviderId, "single-active toggle updates from server response");
-        SecondaryWindowsChecks.AssertCaption(window, "全部设置", "Settings");
+        SecondaryWindowsChecks.AssertCaption(window, "全部设置", "SettingsGear");
         Save(window, screenshots, "decision-providers.png");
+        SettingsHeaderChecks.Check(window, window, screenshots, "providers", "DecisionProvidersCard", "ProviderHeader",
+            "DecisionProviderList", ["RefreshProviderButton", "NewDecisionProvider"], () =>
+            {
+                var reads = f.CatalogReads;
+                Invoke((Button)window.FindName("RefreshProviderButton"));
+                Until(() => f.CatalogReads > reads && vm.RefreshCommand.CanExecute(null));
+            }, leadingControl: "DecisionActiveSummary");
 
-        vm.DeactivateAllCommand.Execute(null);
+        Invoke((Button)window.FindName("DeactivateProviderButton"));
         Until(() => !vm.HasActive && !vm.IsSwitching);
         Assert(f.ActiveProviderId is null, "DeactivateAll clears active provider");
 
         // Switch to Presets sub-page, create named preset in popup, expand read-only, then two-step delete.
         f.Main.AllSettings.Category = SettingsCategory.DecisionPresets;
         Until(() => f.PresetReads >= 1 && !f.Main.AllSettings.DecisionPresets!.IsLoading);
-        f.Main.AllSettings.DecisionPresets!.NewCommand.Execute(null);
+        Assert(((Border)window.FindName("DecisionPresetsEmpty")).IsVisible, "empty preset card missing");
+        Invoke((Button)window.FindName("NewDecisionPreset"));
         var presetWindow = window.OwnedWindows.OfType<DecisionRuleSetEditWindow>().Single();
         var presetEditor = (DecisionRuleSetEditorViewModel)presetWindow.DataContext;
         presetEditor.Name = "默认开发分工";
@@ -643,7 +663,15 @@ internal static class DecisionChecks
         presetEditor.SaveCommand.Execute(null);
         Until(() => f.Presets.Count == 1 && !presetWindow.IsVisible);
 
-        var presetItem = f.Main.AllSettings.DecisionPresets.Items.Single();
+        var presets = f.Main.AllSettings.DecisionPresets!;
+        SettingsHeaderChecks.Check(window, window, screenshots, "presets", "DecisionPresetsCard", "PresetHeader",
+            "DecisionPresetList", ["RefreshPresetButton", "NewDecisionPreset"], () =>
+            {
+                var reads = f.PresetReads;
+                Invoke((Button)window.FindName("RefreshPresetButton"));
+                Until(() => f.PresetReads > reads && presets.RefreshCommand.CanExecute(null));
+            }, leadingControl: "PresetSearchBox");
+        var presetItem = presets.Items.Single();
         presetItem.IsExpanded = true;
         Until(() => presetItem.Rules.Count == 2);
         Save(window, screenshots, "decision-presets.png");
@@ -654,7 +682,7 @@ internal static class DecisionChecks
         Assert(!presetItem.IsConfirmingDelete && f.PresetDeletes == 0, "cancel keeps preset");
         presetItem.DeleteCommand.Execute(null);
         presetItem.DeleteCommand.Execute(null);
-        Until(() => f.PresetDeletes == 1 && f.Main.AllSettings.DecisionPresets.Items.Count == 0);
+        Until(() => f.PresetDeletes == 1 && presets.Items.Count == 0);
 
         f.Main.AllSettings.IsDecisionApiEnabled = false;
         Drain();
@@ -663,6 +691,109 @@ internal static class DecisionChecks
             "disabling the experiment did not leave the hidden page safely");
         Assert(f.Providers.Count == 1, "hiding Decision settings deleted provider configuration");
         window.Close();
+    }
+
+    private static void CheckPresetNameFilter(string? screenshots)
+    {
+        using var f = new Fixture(supportsDecisionApi: true);
+        f.SeedPresetForImport();
+        var seed = f.Presets.Single();
+        f.Presets.Add(seed with { PresetId = Guid.NewGuid(), Name = "Review · 客户端" });
+        f.Presets.Add(seed with { PresetId = Guid.NewGuid(), Name = "Review · 服务端" });
+        var previous = AppLocalization.Current.Choice;
+        var all = f.Main.AllSettings;
+        all.IsDecisionApiEnabled = true;
+        all.Category = SettingsCategory.DecisionPresets;
+        var vm = all.DecisionPresets!;
+        var window = new AllSettingsWindow(f.Main, _ => { }) { Width = 560, ShowInTaskbar = false };
+        window.Show();
+        try
+        {
+            var box = (TextBox)window.FindName("PresetSearchBox");
+            var list = (ItemsControl)window.FindName("DecisionPresetList");
+            var noResults = (Border)window.FindName("PresetNoMatches");
+            var empty = (Border)window.FindName("DecisionPresetsEmpty");
+            var clear = (Button)window.FindName("ClearPresetFilterButton");
+            var refresh = (Button)window.FindName("RefreshPresetButton");
+            var add = (Button)window.FindName("NewDecisionPreset");
+            void Type(string text)
+            {
+                box.SetCurrentValue(TextBox.TextProperty, text);
+                Drain();
+                Assert(vm.FilterText == text && !all.HasSearchText, "preset filter crossed into sidebar search");
+            }
+
+            Until(() => list.Items.Count == 3 && refresh.IsEnabled);
+            var first = (DecisionPresetItem)list.Items[0];
+            first.IsExpanded = true;
+            Until(() => first.Rules.Count == 2);
+            var reads = f.PresetReads;
+            foreach (var language in new[] { LanguageChoice.ZhCn, LanguageChoice.EnUs })
+            {
+                AppLocalization.Current.Apply(language);
+                Drain();
+                var suffix = language == LanguageChoice.ZhCn ? "zh" : "en";
+                Type("  rEvIeW  ");
+                Assert(list.Items.Count == 2 && clear.IsVisible && !noResults.IsVisible,
+                    "case-insensitive matching or trimming failed");
+                Type(language == LanguageChoice.ZhCn ? "客户端" : "review");
+                Assert(list.Items.Count == (language == LanguageChoice.ZhCn ? 1 : 2)
+                    && ((DecisionPresetItem)list.Items[0]).Name == "Review · 客户端",
+                    "Chinese or English preset name filter returned the wrong rows");
+                Save(window, screenshots, $"preset-filter-560-{suffix}.png");
+                Type("前端页面");
+                Assert(noResults.IsVisible && !empty.IsVisible && list.Items.Count == 0 && vm.Items.Count == 3
+                    && refresh.IsEnabled && add.IsEnabled && Descendants<TextBlock>(noResults).Any(t => t.Text == Loc.T("Settings.PresetNoMatches")),
+                    "rule content must not match names, hide controls or empty the catalog");
+                Save(window, screenshots, $"preset-no-match-560-{suffix}.png");
+                Invoke(clear);
+                Assert(box.Text.Length == 0 && list.Items.Count == 3 && ReferenceEquals(first, list.Items[0]) && first.IsExpanded,
+                    "clear must restore the same expanded row");
+            }
+            Type("   ");
+            Assert(list.Items.Count == 3 && f.PresetReads == reads, "filtering must be local and treat whitespace as empty");
+            Type("服务端");
+            box.Focus();
+            Drain();
+            var escape = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(box)!, 0, Key.Escape)
+                { RoutedEvent = UIElement.PreviewKeyDownEvent };
+            box.RaiseEvent(escape);
+            Drain();
+            Assert(escape.Handled && window.IsVisible && vm.FilterText.Length == 0 && list.Items.Count == 3,
+                "Escape should clear the focused filter before closing settings");
+            Assert(box.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)) && refresh.IsKeyboardFocused
+                && refresh.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)) && add.IsKeyboardFocused,
+                "Tab should reach refresh and new in order");
+
+            Type("review");
+            f.Presets[2] = f.Presets[2] with { Name = "后端任务", Version = 2 };
+            Invoke(refresh);
+            Until(() => f.PresetReads > reads && vm.RefreshCommand.CanExecute(null));
+            Assert(box.Text == "review" && list.Items.Count == 1 && vm.Items.Count == 3,
+                "an external rename should refresh the filtered projection");
+            var match = (DecisionPresetItem)list.Items[0];
+            var edit = Descendants<Button>(list).Single(b => b.IsVisible && ReferenceEquals(b.Command, match.EditCommand));
+            Invoke(edit);
+            Until(() => window.OwnedWindows.OfType<DecisionRuleSetEditWindow>().Any());
+            var dialog = window.OwnedWindows.OfType<DecisionRuleSetEditWindow>().Single();
+            var editor = (DecisionRuleSetEditorViewModel)dialog.DataContext;
+            editor.Name = "界面分工";
+            editor.SaveCommand.Execute(null);
+            Until(() => !dialog.IsVisible && noResults.IsVisible && vm.RefreshCommand.CanExecute(null));
+            Invoke(clear);
+            Assert(list.Items.Count == 3 && vm.Items.Single(i => i.PresetId == match.PresetId).Name == "界面分工",
+                "editing a filtered result must retain its identity after the name no longer matches");
+            Type("界面");
+            all.Category = SettingsCategory.Appearance;
+            Assert(vm.FilterText.Length == 0, "a previous page's query leaked into the next visit");
+            Console.WriteLine("PASS: preset filter (zh/en 560 DIP, keyboard, names only, clear, refresh, rename, preserved catalog)");
+        }
+        finally
+        {
+            window.Close();
+            AppLocalization.Current.Apply(previous);
+            Drain();
+        }
     }
 
     private static void CheckNavigation(Fixture f, AllSettingsWindow window, string? screenshots)

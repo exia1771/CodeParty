@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Appearance;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.Views;
 using HarnessHub.Client.Views.Settings;
@@ -35,6 +36,16 @@ internal static class SettingsStabilityChecks
                 model.Settings.CloseToTray = expectedCloseToTray;
                 model.IsSettingsOpen = true;
                 Drain();
+                if (cycle == 0)
+                {
+                    var rail = (FrameworkElement)owner.FindName("Rail");
+                    var action = (FrameworkElement)rail.FindName("SettingsAction");
+                    var openAll = Descendants<Button>(quickSettings).Single(b => ReferenceEquals(b.Command, model.OpenAllSettingsCommand));
+                    Assert(Descendants<HubIcon>(action).Single() is { Kind: "SettingsGear", IsVisible: true }
+                        && Descendants<HubIcon>(openAll).Single() is { Kind: "SettingsGear", IsVisible: true },
+                        "both settings entries should use the toothed gear");
+                    Save(rail, screenshots, "settings-rail.png");
+                }
                 Assert(model.Settings.CloseToTray == expectedCloseToTray,
                     "opening quick settings changed the saved close action");
 
@@ -115,9 +126,10 @@ internal static class SettingsStabilityChecks
                     Drain();
                     Assert(model.Settings.Theme == otherTheme, "quick theme choice did not update the preference");
                     AssertThemeChoices(radios, quickRadios, otherCaption);
-                    Assert(Math.Abs(fullTheme.ActualWidth - quickTheme.ActualWidth) < 1
-                        && Math.Abs(fullTheme.ActualHeight - quickTheme.ActualHeight) < 1,
-                        "quick and all settings theme selectors use different dimensions");
+                    Assert(fullTheme.ShowPreviews && !quickTheme.ShowPreviews && fullTheme.ActualHeight > quickTheme.ActualHeight
+                        && Descendants<Image>(fullTheme).Count(i => i.Name == "Preview" && i.IsVisible && i.ActualHeight > 32) == 3
+                        && !Descendants<Image>(quickTheme).Any(i => i.Name == "Preview"),
+                        "all settings should show three theme thumbnails without expanding the quick selector");
                     model.IsSettingsOpen = false;
                     Drain();
                     var timer = Stopwatch.StartNew();

@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using HarnessHub.Client.Appearance;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels.Chat;
@@ -54,14 +55,34 @@ public partial class ActivityFlyoutView : UserControl
         FlyoutHeader.PreviewMouseMove += OnHeaderMouseMove;
         FlyoutHeader.PreviewMouseLeftButtonUp += OnHeaderMouseUp;
         DataContextChanged += OnDataContextChanged;
-        Loaded += (_, _) => EnsureBaseline();
+        Loaded += (_, _) =>
+        {
+            SyncFlyoutFonts();
+            FontAppearance.Applied += OnFontsApplied;
+            EnsureBaseline();
+        };
         Unloaded += (_, _) =>
         {
+            FontAppearance.Applied -= OnFontsApplied;
             resizeFrame?.Abort();
             resizeFrame = null;
             resizeDrag = null;
             dragging = false;
         };
+        SyncFlyoutFonts();
+    }
+
+    private void OnFontsApplied(object? sender, EventArgs args) => SyncFlyoutFonts();
+
+    private void SyncFlyoutFonts()
+    {
+        var baseSize = Application.Current?.TryFindResource("Size.Menu") is double size ? size : 13.0;
+        Resources["WorkTimeline.Font.Small"] = baseSize;
+        Resources["WorkTimeline.Font.Caption"] = baseSize + 1.0;
+        Resources["WorkTimeline.Font.Code"] = baseSize + 1.5;
+        Resources["WorkTimeline.Font.Body"] = baseSize + 2.0;
+        Resources["WorkTimeline.Font.Title"] = baseSize + 2.5;
+        Resources["FlyoutStep.MaxHeight"] = Math.Max(46.0, Math.Round((baseSize + 2.5) * 3.0));
     }
 
     internal ActivityFlyoutView(ActivityFlyoutViewModel snapshot, double availableWidth) : this()

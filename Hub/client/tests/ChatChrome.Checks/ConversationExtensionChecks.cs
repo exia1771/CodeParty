@@ -111,9 +111,31 @@ internal static class ConversationExtensionChecks
             && window.FindName("SharedMcpList") is null && window.FindName("SharedSkillList") is null
             && window.FindName("SkillDropHint") is null,
             "retired shared MCP/Skill create/edit/import elements still exist in AllSettingsWindow");
+        void CheckCatalogCard(string kind)
+        {
+            var catalog = main.AllSettings.Extensions;
+            var refresh = (Button)window.FindName("Refresh" + kind + "Button");
+            void Reload()
+            {
+                var before = f.ConnectorReads;
+                SettingsHeaderChecks.Invoke(refresh);
+                Until(() => f.ConnectorReads > before && !catalog.IsRefreshing && refresh.IsEnabled);
+            }
+            SettingsHeaderChecks.Check(window, window, screenshots, kind.ToLowerInvariant(), kind + "Card",
+                kind + "Header", "Receiver" + kind + "List", [refresh.Name], Reload);
+            f.NoConnectors = true;
+            Reload();
+            var empty = (Border)window.FindName(kind + "Empty");
+            Assert(empty.IsVisible && refresh.IsVisible && refresh.IsEnabled, "empty catalog must keep Refresh");
+            f.NoConnectors = false;
+            Reload();
+            Assert(!empty.IsVisible && catalog.Sources.Count == 2, "catalog must return after refresh");
+        }
+        CheckCatalogCard("Mcp");
         Save(window, screenshots, "extensions-settings-catalog.png");
         main.AllSettings.Category = SettingsCategory.Skills;
         Drain();
+        CheckCatalogCard("Skill");
         Save(window, screenshots, "extensions-settings-skills.png");
         window.Close();
     }
@@ -199,6 +221,8 @@ internal static class ConversationExtensionChecks
     private static void Assert(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
     private sealed class Fixture : IDisposable
     {
+        public bool NoConnectors { get; set; }
+        public int ConnectorReads { get; private set; }
         public readonly Guid Connector = Guid.NewGuid();
         public readonly Guid OtherConnector = Guid.NewGuid();
         public readonly Guid ArchivedConnector = Guid.NewGuid();
@@ -248,6 +272,8 @@ internal static class ConversationExtensionChecks
                 }
                 if (method.Name == nameof(IAdminService.GetTeamConnectorsAsync))
                 {
+                    ConnectorReads++;
+                    if (NoConnectors) return Task.FromResult(new ConnectorsResult { Connectors = [] });
                     var list = new List<ConnectorView>
                     {
                         ConnectorView(Connector, AgentId, "合成好友", "合成接收端"),

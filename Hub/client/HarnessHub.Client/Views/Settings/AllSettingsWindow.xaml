@@ -9,14 +9,15 @@
         xmlns:settings="clr-namespace:HarnessHub.Client.Views.Settings"
         x:Name="Root"
         Title="{loc:T Settings.0309}"
-        behaviors:HubWindowChrome.TitleIcon="Settings"
+        behaviors:HubWindowChrome.TitleIcon="SettingsGear"
         Width="920"
         Height="660"
         MinWidth="560"
         MinHeight="480"
         WindowStartupLocation="CenterOwner"
         behaviors:HubWindowChrome.UseBackdrop="False"
-        FontFamily="{StaticResource Font.Ui}"
+        FontFamily="{DynamicResource Font.Menu}"
+        FontSize="{DynamicResource Size.MenuSub}"
         Foreground="{DynamicResource Brush.Text}"
         Background="{DynamicResource Brush.Surface.ReadingSolid}"
         UseLayoutRounding="True"
@@ -27,6 +28,40 @@
     </Window.InputBindings>
     <Window.Resources>
         <Style TargetType="ScrollViewer" BasedOn="{StaticResource AutoHideScrollViewer}" />
+        <!-- Insets separate two painted states while the full row stays clickable. -->
+        <ControlTemplate x:Key="CategoryTemplate" TargetType="RadioButton">
+            <Grid Background="Transparent">
+                <Border x:Name="Frame" CornerRadius="8" Margin="0,2" Background="Transparent"
+                        BorderBrush="Transparent" BorderThickness="1" />
+                <Border x:Name="Marker" Width="3" Height="17" HorizontalAlignment="Left"
+                        Background="{DynamicResource Brush.AccentStrong}" CornerRadius="1.5" Visibility="Collapsed" />
+                <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+            </Grid>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="Frame" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                    <Setter TargetName="Frame" Property="Opacity" Value="0.6" />
+                    <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                </Trigger>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter TargetName="Frame" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                    <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                    <Setter TargetName="Frame" Property="Opacity" Value="1" />
+                    <Setter TargetName="Marker" Property="Visibility" Value="Visible" />
+                    <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
+        <Style x:Key="Category" TargetType="RadioButton" BasedOn="{StaticResource Secondary.NavItem}">
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="MinHeight" Value="35" />
+            <Setter Property="Template" Value="{StaticResource CategoryTemplate}" />
+        </Style>
+        <Style x:Key="Subcategory" TargetType="RadioButton" BasedOn="{StaticResource Secondary.NavSubItem}">
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="MinHeight" Value="29" />
+            <Setter Property="Template" Value="{StaticResource CategoryTemplate}" />
+        </Style>
         <Style x:Key="NavIcon" TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
             <Setter Property="FontSize" Value="15" />
             <Setter Property="FontWeight" Value="Normal" />
@@ -57,9 +92,9 @@
         </Style>
         <!-- 左栏搜索框：柔和下沉圆角底，左侧留出放大镜，右侧留出清除按钮（FormTextBox 的 Padding 会在外框与文字宿主各算一次，故取一半） -->
         <Style x:Key="NavSearchBox" TargetType="TextBox" BasedOn="{StaticResource FormTextBox}">
-            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
             <Setter Property="MinHeight" Value="34" />
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
             <Setter Property="Padding" Value="15,4,14,4" />
         </Style>
@@ -68,15 +103,12 @@
             <Setter Property="Height" Value="32" />
             <Setter Property="FontSize" Value="14" />
             <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+            <Setter Property="ToolTipService.ShowsToolTipOnKeyboardFocus" Value="True" />
         </Style>
-        <!-- 目录行的方形图标底 -->
         <Style x:Key="DirectoryIconTile" TargetType="Border">
-            <Setter Property="Width" Value="36" />
-            <Setter Property="Height" Value="36" />
-            <Setter Property="CornerRadius" Value="8" />
-            <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="Margin" Value="0,0,14,0" />
+            <Setter Property="Width" Value="18" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Margin" Value="0,2,10,0" />
         </Style>
         <Style x:Key="DirectoryIconGlyph" TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
             <Setter Property="FontSize" Value="16" />
@@ -84,8 +116,8 @@
             <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
         </Style>
         <Style x:Key="DirectoryName" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="14" />
-            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.MenuLead}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
             <Setter Property="TextTrimming" Value="CharacterEllipsis" />
             <Setter Property="VerticalAlignment" Value="Center" />
@@ -133,16 +165,15 @@
             <Setter Property="Margin" Value="8,0,0,0" />
         </Style>
         <Style x:Key="TagText" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.MenuTiny}" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
         </Style>
         <!-- 简短空态：图标 + 一行文字 -->
-        <Style x:Key="EmptyState" TargetType="Border">
-            <Setter Property="CornerRadius" Value="12" />
-            <Setter Property="Padding" Value="16,26" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Bubble.OtherBorder}" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+        <Style x:Key="CatalogHeader" TargetType="Border" BasedOn="{StaticResource Secondary.SectionHeaderRow}">
+            <Setter Property="Padding" Value="16,12" />
+        </Style>
+        <Style x:Key="CatalogEmpty" TargetType="Border">
+            <Setter Property="Padding" Value="16,24" />
         </Style>
         <Style x:Key="EmptyGlyph" TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
             <Setter Property="FontSize" Value="24" />
@@ -151,7 +182,7 @@
             <Setter Property="Margin" Value="0,0,0,8" />
         </Style>
         <Style x:Key="EmptyText" TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
-            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
             <Setter Property="HorizontalAlignment" Value="Center" />
             <Setter Property="TextAlignment" Value="Center" />
         </Style>
@@ -159,28 +190,24 @@
         <Style x:Key="RoleHeaderToggle" TargetType="ToggleButton" BasedOn="{StaticResource Secondary.DisclosureToggle}">
             <Setter Property="HorizontalAlignment" Value="Stretch" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
             <Setter Property="MinHeight" Value="40" />
             <Setter Property="Padding" Value="10,6" />
         </Style>
         <Style x:Key="FieldError" TargetType="TextBlock" BasedOn="{StaticResource Secondary.FieldError}">
             <Setter Property="Margin" Value="2,6,0,0" />
         </Style>
-        <Style x:Key="Group" TargetType="Border">
-            <Setter Property="CornerRadius" Value="12" />
-            <Setter Property="Padding" Value="18,16" />
+        <Style x:Key="CardFlush" TargetType="Border" BasedOn="{StaticResource Secondary.SectionFlushPanel}">
             <Setter Property="Margin" Value="0,0,0,14" />
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Bubble.OtherBorder}" />
-            <Setter Property="BorderThickness" Value="1" />
         </Style>
-        <Style x:Key="CardFlush" TargetType="Border">
-            <Setter Property="CornerRadius" Value="12" />
-            <Setter Property="Padding" Value="0" />
-            <Setter Property="Margin" Value="0,0,0,14" />
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Bubble.OtherBorder}" />
-            <Setter Property="BorderThickness" Value="1" />
+        <Style x:Key="Group" TargetType="Border" BasedOn="{StaticResource CardFlush}">
+            <Setter Property="Padding" Value="16,14" />
+        </Style>
+        <Style x:Key="SectionGlyph" TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
+            <Setter Property="FontSize" Value="16" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+            <Setter Property="Margin" Value="0,2,10,0" />
+            <Setter Property="VerticalAlignment" Value="Top" />
         </Style>
         <Style x:Key="CardFirstRow" TargetType="Border">
             <Setter Property="Padding" Value="18,14" />
@@ -190,33 +217,33 @@
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
             <Setter Property="BorderThickness" Value="0,1,0,0" />
         </Style>
-        <Style x:Key="CardNest" TargetType="Border">
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.ReadingSolid}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
-            <Setter Property="BorderThickness" Value="0,1,0,0" />
-            <Setter Property="CornerRadius" Value="0,0,11,11" />
-            <Setter Property="Padding" Value="18,6,18,8" />
+        <Style x:Key="SectionIcon" TargetType="controls:HubIcon">
+            <Setter Property="Width" Value="16" />
+            <Setter Property="Height" Value="16" />
+            <Setter Property="Margin" Value="0,2,10,0" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
         </Style>
         <Style x:Key="SettingPrimaryTitle" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="15.5" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.MenuHeading}" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
             <Setter Property="TextWrapping" Value="Wrap" />
         </Style>
         <Style x:Key="SettingSwitch" TargetType="CheckBox" BasedOn="{StaticResource ToggleSwitch}">
             <Setter Property="Padding" Value="0" />
-            <Setter Property="FontSize" Value="14.5" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.MenuLead}" />
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
         <Style x:Key="RowLabel" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="14" />
-            <Setter Property="FontWeight" Value="Normal" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.MenuLead}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
             <Setter Property="TextWrapping" Value="Wrap" />
         </Style>
         <Style x:Key="RowSub" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="12.5" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.MenuCaption}" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
             <Setter Property="TextWrapping" Value="Wrap" />
             <Setter Property="Margin" Value="0,2,0,0" />
         </Style>
@@ -225,7 +252,7 @@
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
             <Setter Property="CaretBrush" Value="{DynamicResource Brush.AccentStrong}" />
             <Setter Property="SelectionBrush" Value="{DynamicResource Brush.Accent}" />
-            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.MenuBody}" />
             <Setter Property="Padding" Value="10,5" />
             <Setter Property="MinHeight" Value="34" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -254,7 +281,7 @@
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
             <Setter Property="CaretBrush" Value="{DynamicResource Brush.AccentStrong}" />
             <Setter Property="SelectionBrush" Value="{DynamicResource Brush.Accent}" />
-            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.MenuBody}" />
             <Setter Property="Padding" Value="10,5" />
             <Setter Property="MinHeight" Value="34" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -289,7 +316,7 @@
             </Grid.ColumnDefinitions>
 
             <!-- 左侧分类导航（局部灰底为辅）：顶部搜索只过滤导航项，不改变右侧当前页面 -->
-            <Border x:Name="NavRail" Style="{StaticResource Secondary.NavRailPanel}">
+            <Border x:Name="NavRail" Background="{DynamicResource Brush.BackdropSolid}" Style="{StaticResource Secondary.NavRailPanel}">
                 <DockPanel>
                     <Grid DockPanel.Dock="Top" Margin="0,0,0,10">
                         <TextBox x:Name="SettingsSearchBox" Style="{StaticResource NavSearchBox}"
@@ -297,7 +324,7 @@
                                  AutomationProperties.Name="{loc:T Settings.0310}" AutomationProperties.HelpText="{loc:T Settings.0311}" />
                         <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE721;" FontSize="12.5" Margin="11,0,0,0" HorizontalAlignment="Left"
                                    Foreground="{DynamicResource Brush.TextMuted}" IsHitTestVisible="False" />
-                        <TextBlock Text="{loc:T Settings.0310}" FontSize="13" Margin="31,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"
+                        <TextBlock Text="{loc:T Settings.SearchPlaceholder}" FontSize="{DynamicResource Size.Menu}" Margin="28,0,8,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                    Foreground="{DynamicResource Brush.TextMuted}" IsHitTestVisible="False"
                                    Visibility="{Binding SearchText, Converter={StaticResource CollapsedWhen}}" />
                         <Button x:Name="ClearSearchButton" Style="{StaticResource IconButton}" Width="24" Height="24" FontSize="10" Margin="0,0,5,0"
@@ -306,19 +333,19 @@
                     </Grid>
                     <ScrollViewer x:Name="NavScroll" Style="{StaticResource DialogScrollViewer}">
                         <StackPanel x:Name="NavItems" KeyboardNavigation.DirectionalNavigation="Cycle">
-                            <RadioButton x:Name="ProfileCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsProfileCategory}" AutomationProperties.Name="{loc:T Shell.0003}"
+                            <RadioButton x:Name="ProfileCategory" Style="{StaticResource Category}" GroupName="Category" IsChecked="{Binding IsProfileCategory}" AutomationProperties.Name="{loc:T Shell.0003}"
                                          Visibility="{Binding Nav[Profile], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE77B;" /><TextBlock Text="{loc:T Shell.0003}" VerticalAlignment="Center" /></StackPanel>
                             </RadioButton>
-                            <RadioButton x:Name="FirstCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsAppearance}" AutomationProperties.Name="{loc:T Settings.0312}"
+                            <RadioButton x:Name="FirstCategory" Style="{StaticResource Category}" GroupName="Category" IsChecked="{Binding IsAppearance}" AutomationProperties.Name="{loc:T Settings.0312}"
                                          Visibility="{Binding Nav[Appearance], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE790;" /><TextBlock Text="{loc:T Settings.0312}" VerticalAlignment="Center" /></StackPanel>
                             </RadioButton>
-                            <RadioButton Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsInput}" AutomationProperties.Name="{loc:T Settings.0313}"
+                            <RadioButton x:Name="InputCategory" Style="{StaticResource Category}" GroupName="Category" IsChecked="{Binding IsInput}" AutomationProperties.Name="{loc:T Settings.0313}"
                                          Visibility="{Binding Nav[Input], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE765;" /><TextBlock Text="{loc:T Settings.0313}" VerticalAlignment="Center" /></StackPanel>
                             </RadioButton>
-                            <RadioButton Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsRolesCategory}" AutomationProperties.Name="{loc:T Settings.0314}"
+                            <RadioButton Style="{StaticResource Category}" GroupName="Category" IsChecked="{Binding IsRolesCategory}" AutomationProperties.Name="{loc:T Settings.0314}"
                                          Visibility="{Binding Nav[Roles], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE716;" /><TextBlock Text="{loc:T Settings.0314}" VerticalAlignment="Center" /></StackPanel>
                             </RadioButton>
@@ -328,9 +355,9 @@
                                 <StackPanel Style="{StaticResource NavGroupHeader}">
                                     <TextBlock Style="{StaticResource NavGroupIcon}" Text="&#xE74C;" /><TextBlock Text="{loc:T Settings.0316}" VerticalAlignment="Center" />
                                 </StackPanel>
-                                <RadioButton x:Name="McpCategory" Style="{StaticResource Secondary.NavSubItem}" GroupName="Category" IsChecked="{Binding IsExtensionsCategory}"
+                                <RadioButton x:Name="McpCategory" Style="{StaticResource Subcategory}" GroupName="Category" IsChecked="{Binding IsExtensionsCategory}"
                                              Content="MCP" AutomationProperties.Name="{loc:T Settings.0317}" Visibility="{Binding Nav[Extensions], Converter={StaticResource VisibleWhen}}" />
-                                <RadioButton x:Name="SkillCategory" Style="{StaticResource Secondary.NavSubItem}" GroupName="Category" IsChecked="{Binding IsSkillsCategory}"
+                                <RadioButton x:Name="SkillCategory" Style="{StaticResource Subcategory}" GroupName="Category" IsChecked="{Binding IsSkillsCategory}"
                                              Content="Skill" AutomationProperties.Name="{loc:T Settings.0318}" Visibility="{Binding Nav[Skills], Converter={StaticResource VisibleWhen}}" />
                             </StackPanel>
 
@@ -339,17 +366,17 @@
                                 <StackPanel Style="{StaticResource NavGroupHeader}">
                                     <TextBlock Style="{StaticResource NavGroupIcon}" Text="&#xE9D5;" /><TextBlock Text="Decision API" VerticalAlignment="Center" />
                                 </StackPanel>
-                                <RadioButton x:Name="DecisionProvidersCategory" Style="{StaticResource Secondary.NavSubItem}" GroupName="Category" IsChecked="{Binding IsDecisionProvidersCategory}"
+                                <RadioButton x:Name="DecisionProvidersCategory" Style="{StaticResource Subcategory}" GroupName="Category" IsChecked="{Binding IsDecisionProvidersCategory}"
                                              Content="Provider" AutomationProperties.Name="Decision API：Provider" Visibility="{Binding Nav[DecisionProviders], Converter={StaticResource VisibleWhen}}" />
-                                <RadioButton x:Name="DecisionPresetsCategory" Style="{StaticResource Secondary.NavSubItem}" GroupName="Category" IsChecked="{Binding IsDecisionPresetsCategory}"
+                                <RadioButton x:Name="DecisionPresetsCategory" Style="{StaticResource Subcategory}" GroupName="Category" IsChecked="{Binding IsDecisionPresetsCategory}"
                                              Content="{loc:T Decision.0106}" AutomationProperties.Name="{loc:T Settings.0319}" Visibility="{Binding Nav[DecisionPresets], Converter={StaticResource VisibleWhen}}" />
                             </StackPanel>
 
-                            <RadioButton x:Name="ProxyCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsProxyCategory}" AutomationProperties.Name="{loc:T Settings.0320}"
+                            <RadioButton x:Name="ProxyCategory" Style="{StaticResource Category}" GroupName="Category" IsChecked="{Binding IsProxyCategory}" AutomationProperties.Name="{loc:T Settings.0320}"
                                          Visibility="{Binding Nav[Proxy], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE909;" /><TextBlock Text="{loc:T Settings.0320}" VerticalAlignment="Center" /></StackPanel>
                             </RadioButton>
-                            <RadioButton x:Name="ServerCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsServerCategory}" AutomationProperties.Name="{loc:T Settings.0321}"
+                            <RadioButton x:Name="ServerCategory" Style="{StaticResource Category}" GroupName="Category" IsChecked="{Binding IsServerCategory}" AutomationProperties.Name="{loc:T Settings.0321}"
                                          Visibility="{Binding Nav[Server], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE968;" /><TextBlock Text="{loc:T Settings.0321}" VerticalAlignment="Center" /></StackPanel>
                             </RadioButton>
@@ -358,22 +385,22 @@
                                 <StackPanel Style="{StaticResource NavGroupHeader}">
                                     <TextBlock Style="{StaticResource NavGroupIcon}" Text="&#xE72E;" /><TextBlock Text="{loc:T Settings.0569}" VerticalAlignment="Center" />
                                 </StackPanel>
-                                <RadioButton x:Name="KeyVaultWebsiteCategory" Style="{StaticResource Secondary.NavSubItem}" GroupName="Category"
+                                <RadioButton x:Name="KeyVaultWebsiteCategory" Style="{StaticResource Subcategory}" GroupName="Category"
                                              Content="{loc:T KeyVault.Website.Title}" AutomationProperties.Name="{loc:T KeyVault.Website.Title}"
                                              IsChecked="{Binding IsKeyVaultWebsiteCategory}" Visibility="{Binding Nav[KeyVaultWebsite], Converter={StaticResource VisibleWhen}}" />
-                                <RadioButton x:Name="KeyVaultCredentialsCategory" Style="{StaticResource Secondary.NavSubItem}" GroupName="Category"
+                                <RadioButton x:Name="KeyVaultCredentialsCategory" Style="{StaticResource Subcategory}" GroupName="Category"
                                              Content="{loc:T KeyVault.OtherCredentials}" AutomationProperties.Name="{loc:T KeyVault.OtherCredentials}"
                                              IsChecked="{Binding IsKeyVaultCredentialsCategory}" Visibility="{Binding Nav[KeyVaultCredentials], Converter={StaticResource VisibleWhen}}" />
                             </StackPanel>
-                            <RadioButton x:Name="MemoryCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsMemoryCategory}" AutomationProperties.Name="{loc:T Memory.NavTitle}"
+                            <RadioButton x:Name="MemoryCategory" Style="{StaticResource Category}" GroupName="Category" IsChecked="{Binding IsMemoryCategory}" AutomationProperties.Name="{loc:T Memory.NavTitle}"
                                          Visibility="{Binding Nav[Memory], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE70B;" /><TextBlock Text="{loc:T Memory.NavTitle}" VerticalAlignment="Center" /></StackPanel>
                             </RadioButton>
-                            <RadioButton x:Name="LabCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsLabCategory}" AutomationProperties.Name="{loc:T Settings.0322}"
+                            <RadioButton x:Name="LabCategory" Style="{StaticResource Category}" GroupName="Category" IsChecked="{Binding IsLabCategory}" AutomationProperties.Name="{loc:T Settings.0322}"
                                          Visibility="{Binding Nav[Lab], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE945;" /><TextBlock Text="{loc:T Settings.0322}" VerticalAlignment="Center" /></StackPanel>
                             </RadioButton>
-                            <RadioButton x:Name="UpdateCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsUpdateCategory}" AutomationProperties.Name="{loc:T Settings.0323}"
+                            <RadioButton x:Name="UpdateCategory" Style="{StaticResource Category}" GroupName="Category" IsChecked="{Binding IsUpdateCategory}" AutomationProperties.Name="{loc:T Settings.0323}"
                                          Visibility="{Binding Nav[Update], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Style="{StaticResource NavIcon}" Text="&#xE895;" />
@@ -393,202 +420,197 @@
             <!-- 右侧内容区：白底为主（与主聊天阅读区对齐，无多余外层叠卡）；不显示页面大标题 -->
             <Border Grid.Column="1" Background="{DynamicResource Brush.Surface.ReadingSolid}">
                 <Grid x:Name="ContentHost">
-                <settings:ReceiverMemoryView x:Name="MemoryPanel" DataContext="{Binding Memory}" behaviors:Motion.RevealOffsetY="6"
-                                             Visibility="{Binding DataContext.AllSettings.IsMemoryCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
-                <ScrollViewer x:Name="ContentScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Padding="28,16,28,24"
-                              Visibility="{Binding IsMemoryCategory, Converter={StaticResource CollapsedWhen}}">
-                    <Grid MaxWidth="640" HorizontalAlignment="Stretch">
+                <ScrollViewer x:Name="ContentScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Padding="24,12,24,24">
+                    <Grid MaxWidth="670" HorizontalAlignment="Stretch">
+                        <settings:ReceiverMemoryView x:Name="MemoryPanel" DataContext="{Binding Memory}" behaviors:Motion.RevealOffsetY="6"
+                                                     Visibility="{Binding DataContext.AllSettings.IsMemoryCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
                         <!-- 扩展 → MCP：只读查看各 Receiver 本地已安装的 MCP -->
-                        <StackPanel x:Name="McpPanel" DataContext="{Binding Extensions}" behaviors:Motion.RevealOffsetY="6"
+                        <Border x:Name="McpCard" Style="{StaticResource CardFlush}" VerticalAlignment="Top" DataContext="{Binding Extensions}" behaviors:Motion.RevealOffsetY="6"
                                     Visibility="{Binding DataContext.AllSettings.IsExtensionsCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}">
-                            <DockPanel Margin="0,0,0,10">
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Button x:Name="RefreshMcpButton" Style="{StaticResource ToolbarIconButton}" Content="&#xE72C;" Command="{Binding RefreshCommand}" IsEnabled="{Binding CanRefresh}"
-                                            ToolTip="{Binding RefreshText}" AutomationProperties.Name="{loc:T Settings.0325}" />
-                                </StackPanel>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="{loc:F Settings.SharedMcpCountFormat, Path=McpCount}" Style="{StaticResource Secondary.SectionTitle}" VerticalAlignment="Center" />
-                                    <TextBlock Text="{Binding LastRefreshedText}" Style="{StaticResource Text.Caption}" Margin="10,0,0,0" VerticalAlignment="Center"
-                                               Visibility="{Binding HasRefreshed, Converter={StaticResource VisibleWhen}}" />
-                                </StackPanel>
-                            </DockPanel>
-                            <TextBlock Text="{loc:T Settings.0329}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,14" />
-                            <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12"
-                                    Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}">
-                                <DockPanel>
-                                    <Button DockPanel.Dock="Right" Content="{loc:T Common.Close}" Command="{Binding DismissErrorCommand}" Style="{StaticResource GhostButton}" FontSize="12"
-                                            AutomationProperties.Name="{loc:T Settings.0328}" />
-                                    <TextBlock Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="2,0,10,0" VerticalAlignment="Center"
-                                               behaviors:LiveRegion.IsLive="True" />
-                                </DockPanel>
-                            </Border>
-                            <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" Margin="0,0,0,10" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
-                            <Border Style="{StaticResource EmptyState}" Visibility="{Binding IsMcpEmpty, Converter={StaticResource VisibleWhen}}">
-                                <StackPanel>
-                                    <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE74C;" />
-                                    <TextBlock Text="{loc:T Settings.0067}" Style="{StaticResource EmptyText}" />
-                                </StackPanel>
-                            </Border>
-                            <ItemsControl x:Name="ReceiverMcpList" ItemsSource="{Binding Sources}" Focusable="False" AutomationProperties.Name="{loc:T Settings.0330}">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Border Style="{StaticResource Group}" Opacity="{Binding ContentOpacity}">
-                                            <StackPanel>
-                                                <DockPanel>
-                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Harness}" Style="{StaticResource Text.Caption}" Margin="12,0,0,0" VerticalAlignment="Center" />
-                                                    <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="Medium" TextWrapping="Wrap" />
-                                                </DockPanel>
-                                                <TextBlock Text="{Binding McpStatus}" Style="{StaticResource Text.Caption}" Margin="0,4,0,8" />
-                                                <TextBlock Text="{Binding ReadErrorText}" Style="{StaticResource FieldError}" TextWrapping="Wrap" Margin="0,0,0,8"
-                                                           Visibility="{Binding HasReadError, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
-                                                <ItemsControl ItemsSource="{Binding McpEntries}" Visibility="{Binding HasMcpEntries, Converter={StaticResource VisibleWhen}}">
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate>
-                                                            <Border BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0" Padding="0,9">
-                                                                <DockPanel>
-                                                                    <Border DockPanel.Dock="Left" Style="{StaticResource DirectoryIconTile}">
-                                                                        <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE943;" />
-                                                                    </Border>
-                                                                    <StackPanel VerticalAlignment="Center">
-                                                                        <DockPanel>
-                                                                            <Border DockPanel.Dock="Right" Style="{StaticResource Tag}">
-                                                                                <TextBlock Text="{Binding ShortDigest}" Style="{StaticResource TagText}" FontFamily="{StaticResource Font.Code}" />
-                                                                            </Border>
-                                                                            <TextBlock Text="{Binding Name}" Style="{StaticResource DirectoryName}" AutomationProperties.Name="{Binding Name}" />
-                                                                        </DockPanel>
-                                                                        <TextBlock Text="{Binding Id}" Style="{StaticResource Text.Caption}" FontFamily="{StaticResource Font.Code}" Margin="0,2,0,0"
-                                                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                                                                        <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0"
-                                                                                   Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
-                                                                    </StackPanel>
-                                                                </DockPanel>
-                                                            </Border>
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
-                                            </StackPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </StackPanel>
+                            <StackPanel x:Name="McpPanel">
+                                <Border x:Name="McpHeader" Style="{StaticResource CatalogHeader}">
+                                    <DockPanel>
+                                        <Button x:Name="RefreshMcpButton" DockPanel.Dock="Right" Style="{StaticResource ToolbarIconButton}" Margin="10,0,0,0"
+                                                Content="&#xE72C;" Command="{Binding RefreshCommand}" IsEnabled="{Binding CanRefresh}"
+                                                ToolTip="{Binding RefreshText}" AutomationProperties.Name="{loc:T Settings.0325}" />
+                                        <TextBlock Text="{loc:T Settings.0329}" Style="{StaticResource RowSub}" VerticalAlignment="Center" Margin="0" />
+                                    </DockPanel>
+                                </Border>
+                                <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="16,10"
+                                        Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}">
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Content="{loc:T Common.Close}" Command="{Binding DismissErrorCommand}" Style="{StaticResource GhostButton}" FontSize="{DynamicResource Size.MenuSub}"
+                                                AutomationProperties.Name="{loc:T Settings.0328}" />
+                                        <TextBlock Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="2,0,10,0" VerticalAlignment="Center"
+                                                   behaviors:LiveRegion.IsLive="True" />
+                                    </DockPanel>
+                                </Border>
+                                <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" Margin="16,10" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
+                                <Border x:Name="McpEmpty" Style="{StaticResource CatalogEmpty}" Visibility="{Binding IsMcpEmpty, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE74C;" />
+                                        <TextBlock Text="{loc:T Settings.0067}" Style="{StaticResource EmptyText}" />
+                                    </StackPanel>
+                                </Border>
+                                <ItemsControl x:Name="ReceiverMcpList" ItemsSource="{Binding Sources}" Focusable="False" AutomationProperties.Name="{loc:T Settings.0330}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Style="{StaticResource Secondary.FlatRow}" Padding="16,14,16,6" Opacity="{Binding ContentOpacity}">
+                                                <StackPanel>
+                                                    <DockPanel>
+                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding Harness}" Style="{StaticResource Text.Caption}" Margin="12,0,0,0" VerticalAlignment="Center" />
+                                                        <TextBlock Text="{Binding Name}" Style="{StaticResource RowLabel}" />
+                                                    </DockPanel>
+                                                    <TextBlock Text="{Binding McpStatus}" Style="{StaticResource Text.Caption}" Margin="0,3,0,0"
+                                                               Visibility="{Binding McpStatus, Converter={StaticResource VisibleWhen}}" />
+                                                    <TextBlock Text="{Binding ReadErrorText}" Style="{StaticResource FieldError}" TextWrapping="Wrap" Margin="0,0,0,8"
+                                                               Visibility="{Binding HasReadError, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
+                                                    <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding McpEntries}" Visibility="{Binding HasMcpEntries, Converter={StaticResource VisibleWhen}}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Border BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0" Padding="0,9">
+                                                                    <DockPanel>
+                                                                        <Border DockPanel.Dock="Left" Style="{StaticResource DirectoryIconTile}">
+                                                                            <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE943;" />
+                                                                        </Border>
+                                                                        <StackPanel VerticalAlignment="Center">
+                                                                            <DockPanel>
+                                                                                <Border DockPanel.Dock="Right" Style="{StaticResource Tag}">
+                                                                                    <TextBlock Text="{Binding ShortDigest}" Style="{StaticResource TagText}" FontFamily="{StaticResource Font.Code}" />
+                                                                                </Border>
+                                                                                <TextBlock Text="{Binding Name}" Style="{StaticResource DirectoryName}" AutomationProperties.Name="{Binding Name}" />
+                                                                            </DockPanel>
+                                                                            <TextBlock Text="{Binding Id}" Style="{StaticResource Text.Caption}" FontFamily="{StaticResource Font.Code}" Margin="0,2,0,0"
+                                                                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                                                                            <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                                                       Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
+                                                                        </StackPanel>
+                                                                    </DockPanel>
+                                                                </Border>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
 
                         <!-- 扩展 → Skill：只读查看各 Receiver 本地已安装的 Skill -->
-                        <StackPanel x:Name="SkillPanel" DataContext="{Binding Extensions}" behaviors:Motion.RevealOffsetY="6"
+                        <Border x:Name="SkillCard" Style="{StaticResource CardFlush}" VerticalAlignment="Top" DataContext="{Binding Extensions}" behaviors:Motion.RevealOffsetY="6"
                                     Visibility="{Binding DataContext.AllSettings.IsSkillsCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}">
-                            <DockPanel Margin="0,0,0,10">
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Button x:Name="RefreshSkillButton" Style="{StaticResource ToolbarIconButton}" Content="&#xE72C;" Command="{Binding RefreshCommand}" IsEnabled="{Binding CanRefresh}"
-                                            ToolTip="{Binding RefreshText}" AutomationProperties.Name="{loc:T Settings.0339}" />
-                                </StackPanel>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="{loc:F Settings.SkillCountFormat, Path=SkillCount}" Style="{StaticResource Secondary.SectionTitle}" VerticalAlignment="Center" />
-                                    <TextBlock Text="{Binding LastRefreshedText}" Style="{StaticResource Text.Caption}" Margin="10,0,0,0" VerticalAlignment="Center"
-                                               Visibility="{Binding HasRefreshed, Converter={StaticResource VisibleWhen}}" />
-                                </StackPanel>
-                            </DockPanel>
-                            <TextBlock Text="{loc:T Settings.0341}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,14" />
-                            <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12"
-                                    Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}">
-                                <DockPanel>
-                                    <Button DockPanel.Dock="Right" Content="{loc:T Common.Close}" Command="{Binding DismissErrorCommand}" Style="{StaticResource GhostButton}" FontSize="12"
-                                            AutomationProperties.Name="{loc:T Settings.0328}" />
-                                    <TextBlock Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="2,0,10,0" VerticalAlignment="Center"
-                                               behaviors:LiveRegion.IsLive="True" />
-                                </DockPanel>
-                            </Border>
-                            <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" Margin="0,0,0,10" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
-                            <Border Style="{StaticResource EmptyState}" Visibility="{Binding IsSkillEmpty, Converter={StaticResource VisibleWhen}}">
-                                <StackPanel>
-                                    <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE8A5;" />
-                                    <TextBlock Text="{loc:T Settings.0067}" Style="{StaticResource EmptyText}" />
-                                </StackPanel>
-                            </Border>
-                            <ItemsControl x:Name="ReceiverSkillList" ItemsSource="{Binding Sources}" Focusable="False" AutomationProperties.Name="{loc:T Settings.0342}">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Border Style="{StaticResource Group}" Opacity="{Binding ContentOpacity}">
-                                            <StackPanel>
-                                                <DockPanel>
-                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Harness}" Style="{StaticResource Text.Caption}" Margin="12,0,0,0" VerticalAlignment="Center" />
-                                                    <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="Medium" TextWrapping="Wrap" />
-                                                </DockPanel>
-                                                <TextBlock Text="{Binding SkillStatus}" Style="{StaticResource Text.Caption}" Margin="0,4,0,8" />
-                                                <TextBlock Text="{Binding ReadErrorText}" Style="{StaticResource FieldError}" TextWrapping="Wrap" Margin="0,0,0,8"
-                                                           Visibility="{Binding HasReadError, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
-                                                <ItemsControl ItemsSource="{Binding SkillEntries}" Visibility="{Binding HasSkillEntries, Converter={StaticResource VisibleWhen}}">
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate>
-                                                            <Border BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0" Padding="0,9">
-                                                                <DockPanel>
-                                                                    <Border DockPanel.Dock="Left" Style="{StaticResource DirectoryIconTile}">
-                                                                        <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE8A5;" />
-                                                                    </Border>
-                                                                    <StackPanel VerticalAlignment="Center">
-                                                                        <DockPanel>
-                                                                            <Border DockPanel.Dock="Right" Style="{StaticResource Tag}">
-                                                                                <TextBlock Text="{Binding ShortDigest}" Style="{StaticResource TagText}" FontFamily="{StaticResource Font.Code}" />
-                                                                            </Border>
-                                                                            <TextBlock Text="{Binding Name}" Style="{StaticResource DirectoryName}" AutomationProperties.Name="{Binding Name}" />
-                                                                        </DockPanel>
-                                                                        <TextBlock Text="{Binding Id}" Style="{StaticResource Text.Caption}" FontFamily="{StaticResource Font.Code}" Margin="0,2,0,0"
-                                                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                                                                        <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0"
-                                                                                   Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
-                                                                    </StackPanel>
-                                                                </DockPanel>
-                                                            </Border>
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
-                                            </StackPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </StackPanel>
+                            <StackPanel x:Name="SkillPanel">
+                                <Border x:Name="SkillHeader" Style="{StaticResource CatalogHeader}">
+                                    <DockPanel>
+                                        <Button x:Name="RefreshSkillButton" DockPanel.Dock="Right" Style="{StaticResource ToolbarIconButton}" Margin="10,0,0,0"
+                                                Content="&#xE72C;" Command="{Binding RefreshCommand}" IsEnabled="{Binding CanRefresh}"
+                                                ToolTip="{Binding RefreshText}" AutomationProperties.Name="{loc:T Settings.0339}" />
+                                        <TextBlock Text="{loc:T Settings.0341}" Style="{StaticResource RowSub}" VerticalAlignment="Center" Margin="0" />
+                                    </DockPanel>
+                                </Border>
+                                <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="16,10"
+                                        Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}">
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Content="{loc:T Common.Close}" Command="{Binding DismissErrorCommand}" Style="{StaticResource GhostButton}" FontSize="{DynamicResource Size.MenuSub}"
+                                                AutomationProperties.Name="{loc:T Settings.0328}" />
+                                        <TextBlock Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="2,0,10,0" VerticalAlignment="Center"
+                                                   behaviors:LiveRegion.IsLive="True" />
+                                    </DockPanel>
+                                </Border>
+                                <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" Margin="16,10" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
+                                <Border x:Name="SkillEmpty" Style="{StaticResource CatalogEmpty}" Visibility="{Binding IsSkillEmpty, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE8A5;" />
+                                        <TextBlock Text="{loc:T Settings.0067}" Style="{StaticResource EmptyText}" />
+                                    </StackPanel>
+                                </Border>
+                                <ItemsControl x:Name="ReceiverSkillList" ItemsSource="{Binding Sources}" Focusable="False" AutomationProperties.Name="{loc:T Settings.0342}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Style="{StaticResource Secondary.FlatRow}" Padding="16,14,16,6" Opacity="{Binding ContentOpacity}">
+                                                <StackPanel>
+                                                    <DockPanel>
+                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding Harness}" Style="{StaticResource Text.Caption}" Margin="12,0,0,0" VerticalAlignment="Center" />
+                                                        <TextBlock Text="{Binding Name}" Style="{StaticResource RowLabel}" />
+                                                    </DockPanel>
+                                                    <TextBlock Text="{Binding SkillStatus}" Style="{StaticResource Text.Caption}" Margin="0,3,0,0"
+                                                               Visibility="{Binding SkillStatus, Converter={StaticResource VisibleWhen}}" />
+                                                    <TextBlock Text="{Binding ReadErrorText}" Style="{StaticResource FieldError}" TextWrapping="Wrap" Margin="0,0,0,8"
+                                                               Visibility="{Binding HasReadError, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
+                                                    <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding SkillEntries}" Visibility="{Binding HasSkillEntries, Converter={StaticResource VisibleWhen}}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Border BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0" Padding="0,9">
+                                                                    <DockPanel>
+                                                                        <Border DockPanel.Dock="Left" Style="{StaticResource DirectoryIconTile}">
+                                                                            <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE8A5;" />
+                                                                        </Border>
+                                                                        <StackPanel VerticalAlignment="Center">
+                                                                            <DockPanel>
+                                                                                <Border DockPanel.Dock="Right" Style="{StaticResource Tag}">
+                                                                                    <TextBlock Text="{Binding ShortDigest}" Style="{StaticResource TagText}" FontFamily="{StaticResource Font.Code}" />
+                                                                                </Border>
+                                                                                <TextBlock Text="{Binding Name}" Style="{StaticResource DirectoryName}" AutomationProperties.Name="{Binding Name}" />
+                                                                            </DockPanel>
+                                                                            <TextBlock Text="{Binding Id}" Style="{StaticResource Text.Caption}" FontFamily="{StaticResource Font.Code}" Margin="0,2,0,0"
+                                                                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                                                                            <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                                                       Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
+                                                                        </StackPanel>
+                                                                    </DockPanel>
+                                                                </Border>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
 
                         <settings:KeyVaultView x:Name="KeyVaultPanel" DataContext="{Binding KeyVault}" behaviors:Motion.RevealOffsetY="6"
                                                Visibility="{Binding DataContext.AllSettings.IsKeyVaultCategory, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
 
-                        <!-- 实验室：实验性功能开关。Decision API 默认关闭并持久化，开启且 Hub 支持时显示 Provider / 预设与群规则入口 -->
-                        <StackPanel x:Name="LabPanel" behaviors:Motion.RevealOffsetY="6"
-                                    Visibility="{Binding IsLabCategory, Converter={StaticResource VisibleWhen}}">
-                            <Border Style="{StaticResource Secondary.SectionFlushPanel}" Margin="0,4,0,0">
-                                <DockPanel Margin="16,12,12,12">
-                                    <Border Style="{StaticResource DirectoryIconTile}" DockPanel.Dock="Left">
-                                        <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE9D5;" />
-                                    </Border>
+                        <!-- 实验设置的范围与兼容性提示在卡头集中显示。 -->
+                        <Border x:Name="LabPanel" Style="{StaticResource CardFlush}" VerticalAlignment="Top" behaviors:Motion.RevealOffsetY="6"
+                                Visibility="{Binding IsLabCategory, Converter={StaticResource VisibleWhen}}">
+                            <StackPanel>
+                                <Border x:Name="LabHeader" Style="{StaticResource CatalogHeader}">
+                                    <StackPanel>
+                                        <TextBlock Text="{loc:T Settings.LabTitle}" Style="{StaticResource SettingPrimaryTitle}" />
+                                        <TextBlock Text="{loc:T Settings.LabHint}" Style="{StaticResource RowSub}" Margin="0,4,0,0" />
+                                        <TextBlock x:Name="LabHubUnsupportedNote" Text="{Binding LabSupportNotice}" Style="{StaticResource RowSub}"
+                                                   Visibility="{Binding LabSupportNotice, Converter={StaticResource VisibleWhen}}" Margin="0,6,0,0"
+                                                   Foreground="{DynamicResource Brush.Warning}" behaviors:LiveRegion.IsLive="True" />
+                                    </StackPanel>
+                                </Border>
+                                <DockPanel Margin="16,13">
                                     <CheckBox x:Name="DecisionApiToggle" DockPanel.Dock="Right" Style="{StaticResource RowSwitch}"
                                               IsChecked="{Binding IsDecisionApiEnabled}" IsEnabled="{Binding HasDecision}"
-                                              AutomationProperties.Name="{loc:T Settings.0352}" AutomationProperties.HelpText="{loc:T Settings.0353}" />
+                                              AutomationProperties.Name="{loc:T Settings.0352}" AutomationProperties.HelpText="{loc:T Settings.0354}" />
                                     <StackPanel VerticalAlignment="Center">
                                         <TextBlock Text="Decision API" Style="{StaticResource DirectoryName}" />
-                                        <TextBlock Text="{loc:T Settings.0354}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                        <TextBlock Text="{loc:T Settings.0354}" Style="{StaticResource RowSub}" />
+                                        <TextBlock Text="{loc:T Settings.0356}" Style="{StaticResource RowSub}"
+                                                   Visibility="{Binding HasDecision, Converter={StaticResource CollapsedWhen}}" />
                                     </StackPanel>
                                 </DockPanel>
-                            </Border>
-                            <TextBlock x:Name="LabHubUnsupportedNote" Text="{loc:T Settings.0355}" Style="{StaticResource Text.Caption}" Margin="2,8,0,0"
-                                       Visibility="{Binding ShowsDecisionLabHubUnsupported, Converter={StaticResource VisibleWhen}}" />
-                            <TextBlock Text="{loc:T Settings.0356}" Style="{StaticResource Text.Caption}" Margin="2,8,0,0"
-                                       Visibility="{Binding HasDecision, Converter={StaticResource CollapsedWhen}}" />
-                            <Border Style="{StaticResource Secondary.SectionFlushPanel}" Margin="0,12,0,0">
-                                <DockPanel Margin="16,12,12,12">
-                                    <Border Style="{StaticResource DirectoryIconTile}" DockPanel.Dock="Left">
-                                        <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE774;" />
-                                    </Border>
+                                <Border Style="{StaticResource Secondary.HairlineDivider}" Margin="16,0" />
+                                <DockPanel Margin="16,13">
                                     <CheckBox x:Name="BrowserUseToggle" DockPanel.Dock="Right" Style="{StaticResource RowSwitch}"
-                                              IsChecked="{Binding IsBrowserUseEnabled}"
+                                              IsChecked="{Binding IsBrowserUseEnabled}" ToolTip="{loc:T Settings.0548}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
                                               AutomationProperties.Name="{loc:T Settings.0547}" AutomationProperties.HelpText="{loc:T Settings.0548}" />
                                     <StackPanel VerticalAlignment="Center">
                                         <TextBlock Text="Browser Use" Style="{StaticResource DirectoryName}" />
-                                        <TextBlock Text="{loc:T Settings.0549}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                        <TextBlock Text="{loc:T Settings.0549}" Style="{StaticResource RowSub}" />
                                     </StackPanel>
                                 </DockPanel>
-                            </Border>
-                            <TextBlock x:Name="BrowserUseLabHubUnsupportedNote" Text="{loc:T Settings.0550}" Style="{StaticResource Text.Caption}" Margin="2,8,0,0"
-                                       Visibility="{Binding ShowsBrowserUseLabHubUnsupported, Converter={StaticResource VisibleWhen}}" />
-                        </StackPanel>
+                            </StackPanel>
+                        </Border>
 
                         <!-- Decision API → Provider：首行为当前状态与主操作；新建先选择服务端已注册的类型，编辑在独立窗口 -->
                         <StackPanel x:Name="DecisionProvidersPanel" DataContext="{Binding DecisionProviders}" behaviors:Motion.RevealOffsetY="6"
@@ -596,96 +618,94 @@
                             <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,4,0,0" Visibility="{Binding IsUnsupported, Converter={StaticResource VisibleWhen}}">
                                 <TextBlock x:Name="DecisionProvidersUnsupported" Text="{Binding UnsupportedText}" TextWrapping="Wrap" />
                             </Border>
-                            <StackPanel Visibility="{Binding IsSupported, Converter={StaticResource VisibleWhen}}">
-                                <DockPanel Margin="0,0,0,14">
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button Content="{loc:T Settings.0357}" Style="{StaticResource GhostButton}" Margin="0,0,4,0" Command="{Binding DeactivateAllCommand}"
-                                                Visibility="{Binding HasActive, Converter={StaticResource VisibleWhen}}" AutomationProperties.Name="{loc:T Settings.0358}" />
-                                        <Button Style="{StaticResource ToolbarIconButton}" Content="&#xE72C;" Margin="0,0,8,0" Command="{Binding RefreshCommand}"
-                                                ToolTip="{loc:T Common.Refresh}" AutomationProperties.Name="{loc:T Settings.0359}" />
-                                        <Button x:Name="NewDecisionProvider" Style="{StaticResource CardPrimaryButton}" Command="{Binding ShowTypePickerCommand}"
-                                                AutomationProperties.Name="{loc:T Settings.0360}" AutomationProperties.HelpText="{loc:T Settings.0361}">
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
-                                                <TextBlock Text="{loc:T Settings.0360}" />
+                            <Border x:Name="DecisionProvidersCard" Style="{StaticResource CardFlush}" Visibility="{Binding IsSupported, Converter={StaticResource VisibleWhen}}">
+                                <StackPanel>
+                                    <Border x:Name="ProviderHeader" Style="{StaticResource CatalogHeader}">
+                                        <DockPanel>
+                                            <StackPanel x:Name="ProviderActions" DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                <Button x:Name="DeactivateProviderButton" Content="{loc:T Settings.0357}" Style="{StaticResource GhostButton}" Padding="7,4" Margin="0,0,4,0" Command="{Binding DeactivateAllCommand}"
+                                                        Visibility="{Binding HasActive, Converter={StaticResource VisibleWhen}}" AutomationProperties.Name="{loc:T Settings.0358}" />
+                                                <Button x:Name="RefreshProviderButton" Style="{StaticResource ToolbarIconButton}" Content="&#xE72C;" Margin="0,0,4,0" Command="{Binding RefreshCommand}"
+                                                        ToolTip="{loc:T Common.Refresh}" AutomationProperties.Name="{loc:T Settings.0359}" />
+                                                <Button x:Name="NewDecisionProvider" Style="{StaticResource ToolbarIconButton}" Content="&#xE710;"
+                                                        Foreground="{DynamicResource Brush.AccentStrong}" Command="{Binding ShowTypePickerCommand}"
+                                                        ToolTip="{loc:T Settings.0360}" AutomationProperties.Name="{loc:T Settings.0360}"
+                                                        AutomationProperties.HelpText="{loc:T Settings.0361}" />
                                             </StackPanel>
-                                        </Button>
-                                    </StackPanel>
-                                    <DockPanel VerticalAlignment="Center">
-                                        <Ellipse DockPanel.Dock="Left" Width="8" Height="8" Margin="2,0,8,0" VerticalAlignment="Center">
-                                            <Ellipse.Style>
-                                                <Style TargetType="Ellipse">
-                                                    <Setter Property="Fill" Value="{DynamicResource Brush.TextMuted}" />
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding HasActive}" Value="True">
-                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Work.Done}" />
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </Ellipse.Style>
-                                        </Ellipse>
-                                        <TextBlock x:Name="DecisionActiveSummary" Text="{Binding ActiveSummary}" Style="{StaticResource Secondary.SectionTitle}" TextTrimming="CharacterEllipsis"
-                                                   VerticalAlignment="Center" behaviors:LiveRegion.IsLive="True" ToolTip="{Binding ActiveSummary}" />
-                                    </DockPanel>
-                                </DockPanel>
-
-                                <!-- 类型选择：只列出服务端目录中实际注册的类型 -->
-                                <Border x:Name="DecisionProviderTypePicker" Style="{StaticResource Secondary.SectionFlushPanel}" Margin="0,0,0,14"
-                                        Visibility="{Binding IsChoosingType, Converter={StaticResource VisibleWhen}}">
-                                    <StackPanel>
-                                        <DockPanel Margin="16,8,8,4">
-                                            <Button DockPanel.Dock="Right" Style="{StaticResource ToolbarIconButton}" Width="28" Height="28" FontSize="10" Content="&#xE711;"
-                                                    Command="{Binding CancelTypePickerCommand}" ToolTip="{loc:T Common.Cancel}" AutomationProperties.Name="{loc:T Settings.0362}" />
-                                            <TextBlock Text="{loc:T Settings.0363}" Style="{StaticResource Secondary.SectionSubhead}" VerticalAlignment="Center" />
+                                            <DockPanel VerticalAlignment="Center">
+                                                <Ellipse DockPanel.Dock="Left" Width="8" Height="8" Margin="2,0,8,0" VerticalAlignment="Center">
+                                                    <Ellipse.Style>
+                                                        <Style TargetType="Ellipse">
+                                                            <Setter Property="Fill" Value="{DynamicResource Brush.TextMuted}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding HasActive}" Value="True">
+                                                                    <Setter Property="Fill" Value="{DynamicResource Brush.Work.Done}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Ellipse.Style>
+                                                </Ellipse>
+                                                <TextBlock x:Name="DecisionActiveSummary" Text="{Binding ActiveSummary}" Style="{StaticResource DirectoryName}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                                           VerticalAlignment="Center" behaviors:LiveRegion.IsLive="True" ToolTip="{Binding ActiveSummary}" />
+                                            </DockPanel>
                                         </DockPanel>
-                                        <ItemsControl x:Name="DecisionProviderTypeList" ItemsSource="{Binding ProviderTypes}" Focusable="False" AutomationProperties.Name="{loc:T Decision.0138}">
-                                            <ItemsControl.ItemTemplate>
-                                                <DataTemplate>
-                                                    <Grid>
-                                                        <Border Style="{StaticResource Secondary.HairlineDivider}" VerticalAlignment="Top" />
-                                                        <Button Style="{StaticResource DirectoryRowButton}" CommandParameter="{Binding}"
-                                                                Command="{Binding DataContext.ChooseTypeCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                                AutomationProperties.Name="{loc:F Settings.0364, Path=DisplayName}">
-                                                            <DockPanel>
-                                                                <Border Style="{StaticResource DirectoryIconTile}" DockPanel.Dock="Left">
-                                                                    <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE774;" />
-                                                                </Border>
-                                                                <TextBlock DockPanel.Dock="Right" Style="{StaticResource Text.Icon}" Text="&#xE76C;" FontSize="11" Margin="12,0,4,0"
-                                                                           Foreground="{DynamicResource Brush.TextMuted}" />
-                                                                <StackPanel VerticalAlignment="Center">
-                                                                    <StackPanel Orientation="Horizontal">
-                                                                        <TextBlock Text="{Binding DisplayName}" Style="{StaticResource DirectoryName}" />
-                                                                        <Border Style="{StaticResource Tag}" Visibility="{Binding Experimental, Converter={StaticResource VisibleWhen}}">
-                                                                            <TextBlock Text="{loc:T Settings.0365}" Style="{StaticResource TagText}" />
-                                                                        </Border>
+                                    </Border>
+                                    <!-- 类型选择：只列出服务端目录中实际注册的类型 -->
+                                    <Border x:Name="DecisionProviderTypePicker" BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,0,0,1"
+                                            Visibility="{Binding IsChoosingType, Converter={StaticResource VisibleWhen}}">
+                                        <StackPanel>
+                                            <DockPanel Margin="16,8,8,4">
+                                                <Button DockPanel.Dock="Right" Style="{StaticResource ToolbarIconButton}" Width="28" Height="28" FontSize="10" Content="&#xE711;"
+                                                        Command="{Binding CancelTypePickerCommand}" ToolTip="{loc:T Common.Cancel}" AutomationProperties.Name="{loc:T Settings.0362}" />
+                                                <TextBlock Text="{loc:T Settings.0363}" Style="{StaticResource Secondary.SectionSubhead}" VerticalAlignment="Center" />
+                                            </DockPanel>
+                                            <ItemsControl x:Name="DecisionProviderTypeList" ItemsSource="{Binding ProviderTypes}" Focusable="False" AutomationProperties.Name="{loc:T Decision.0138}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Grid>
+                                                            <Border Style="{StaticResource Secondary.HairlineDivider}" VerticalAlignment="Top" />
+                                                            <Button Style="{StaticResource DirectoryRowButton}" CommandParameter="{Binding}"
+                                                                    Command="{Binding DataContext.ChooseTypeCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                    AutomationProperties.Name="{loc:F Settings.0364, Path=DisplayName}">
+                                                                <DockPanel>
+                                                                    <Border Style="{StaticResource DirectoryIconTile}" DockPanel.Dock="Left">
+                                                                        <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE774;" />
+                                                                    </Border>
+                                                                    <TextBlock DockPanel.Dock="Right" Style="{StaticResource Text.Icon}" Text="&#xE76C;" FontSize="11" Margin="12,0,4,0"
+                                                                               Foreground="{DynamicResource Brush.TextMuted}" />
+                                                                    <StackPanel VerticalAlignment="Center">
+                                                                        <StackPanel Orientation="Horizontal">
+                                                                            <TextBlock Text="{Binding DisplayName}" Style="{StaticResource DirectoryName}" />
+                                                                            <Border Style="{StaticResource Tag}" Visibility="{Binding Experimental, Converter={StaticResource VisibleWhen}}">
+                                                                                <TextBlock Text="{loc:T Settings.0365}" Style="{StaticResource TagText}" />
+                                                                            </Border>
+                                                                        </StackPanel>
+                                                                        <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                                                                   Margin="0,2,0,0" ToolTip="{Binding Description}" Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
                                                                     </StackPanel>
-                                                                    <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                                                                               Margin="0,2,0,0" ToolTip="{Binding Description}" Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
-                                                                </StackPanel>
-                                                            </DockPanel>
-                                                        </Button>
-                                                    </Grid>
-                                                </DataTemplate>
-                                            </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
-                                    </StackPanel>
-                                </Border>
+                                                                </DockPanel>
+                                                            </Button>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </Border>
 
-                                <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" Margin="0,0,0,10" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
-                                <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12" Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}">
-                                    <DockPanel>
-                                        <Button DockPanel.Dock="Right" Content="{loc:T Common.Close}" Style="{StaticResource GhostButton}" FontSize="12" Command="{Binding DismissErrorCommand}" AutomationProperties.Name="{loc:T Settings.0366}" />
-                                        <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="2,0,10,0" VerticalAlignment="Center" />
-                                    </DockPanel>
-                                </Border>
-                                <Border x:Name="DecisionProvidersEmpty" Style="{StaticResource EmptyState}" Visibility="{Binding IsEmpty, Converter={StaticResource VisibleWhen}}">
-                                    <StackPanel>
-                                        <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE774;" />
-                                        <TextBlock Text="{loc:T Settings.0367}" Style="{StaticResource EmptyText}" />
-                                    </StackPanel>
-                                </Border>
-                                <Border Style="{StaticResource Secondary.SectionFlushPanel}" Visibility="{Binding Items.Count, Converter={StaticResource VisibleWhen}}">
-                                    <ItemsControl x:Name="DecisionProviderList" ItemsSource="{Binding Items}" Focusable="False" AutomationProperties.Name="{loc:T Settings.0368}">
+                                    <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" Margin="16,10" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
+                                    <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="16,10" Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}">
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" Content="{loc:T Common.Close}" Style="{StaticResource GhostButton}" FontSize="{DynamicResource Size.MenuSub}" Command="{Binding DismissErrorCommand}" AutomationProperties.Name="{loc:T Settings.0366}" />
+                                            <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="2,0,10,0" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                    </Border>
+                                    <Border x:Name="DecisionProvidersEmpty" Style="{StaticResource CatalogEmpty}" Visibility="{Binding IsEmpty, Converter={StaticResource VisibleWhen}}">
+                                        <StackPanel>
+                                            <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE774;" />
+                                            <TextBlock Text="{loc:T Settings.0367}" Style="{StaticResource EmptyText}" />
+                                        </StackPanel>
+                                    </Border>
+                                    <ItemsControl x:Name="DecisionProviderList" Visibility="{Binding Items.Count, Converter={StaticResource VisibleWhen}}" ItemsSource="{Binding Items}" Focusable="False" AutomationProperties.Name="{loc:T Settings.0368}">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
                                                 <Grid AutomationProperties.Name="{Binding AccessibleName}">
@@ -734,8 +754,8 @@
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
-                                </Border>
-                            </StackPanel>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
 
                         <!-- Decision API → 预设：名称 / 规则数，展开只读查看；新建 / 编辑在独立窗口，删除在行内确认 -->
@@ -744,43 +764,60 @@
                             <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,4,0,0" Visibility="{Binding IsUnsupported, Converter={StaticResource VisibleWhen}}">
                                 <TextBlock x:Name="DecisionPresetsUnsupported" Text="{Binding UnsupportedText}" TextWrapping="Wrap" />
                             </Border>
-                            <StackPanel Visibility="{Binding IsSupported, Converter={StaticResource VisibleWhen}}">
-                                <DockPanel Margin="0,0,0,14">
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button Style="{StaticResource ToolbarIconButton}" Content="&#xE72C;" Margin="0,0,8,0" Command="{Binding RefreshCommand}"
-                                                ToolTip="{loc:T Common.Refresh}" AutomationProperties.Name="{loc:T Settings.0371}" />
-                                        <Button x:Name="NewDecisionPreset" Style="{StaticResource CardPrimaryButton}" Command="{Binding NewCommand}"
-                                                ToolTip="{loc:T Settings.0372}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                                AutomationProperties.Name="{loc:T Decision.0020}" AutomationProperties.HelpText="{loc:T Settings.0373}">
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
-                                                <TextBlock Text="{loc:T Decision.0020}" />
+                            <Border x:Name="DecisionPresetsCard" Style="{StaticResource CardFlush}" Visibility="{Binding IsSupported, Converter={StaticResource VisibleWhen}}">
+                                <StackPanel>
+                                    <Border x:Name="PresetHeader" Style="{StaticResource CatalogHeader}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid Margin="0,0,8,0">
+                                                <TextBox x:Name="PresetSearchBox" Style="{StaticResource NavSearchBox}"
+                                                         Text="{Binding FilterText, UpdateSourceTrigger=PropertyChanged}" MaxLength="80"
+                                                         AutomationProperties.Name="{loc:T Settings.PresetFilter}" />
+                                                <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE721;" FontSize="12.5" Margin="11,0,0,0"
+                                                           HorizontalAlignment="Left" Foreground="{DynamicResource Brush.TextMuted}" IsHitTestVisible="False" />
+                                                <TextBlock Text="{loc:T Settings.PresetFilter}" FontSize="{DynamicResource Size.Menu}" Margin="29,0,8,0"
+                                                           Foreground="{DynamicResource Brush.TextMuted}" IsHitTestVisible="False" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" Visibility="{Binding FilterText.Length, Converter={StaticResource CollapsedWhen}}" />
+                                                <Button x:Name="ClearPresetFilterButton" Style="{StaticResource IconButton}" Width="24" Height="24" FontSize="10"
+                                                        Margin="0,0,5,0" HorizontalAlignment="Right" Content="&#xE711;" Click="ClearPresetFilter"
+                                                        ToolTip="{loc:T Chat.0581}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                        AutomationProperties.Name="{loc:T Chat.0726}" Visibility="{Binding FilterText.Length, Converter={StaticResource VisibleWhen}}" />
+                                            </Grid>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button x:Name="RefreshPresetButton" Style="{StaticResource ToolbarIconButton}" Content="&#xE72C;"
+                                                        Command="{Binding RefreshCommand}" ToolTip="{loc:T Common.Refresh}" AutomationProperties.Name="{loc:T Settings.0371}" />
+                                                <Button x:Name="NewDecisionPreset" Style="{StaticResource ToolbarIconButton}" Content="&#xE710;" Margin="4,0,0,0"
+                                                        Foreground="{DynamicResource Brush.AccentStrong}" Command="{Binding NewCommand}" ToolTip="{loc:T Decision.0020}"
+                                                        AutomationProperties.Name="{loc:T Decision.0020}" AutomationProperties.HelpText="{loc:T Settings.0373}" />
                                             </StackPanel>
-                                        </Button>
-                                    </StackPanel>
-                                    <TextBlock Text="{loc:F Settings.PresetCountFormat, Path=Items.Count}" Style="{StaticResource Secondary.SectionTitle}" VerticalAlignment="Center" />
-                                </DockPanel>
-                                <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" Margin="0,0,0,10" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
-                                <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12" Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}">
-                                    <DockPanel>
-                                        <Button DockPanel.Dock="Right" Content="{loc:T Common.Close}" Style="{StaticResource GhostButton}" FontSize="12" Command="{Binding DismissErrorCommand}" AutomationProperties.Name="{loc:T Settings.0366}" />
-                                        <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="2,0,10,0" VerticalAlignment="Center" />
-                                    </DockPanel>
-                                </Border>
-                                <Border Style="{StaticResource EmptyState}" Visibility="{Binding ShowsNoTeam, Converter={StaticResource VisibleWhen}}">
-                                    <StackPanel>
-                                        <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE716;" />
-                                        <TextBlock Text="{loc:T Settings.0374}" Style="{StaticResource EmptyText}" />
-                                    </StackPanel>
-                                </Border>
-                                <Border x:Name="DecisionPresetsEmpty" Style="{StaticResource EmptyState}" Visibility="{Binding IsEmpty, Converter={StaticResource VisibleWhen}}">
-                                    <StackPanel>
-                                        <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE8FD;" />
-                                        <TextBlock Text="{loc:T Settings.0375}" Style="{StaticResource EmptyText}" />
-                                    </StackPanel>
-                                </Border>
-                                <Border Style="{StaticResource Secondary.SectionFlushPanel}" Visibility="{Binding Items.Count, Converter={StaticResource VisibleWhen}}">
-                                    <ItemsControl x:Name="DecisionPresetList" ItemsSource="{Binding Items}" Focusable="False" AutomationProperties.Name="{loc:T Settings.0376}">
+                                        </Grid>
+                                    </Border>
+                                    <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" Margin="16,10" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
+                                    <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="16,10" Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}">
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" Content="{loc:T Common.Close}" Style="{StaticResource GhostButton}" FontSize="{DynamicResource Size.MenuSub}" Command="{Binding DismissErrorCommand}" AutomationProperties.Name="{loc:T Settings.0366}" />
+                                            <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="2,0,10,0" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                    </Border>
+                                    <Border Style="{StaticResource CatalogEmpty}" Visibility="{Binding ShowsNoTeam, Converter={StaticResource VisibleWhen}}">
+                                        <StackPanel>
+                                            <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE716;" />
+                                            <TextBlock Text="{loc:T Settings.0374}" Style="{StaticResource EmptyText}" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border x:Name="DecisionPresetsEmpty" Style="{StaticResource CatalogEmpty}" Visibility="{Binding IsEmpty, Converter={StaticResource VisibleWhen}}">
+                                        <StackPanel>
+                                            <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE8FD;" />
+                                            <TextBlock Text="{loc:T Settings.0375}" Style="{StaticResource EmptyText}" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border x:Name="PresetNoMatches" Style="{StaticResource CatalogEmpty}" Visibility="{Binding ShowsNoMatches, Converter={StaticResource VisibleWhen}}">
+                                        <TextBlock Text="{loc:T Settings.PresetNoMatches}" Style="{StaticResource EmptyText}" behaviors:LiveRegion.IsLive="True" />
+                                    </Border>
+                                    <ItemsControl x:Name="DecisionPresetList" Visibility="{Binding FilteredItems.IsEmpty, Converter={StaticResource CollapsedWhen}}" ItemsSource="{Binding FilteredItems}" Focusable="False" AutomationProperties.Name="{loc:T Settings.0376}">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
                                                 <Grid>
@@ -796,7 +833,7 @@
                                                             </StackPanel>
                                                             <ToggleButton Style="{StaticResource RoleHeaderToggle}" IsChecked="{Binding IsExpanded}" AutomationProperties.Name="{Binding HeaderAccessibleName}">
                                                                 <DockPanel>
-                                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding CountText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="12,0,0,0" />
+                                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding CountText}" Visibility="{Binding HasInvalid, Converter={StaticResource VisibleWhen}}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="12,0,0,0" />
                                                                     <TextBlock FontSize="10" Margin="0,1,10,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}">
                                                                         <TextBlock.Style>
                                                                             <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
@@ -859,7 +896,8 @@
                                                                                             <ColumnDefinition Width="Auto" SharedSizeGroup="PresetRuleState" />
                                                                                         </Grid.ColumnDefinitions>
                                                                                         <TextBlock Grid.Column="0" Text="{Binding TaskText}" Style="{StaticResource Text.Body}"
-                                                                                                   LineHeight="19" LineStackingStrategy="BlockLineHeight" MaxHeight="38"
+                                                                                                   LineHeight="{DynamicResource Line.MenuCaption}" LineStackingStrategy="BlockLineHeight"
+                                                                                                   MaxHeight="{Binding LineHeight, RelativeSource={RelativeSource Self}, Converter={StaticResource Scale}, ConverterParameter=2}"
                                                                                                    TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
                                                                                                    VerticalAlignment="Top" Margin="0,0,12,0"
                                                                                                    ToolTip="{Binding TaskText}" ToolTipService.ShowDuration="15000" />
@@ -895,8 +933,8 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
-                                </Border>
-                            </StackPanel>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
 
                         <!-- 代理（2026-11-26 Decision API 批次）：客户端代理仍存本机 connection.json，与连接服务共用同一份草稿 -->
@@ -905,7 +943,10 @@
 
                             <Border Style="{StaticResource Group}">
                                 <StackPanel>
-                                    <TextBlock Text="{loc:T Settings.0380}" Style="{StaticResource Secondary.SectionTitle}" />
+                                    <DockPanel>
+                                        <controls:HubIcon Kind="Globe" Style="{StaticResource SectionIcon}" />
+                                        <TextBlock Text="{loc:T Settings.0380}" Style="{StaticResource SettingPrimaryTitle}" />
+                                    </DockPanel>
                                     <TextBlock Text="{loc:T Settings.0381}" Style="{StaticResource RowSub}" />
                                     <TextBlock Text="{loc:T Settings.0382}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,14,0,0" />
                                     <Border Style="{StaticResource SettingsSegmentGroup}" Width="312" HorizontalAlignment="Left" Margin="0,6,0,0">
@@ -923,6 +964,11 @@
                                         <TextBox x:Name="ProxyAddressBox" Style="{StaticResource FormTextBox}" Margin="0,4,0,0"
                                                  Text="{Binding ProxyAddressDraft, UpdateSourceTrigger=PropertyChanged}" MaxLength="300"
                                                  AutomationProperties.Name="{loc:T Settings.0387}" AutomationProperties.HelpText="{loc:T Settings.0389}" />
+                                        <DockPanel HorizontalAlignment="Left" Margin="0,4,0,0">
+                                            <settings:SettingsHint DockPanel.Dock="Right" x:Name="ClientProxyHelp" Margin="2,0,0,0"
+                                                                   ToolTip="{loc:T Settings.0389}" AutomationProperties.Name="{loc:T Settings.0387}" />
+                                            <TextBlock Text="{loc:T Settings.0388}" Style="{StaticResource RowSub}" />
+                                        </DockPanel>
                                         <TextBlock x:Name="ProxyBypassNote" Text="{loc:T Settings.0390}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,4,0,0"
                                                    Visibility="{Binding ShowProxyBypassNote, Converter={StaticResource VisibleWhen}}" />
                                     </StackPanel>
@@ -967,7 +1013,10 @@
                                     DataContext="{Binding DataContext.AllSettings.ServerProxy, ElementName=Root}"
                                     Visibility="{Binding DataContext.AllSettings.ShowsDecisionServerProxy, ElementName=Root, Converter={StaticResource VisibleWhen}}">
                                 <StackPanel>
-                                    <TextBlock Text="{loc:T Settings.0398}" Style="{StaticResource Secondary.SectionTitle}" />
+                                    <DockPanel>
+                                        <controls:HubIcon Kind="Plug" Style="{StaticResource SectionIcon}" />
+                                        <TextBlock Text="{loc:T Settings.0398}" Style="{StaticResource SettingPrimaryTitle}" />
+                                    </DockPanel>
                                     <TextBlock Text="{loc:T Settings.0399}"
                                                Style="{StaticResource RowSub}" />
                                     <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,10,0,0" Visibility="{Binding IsUnsupported, Converter={StaticResource VisibleWhen}}">
@@ -989,6 +1038,11 @@
                                             <TextBox x:Name="ServerProxyAddressBox" Style="{StaticResource FormTextBox}" Margin="0,4,0,0" MaxLength="300"
                                                      Text="{Binding AddressDraft, UpdateSourceTrigger=PropertyChanged}"
                                                      AutomationProperties.Name="{loc:T Settings.0404}" AutomationProperties.HelpText="{loc:T Settings.0405}" />
+                                            <DockPanel HorizontalAlignment="Left" Margin="0,4,0,0">
+                                                <settings:SettingsHint DockPanel.Dock="Right" x:Name="ServerProxyHelp" Margin="2,0,0,0"
+                                                                       ToolTip="{loc:T Settings.0405}" AutomationProperties.Name="{loc:T Settings.0404}" />
+                                                <TextBlock Text="{loc:T Settings.0403}" Style="{StaticResource RowSub}" />
+                                            </DockPanel>
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                                             <Button x:Name="SaveServerProxy" Content="{Binding SaveText}" Style="{StaticResource CardPrimaryButton}" MinWidth="126"
@@ -1010,7 +1064,7 @@
                                 <Style x:Key="ServerLabel" TargetType="TextBlock" BasedOn="{StaticResource RowLabel}">
                                     <Setter Property="Width" Value="96" />
                                     <Setter Property="VerticalAlignment" Value="Center" />
-                                    <Setter Property="FontSize" Value="13" />
+                                    <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
                                     <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
                                 </Style>
                                 <Style x:Key="IdentityLabel" TargetType="TextBlock" BasedOn="{StaticResource ServerLabel}">
@@ -1026,22 +1080,27 @@
                                     <Setter Property="Background" Value="Transparent" />
                                     <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
                                     <Setter Property="FontFamily" Value="{StaticResource Font.Code}" />
-                                    <Setter Property="FontSize" Value="12.5" />
+                                    <Setter Property="FontSize" Value="{DynamicResource Size.MenuCaption}" />
                                     <Setter Property="VerticalAlignment" Value="Center" />
                                     <Setter Property="TextWrapping" Value="Wrap" />
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding Tag, ElementName=ServerIdentityCard}" Value="True">
-                                            <Setter Property="FontSize" Value="11" />
+                                            <Setter Property="FontSize" Value="{DynamicResource Size.MenuSmall}" />
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
                             </StackPanel.Resources>
-                            <DockPanel Margin="4,2,4,8">
-                                <TextBlock Text="{loc:T Settings.0407}" Style="{StaticResource RowSub}" Margin="0,0,12,0" />
-                                <TextBlock x:Name="IdentityNotice" behaviors:LiveRegion.IsLive="True" Style="{StaticResource RowSub}" Margin="0" TextAlignment="Right" />
-                            </DockPanel>
                             <Border x:Name="ServerIdentityCard" Style="{StaticResource CardFlush}">
                                 <StackPanel>
+                                    <Border Style="{StaticResource CatalogHeader}">
+                                        <DockPanel>
+                                            <DockPanel>
+                                                <controls:HubIcon Kind="Person" Style="{StaticResource SectionIcon}" />
+                                                <TextBlock Text="{loc:T Settings.0407}" Style="{StaticResource SettingPrimaryTitle}" Margin="0,0,12,0" />
+                                            </DockPanel>
+                                            <TextBlock x:Name="IdentityNotice" behaviors:LiveRegion.IsLive="True" Style="{StaticResource RowSub}" Margin="0" TextAlignment="Right" />
+                                        </DockPanel>
+                                    </Border>
                                     <Border Style="{StaticResource CardFirstRow}" Padding="14,8" MinHeight="48">
                                         <DockPanel>
                                             <TextBlock Text="{loc:T Settings.0410}" Style="{StaticResource IdentityLabel}" />
@@ -1049,7 +1108,7 @@
                                                     ToolTip="{loc:T Settings.Server.CopyTenantId}" AutomationProperties.Name="{loc:T Settings.Server.CopyTenantId}"
                                                     Visibility="{Binding TenantIdText, Converter={StaticResource VisibleWhen}}" Click="OnCopyIdentity" />
                                             <WrapPanel VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding TenantName}" Style="{StaticResource RowLabel}" FontSize="13" FontWeight="SemiBold"
+                                                <TextBlock Text="{Binding TenantName}" Style="{StaticResource RowLabel}" FontSize="{DynamicResource Size.Menu}" FontWeight="SemiBold"
                                                            VerticalAlignment="Center" Margin="0,0,8,0" Visibility="{Binding TenantName, Converter={StaticResource VisibleWhen}}" />
                                                 <TextBox x:Name="TenantIdText" Text="{Binding TenantIdText, Mode=OneWay}" Style="{StaticResource ServerIdentity}"
                                                          Foreground="{DynamicResource Brush.TextMuted}" AutomationProperties.Name="{loc:T Settings.0411}"
@@ -1069,9 +1128,14 @@
                                 </StackPanel>
                             </Border>
 
-                            <TextBlock Text="{loc:T Settings.Server.Service}" Style="{StaticResource RowSub}" Margin="4,6,4,8" />
                             <Border x:Name="ServerConfigCard" Style="{StaticResource CardFlush}">
                                 <StackPanel>
+                                    <Border Style="{StaticResource CatalogHeader}">
+                                        <DockPanel>
+                                            <controls:HubIcon Kind="Plug" Style="{StaticResource SectionIcon}" />
+                                            <TextBlock Text="{loc:T Settings.Server.Service}" Style="{StaticResource SettingPrimaryTitle}" />
+                                        </DockPanel>
+                                    </Border>
                                     <Border Style="{StaticResource CardFirstRow}" Padding="14,10">
                                         <StackPanel>
                                             <DockPanel>
@@ -1115,7 +1179,7 @@
                                                         </TextBlock>
                                                     </Border>
                                                     <StackPanel VerticalAlignment="Center">
-                                                        <TextBlock x:Name="ServerStateText" Text="{Binding PageStatusText}" Style="{StaticResource SettingPrimaryTitle}" FontSize="13.5"
+                                                        <TextBlock x:Name="ServerStateText" Text="{Binding PageStatusText}" Style="{StaticResource SettingPrimaryTitle}" FontSize="{DynamicResource Size.MenuBody}"
                                                                    behaviors:LiveRegion.IsLive="True" AutomationProperties.Name="{loc:F Settings.0406, Path=PageStatusText}" />
                                                         <TextBlock x:Name="ServerVersionText" Text="{Binding Connection.ServerVersionText}" Style="{StaticResource RowSub}" Margin="0,2,0,0"
                                                                    Visibility="{Binding Connection.ServerVersionText, Converter={StaticResource VisibleWhen}}" />
@@ -1173,10 +1237,10 @@
                                                     <PasswordBox x:Name="ServerTokenBox" Style="{StaticResource SettingsPasswordBox}" ToolTip="{Binding TokenHint}"
                                                                  AutomationProperties.Name="{loc:T Settings.0420}" AutomationProperties.HelpText="{Binding TokenHint}" />
                                                     <TextBlock x:Name="ServerTokenHint" Text="{Binding TokenPlaceholder}" Margin="12,0" VerticalAlignment="Center"
-                                                               FontSize="12.5" Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
+                                                               FontSize="{DynamicResource Size.MenuCaption}" Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
                                                 </Grid>
                                                 <Button x:Name="InitializeServerToken" Grid.Column="2" Content="{loc:T Settings.Server.Initialize}"
-                                                        Style="{StaticResource GhostButton}" FontSize="13" Margin="8,0,0,0" Padding="6,4"
+                                                        Style="{StaticResource GhostButton}" FontSize="{DynamicResource Size.Menu}" Margin="8,0,0,0" Padding="6,4"
                                                         Command="{Binding InitializeCommand}" ToolTip="{Binding InitializeHelpText}"
                                                         AutomationProperties.Name="{loc:T Settings.Server.Initialize}"
                                                         AutomationProperties.HelpText="{Binding InitializeHelpText}" />
@@ -1198,7 +1262,7 @@
                                     </Border>
 
                                     <!-- 底部操作栏：测试连接 + 保存并连接 + 即时结果 -->
-                                    <Border Style="{StaticResource CardNest}" Padding="14,12">
+                                    <Border Style="{StaticResource CardRow}" Padding="14,12">
                                         <StackPanel>
                                             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
                                                 <Button x:Name="TestServer" Content="{loc:T Settings.0392}" Style="{StaticResource CardSecondaryButton}" MinWidth="92" Margin="0,0,8,0"
@@ -1235,107 +1299,148 @@
                                 <StackPanel DataContext="{Binding Settings}">
                                     <Border x:Name="AppearanceThemeRow" Style="{StaticResource CardFirstRow}">
                                         <StackPanel>
-                                            <TextBlock x:Name="ThemeSectionTitle" Text="{loc:T Settings.0422}" Style="{StaticResource SettingPrimaryTitle}" Margin="0,0,0,10" />
-                                            <settings:ThemeSelector />
-                                        </StackPanel>
-                                    </Border>
-                                    <Border x:Name="AppearanceLanguageRow" Style="{StaticResource CardRow}">
-                                        <StackPanel>
-                                            <TextBlock x:Name="LanguageSectionTitle" Text="{loc:T Language.SectionTitle}" Style="{StaticResource SettingPrimaryTitle}" Margin="0,0,0,10" />
-                                            <Border x:Name="LanguageSelectorGroup" Style="{StaticResource SettingsSegmentGroup}" MinWidth="348" Width="348" HorizontalAlignment="Left">
-                                                <UniformGrid Columns="3">
-                                                    <RadioButton x:Name="LanguageSystemOption" Style="{StaticResource SettingsSegment}" GroupName="DisplayLanguage"
-                                                                 Content="{loc:T Language.FollowSystem}" IsChecked="{Binding IsSystemLanguage}"
-                                                                 AutomationProperties.Name="{loc:T Language.FollowSystem}"
-                                                                 AutomationProperties.HelpText="{loc:T Language.FollowSystemHelp}" />
-                                                    <RadioButton x:Name="LanguageChineseOption" Style="{StaticResource SettingsSegment}" GroupName="DisplayLanguage"
-                                                                 Content="简体中文" IsChecked="{Binding IsChineseLanguage}"
-                                                                 AutomationProperties.Name="简体中文" />
-                                                    <RadioButton x:Name="LanguageEnglishOption" Style="{StaticResource SettingsSegment}" GroupName="DisplayLanguage"
-                                                                 Content="English" IsChecked="{Binding IsEnglishLanguage}"
-                                                                 AutomationProperties.Name="English" />
-                                                </UniformGrid>
-                                            </Border>
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                                                <TextBlock Text="&#xE790;" Style="{StaticResource Text.Icon}" FontSize="16" Margin="0,0,10,0" Foreground="{DynamicResource Brush.AccentStrong}" />
+                                                <TextBlock x:Name="ThemeSectionTitle" Text="{loc:T Settings.0422}" Style="{StaticResource SettingPrimaryTitle}" />
+                                            </StackPanel>
+                                            <settings:ThemeSelector ShowPreviews="True" Width="Auto" HorizontalAlignment="Stretch" />
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>
                             </Border>
-
-                            <!-- 字体：菜单、会话正文、轨迹正文各自独立圆角卡片，上层主标题加粗放大并与字号/重置区拉开层次，下层浅底缩进子区排布中英文字体 -->
-                            <ItemsControl x:Name="FontOptions" ItemsSource="{Binding Settings.TextFonts}" Focusable="False">
-                                <ItemsControl.Resources>
-                                    <DataTemplate x:Key="FontName">
-                                        <TextBlock x:Name="FamilyName" Text="{Binding}" TextTrimming="CharacterEllipsis" />
-                                        <DataTemplate.Triggers>
-                                            <DataTrigger Binding="{Binding}" Value="">
-                                                <Setter TargetName="FamilyName" Property="Text" Value="{loc:T Language.FollowSystem}" />
-                                            </DataTrigger>
-                                        </DataTemplate.Triggers>
-                                    </DataTemplate>
-                                    <Style x:Key="FontPicker" TargetType="ComboBox" BasedOn="{StaticResource Secondary.ComboBox}">
-                                        <Setter Property="ItemsSource" Value="{Binding Families}" />
-                                        <Setter Property="ItemTemplate" Value="{StaticResource FontName}" />
-                                        <Setter Property="MaxDropDownHeight" Value="320" />
-                                    </Style>
-                                </ItemsControl.Resources>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Border x:Name="FontCard" Style="{StaticResource CardFlush}">
-                                            <StackPanel>
-                                                <Border Style="{StaticResource CardFirstRow}">
-                                                    <DockPanel>
-                                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                                            <TextBox x:Name="FontPixels" Width="54" MinHeight="30" Padding="4,0" VerticalContentAlignment="Center"
-                                                                     TextAlignment="Center" FontSize="13" Style="{StaticResource FormTextBox}"
-                                                                     Text="{Binding Size, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                                     LostKeyboardFocus="OnFontSizeLostFocus" AutomationProperties.Name="{Binding SizeLabel}" />
-                                                            <TextBlock Text="px" FontSize="12" Foreground="{DynamicResource Brush.TextSubtle}"
-                                                                       VerticalAlignment="Center" Margin="6,0,6,0" />
-                                                            <Button Style="{StaticResource IconButton}" Width="28" Height="28"
-                                                                    Command="{Binding ResetSize}" AutomationProperties.Name="{Binding ResetLabel}" ToolTip="{Binding ResetLabel}">
-                                                                <controls:HubIcon Kind="Refresh" Width="14" Height="14" />
-                                                            </Button>
+                            <Border Style="{StaticResource CardFlush}">
+                                <ItemsControl x:Name="FontOptions" ItemsSource="{Binding Settings.TextFonts}" AlternationCount="3" Focusable="False">
+                                    <ItemsControl.Resources>
+                                        <DataTemplate x:Key="FontName">
+                                            <TextBlock x:Name="FamilyName" Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding}" Value="">
+                                                    <Setter TargetName="FamilyName" Property="Text" Value="{loc:T Language.FollowSystem}" />
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                        <!-- Keep the shared ComboBox template, filtering and keyboard support. -->
+                                        <Style x:Key="FontPicker" TargetType="ComboBox" BasedOn="{StaticResource Secondary.ComboBox}">
+                                            <Setter Property="ItemsSource" Value="{Binding Families}" />
+                                            <Setter Property="ItemTemplate" Value="{StaticResource FontName}" />
+                                            <Setter Property="MaxDropDownHeight" Value="320" />
+                                            <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
+                                            <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
+                                        </Style>
+                                        <Style x:Key="FontCaption" TargetType="TextBlock">
+                                            <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
+                                            <Setter Property="FontWeight" Value="Normal" />
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                            <Setter Property="Margin" Value="0,0,0,5" />
+                                            <Setter Property="TextWrapping" Value="Wrap" />
+                                        </Style>
+                                    </ItemsControl.Resources>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border x:Name="FontCard" Padding="0,14" Margin="16,0" BorderBrush="{DynamicResource Brush.BorderHairline}">
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Setter Property="BorderThickness" Value="0,1,0,0" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding (ItemsControl.AlternationIndex), RelativeSource={RelativeSource TemplatedParent}}" Value="0">
+                                                                <Setter Property="BorderThickness" Value="0" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                                <Grid>
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                    </Grid.RowDefinitions>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="1.18*" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <DockPanel x:Name="FontHeading" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                        <TextBlock x:Name="AreaIcon" Style="{StaticResource Text.Icon}" Text="&#xE8D2;"
+                                                                   FontSize="16" Margin="0,3,10,0" VerticalAlignment="Top" Foreground="{DynamicResource Brush.AccentStrong}" />
+                                                        <StackPanel>
+                                                            <TextBlock x:Name="AreaLabel" Text="{Binding Label}" Style="{StaticResource SettingPrimaryTitle}" />
+                                                            <TextBlock x:Name="Sample" Margin="0,4,0,0" Text="{loc:T Settings.FontSample}"
+                                                                       FontSize="{Binding PreviewSize, ElementName=AreaSize}" FontFamily="{DynamicResource Font.Menu}"
+                                                                       Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis" />
                                                         </StackPanel>
-                                                        <TextBlock x:Name="AreaLabel" Text="{Binding Label}" Style="{StaticResource SettingPrimaryTitle}"
-                                                                   VerticalAlignment="Center" Margin="0,0,12,0" />
                                                     </DockPanel>
-                                                </Border>
-                                                <Border Style="{StaticResource CardNest}">
-                                                    <Border BorderBrush="{DynamicResource Brush.AccentSoft}" BorderThickness="2,0,0,0" Padding="14,4,0,4">
-                                                        <StackPanel Grid.IsSharedSizeScope="True">
-                                                            <Grid Margin="0,2,0,8">
-                                                                <Grid.ColumnDefinitions>
-                                                                    <ColumnDefinition Width="Auto" SharedSizeGroup="FontFieldLabel" />
-                                                                    <ColumnDefinition Width="*" MinWidth="12" />
-                                                                    <ColumnDefinition Width="100*" MaxWidth="248" />
-                                                                </Grid.ColumnDefinitions>
-                                                                <TextBlock x:Name="ChineseFontLabel" Grid.Column="0" Text="{loc:T Settings.ChineseFont}" FontSize="13" FontWeight="Normal"
-                                                                           Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
-                                                                <ComboBox x:Name="ChineseFamilyPicker" Grid.Column="2" Style="{StaticResource FontPicker}"
-                                                                          HorizontalAlignment="Stretch"
-                                                                          SelectedItem="{Binding ChineseFamily, Mode=TwoWay}" AutomationProperties.Name="{Binding ChineseLabel}" />
-                                                            </Grid>
-                                                            <Grid Margin="0,0,0,2">
-                                                                <Grid.ColumnDefinitions>
-                                                                    <ColumnDefinition Width="Auto" SharedSizeGroup="FontFieldLabel" />
-                                                                    <ColumnDefinition Width="*" MinWidth="12" />
-                                                                    <ColumnDefinition Width="100*" MaxWidth="248" />
-                                                                </Grid.ColumnDefinitions>
-                                                                <TextBlock x:Name="EnglishFontLabel" Grid.Column="0" Text="{loc:T Settings.EnglishFont}" FontSize="13" FontWeight="Normal"
-                                                                           Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
-                                                                <ComboBox x:Name="FamilyPicker" Grid.Column="2" Style="{StaticResource FontPicker}"
-                                                                          HorizontalAlignment="Stretch"
-                                                                          SelectedItem="{Binding Family, Mode=TwoWay}" AutomationProperties.Name="{Binding EnglishLabel}" />
-                                                            </Grid>
+                                                    <UniformGrid x:Name="FamilyFields" Grid.Column="1" Grid.ColumnSpan="2" Columns="2" Margin="0,0,5,0" VerticalAlignment="Bottom">
+                                                        <StackPanel Margin="0,0,5,0" VerticalAlignment="Bottom">
+                                                            <TextBlock x:Name="ChineseFontLabel" Style="{StaticResource FontCaption}" Text="{loc:T Settings.ChineseFont}" />
+                                                            <ComboBox x:Name="ChineseFamilyPicker" Style="{StaticResource FontPicker}"
+                                                                      SelectedItem="{Binding ChineseFamily, Mode=TwoWay}" AutomationProperties.Name="{Binding ChineseLabel}" />
                                                         </StackPanel>
-                                                    </Border>
-                                                </Border>
-                                            </StackPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
+                                                        <StackPanel Margin="5,0,0,0" VerticalAlignment="Bottom">
+                                                            <TextBlock x:Name="EnglishFontLabel" Style="{StaticResource FontCaption}" Text="{loc:T Settings.EnglishFont}" />
+                                                            <ComboBox x:Name="FamilyPicker" Style="{StaticResource FontPicker}"
+                                                                      SelectedItem="{Binding Family, Mode=TwoWay}" AutomationProperties.Name="{Binding EnglishLabel}" />
+                                                        </StackPanel>
+                                                    </UniformGrid>
+                                                    <StackPanel x:Name="SizeField" Grid.Column="3" MinWidth="114" VerticalAlignment="Bottom">
+                                                        <TextBlock Style="{StaticResource FontCaption}" Text="{loc:T Settings.FontSizeCaption}" />
+                                                        <settings:FontSizePicker x:Name="AreaSize" />
+                                                    </StackPanel>
+                                                    <CheckBox x:Name="ChatFontComposerToggle" Grid.Row="2" Grid.ColumnSpan="4"
+                                                              Style="{StaticResource ToggleSwitch}" Padding="0" Margin="26,10,0,0"
+                                                              FontSize="{DynamicResource Size.MenuBody}" FontWeight="Normal" Content="{loc:T Settings.ChatFontUseInComposer}"
+                                                              Visibility="{Binding ShowsComposerToggle, Converter={StaticResource VisibleWhen}}"
+                                                              IsChecked="{Binding DataContext.Settings.UseChatFontForComposer, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
+                                                              AutomationProperties.Name="{loc:T Settings.ChatFontUseInComposer}" />
+                                                </Grid>
+                                            </Border>
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding (ItemsControl.AlternationIndex), RelativeSource={RelativeSource Self}}" Value="1">
+                                                    <Setter TargetName="AreaIcon" Property="Text" Value="&#xE8BD;" />
+                                                    <Setter TargetName="Sample" Property="FontFamily" Value="{DynamicResource Font.ChatBody}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding (ItemsControl.AlternationIndex), RelativeSource={RelativeSource Self}}" Value="2">
+                                                    <Setter TargetName="AreaIcon" Property="Text" Value="&#xE823;" />
+                                                    <Setter TargetName="Sample" Property="FontFamily" Value="{DynamicResource Font.TimelineBody}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="True">
+                                                    <Setter TargetName="FontCard" Property="Margin" Value="10,0" />
+                                                    <Setter TargetName="FontHeading" Property="Grid.ColumnSpan" Value="3" />
+                                                    <Setter TargetName="FamilyFields" Property="Grid.Row" Value="1" />
+                                                    <Setter TargetName="FamilyFields" Property="Grid.Column" Value="0" />
+                                                    <Setter TargetName="FamilyFields" Property="Grid.ColumnSpan" Value="4" />
+                                                    <Setter TargetName="FamilyFields" Property="Margin" Value="0,10,0,0" />
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Border>
 
+                            <Border Style="{StaticResource CardFlush}" DataContext="{Binding Settings}">
+                                <Border x:Name="AppearanceLanguageRow" Style="{StaticResource CardFirstRow}">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE774;" />
+                                            <TextBlock x:Name="LanguageSectionTitle" Text="{loc:T Language.SectionTitle}" Style="{StaticResource SettingPrimaryTitle}" Margin="0,0,0,10" />
+                                        </DockPanel>
+                                        <Border x:Name="LanguageSelectorGroup" Style="{StaticResource SettingsSegmentGroup}" MinWidth="348" Width="348" HorizontalAlignment="Left">
+                                            <UniformGrid Columns="3">
+                                                <RadioButton x:Name="LanguageSystemOption" Style="{StaticResource SettingsSegment}" GroupName="DisplayLanguage"
+                                                             Content="{loc:T Language.FollowSystem}" IsChecked="{Binding IsSystemLanguage}"
+                                                             AutomationProperties.Name="{loc:T Language.FollowSystem}"
+                                                             AutomationProperties.HelpText="{loc:T Language.FollowSystemHelp}" />
+                                                <RadioButton x:Name="LanguageChineseOption" Style="{StaticResource SettingsSegment}" GroupName="DisplayLanguage"
+                                                             Content="简体中文" IsChecked="{Binding IsChineseLanguage}"
+                                                             AutomationProperties.Name="简体中文" />
+                                                <RadioButton x:Name="LanguageEnglishOption" Style="{StaticResource SettingsSegment}" GroupName="DisplayLanguage"
+                                                             Content="English" IsChecked="{Binding IsEnglishLanguage}"
+                                                             AutomationProperties.Name="English" />
+                                            </UniformGrid>
+                                        </Border>
+                                    </StackPanel>
+                                </Border>
+                            </Border>
                             <Border Style="{StaticResource CardFlush}">
                                 <StackPanel DataContext="{Binding Settings}">
                                     <Border Style="{StaticResource CardFirstRow}">
@@ -1349,7 +1454,11 @@
                                         <StackPanel>
                                             <CheckBox x:Name="SeeThroughGlassToggle" Style="{StaticResource SettingSwitch}" Content="{loc:T Settings.0424}" IsChecked="{Binding IsSeeThroughGlass}"
                                                       AutomationProperties.Name="{loc:T Settings.0424}" />
-                                            <TextBlock x:Name="SeeThroughGlassHint" Text="{loc:T Settings.Appearance.SeeThroughHint}" Style="{StaticResource RowSub}" Margin="0,4,54,0" />
+                                            <DockPanel HorizontalAlignment="Left" Margin="0,4,54,0">
+                                                <settings:SettingsHint DockPanel.Dock="Right" x:Name="TransparencyHelp" Margin="2,0,0,0"
+                                                                       ToolTip="{loc:T Settings.Appearance.SeeThroughRequirements}" AutomationProperties.Name="{loc:T Settings.0424}" />
+                                                <TextBlock x:Name="SeeThroughGlassHint" Text="{loc:T Settings.Appearance.SeeThroughHint}" Style="{StaticResource RowSub}" />
+                                            </DockPanel>
                                         </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource CardRow}">
@@ -1378,12 +1487,15 @@
                             </Border>
                             <Border Style="{StaticResource Group}" Visibility="{Binding HasTeam, Converter={StaticResource VisibleWhen}}">
                                 <StackPanel>
-                                    <TextBlock Text="{loc:T Settings.0434}" Style="{StaticResource Secondary.FieldLabel}" />
-                                    <TextBox x:Name="CallNameBox" Style="{StaticResource FormTextBox}" Margin="0,6,0,0"
+                                    <DockPanel>
+                                        <controls:HubIcon Kind="Person" Style="{StaticResource SectionIcon}" />
+                                        <TextBlock Text="{loc:T Settings.0434}" Style="{StaticResource SettingPrimaryTitle}" />
+                                    </DockPanel>
+                                    <TextBox x:Name="CallNameBox" Style="{StaticResource SettingsTextBox}" Margin="26,10,0,0"
                                              Text="{Binding Draft, UpdateSourceTrigger=PropertyChanged}" MaxLength="64"
                                              LostKeyboardFocus="OnCallNameLostFocus" KeyDown="OnCallNameKeyDown"
                                              AutomationProperties.Name="{loc:T Settings.0434}" AutomationProperties.HelpText="{loc:T Settings.0436}" />
-                                    <TextBlock x:Name="CallNameSaved" Text="{Binding SavedText}" Style="{StaticResource RowSub}" Margin="0,8,0,0" />
+                                    <TextBlock x:Name="CallNameSaved" Text="{Binding SavedText}" Style="{StaticResource RowSub}" Margin="26,6,0,0" />
                                     <TextBlock x:Name="CallNameError" behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="0,4,0,0"
                                                Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}" />
                                     <TextBlock x:Name="CallNameNotice" behaviors:LiveRegion.IsLive="True" Text="{Binding Notice}" Style="{StaticResource Text.Caption}" Margin="0,4,0,0"
@@ -1393,200 +1505,206 @@
                         </StackPanel>
 
                         <!-- 聊天输入 -->
-                        <StackPanel Visibility="{Binding IsInput, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="6">
-                            <Border Style="{StaticResource CardFlush}">
-                                <Border Style="{StaticResource CardFirstRow}" DataContext="{Binding Settings}">
-                                    <StackPanel>
-                                        <CheckBox Style="{StaticResource ToggleSwitch}" Padding="0" Content="{loc:T Settings.0437}" IsChecked="{Binding EnterSends}" />
-                                        <TextBlock Text="{Binding SendHint}" Style="{StaticResource RowSub}" Margin="0,4,0,0" />
-                                    </StackPanel>
-                                </Border>
-                            </Border>
-                            <Border Style="{StaticResource CardFlush}">
-                                <StackPanel DataContext="{Binding Settings}">
-                                    <Border Style="{StaticResource CardFirstRow}">
-                                        <StackPanel>
-                                            <CheckBox x:Name="AttachLongPastes" Style="{StaticResource ToggleSwitch}" Padding="0" Content="{loc:T Settings.AttachLongPastes}" IsChecked="{Binding AttachLongPastes}" />
-                                            <TextBlock Text="{loc:T Settings.AttachLongPastesHint}" Style="{StaticResource RowSub}" Margin="0,4,0,0" />
-                                        </StackPanel>
-                                    </Border>
-                                    <Border Style="{StaticResource CardNest}">
-                                        <Border BorderBrush="{DynamicResource Brush.AccentSoft}" BorderThickness="2,0,0,0" Padding="14,4,0,4">
-                                            <StackPanel>
-                                                <DockPanel IsEnabled="{Binding AttachLongPastes}" Margin="0,2,0,8">
-                                                    <ComboBox DockPanel.Dock="Right" x:Name="PasteCharacterLimit" Style="{StaticResource Secondary.ComboBox}" Width="104"
-                                                              ItemsSource="{Binding PasteCharacterLimitChoices}" SelectedItem="{Binding PasteCharacterLimit}" AutomationProperties.Name="{loc:T Settings.PasteCharacterLimit}" />
-                                                    <TextBlock Text="{loc:T Settings.PasteCharacterLimit}" FontSize="13.5" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
-                                                </DockPanel>
-                                                <DockPanel IsEnabled="{Binding AttachLongPastes}" Margin="0,0,0,2">
-                                                    <ComboBox DockPanel.Dock="Right" x:Name="PasteLineLimit" Style="{StaticResource Secondary.ComboBox}" Width="104"
-                                                              ItemsSource="{Binding PasteLineLimitChoices}" SelectedItem="{Binding PasteLineLimit}" AutomationProperties.Name="{loc:T Settings.PasteLineLimit}" />
-                                                    <TextBlock Text="{loc:T Settings.PasteLineLimit}" FontSize="13.5" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
-                                                </DockPanel>
-                                            </StackPanel>
-                                        </Border>
-                                    </Border>
-                                </StackPanel>
-                            </Border>
-                            <!-- 会话分支快速列表 -->
-                            <Border Style="{StaticResource CardFlush}">
-                                <Border Style="{StaticResource CardFirstRow}" DataContext="{Binding Settings}">
+                        <Border x:Name="InputPanel" Style="{StaticResource CardFlush}" VerticalAlignment="Top"
+                                Visibility="{Binding IsInput, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="6">
+                            <StackPanel DataContext="{Binding Settings}">
+                                <Border Style="{StaticResource CardFirstRow}">
                                     <DockPanel>
-                                        <ComboBox x:Name="BranchQuickListLimit" DockPanel.Dock="Right" Style="{StaticResource Secondary.ComboBox}" Width="88" VerticalAlignment="Center"
-                                                  Margin="12,0,0,0"
-                                                  ItemsSource="{Binding BranchQuickListLimitChoices}" SelectedItem="{Binding BranchQuickListLimit}"
-                                                  AutomationProperties.Name="{loc:T Settings.0440}"
+                                        <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE751;" />
+                                        <StackPanel>
+                                            <CheckBox Style="{StaticResource SettingSwitch}" Content="{loc:T Settings.0437}" IsChecked="{Binding EnterSends}" />
+                                            <TextBlock Text="{Binding SendHint}" Style="{StaticResource RowSub}" Margin="0,4,0,0" />
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
+                                <Border Style="{StaticResource CardRow}">
+                                    <DockPanel>
+                                        <controls:HubIcon Kind="File" Style="{StaticResource SectionIcon}" />
+                                        <StackPanel>
+                                            <CheckBox x:Name="AttachLongPastes" Style="{StaticResource SettingSwitch}"
+                                                      Content="{loc:T Settings.AttachLongPastes}" IsChecked="{Binding AttachLongPastes}" />
+                                            <TextBlock Text="{loc:T Settings.AttachLongPastesHint}" Style="{StaticResource RowSub}" Margin="0,4,0,10" />
+                                            <Border Background="{DynamicResource Brush.Surface.Sunken}" CornerRadius="9" Padding="5,5"
+                                                    IsEnabled="{Binding AttachLongPastes}">
+                                                <UniformGrid x:Name="PasteLimits" Columns="2">
+                                                    <DockPanel Margin="8,4">
+                                                        <ComboBox DockPanel.Dock="Right" x:Name="PasteCharacterLimit" Style="{StaticResource Secondary.ComboBox}" Width="104"
+                                                                  ItemsSource="{Binding PasteCharacterLimitChoices}" SelectedItem="{Binding PasteCharacterLimit}"
+                                                                  AutomationProperties.Name="{loc:T Settings.PasteCharacterLimit}" />
+                                                        <TextBlock Text="{loc:T Settings.PasteCharacterLimit}" Style="{StaticResource RowSub}"
+                                                                   FontSize="{DynamicResource Size.Menu}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                                    </DockPanel>
+                                                    <DockPanel Margin="8,4">
+                                                        <ComboBox DockPanel.Dock="Right" x:Name="PasteLineLimit" Style="{StaticResource Secondary.ComboBox}" Width="104"
+                                                                  ItemsSource="{Binding PasteLineLimitChoices}" SelectedItem="{Binding PasteLineLimit}"
+                                                                  AutomationProperties.Name="{loc:T Settings.PasteLineLimit}" />
+                                                        <TextBlock Text="{loc:T Settings.PasteLineLimit}" Style="{StaticResource RowSub}"
+                                                                   FontSize="{DynamicResource Size.Menu}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                                    </DockPanel>
+                                                </UniformGrid>
+                                            </Border>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
+                                <Border Style="{StaticResource CardRow}">
+                                    <DockPanel>
+                                        <controls:HubIcon Kind="Branch" Style="{StaticResource SectionIcon}" VerticalAlignment="Center" />
+                                        <ComboBox x:Name="BranchQuickListLimit" DockPanel.Dock="Right" Style="{StaticResource Secondary.ComboBox}" Width="104"
+                                                  VerticalAlignment="Center" Margin="12,0,0,0" ItemsSource="{Binding BranchQuickListLimitChoices}"
+                                                  SelectedItem="{Binding BranchQuickListLimit}" AutomationProperties.Name="{loc:T Settings.0440}"
                                                   AutomationProperties.HelpText="{loc:T Settings.0441}" />
                                         <TextBlock Text="{loc:T Settings.0442}" Style="{StaticResource RowLabel}" VerticalAlignment="Center" />
                                     </DockPanel>
                                 </Border>
-                            </Border>
-                        </StackPanel>
+                            </StackPanel>
+                        </Border>
 
                         <!-- 角色管理 -->
-                        <StackPanel DataContext="{Binding Roles}" Visibility="{Binding DataContext.AllSettings.IsRolesCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}"
+                        <Border x:Name="RolesCard" Style="{StaticResource CardFlush}" VerticalAlignment="Top" DataContext="{Binding Roles}" Visibility="{Binding DataContext.AllSettings.IsRolesCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}"
                                     behaviors:Motion.RevealOffsetY="6">
-                            <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" Margin="0,0,0,8" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
-                            <TextBlock x:Name="RolesError" behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="0,0,0,10"
-                                       Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}" />
-                            <Border Style="{StaticResource Group}" Visibility="{Binding ShowsNoTeam, Converter={StaticResource VisibleWhen}}">
-                                <TextBlock Text="{loc:T Settings.0443}" Style="{StaticResource RowSub}" Margin="0" />
-                            </Border>
-
-                            <StackPanel Visibility="{Binding ShowsRoles, Converter={StaticResource VisibleWhen}}">
-                                <DockPanel x:Name="RolesHeader" Margin="0,0,0,12"
-                                           Visibility="{Binding ShowsTopNewRoleButton, Converter={StaticResource VisibleWhen}}">
-                                    <Button x:Name="RolesTopNewButton" DockPanel.Dock="Right" Style="{StaticResource CardPrimaryButton}" VerticalAlignment="Center" Margin="12,0,0,0"
-                                            Command="{Binding NewRoleCommand}"
-                                            AutomationProperties.Name="{loc:T Settings.0108}" AutomationProperties.HelpText="{loc:T Settings.0445}">
-                                        <StackPanel Orientation="Horizontal">
-                                            <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
-                                            <TextBlock Text="{loc:T Settings.0108}" />
-                                        </StackPanel>
-                                    </Button>
-                                    <TextBlock x:Name="RolesDescription" Text="{loc:T Settings.0444}" Style="{StaticResource RowSub}" Margin="0" VerticalAlignment="Center" />
-                                </DockPanel>
-
-                                <Border x:Name="RolesEmptyState" Style="{StaticResource EmptyState}"
-                                        Visibility="{Binding ShowsEmpty, Converter={StaticResource VisibleWhen}}">
-                                    <StackPanel HorizontalAlignment="Center">
-                                        <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE716;" />
-                                        <TextBlock Text="{loc:T Settings.RolesEmptyTitle}" FontSize="14.5" FontWeight="Medium" Foreground="{DynamicResource Brush.Text}"
-                                                   HorizontalAlignment="Center" TextAlignment="Center" Margin="0,0,0,6" />
-                                        <TextBlock x:Name="RolesEmptyDescription" Text="{loc:T Settings.0444}" Style="{StaticResource EmptyText}" TextWrapping="Wrap" MaxWidth="420" Margin="0,0,0,16" />
-                                        <Button x:Name="RolesEmptyNewButton" Style="{StaticResource CardPrimaryButton}" HorizontalAlignment="Center"
-                                                Command="{Binding NewRoleCommand}"
-                                                AutomationProperties.Name="{loc:T Settings.0108}" AutomationProperties.HelpText="{loc:T Settings.0445}">
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
-                                                <TextBlock Text="{loc:T Settings.0108}" />
-                                            </StackPanel>
-                                        </Button>
-                                    </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" Margin="16,10" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
+                                <TextBlock x:Name="RolesError" behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="16,10"
+                                           Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}" />
+                                <Border Style="{StaticResource CatalogEmpty}" Visibility="{Binding ShowsNoTeam, Converter={StaticResource VisibleWhen}}">
+                                    <TextBlock Text="{loc:T Settings.0443}" Style="{StaticResource RowSub}" Margin="0" />
                                 </Border>
 
-                                <!-- 角色卡片：标题行点一下展开 / 收起（ToggleButton，读屏念出展开状态），右侧“编辑”打开编辑窗口 -->
-                                <ItemsControl ItemsSource="{Binding Items}" Focusable="False" AutomationProperties.Name="{loc:T Settings.0446}"
-                                              Visibility="{Binding HasItems, Converter={StaticResource VisibleWhen}}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Border Style="{StaticResource Group}" Padding="10,8,12,8" Margin="0,0,0,10">
-                                                <StackPanel>
-                                                    <DockPanel>
-                                                        <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" VerticalAlignment="Center" Margin="8,0,0,0"
-                                                                Command="{Binding EditCommand}" AutomationProperties.Name="{Binding EditAccessibleName}">
-                                                            <StackPanel Orientation="Horizontal">
-                                                                <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE70F;" FontSize="12" Margin="0,1,6,0" />
-                                                                <TextBlock Text="{loc:T Common.Edit}" />
-                                                            </StackPanel>
-                                                        </Button>
-                                                        <ToggleButton Style="{StaticResource RoleHeaderToggle}" IsChecked="{Binding IsExpanded}"
-                                                                      AutomationProperties.Name="{Binding HeaderAccessibleName}">
-                                                            <DockPanel>
-                                                                <TextBlock DockPanel.Dock="Right" Text="{Binding UsageText}" Style="{StaticResource Text.Caption}" FontWeight="Normal"
-                                                                           VerticalAlignment="Center" Margin="12,0,0,0" />
-                                                                <TextBlock FontSize="10" Margin="0,1,10,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}">
+                                <StackPanel Visibility="{Binding ShowsRoles, Converter={StaticResource VisibleWhen}}">
+                                    <Border x:Name="RolesHeader" Style="{StaticResource CatalogHeader}"
+                                               Visibility="{Binding ShowsTopNewRoleButton, Converter={StaticResource VisibleWhen}}">
+                                        <DockPanel>
+                                            <Button x:Name="RolesTopNewButton" DockPanel.Dock="Right" Style="{StaticResource ToolbarIconButton}" Margin="10,0,0,0"
+                                                    Content="&#xE710;" Foreground="{DynamicResource Brush.AccentStrong}" Command="{Binding NewRoleCommand}"
+                                                    ToolTip="{loc:T Settings.0108}" AutomationProperties.Name="{loc:T Settings.0108}" AutomationProperties.HelpText="{loc:T Settings.0445}" />
+                                            <DockPanel VerticalAlignment="Center">
+                                                <controls:HubIcon Kind="People" Style="{StaticResource SectionIcon}" />
+                                                <TextBlock x:Name="RolesDescription" Text="{loc:T Settings.0444}" Style="{StaticResource RowSub}" FontSize="{DynamicResource Size.Menu}" Margin="0" VerticalAlignment="Center" />
+                                            </DockPanel>
+                                        </DockPanel>
+                                    </Border>
+
+                                    <Border x:Name="RolesEmptyState" Style="{StaticResource CatalogEmpty}"
+                                            Visibility="{Binding ShowsEmpty, Converter={StaticResource VisibleWhen}}">
+                                        <StackPanel HorizontalAlignment="Center">
+                                            <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE716;" />
+                                            <TextBlock Text="{loc:T Settings.RolesEmptyTitle}" FontSize="{DynamicResource Size.MenuHeading}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
+                                                       HorizontalAlignment="Center" TextAlignment="Center" Margin="0,0,0,6" />
+                                            <TextBlock x:Name="RolesEmptyDescription" Text="{loc:T Settings.0444}" Style="{StaticResource EmptyText}" TextWrapping="Wrap" MaxWidth="420" Margin="0,0,0,16" />
+                                            <Button x:Name="RolesEmptyNewButton" Style="{StaticResource CardPrimaryButton}" HorizontalAlignment="Center"
+                                                    Command="{Binding NewRoleCommand}"
+                                                    AutomationProperties.Name="{loc:T Settings.0108}" AutomationProperties.HelpText="{loc:T Settings.0445}">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
+                                                    <TextBlock Text="{loc:T Settings.0108}" />
+                                                </StackPanel>
+                                            </Button>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- 角色卡片：标题行点一下展开 / 收起（ToggleButton，读屏念出展开状态），右侧“编辑”打开编辑窗口 -->
+                                    <ItemsControl x:Name="RolesCatalog" ItemsSource="{Binding Items}" Focusable="False" AutomationProperties.Name="{loc:T Settings.0446}"
+                                                  Visibility="{Binding HasItems, Converter={StaticResource VisibleWhen}}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Style="{StaticResource Secondary.FlatRow}" Padding="6,8,12,8">
+                                                    <StackPanel>
+                                                        <DockPanel>
+                                                            <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" VerticalAlignment="Center" Margin="8,0,0,0"
+                                                                    Command="{Binding EditCommand}" AutomationProperties.Name="{Binding EditAccessibleName}">
+                                                                <StackPanel Orientation="Horizontal">
+                                                                    <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE70F;" FontSize="12" Margin="0,1,6,0" />
+                                                                    <TextBlock Text="{loc:T Common.Edit}" />
+                                                                </StackPanel>
+                                                            </Button>
+                                                            <ToggleButton Style="{StaticResource RoleHeaderToggle}" IsChecked="{Binding IsExpanded}"
+                                                                          AutomationProperties.Name="{Binding HeaderAccessibleName}">
+                                                                <DockPanel>
+                                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding UsageText}" Visibility="{Binding AgentCount, Converter={StaticResource VisibleWhen}}" Style="{StaticResource Text.Caption}" FontWeight="Normal"
+                                                                               VerticalAlignment="Center" Margin="12,0,0,0" />
+                                                                    <TextBlock FontSize="10" Margin="0,1,10,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}">
+                                                                        <TextBlock.Style>
+                                                                            <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
+                                                                                <Setter Property="Text" Value="&#xE76C;" />
+                                                                                <Style.Triggers>
+                                                                                    <DataTrigger Binding="{Binding IsExpanded}" Value="True">
+                                                                                        <Setter Property="Text" Value="&#xE70D;" />
+                                                                                    </DataTrigger>
+                                                                                </Style.Triggers>
+                                                                            </Style>
+                                                                        </TextBlock.Style>
+                                                                    </TextBlock>
+                                                                    <StackPanel Orientation="Horizontal">
+                                                                        <TextBlock Text="{Binding DisplayName}" FontSize="{DynamicResource Size.MenuLead}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
+                                                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                                    </StackPanel>
+                                                                </DockPanel>
+                                                            </ToggleButton>
+                                                        </DockPanel>
+
+                                                        <!-- 展开后只读：能做的事、角色提示词；自定义角色在这里删除（两步确认） -->
+                                                        <StackPanel Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}" Margin="30,4,0,8"
+                                                                    behaviors:Motion.RevealOffsetY="-6">
+                                                            <TextBlock Text="{loc:T Settings.0447}" Style="{StaticResource Text.Section}" Visibility="Collapsed" />
+                                                            <TextBlock Text="{Binding PermissionSummary}" FontWeight="Medium" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" FontSize="{DynamicResource Size.MenuBody}" Visibility="Collapsed" />
+                                                            <TextBlock Text="{Binding PermissionSummaryDetail}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" Visibility="Collapsed" />
+
+                                                            <TextBlock Text="{loc:T Settings.0448}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,6" />
+                                                            <Border Style="{StaticResource Secondary.InsetPanel}">
+                                                                <TextBlock Text="{Binding PromptText}" TextWrapping="Wrap" FontSize="{DynamicResource Size.MenuBody}">
                                                                     <TextBlock.Style>
-                                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
-                                                                            <Setter Property="Text" Value="&#xE76C;" />
+                                                                        <Style TargetType="TextBlock">
+                                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
                                                                             <Style.Triggers>
-                                                                                <DataTrigger Binding="{Binding IsExpanded}" Value="True">
-                                                                                    <Setter Property="Text" Value="&#xE70D;" />
+                                                                                <DataTrigger Binding="{Binding HasPrompt}" Value="False">
+                                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                                                                    <Setter Property="FontStyle" Value="Italic" />
                                                                                 </DataTrigger>
                                                                             </Style.Triggers>
                                                                         </Style>
                                                                     </TextBlock.Style>
                                                                 </TextBlock>
+                                                            </Border>
+
+                                                            <StackPanel Margin="0,12,0,0" Visibility="{Binding ShowsDelete, Converter={StaticResource VisibleWhen}}">
                                                                 <StackPanel Orientation="Horizontal">
-                                                                    <TextBlock Text="{Binding DisplayName}" FontSize="14" FontWeight="Medium" Foreground="{DynamicResource Brush.Text}"
-                                                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                                    <Button Command="{Binding DeleteCommand}" AutomationProperties.Name="{Binding DeleteAccessibleName}">
+                                                                        <Button.Style>
+                                                                            <Style TargetType="Button" BasedOn="{StaticResource DangerGhostButton}">
+                                                                                <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
+                                                                                <Style.Triggers>
+                                                                                    <DataTrigger Binding="{Binding IsConfirmingDelete}" Value="True">
+                                                                                        <Setter Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+                                                                                        <Setter Property="Padding" Value="14,6" />
+                                                                                    </DataTrigger>
+                                                                                </Style.Triggers>
+                                                                            </Style>
+                                                                        </Button.Style>
+                                                                        <StackPanel Orientation="Horizontal">
+                                                                            <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE74D;" FontSize="12" Margin="0,1,6,0" />
+                                                                            <TextBlock Text="{Binding DeleteText}" />
+                                                                        </StackPanel>
+                                                                    </Button>
+                                                                    <Button Style="{StaticResource GhostButton}" Content="{loc:T Common.Cancel}" FontSize="{DynamicResource Size.Menu}" Margin="6,0,0,0" Command="{Binding CancelDeleteCommand}"
+                                                                            AutomationProperties.Name="{loc:T Settings.0449}" Visibility="{Binding IsConfirmingDelete, Converter={StaticResource VisibleWhen}}" />
                                                                 </StackPanel>
-                                                            </DockPanel>
-                                                        </ToggleButton>
-                                                    </DockPanel>
-
-                                                    <!-- 展开后只读：能做的事、角色提示词；自定义角色在这里删除（两步确认） -->
-                                                    <StackPanel Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}" Margin="30,4,0,8"
-                                                                behaviors:Motion.RevealOffsetY="-6">
-                                                        <TextBlock Text="{loc:T Settings.0447}" Style="{StaticResource Text.Section}" Visibility="Collapsed" />
-                                                        <TextBlock Text="{Binding PermissionSummary}" FontWeight="Medium" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" FontSize="13.5" Visibility="Collapsed" />
-                                                        <TextBlock Text="{Binding PermissionSummaryDetail}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" Visibility="Collapsed" />
-
-                                                        <TextBlock Text="{loc:T Settings.0448}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,6" />
-                                                        <Border Style="{StaticResource Secondary.InsetPanel}">
-                                                            <TextBlock Text="{Binding PromptText}" TextWrapping="Wrap" FontSize="13.5">
-                                                                <TextBlock.Style>
-                                                                    <Style TargetType="TextBlock">
-                                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                                                                        <Style.Triggers>
-                                                                            <DataTrigger Binding="{Binding HasPrompt}" Value="False">
-                                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-                                                                                <Setter Property="FontStyle" Value="Italic" />
-                                                                            </DataTrigger>
-                                                                        </Style.Triggers>
-                                                                    </Style>
-                                                                </TextBlock.Style>
-                                                            </TextBlock>
-                                                        </Border>
-
-                                                        <StackPanel Margin="0,12,0,0" Visibility="{Binding ShowsDelete, Converter={StaticResource VisibleWhen}}">
-                                                            <StackPanel Orientation="Horizontal">
-                                                                <Button Command="{Binding DeleteCommand}" AutomationProperties.Name="{Binding DeleteAccessibleName}">
-                                                                    <Button.Style>
-                                                                        <Style TargetType="Button" BasedOn="{StaticResource DangerGhostButton}">
-                                                                            <Setter Property="FontSize" Value="13" />
-                                                                            <Style.Triggers>
-                                                                                <DataTrigger Binding="{Binding IsConfirmingDelete}" Value="True">
-                                                                                    <Setter Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
-                                                                                    <Setter Property="Padding" Value="14,6" />
-                                                                                </DataTrigger>
-                                                                            </Style.Triggers>
-                                                                        </Style>
-                                                                    </Button.Style>
-                                                                    <StackPanel Orientation="Horizontal">
-                                                                        <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE74D;" FontSize="12" Margin="0,1,6,0" />
-                                                                        <TextBlock Text="{Binding DeleteText}" />
-                                                                    </StackPanel>
-                                                                </Button>
-                                                                <Button Style="{StaticResource GhostButton}" Content="{loc:T Common.Cancel}" FontSize="13" Margin="6,0,0,0" Command="{Binding CancelDeleteCommand}"
-                                                                        AutomationProperties.Name="{loc:T Settings.0449}" Visibility="{Binding IsConfirmingDelete, Converter={StaticResource VisibleWhen}}" />
+                                                                <TextBlock Text="{Binding DeleteUnavailableText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="2,6,0,0"
+                                                                           Visibility="{Binding DeleteUnavailableText, Converter={StaticResource VisibleWhen}}" />
+                                                                <TextBlock Text="{loc:T Settings.0450}" Style="{StaticResource Text.Caption}" Margin="2,6,0,0"
+                                                                           Foreground="{DynamicResource Brush.Warning}" behaviors:LiveRegion.IsLive="True"
+                                                                           Visibility="{Binding IsConfirmingDelete, Converter={StaticResource VisibleWhen}}" />
+                                                                <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}"
+                                                                           Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
                                                             </StackPanel>
-                                                            <TextBlock Text="{Binding DeleteUnavailableText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="2,6,0,0"
-                                                                       Visibility="{Binding DeleteUnavailableText, Converter={StaticResource VisibleWhen}}" />
-                                                            <TextBlock Text="{loc:T Settings.0450}" Style="{StaticResource Text.Caption}" Margin="2,6,0,0"
-                                                                       Foreground="{DynamicResource Brush.Warning}" behaviors:LiveRegion.IsLive="True"
-                                                                       Visibility="{Binding IsConfirmingDelete, Converter={StaticResource VisibleWhen}}" />
-                                                            <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}"
-                                                                       Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
                                                         </StackPanel>
                                                     </StackPanel>
-                                                </StackPanel>
-                                            </Border>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
                             </StackPanel>
-                        </StackPanel>
+                        </Border>
 
                         <!-- 应用更新 -->
                         <StackPanel x:Name="UpdatePanel" DataContext="{Binding Update}" behaviors:Motion.RevealOffsetY="6"
@@ -1597,13 +1715,13 @@
                                 <DockPanel>
                                     <Button DockPanel.Dock="Right" Content="{loc:T Chat.0685}" Style="{StaticResource GhostButton}" Margin="10,0,0,0"
                                             Command="{Binding DismissOutcomeCommand}" AutomationProperties.Name="{loc:T Settings.0455}" />
-                                    <TextBlock x:Name="UpdateOutcomeText" Text="{Binding OutcomeNoticeText}" Style="{StaticResource Text.Body}" FontSize="12.5" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="UpdateOutcomeText" Text="{Binding OutcomeNoticeText}" Style="{StaticResource Text.Body}" FontSize="{DynamicResource Size.MenuCaption}" TextWrapping="Wrap" VerticalAlignment="Center" />
                                 </DockPanel>
                             </Border>
 
                             <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12"
                                     Visibility="{Binding ShowMinimumSupportedBanner, Converter={StaticResource VisibleWhen}}">
-                                <TextBlock x:Name="MinimumSupportedWarningText" Text="{Binding MinimumSupportedWarningText}" Style="{StaticResource Text.Body}" FontSize="12.5" TextWrapping="Wrap" />
+                                <TextBlock x:Name="MinimumSupportedWarningText" Text="{Binding MinimumSupportedWarningText}" Style="{StaticResource Text.Body}" FontSize="{DynamicResource Size.MenuCaption}" TextWrapping="Wrap" />
                             </Border>
 
                             <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12"
@@ -1620,26 +1738,30 @@
                                 </DockPanel>
                             </Border>
 
-                            <Border Style="{StaticResource Group}" Margin="0,0,0,14">
+                            <Border x:Name="UpdateSummaryCard" Style="{StaticResource Group}" Margin="0,0,0,14">
                                 <StackPanel>
-                                    <DockPanel Margin="0,0,0,10">
-                                        <StackPanel x:Name="UpdateHeaderActions" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="14,0,0,0">
-                                            <Button x:Name="OpenReleasePageButton" Content="{loc:T Settings.0563}" Style="{StaticResource CardSecondaryButton}" Margin="0,0,8,0"
-                                                    Command="{Binding OpenReleasePageCommand}"
+                                    <DockPanel x:Name="UpdateHeader">
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                            <Button x:Name="OpenReleasePageButton" Style="{StaticResource ToolbarIconButton}" Content="&#xE8A7;" Margin="0,0,4,0"
+                                                    Command="{Binding OpenReleasePageCommand}" ToolTip="{loc:T Settings.0563}"
                                                     AutomationProperties.Name="{loc:T Settings.0564}" />
-                                            <Button x:Name="CheckUpdatesButton" Content="{loc:T Chat.0650}" Style="{StaticResource CardPrimaryButton}"
-                                                    Command="{Binding CheckCommand}" IsEnabled="{Binding CanCheck}"
-                                                    AutomationProperties.Name="{loc:T Chat.0650}"
+                                            <Button x:Name="CheckUpdatesButton" Style="{StaticResource ToolbarIconButton}" Content="&#xE72C;"
+                                                    Command="{Binding CheckCommand}" IsEnabled="{Binding CanCheck}" Foreground="{DynamicResource Brush.AccentStrong}"
+                                                    ToolTip="{loc:T Chat.0650}" AutomationProperties.Name="{loc:T Chat.0650}"
                                                     AutomationProperties.HelpText="{Binding CheckButtonToolTip}" />
                                         </StackPanel>
-                                        <StackPanel>
-                                            <TextBlock x:Name="CurrentVersionText" Text="{Binding CurrentVersionText}" FontSize="14.5" FontWeight="Medium" Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap" />
-                                            <TextBlock Text="{Binding InstallSourceText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,3,0,0" />
-                                            <TextBlock x:Name="UpdateTargetText" Text="{Binding ServerTargetText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
-                                        </StackPanel>
+                                        <controls:HubIcon Kind="Download" Style="{StaticResource SectionIcon}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                        <TextBlock x:Name="CurrentVersionText" Text="{Binding CurrentVersionText}" Style="{StaticResource SettingPrimaryTitle}" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                    <TextBlock Text="{Binding InstallSourceText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                                    <DockPanel HorizontalAlignment="Left" Margin="0,2,0,10">
+                                        <settings:SettingsHint DockPanel.Dock="Right" x:Name="UpdateTargetHelp" Margin="2,0,0,0" Visibility="{Binding IsGitHubReleasesSource, Converter={StaticResource VisibleWhen}}"
+                                                               ToolTip="{loc:T Settings.0561}" AutomationProperties.Name="{loc:T Settings.0560}" />
+                                        <TextBlock x:Name="UpdateTargetText" Text="{Binding ServerTargetText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
                                     </DockPanel>
 
-                                    <TextBlock x:Name="UpdateStatusText" Text="{Binding StatusText}" Style="{StaticResource Text.Body}" FontSize="13" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="UpdateStatusText" Text="{Binding StatusText}" Style="{StaticResource Text.Body}" FontSize="{DynamicResource Size.Menu}" TextWrapping="Wrap"
+                                               Visibility="{Binding StatusText, Converter={StaticResource VisibleWhen}}" />
                                     <TextBlock Text="{Binding LastCheckedText}" Style="{StaticResource Text.Caption}" Margin="0,3,0,0"
                                                Visibility="{Binding HasLastChecked, Converter={StaticResource VisibleWhen}}" />
 
@@ -1669,8 +1791,12 @@
                                                   IsChecked="{Binding AutoCheckEnabled}" VerticalAlignment="Center"
                                                   AutomationProperties.Name="{loc:T Settings.0459}"
                                                   AutomationProperties.HelpText="{Binding AutoCheckHelpText}" />
-                                        <TextBlock Text="{loc:T Settings.0459}" Style="{StaticResource RowLabel}"
-                                                   VerticalAlignment="Center" Margin="0,0,14,0" />
+                                        <DockPanel HorizontalAlignment="Left" Margin="0,0,14,0">
+                                            <settings:SettingsHint DockPanel.Dock="Right" x:Name="AutoUpdateHelp" Margin="2,0,0,0"
+                                                                   ToolTip="{Binding AutoCheckHelpText}" AutomationProperties.Name="{loc:T Settings.0459}" />
+                                            <TextBlock Text="{loc:T Settings.0459}" Style="{StaticResource RowLabel}"
+                                                       VerticalAlignment="Center" />
+                                        </DockPanel>
                                     </DockPanel>
                                 </StackPanel>
                             </Border>
@@ -1696,7 +1822,7 @@
                                     Visibility="{Binding IsUpToDate, Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Orientation="Horizontal">
                                     <Ellipse Width="8" Height="8" Fill="{DynamicResource Brush.Work.Done}" Margin="0,0,8,0" VerticalAlignment="Center" />
-                                    <TextBlock Text="{loc:T Settings.0461}" Style="{StaticResource Text.Body}" FontSize="12.5" VerticalAlignment="Center" />
+                                    <TextBlock Text="{loc:T Settings.0461}" Style="{StaticResource Text.Body}" FontSize="{DynamicResource Size.MenuCaption}" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Border>
 
@@ -1749,7 +1875,7 @@
 
                                     <Border Style="{StaticResource Secondary.CalloutInfo}" Margin="0,0,0,12"
                                             Visibility="{Binding IsPortableBuild, Converter={StaticResource VisibleWhen}}">
-                                        <TextBlock x:Name="PortableMigrationBanner" Text="{Binding PortableMigrationNotice}" Style="{StaticResource Text.Body}" FontSize="12" TextWrapping="Wrap" />
+                                        <TextBlock x:Name="PortableMigrationBanner" Text="{Binding PortableMigrationNotice}" Style="{StaticResource Text.Body}" FontSize="{DynamicResource Size.MenuSub}" TextWrapping="Wrap" />
                                     </Border>
 
                                     <Border x:Name="ReleaseNotesContainer" Style="{StaticResource Secondary.InsetPanel}">
@@ -1757,7 +1883,7 @@
                                             <TextBlock Text="{loc:T Settings.0462}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,0,0,4" />
                                             <controls:SelectableMessage x:Name="ReleaseNotesText" HorizontalAlignment="Stretch"
                                                                         behaviors:RichText.Text="{Binding ReleaseNotesText}"
-                                                                        FontSize="12.5" LineHeight="19" Foreground="{DynamicResource Brush.Text}"
+                                                                        FontSize="{DynamicResource Size.MenuCaption}" LineHeight="{DynamicResource Line.MenuCaption}" Foreground="{DynamicResource Brush.Text}"
                                                                         AutomationProperties.Name="{loc:T Settings.0462}" />
                                         </StackPanel>
                                     </Border>

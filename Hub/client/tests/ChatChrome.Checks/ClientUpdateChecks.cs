@@ -1387,6 +1387,16 @@ internal static class ClientUpdateChecks
                     Drain();
                     AssertAboveNotesAndInViewport(downloadBtn, "long-notes-narrow-560x480");
                     Save(allSettings, screenshots, "client-update-long-notes-narrow560.png");
+                    SettingsHeaderChecks.Check(allSettings, allSettings, screenshots, "updates", "UpdateSummaryCard", "UpdateHeader",
+                        "UpdateSourceRow", ["OpenReleasePageButton", "CheckUpdatesButton"], () =>
+                        {
+                            var update = model.Update;
+                            Assert(!((TextBlock)allSettings.FindName("UpdateStatusText")).IsVisible
+                                && ((TextBlock)allSettings.FindName("LatestVersionHeader")).IsVisible && update.HasLastChecked,
+                                "a release should be announced once with a last-checked time");
+                            Assert(update.LastCheckedText!.StartsWith(Loc.F("Update.0094", string.Empty), StringComparison.Ordinal),
+                                "last-checked label did not follow the settings language");
+                        }, leadingControl: "CurrentVersionText");
 
                     allSettings.Width = 920;
                     allSettings.Height = 660;

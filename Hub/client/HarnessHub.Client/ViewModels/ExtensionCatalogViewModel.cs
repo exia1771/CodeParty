@@ -49,7 +49,8 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
     public bool IsSkillEmpty => !loading && Sources.Count == 0 && Error is null;
     public bool IsLoading => loading && Sources.Count == 0;
     public bool IsRefreshing => loading;
-    public string RefreshText => loading ? Loc.T("Settings.0003") : Loc.T("Common.Refresh");
+    public string RefreshText => loading ? Loc.T("Settings.0003")
+        : hasRefreshed ? $"{Loc.T("Common.Refresh")} · {LastRefreshedText}" : Loc.T("Common.Refresh");
     public string LastRefreshedText => lastRefreshed is { } value ? Loc.F("Settings.0061", value.ToLocalTime()) : "";
     public bool HasRefreshed => hasRefreshed;
     public bool CanRefresh => opened && !loading;
@@ -116,7 +117,6 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
             var active = connectors.Where(item => item.RevokedAt is null && activeAgentIds.Contains(item.AgentId)).ToArray();
 
             var values = new List<ExtensionCatalogSource>(active.Length);
-            var failures = new List<string>();
             foreach (var connector in active)
             {
                 var previous = Sources.FirstOrDefault(source => source.ConnectorId == connector.ConnectorId);
@@ -137,7 +137,6 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
                     if (!Current(owner)) return;
                     readError = UiError.From(exception).Message;
                     view = previous?.View;
-                    failures.Add($"{connector.AgentName ?? Loc.T("Ui.0046")}：{readError}");
                 }
 
                 values.Add(new ExtensionCatalogSource(
@@ -151,7 +150,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
             Sources.Clear();
             foreach (var item in values) Sources.Add(item);
 
-            if (failures.Count == 0)
+            if (!values.Any(source => source.HasReadError))
             {
                 lastRefreshed = DateTimeOffset.Now;
                 hasRefreshed = true;
@@ -159,7 +158,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
             }
             else
             {
-                Error = Loc.T("Settings.0062") + string.Join("；", failures);
+                Error = Loc.T("Settings.0062");
             }
 
             CatalogChanged?.Invoke();
@@ -244,17 +243,11 @@ public sealed class ExtensionCatalogSource : ObservableObject
         : !View.Online ? Loc.T("Settings.0068")
         : Loc.F("Settings.0070", Entries.Count);
 
-    public string McpStatus => HasReadError
-        ? View?.Catalog is null ? Loc.T("Settings.0065") : Loc.T("Settings.0066")
-        : View?.Catalog is null ? Loc.T("Settings.0067")
-        : !View.Online ? Loc.T("Settings.0068")
-        : Loc.F("Settings.SharedMcpCountFormat", McpCount);
+    public string McpStatus => CategoryStatus(HasMcpEntries, "Settings.McpEmpty");
+    public string SkillStatus => CategoryStatus(HasSkillEntries, "Settings.SkillEmpty");
 
-    public string SkillStatus => HasReadError
-        ? View?.Catalog is null ? Loc.T("Settings.0065") : Loc.T("Settings.0066")
-        : View?.Catalog is null ? Loc.T("Settings.0067")
-        : !View.Online ? Loc.T("Settings.0068")
-        : Loc.F("Settings.SkillCountFormat", SkillCount);
+    private string CategoryStatus(bool hasEntries, string emptyKey) =>
+        IsStale || View?.Catalog is null ? Status : hasEntries ? string.Empty : Loc.T(emptyKey);
 
     public string ReadErrorText => ReadError ?? "";
 }

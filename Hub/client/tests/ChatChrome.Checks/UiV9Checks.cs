@@ -41,9 +41,13 @@ internal static class UiV9Checks
     {
         CheckRailBrandIconAndTwoLineSessionList(screenshots);
         CheckSettingsVisualOverhaulAndFonts(screenshots);
-        CheckSettingsProfileRolesAndNavScrollbar(screenshots);
+        // Role loading awaits the service gateway before adding to a WPF-bound collection.
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        try { CheckSettingsProfileRolesAndNavScrollbar(screenshots); }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
         CheckProfileTeamAndGenerationRace();
-        Console.WriteLine("PASS: UI v9 (BrandToggleIcon collapse/expand, 2-line session list with trace summary & idle icon hidden, Material settings cards/pill switches/color-only nav icons/3 independent font cards/no redundant status/no Deleted nav/profile auto-save & team-generation isolation/roles empty state & error/left nav independent scrollbar)");
+        Console.WriteLine("PASS: UI v9 (BrandToggleIcon collapse/expand, 2-line session list with trace summary & idle icon hidden, Material settings cards/pill switches/color-only nav icons/3 independent font rows/no redundant status/no Deleted nav/profile auto-save & team-generation isolation/roles empty state & error/left nav independent scrollbar)");
     }
 
     private static void CheckRailBrandIconAndTwoLineSessionList(string? screenshots)
@@ -387,7 +391,7 @@ internal static class UiV9Checks
             Assert(Math.Abs(track.CornerRadius.TopLeft - 11) < 0.1 && Math.Abs(thumb.CornerRadius.TopLeft - 8) < 0.1,
                 $"ToggleSwitch is not pill-shaped (track={track.CornerRadius.TopLeft}, thumb={thumb.CornerRadius.TopLeft})");
 
-            // 5. Three independent rounded font cards (upper: name + size + reset; lower: Attachment 2 recessed sub-area with stacked Chinese/English rows).
+            // 5. Three rows in one card with independent Chinese, Latin and size controls.
             var options = (ItemsControl)window.FindName("FontOptions");
             var fontCards = Descendants<Border>(options).Where(b => b.Name == "FontCard" && b.IsVisible).ToArray();
             var pickers = Descendants<ComboBox>(options).Where(c => c.Name == "FamilyPicker" && c.IsVisible).ToArray();
@@ -397,24 +401,17 @@ internal static class UiV9Checks
                 $"Expected 3 independent FontCard rows with 3 pickers/inputs each (cards={fontCards.Length}, en={pickers.Length}, zh={chinese.Length}, px={inputs.Length})");
             for (var i = 0; i < fontCards.Length; i++)
             {
-                Assert(Math.Abs(fontCards[i].CornerRadius.TopLeft - 12) < 0.1,
-                    $"FontCard[{i}] corner radius expected 12, got {fontCards[i].CornerRadius.TopLeft}");
-                var cnBounds = chinese[i].TransformToAncestor(fontCards[i]).TransformBounds(new Rect(chinese[i].RenderSize));
-                var enBounds = pickers[i].TransformToAncestor(fontCards[i]).TransformBounds(new Rect(pickers[i].RenderSize));
-                Assert(enBounds.Top >= cnBounds.Bottom + 4,
-                    $"FontCard[{i}] Chinese/English rows should be stacked vertically (cn.Bottom={cnBounds.Bottom:F1}, en.Top={enBounds.Top:F1})");
-                Assert(Math.Abs(cnBounds.Width - enBounds.Width) < 1.0 && Math.Abs(cnBounds.Right - enBounds.Right) < 1.0,
-                    $"FontCard[{i}] Chinese/English pickers should align on right edge with matching widths (cn={cnBounds.Width:F1}, en={enBounds.Width:F1})");
-                if (i > 0)
-                {
-                    var prev = fontCards[i - 1].TransformToAncestor(options).TransformBounds(new Rect(fontCards[i - 1].RenderSize));
-                    var curr = fontCards[i].TransformToAncestor(options).TransformBounds(new Rect(fontCards[i].RenderSize));
-                    Assert(curr.Top - prev.Bottom >= 10,
-                        $"FontCard[{i}] missing vertical gap from previous card (gap={curr.Top - prev.Bottom:F1})");
-                }
+                var cn = chinese[i].TransformToAncestor(fontCards[i]).TransformBounds(new Rect(chinese[i].RenderSize));
+                var en = pickers[i].TransformToAncestor(fontCards[i]).TransformBounds(new Rect(pickers[i].RenderSize));
+                var sizeField = Descendants<FontSizePicker>(fontCards[i]).Single();
+                var size = sizeField.TransformToAncestor(fontCards[i]).TransformBounds(new Rect(sizeField.RenderSize));
+                Assert(cn.Width >= 130 && Math.Abs(cn.Width - en.Width) <= 1 && en.Left - cn.Right >= 6
+                    && size.Left - en.Right >= 4 && Math.Abs(cn.Bottom - en.Bottom) <= 1
+                    && Math.Abs(en.Bottom - size.Bottom) <= 1 && size.Right <= fontCards[i].ActualWidth + 1,
+                    $"font row {i} must align two usable family pickers and the size picker ({cn}, {en}, {size})");
+                Assert(i == 0 ? fontCards[i].BorderThickness.Top == 0 : fontCards[i].BorderThickness.Top == 1,
+                    $"font row {i} has a missing or extra separator");
             }
-            Assert(pickers.Concat(chinese).All(p => p.ActualWidth >= 220),
-                $"Wide font pickers too narrow: min={pickers.Concat(chinese).Min(p => p.ActualWidth):F1}");
 
             Save(window, screenshots, "ui-v9-settings-appearance-light.png");
             var scroll = (ScrollViewer)window.FindName("ContentScroll");
@@ -745,6 +742,18 @@ internal static class UiV9Checks
             Drain();
             Assert(!rolesEmpty.IsVisible && rolesTopBtn.IsVisible && rolesDesc.IsVisible,
                 "Populated roles page should hide empty state and show top guidance + create button");
+
+            var rolesCatalog = (ItemsControl)window.FindName("RolesCatalog");
+            Assert(!shell.AllSettings.Roles.HasError && !rolesErrBlock.IsVisible && rolesCatalog.Items.Count == 1
+                && Descendants<TextBlock>(rolesCatalog).Any(t => t.IsVisible && t.Text == rolesList[0].DisplayName),
+                "a successful refresh must clear the earlier error and render the loaded role");
+            SettingsHeaderChecks.Check(window, window, screenshots, "roles", "RolesCard", "RolesHeader",
+                "RolesCatalog", ["RolesTopNewButton"]);
+            SettingsHeaderChecks.Invoke(rolesTopBtn);
+            var newRoleWindow = window.OwnedWindows.OfType<RoleEditWindow>().Single();
+            SettingsUsabilityChecks.CheckHint(newRoleWindow, "RolePromptHelp", "Settings.0477");
+            newRoleWindow.Close();
+            Drain();
 
             // === 3. Left Nav DialogScrollViewer independent scrollbar column (wide & narrow 560 DIP) ===
             var navScroll = (ScrollViewer)window.FindName("NavScroll");

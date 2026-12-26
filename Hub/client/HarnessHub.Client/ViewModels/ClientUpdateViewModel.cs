@@ -49,7 +49,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
     private bool hasPartialDownload;
     private string? verifiedPackagePath;
     private string statusText = Loc.T("Update.0060");
-    private string? lastCheckedText;
+    private DateTimeOffset? lastCheckedAt;
     private string? errorText;
     private string? outcomeNoticeText;
     private double downloadProgress;
@@ -106,7 +106,9 @@ public sealed class ClientUpdateViewModel : ObservableObject
         ? Loc.F("Update.0061", (service.VersionSnapshot.CommitSha is { Length: > 7 } sha ? sha[..7] : service.VersionSnapshot.CommitSha ?? "unknown"))
         : service.CurrentVersion.CoreAndPreRelease;
 
-    public string InstallSourceText => service.VersionSnapshot.SourceLabel;
+    public string InstallSourceText => service.VersionSnapshot.IsDevelopmentBuild
+        ? Loc.T("Update.0030")
+        : service.VersionSnapshot.SourceLabel;
     public bool IsPortableBuild => !service.VersionSnapshot.IsInstalledBuild;
     public string PortableMigrationNotice => service.VersionSnapshot.UsesPortableUpdates
         ? Loc.T("Update.0062")
@@ -276,19 +278,15 @@ public sealed class ClientUpdateViewModel : ObservableObject
         private set => SetProperty(ref statusText, value);
     }
 
-    public string? LastCheckedText
-    {
-        get => lastCheckedText;
-        private set
-        {
-            if (SetProperty(ref lastCheckedText, value))
-            {
-                OnPropertyChanged(nameof(HasLastChecked));
-            }
-        }
-    }
+    public string? LastCheckedText => lastCheckedAt is { } when ? FormatCheckedTime(when) : null;
+    public bool HasLastChecked => lastCheckedAt.HasValue;
 
-    public bool HasLastChecked => !string.IsNullOrWhiteSpace(LastCheckedText);
+    private void MarkChecked()
+    {
+        lastCheckedAt = DateTimeOffset.Now;
+        OnPropertyChanged(nameof(LastCheckedText));
+        OnPropertyChanged(nameof(HasLastChecked));
+    }
 
     public string? ErrorText
     {
@@ -499,7 +497,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
                     HasPartialDownload = false;
                     if (userInitiated)
                     {
-                        LastCheckedText = FormatCheckedTime(DateTimeOffset.Now);
+                        MarkChecked();
                         State = UpdateUiState.UnsupportedByServer;
                         StatusText = outcome.Message;
                     }
@@ -517,7 +515,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
                     HasPartialDownload = false;
                     if (userInitiated)
                     {
-                        LastCheckedText = FormatCheckedTime(DateTimeOffset.Now);
+                        MarkChecked();
                         State = UpdateUiState.NoReleasePublished;
                         StatusText = outcome.Message;
                     }
@@ -533,7 +531,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
                     VerifiedPackagePath = null;
                     IsBelowMinimumSupported = outcome.IsBelowMinimumSupported;
                     HasPartialDownload = false;
-                    LastCheckedText = FormatCheckedTime(DateTimeOffset.Now);
+                    MarkChecked();
                     State = UpdateUiState.UpToDate;
                     StatusText = outcome.Message;
                     break;
@@ -544,9 +542,10 @@ public sealed class ClientUpdateViewModel : ObservableObject
                     IsBelowMinimumSupported = outcome.IsBelowMinimumSupported;
                     HasPartialDownload = outcome.HasPartialDownload;
                     VerifiedPackagePath = outcome.VerifiedPackagePath;
-                    LastCheckedText = FormatCheckedTime(DateTimeOffset.Now);
+                    MarkChecked();
                     State = outcome.IsAlreadyDownloaded ? UpdateUiState.ReadyToInstall : UpdateUiState.Available;
-                    StatusText = outcome.Message;
+                    // The release card names the new version. Keep any additional verification feedback.
+                    StatusText = ShowUpdateCard && !outcome.IsAlreadyDownloaded ? string.Empty : outcome.Message;
                     break;
             }
         }

@@ -14,8 +14,8 @@
         <Setter Property="Foreground" Value="{DynamicResource Brush.Tip.Text}" />
         <Setter Property="Background" Value="{DynamicResource Brush.Tip}" />
         <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
-        <Setter Property="FontSize" Value="12.5" />
-        <Setter Property="FontFamily" Value="{DynamicResource Font.Ui}" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuCaption}" />
+        <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
         <Setter Property="Padding" Value="10,6" />
         <Setter Property="MaxWidth" Value="380" />
         <Setter Property="Template">

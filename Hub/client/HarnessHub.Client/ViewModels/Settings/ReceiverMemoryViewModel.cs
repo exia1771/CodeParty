@@ -51,13 +51,14 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
     private bool friend = true;
     private bool global = true;
     private string? error;
-    private string? saveStatus;
+    private bool showsError;
 
     internal ReceiverMemoryViewModel(ServiceGateway gateway)
     {
         this.gateway = gateway;
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => CanRefresh);
-        DismissErrorCommand = new RelayCommand(() => Error = null, () => HasError);
+        // Dismissing the detail must not report a failed discovery or save as synchronized.
+        DismissErrorCommand = new RelayCommand(() => ShowsError = false, () => ShowsError);
         ObserveLanguage<ReceiverMemoryViewModel>(static self =>
         {
             self.OnPropertyChanged(nameof(StatusText));
@@ -140,7 +141,7 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
             confirmed = null;
             IsReceiverUnsupported = false;
             Error = null;
-            saveStatus = null;
+            HasSaveStatus = false;
             OnPropertyChanged(nameof(HasSelection));
             OnPropertyChanged(nameof(SelectionDetail));
             OnPropertyChanged(nameof(HasSaveStatus));
@@ -151,7 +152,7 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
 
     public bool HasTargets => Targets.Count > 0;
     public bool HasSelection => SelectedTarget is not null;
-    public bool IsEmpty => !IsHubUnsupported && !IsRefreshing && !IsLoading && !HasTargets;
+    public bool IsEmpty => !IsHubUnsupported && !IsRefreshing && !IsLoading && !HasTargets && !HasError;
     public string SelectionDetail => SelectedTarget?.Detail ?? string.Empty;
 
     public bool CanRefresh => opened && !IsRefreshing && !IsSaving;
@@ -208,7 +209,9 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
         {
             if (SetProperty(ref error, value))
             {
+                ShowsError = HasError;
                 OnPropertyChanged(nameof(HasError));
+                OnPropertyChanged(nameof(IsEmpty));
                 OnPropertyChanged(nameof(StatusText));
             }
         }
@@ -216,7 +219,13 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
 
     public bool HasError => !string.IsNullOrWhiteSpace(Error);
 
-    public bool HasSaveStatus => !string.IsNullOrWhiteSpace(saveStatus);
+    public bool ShowsError
+    {
+        get => showsError;
+        private set => SetProperty(ref showsError, value);
+    }
+
+    public bool HasSaveStatus { get; private set; }
 
     public string StatusText
     {
@@ -226,10 +235,10 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
             if (IsRefreshing || IsLoading) return Loc.T("Memory.Settings.Loading");
             if (IsSaving) return Loc.T("Memory.Settings.Saving");
             if (IsReceiverUnsupported) return Loc.T("Memory.Settings.UnsupportedReceiver");
-            if (SelectedTarget is null) return Loc.T("Memory.Settings.NoReceiver");
             if (HasError) return Loc.T("Memory.Settings.Unavailable");
-            if (!HasSaveStatus && confirmed is not null) return Loc.F("Memory.Settings.Synced", confirmed.Revision);
-            return saveStatus ?? Loc.T("Memory.Settings.Loading");
+            if (SelectedTarget is null) return Loc.T("Memory.Settings.NoReceiver");
+            if (confirmed is null) return Loc.T("Memory.Settings.Unavailable");
+            return HasSaveStatus ? Loc.T("Memory.Settings.Saved") : Loc.F("Memory.Settings.Synced", confirmed.Revision);
         }
     }
 
@@ -272,6 +281,8 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
         var cts = new CancellationTokenSource();
         refreshCts = cts;
         IsRefreshing = true;
+        // A newer discovery owns the page even if it finds no targets.
+        IsLoading = false;
         IsReceiverUnsupported = false;
         confirmed = null;
         Error = null;
@@ -364,7 +375,7 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
         if (owner != epoch || !ReferenceEquals(SelectedTarget, target)) return;
         IsLoading = true;
         Error = null;
-        saveStatus = null;
+        HasSaveStatus = false;
         OnPropertyChanged(nameof(HasSaveStatus));
         try
         {
@@ -400,7 +411,7 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
             IsReceiverUnsupported = view.ErrorCode == "unsupported";
             Error = view.ErrorCode switch
             {
-                "unsupported" => Loc.T("Memory.Settings.UnsupportedReceiverDetail"),
+                "unsupported" => null, // The dedicated banner already contains this detail.
                 "unavailable" => Loc.T("Memory.Settings.UnavailableDetail"),
                 "conflict" => Loc.T("Memory.Settings.ConflictDetail"),
                 "corrupt" => Loc.T("Memory.Settings.CorruptDetail"),
@@ -411,7 +422,7 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
         }
         ApplySettings(settings);
         IsReceiverUnsupported = false;
-        saveStatus = null;
+        HasSaveStatus = false;
         OnPropertyChanged(nameof(HasSaveStatus));
         Error = null;
     }
@@ -444,7 +455,7 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
         };
         IsSaving = true;
         Error = null;
-        saveStatus = null;
+        HasSaveStatus = false;
         OnPropertyChanged(nameof(HasSaveStatus));
         try
         {
@@ -466,7 +477,7 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
                 return;
             }
             ApplySettings(settings);
-            saveStatus = Loc.T("Memory.Settings.Saved");
+            HasSaveStatus = true;
             OnPropertyChanged(nameof(HasSaveStatus));
             OnPropertyChanged(nameof(StatusText));
         }
@@ -503,6 +514,7 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
         OnPropertyChanged(nameof(CanEdit));
         OnPropertyChanged(nameof(CanEditScopes));
         OnPropertyChanged(nameof(CanRefresh));
+        CommandManager.InvalidateRequerySuggested();
         OnPropertyChanged(nameof(CanChangeTarget));
         OnPropertyChanged(nameof(StatusText));
         OnPropertyChanged(nameof(IsEmpty));

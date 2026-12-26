@@ -1126,7 +1126,7 @@ public sealed class KeyVaultViewModel : ObservableObject
             var next = await source.GetAsync(CancellationToken.None);
             if (!IsCurrent(generation, scope)) return;
             Apply(next);
-            StatusText = Entries.Count > 0 ? Loc.F("KeyVault.Status.Loaded", Entries.Count) : string.Empty;
+            StatusText = string.Empty;
         }
         catch (Exception)
         {

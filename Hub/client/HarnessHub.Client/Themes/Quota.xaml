@@ -20,11 +20,11 @@
         <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
         <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.TextMuted}" />
-        <Setter Property="TextElement.FontSize" Value="10.5" />
+        <Setter Property="TextElement.FontSize" Value="{DynamicResource Size.MenuTiny}" />
     </Style>
 
     <Style x:Key="Quota.Caption" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="11" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuSmall}" />
         <Setter Property="TextWrapping" Value="Wrap" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
     </Style>
@@ -33,10 +33,10 @@
     <DataTemplate x:Key="QuotaMeterRowTemplate" DataType="{x:Type members:QuotaMeterViewModel}">
         <StackPanel Margin="0,0,0,8" AutomationProperties.Name="{Binding AccessibleText}">
             <DockPanel>
-                <TextBlock x:Name="Value" DockPanel.Dock="Right" Text="{Binding ValueText}" Margin="8,0,0,0" FontSize="12.5" FontWeight="SemiBold"
-                           FontFamily="{DynamicResource Font.Display}" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
+                <TextBlock x:Name="Value" DockPanel.Dock="Right" Text="{Binding ValueText}" Margin="8,0,0,0" FontSize="{DynamicResource Size.MenuCaption}" FontWeight="SemiBold"
+                           FontFamily="{DynamicResource Font.MenuDisplay}" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding Label}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis" MaxWidth="140"
+                    <TextBlock Text="{Binding Label}" FontSize="{DynamicResource Size.MenuSub}" Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis" MaxWidth="140"
                                VerticalAlignment="Center" />
                     <Border x:Name="LevelChip" Style="{StaticResource Quota.Chip}" Visibility="{Binding HasLevelText, Converter={StaticResource Quota.VisibleWhen}}">
                         <TextBlock Text="{Binding LevelText}" />
@@ -84,7 +84,7 @@
     <!-- 悬浮提示里的“额度”小节：第一个来源的前几项（顺序由 Harness 决定），多出的引导点头像看详情 -->
     <DataTemplate x:Key="QuotaPreviewTemplate" DataType="{x:Type members:FriendQuotaViewModel}">
         <StackPanel AutomationProperties.Name="{Binding AccessibleText}">
-            <TextBlock Text="{loc:T Member.0004}" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource Brush.Text}" />
+            <TextBlock Text="{loc:T Member.0004}" FontSize="{DynamicResource Size.MenuCaption}" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource Brush.Text}" />
             <ItemsControl ItemsSource="{Binding PreviewMeters}" ItemTemplate="{StaticResource QuotaMeterRowTemplate}" Focusable="False" />
             <TextBlock Text="{Binding PreviewEmptyText}" Style="{StaticResource Quota.Caption}"
                        Visibility="{Binding PreviewEmptyText, Converter={StaticResource Quota.VisibleWhen}}" />
@@ -98,7 +98,7 @@
     <!-- 详情卡里的一个来源（Connector / 账号）：标题、全部额度项、更新时间、离线 / 刷新失败说明 -->
     <DataTemplate x:Key="QuotaSourceTemplate" DataType="{x:Type members:QuotaSourceViewModel}">
         <StackPanel Margin="0,4,0,10" AutomationProperties.Name="{Binding AccessibleText}">
-            <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource Brush.Text}"
+            <TextBlock Text="{Binding Title}" FontSize="{DynamicResource Size.MenuCaption}" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource Brush.Text}"
                        TextTrimming="CharacterEllipsis" />
             <ItemsControl ItemsSource="{Binding Meters}" ItemTemplate="{StaticResource QuotaMeterRowTemplate}" Focusable="False" />
             <TextBlock Text="{Binding EmptyText}" Style="{StaticResource Quota.Caption}" Margin="0,0,0,4"
@@ -118,7 +118,7 @@
         <Setter Property="MaxWidth" Value="120" />
         <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
         <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.Warning}" />
-        <Setter Property="TextElement.FontSize" Value="11" />
+        <Setter Property="TextElement.FontSize" Value="{DynamicResource Size.MenuSmall}" />
         <Style.Triggers>
             <DataTrigger Binding="{Binding Quota.TightLevel}" Value="{x:Static members:QuotaLevel.Critical}">
                 <Setter Property="Background" Value="{DynamicResource Brush.DangerSoft}" />

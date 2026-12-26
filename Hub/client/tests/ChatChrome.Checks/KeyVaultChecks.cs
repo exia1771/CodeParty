@@ -114,6 +114,8 @@ internal static class KeyVaultChecks
             Drain();
             ((FrameworkElement)view.FindName("GrantEditorPanel")).BringIntoView();
             Drain();
+            SettingsUsabilityChecks.CheckHint(view, "GrantPurposeHelp", "KeyVault.PurposeLengthHint");
+            Drain();
             Save(view, screenshots, "key-vault-grant-editor.png");
             var grantEditor = model.GrantEditor!;
             grantEditor.Friend = friend;
@@ -1314,6 +1316,7 @@ internal static class KeyVaultChecks
                 && window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Count() == 1,
                 "a repeated website create replaced the open editor or lost its sensitive draft");
 
+            SettingsUsabilityChecks.CheckHint(websiteDialog, "OriginHelp", "KeyVault.Website.Editor.OriginHelp");
             var siteOriginBox = (TextBox)websiteDialog.FindName("SiteOriginBox");
             var displayNameBox = (TextBox)websiteDialog.FindName("DisplayNameBox");
             var addCredentialButton = (Button)websiteDialog.FindName("AddCredentialButton");
@@ -1369,6 +1372,7 @@ internal static class KeyVaultChecks
             Assert(keyVault.Editor is not null, "the other credentials editor did not open");
             var credentialDialog = window.OwnedWindows.OfType<KeyVaultEntryEditorWindow>().Single();
             WaitStable(credentialDialog);
+            SettingsUsabilityChecks.CheckHint(credentialDialog, "PurposeHelp", "KeyVault.PurposeLengthHint");
             Save(credentialDialog, screenshots, "key-vault-token-create.png");
             var credentialEditor = keyVault.Editor!;
             credentialEditor.Token = "retained-token-secret";
@@ -1449,6 +1453,22 @@ internal static class KeyVaultChecks
                     "the Key Vault website section disappeared in the dark theme");
                 Save(window, screenshots, "key-vault-settings-dark-560.png");
             });
+            var narrowWebsites = Descendants<WebsiteAccountsView>(narrowPanel).Single(view => view.IsVisible);
+            SettingsHeaderChecks.Check(window, narrowWebsites, screenshots, "websites", "WebsiteCard", "WebsiteHeader",
+                "WebsiteGroupsList", ["RefreshWebsitesButton", "AddWebsiteAccountButton"], () =>
+                {
+                    SettingsHeaderChecks.Invoke((Button)narrowWebsites.FindName("RefreshWebsitesButton"));
+                    WaitFor(() => !keyVault.Websites.IsBusy && keyVault.Websites.HasGroups, "website refresh");
+                });
+            ((RadioButton)window.FindName("KeyVaultCredentialsCategory")).IsChecked = true;
+            WaitFor(() => keyVault.ShowCredentialsSection && !keyVault.IsBusy && keyVault.HasEntries, "credential list");
+            WaitStable(narrowPanel);
+            SettingsHeaderChecks.Check(window, narrowPanel, screenshots, "credentials", "CredentialsCard",
+                "CredentialsHeader", "EntryList", ["RefreshCredentialsButton", "NewEntryButton"], () =>
+                {
+                    SettingsHeaderChecks.Invoke((Button)narrowPanel.FindName("RefreshCredentialsButton"));
+                    WaitFor(() => !keyVault.IsBusy && keyVault.HasEntries, "credential refresh");
+                });
         }
         finally
         {
