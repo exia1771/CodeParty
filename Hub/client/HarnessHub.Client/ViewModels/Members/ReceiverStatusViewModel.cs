@@ -122,6 +122,8 @@ public sealed class ReceiverStatusViewModel
 
     /// <summary>The route's latest chat-level runtime as the receiver reported it (acp-participation §15.1); null when never sent.</summary>
     public ReceiverRuntime? Runtime { get; private init; }
+    internal string? SessionState { get; private init; }
+    internal ReceiverWorkspaceReport? Workspace { get; private init; }
     public ReceiverActiveTurn? ActiveTurn { get; private init; }
     public bool IsCurrentTurnEnded { get; private init; }
     public bool IsPaused { get; private init; }
@@ -183,6 +185,8 @@ public sealed class ReceiverStatusViewModel
             IsRetrying = !ReceiverTurnFacts.IsPauseCurrent(view) && !ReceiverTurnFacts.IsConfirmedEnded(view) && tone == ReceiverTone.Attention && IsUpstreamRetry(view),
             ActivitySince = view.ActivitySince,
             Runtime = view.Runtime,
+            SessionState = view.Session,
+            Workspace = view.Workspace,
             ActiveTurn = view.ActiveTurn,
             IsCurrentTurnEnded = ReceiverTurnFacts.IsConfirmedEnded(view),
             IsPaused = ReceiverTurnFacts.IsPauseCurrent(view),

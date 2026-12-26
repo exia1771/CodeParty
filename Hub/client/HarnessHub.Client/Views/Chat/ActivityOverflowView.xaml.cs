@@ -89,6 +89,49 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             KeyboardNavigation.SetDirectionalNavigation(root, embedded ? KeyboardNavigationMode.Continue : KeyboardNavigationMode.Contained);
         }));
 
+    public static readonly DependencyProperty IdleHoverSummaryProperty = DependencyProperty.RegisterAttached(
+        "IdleHoverSummary", typeof(bool), typeof(ActivityOverflowView),
+        new PropertyMetadata(false, OnIdleHoverSummaryChanged));
+
+    public static bool GetIdleHoverSummary(DependencyObject target) => (bool)target.GetValue(IdleHoverSummaryProperty);
+
+    public static void SetIdleHoverSummary(DependencyObject target, bool value) => target.SetValue(IdleHoverSummaryProperty, value);
+
+    private static void OnIdleHoverSummaryChanged(DependencyObject target, DependencyPropertyChangedEventArgs args)
+    {
+        if (target is not FrameworkElement surface) return;
+        if ((bool)args.NewValue)
+        {
+            if (surface.ToolTip is not System.Windows.Controls.ToolTip)
+            {
+                var tip = new System.Windows.Controls.ToolTip
+                {
+                    Placement = PlacementMode.Top,
+                    HasDropShadow = false,
+                    Background = Brushes.Transparent,
+                    BorderThickness = new Thickness(0),
+                    Padding = new Thickness(0),
+                    MaxWidth = 380
+                };
+                tip.SetResourceReference(Control.TemplateProperty, "RuntimeCardTemplate");
+                tip.SetResourceReference(ContentControl.ContentTemplateProperty, "MemberRuntimeCardTemplate");
+                tip.SetBinding(ContentControl.ContentProperty, new Binding("PlacementTarget.DataContext.Member.RuntimeCard")
+                {
+                    RelativeSource = new RelativeSource(RelativeSourceMode.Self)
+                });
+                surface.ToolTip = tip;
+            }
+            ToolTipService.SetInitialShowDelay(surface, 250);
+            ToolTipService.SetIsEnabled(surface, true);
+            return;
+        }
+
+        if (surface.ToolTip is System.Windows.Controls.ToolTip existing) existing.IsOpen = false;
+        surface.ClearValue(ToolTipProperty);
+        surface.ClearValue(ToolTipService.InitialShowDelayProperty);
+        surface.ClearValue(ToolTipService.IsEnabledProperty);
+    }
+
     private INotifyPropertyChanged? observedHost;
     private INotifyPropertyChanged? observedLayout;
     private INotifyPropertyChanged? observedGroup;
@@ -96,6 +139,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     private ReceiverTurnControlsViewModel? observedTurnControls;
     private readonly HashSet<ActivityRowViewModel> watchedRows = [];
     private readonly Dictionary<ActivityRowViewModel, MemberListSection> rowSectionState = [];
+    private readonly Dictionary<ActivityRowViewModel, ContentPresenter> memberCardCache = [];
     private readonly ObservableCollection<object> groupedMemberItems = [];
     private readonly MemberSectionHeader workingHeader = new(Loc.T("Members.Section.Working"), 0, isFirst: true);
     private readonly MemberSectionHeader pausedHeader = new(Loc.T("Member.0063"), 0, isFirst: false);
@@ -771,6 +815,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             CloseTaskDetailPopup(restoreFocus: false);
             CloseMemberDetailPopup(restoreFocus: false);
             ShowMembers(restoreFocus: false, animate: false);
+            ClearCachedCards();
             EffectiveGroup = group;
             trackedTurnRow = null;
             trackedTurnPendingAction = null;
@@ -822,6 +867,54 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         UpdateTurnFeedback();
     }
 
+    internal void AttachMemberCard(ActivityRowViewModel row, MemberCardSlot slot)
+    {
+        if (!memberCardCache.TryGetValue(row, out var presenter))
+        {
+            presenter = new ContentPresenter
+            {
+                Content = row,
+                ContentTemplate = (DataTemplate)FindResource("MemberCardContentTemplate"),
+                Focusable = false
+            };
+            memberCardCache[row] = presenter;
+        }
+        else if (!ReferenceEquals(presenter.Content, row))
+        {
+            presenter.Content = row;
+        }
+
+        if (ReferenceEquals(slot.Child, presenter)) return;
+        if (VisualTreeHelper.GetParent(presenter) is Decorator visualHost && !ReferenceEquals(visualHost, slot))
+            visualHost.Child = null;
+        else if (presenter.Parent is Decorator logicalHost && !ReferenceEquals(logicalHost, slot))
+            logicalHost.Child = null;
+        slot.Child = presenter;
+    }
+
+    private void DisposeCachedCard(ActivityRowViewModel row)
+    {
+        if (!memberCardCache.Remove(row, out var presenter)) return;
+        DetachCardPresenter(presenter);
+    }
+
+    private void ClearCachedCards()
+    {
+        if (memberCardCache.Count == 0) return;
+        foreach (var presenter in memberCardCache.Values)
+            DetachCardPresenter(presenter);
+        memberCardCache.Clear();
+    }
+
+    private static void DetachCardPresenter(ContentPresenter presenter)
+    {
+        if (VisualTreeHelper.GetParent(presenter) is Decorator visualHost)
+            visualHost.Child = null;
+        else if (presenter.Parent is Decorator logicalHost)
+            logicalHost.Child = null;
+        presenter.Content = null;
+    }
+
     private void RebuildGroupedItems(IEnumerable? source)
     {
         var all = source?.OfType<ActivityRowViewModel>().ToList() ?? [];
@@ -831,6 +924,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             PropertyChangedEventManager.RemoveHandler(stale, OnMemberRowPropertyChanged, string.Empty);
             watchedRows.Remove(stale);
             rowSectionState.Remove(stale);
+            DisposeCachedCard(stale);
         }
         foreach (var row in all)
         {
@@ -853,9 +947,12 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         AppendSection(MemberListSection.Idle, idleHeader, "Members.Section.Idle");
         AppendSection(MemberListSection.Abnormal, abnormalHeader, "Members.Section.Abnormal");
 
-        // Moving between working and paused keeps the same row controls and keyboard focus.
+        // Working, paused and idle share the unified member card (cached per row across section moves).
         static MemberListSection TemplateFor(ActivityRowViewModel row) =>
-            row.ListSection == MemberListSection.Paused ? MemberListSection.Working : row.ListSection;
+            row.ListSection == MemberListSection.Abnormal ? MemberListSection.Abnormal : MemberListSection.Working;
+        var focused = Keyboard.FocusedElement as UIElement;
+        var restoreFocus = focused is not null && FindAncestor<ActivityOverflowView>(focused) == this;
+        var mutated = false;
         var desiredSet = desired.ToHashSet(ReferenceEqualityComparer.Instance);
         for (var i = groupedMemberItems.Count - 1; i >= 0; i--)
         {
@@ -863,7 +960,10 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             if (!desiredSet.Contains(item)
                 || (item is ActivityRowViewModel r && rowSectionState.TryGetValue(r, out var prevSection) && prevSection != TemplateFor(r)))
             {
+                if (item is ActivityRowViewModel removed && (!desiredSet.Contains(item) || TemplateFor(removed) == MemberListSection.Abnormal))
+                    DisposeCachedCard(removed);
                 groupedMemberItems.RemoveAt(i);
+                mutated = true;
             }
         }
         for (var i = 0; i < desired.Count; i++)
@@ -873,6 +973,20 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             var at = groupedMemberItems.IndexOf(desired[i]);
             if (at >= 0) groupedMemberItems.Move(at, i);
             else groupedMemberItems.Insert(i, desired[i]);
+            mutated = true;
+        }
+
+        if (mutated && restoreFocus && focused is not null && !ReferenceEquals(Keyboard.FocusedElement, focused))
+        {
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+            {
+                if (IsLoaded && IsVisible && focused.IsVisible && focused.IsEnabled && focused.Focusable
+                    && FindAncestor<ActivityOverflowView>(focused) == this
+                    && (Keyboard.FocusedElement is null or Window))
+                {
+                    focused.Focus();
+                }
+            });
         }
     }
 
@@ -884,7 +998,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             return;
         }
         if (args.PropertyName is null or "" or nameof(ActivityRowViewModel.IsWorking) or nameof(ActivityRowViewModel.IsWorkingSection)
-            or nameof(ActivityRowViewModel.IsAbnormalSection) or nameof(ActivityRowViewModel.ListSection)
+            or nameof(ActivityRowViewModel.IsIdleSection) or nameof(ActivityRowViewModel.IsAbnormalSection) or nameof(ActivityRowViewModel.ListSection)
             or nameof(ActivityRowViewModel.AvatarConnection) or nameof(ActivityRowViewModel.HasWorkspaceFailure)
             or nameof(ActivityRowViewModel.LiveActivity) or nameof(ActivityRowViewModel.HasWorkspaceWarning) or nameof(ActivityRowViewModel.HasTurn)
             or nameof(ActivityRowViewModel.TurnAction) or nameof(ActivityRowViewModel.TurnEnabled))
@@ -1072,6 +1186,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             PropertyChangedEventManager.RemoveHandler(row, OnMemberRowPropertyChanged, string.Empty);
         watchedRows.Clear();
         rowSectionState.Clear();
+        ClearCachedCards();
     }
 
     private void OnHostPropertyChanged(object? sender, PropertyChangedEventArgs args)
@@ -1374,6 +1489,40 @@ public sealed class MemberSectionHeader : Mvvm.ObservableObject
     }
 }
 
+internal sealed class MemberCardSlot : Decorator
+{
+    public MemberCardSlot()
+    {
+        DataContextChanged += (_, _) => AttachToOwner();
+        Loaded += (_, _) => AttachToOwner();
+    }
+
+    protected override void OnVisualParentChanged(DependencyObject oldParent)
+    {
+        base.OnVisualParentChanged(oldParent);
+        if (VisualTreeHelper.GetParent(this) is null)
+        {
+            if (Child is not null) Child = null;
+            return;
+        }
+
+        AttachToOwner();
+    }
+
+    private void AttachToOwner()
+    {
+        if (DataContext is not ActivityRowViewModel row) return;
+        for (var node = VisualTreeHelper.GetParent(this); node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is ActivityOverflowView owner)
+            {
+                owner.AttachMemberCard(row, this);
+                return;
+            }
+        }
+    }
+}
+
 public sealed class MemberSectionTemplateSelector : DataTemplateSelector
 {
     public DataTemplate? HeaderTemplate { get; set; }
@@ -1384,9 +1533,9 @@ public sealed class MemberSectionTemplateSelector : DataTemplateSelector
     public override DataTemplate? SelectTemplate(object? item, DependencyObject container) => item switch
     {
         MemberSectionHeader => HeaderTemplate,
-        ActivityRowViewModel { ListSection: MemberListSection.Working or MemberListSection.Paused } => WorkingTemplate,
         ActivityRowViewModel { ListSection: MemberListSection.Abnormal } => AbnormalTemplate,
-        ActivityRowViewModel => IdleTemplate,
+        ActivityRowViewModel { ListSection: MemberListSection.Idle } => IdleTemplate ?? WorkingTemplate,
+        ActivityRowViewModel => WorkingTemplate,
         _ => base.SelectTemplate(item, container)
     };
 }

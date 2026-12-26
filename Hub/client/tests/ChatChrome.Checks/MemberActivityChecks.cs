@@ -494,7 +494,8 @@ internal static partial class ConversationBranchChecks
         CheckDelayedRemovePopupIsolation();
         CheckItem6GroupedMembersSubagentsAndStopFeedback(output);
         CheckUiV13HeaderAvatarAndSections(output);
-        Console.WriteLine("PASS: member activity, Item 6 grouped working/idle/abnormal/subagents/stop-feedback, UI v13 header hover-border/trash-only/avatar-only/new-session-online/transitions, current-activity duplicate-text & branch-switch locate, delayed-remove popup isolation, borders/focus/row-height/narrow-wrap, primary metrics, tools, plan, timeline navigation, pending cards, final message and branch reset");
+        CheckPersistentMemberStatusBarAndCompaction(output);
+        Console.WriteLine("PASS: member activity, persistent status bar & idle hover/compaction, Item 6 grouped working/idle/abnormal/subagents/stop-feedback, UI v13 header hover-border/trash-only/avatar-only/new-session-online/transitions, current-activity duplicate-text & branch-switch locate, delayed-remove popup isolation, borders/focus/row-height/narrow-wrap, primary metrics, tools, plan, timeline navigation, pending cards, final message and branch reset");
     }
 
     private static void AssertInlineActionAndFocus(Button button, bool focusOutlineOnly = false)
@@ -801,7 +802,7 @@ internal static partial class ConversationBranchChecks
         member.UpdateConnection(1, now, false);
         foreach (var (section, surfaceName, statusName) in new[]
         {
-            (MemberListSection.Idle, "IdleMemberSurface", "IdleStatus"),
+            (MemberListSection.Idle, "MemberSurface", "IdleStatus"),
             (MemberListSection.Working, "MemberSurface", "OverflowStateFallback"),
             (MemberListSection.Abnormal, "AbnormalMemberSurface", "AbnormalStatus")
         })
@@ -845,10 +846,42 @@ internal static partial class ConversationBranchChecks
             {
                 var target = surface.InputHitTest(point) as UIElement;
                 Assert(target != null, $"{label} had no hit at {area}");
+                ToolTip? resolvedSummaryTip = null;
                 for (DependencyObject? node = target; node is not null && node != panel; node = VisualTreeHelper.GetParent(node))
+                {
                     if (node is FrameworkElement element)
-                        Assert(element != avatar && element.Cursor != Cursors.Hand && element.ToolTip is null,
-                            $"{label} exposed the avatar action at {area}");
+                    {
+                        Assert(element != avatar && element.Cursor != Cursors.Hand,
+                            $"{label} exposed the avatar action or hand cursor at {area}");
+                        if (row.ListSection == MemberListSection.Idle)
+                        {
+                            if (ReferenceEquals(element, surface))
+                                resolvedSummaryTip = element.ToolTip as ToolTip;
+                            else
+                                Assert(element.ToolTip is null, $"{label} exposed unexpected inner tooltip at {area}");
+                        }
+                        else
+                        {
+                            Assert(element.ToolTip is null, $"{label} exposed the avatar tooltip at {area}");
+                        }
+                    }
+                }
+                if (row.ListSection == MemberListSection.Idle)
+                {
+                    Assert(resolvedSummaryTip is not null, $"{label} missing idle full-row hover summary at {area}");
+                    resolvedSummaryTip!.PlacementTarget = surface;
+                    resolvedSummaryTip.IsOpen = true;
+                    try
+                    {
+                        WaitFor(() => resolvedSummaryTip.IsOpen && ReferenceEquals(resolvedSummaryTip.Content, member.RuntimeCard),
+                            $"{label} idle row hover card at {area}");
+                    }
+                    finally
+                    {
+                        resolvedSummaryTip.IsOpen = false;
+                        resolvedSummaryTip.ClearValue(ToolTip.PlacementTargetProperty);
+                    }
+                }
                 foreach (var routedEvent in new[] { Mouse.PreviewMouseDownEvent, Mouse.MouseDownEvent, Mouse.MouseUpEvent })
                     target!.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
                         { RoutedEvent = routedEvent });
@@ -1430,14 +1463,19 @@ internal static partial class ConversationBranchChecks
                 Loc.T("Members.Section.Abnormal"), "1"
             ]), $"Item 6 working/idle/abnormal section headers mismatch: {string.Join(" | ", headers)}");
 
-            // 2. Working cards = 2, Idle 1-line rows = 3, Abnormal 1-line rows = 1 (no cards/gradients on compact rows!).
-            var workingCards = Descendants<Border>(panel).Where(b => b.Name == "MemberSurface" && b.IsVisible).ToArray();
-            var idleRows = Descendants<Border>(panel).Where(b => b.Name == "IdleMemberSurface" && b.IsVisible).ToArray();
+            // 2. Working cards = 2, Idle cards = 3 (collapsed task/activity/status bar when no metrics), Abnormal 1-line rows = 1.
+            var memberCards = Descendants<Border>(panel).Where(b => b.Name == "MemberSurface" && b.IsVisible).ToArray();
+            var workingCards = memberCards.Where(b => b.DataContext is ActivityRowViewModel { IsWorkingSection: true }).ToArray();
+            var idleRows = memberCards.Where(b => b.DataContext is ActivityRowViewModel { IsIdleSection: true }).ToArray();
             var abnormalRows = Descendants<Border>(panel).Where(b => b.Name == "AbnormalMemberSurface" && b.IsVisible).ToArray();
             Assert(workingCards.Length == 2 && idleRows.Length == 3 && abnormalRows.Length == 1,
-                $"expected 2 working cards + 3 compact idle rows + 1 compact abnormal row, got {workingCards.Length} + {idleRows.Length} + {abnormalRows.Length}");
-            Assert(idleRows.All(r => r.ActualHeight is >= 36 and <= 52) && abnormalRows.All(r => r.ActualHeight is >= 36 and <= 52),
-                "compact member row exceeded 1-line height");
+                $"expected 2 working cards + 3 idle cards + 1 compact abnormal row, got {workingCards.Length} + {idleRows.Length} + {abnormalRows.Length}");
+            Assert(idleRows.All(r => r.ActualHeight is >= 40 and <= 72
+                && !Descendants<Button>(r).Any(btn => btn.Name == "StepButton" && btn.IsVisible)
+                && !Descendants<Grid>(r).Any(g => g.Name == "CurrentSummary" && g.IsVisible)
+                && !Descendants<FriendActivityBubbleView>(r).Any(v => v.IsVisible))
+                && abnormalRows.All(r => r.ActualHeight is >= 36 and <= 52),
+                "idle or abnormal member row exceeded compact bounds or showed active task rows");
 
             // 3. Opus has 2 subagents but only research is running, split tool counts (12/9/2), throughput visible;
             //    Hakimi has 0 subagents (SubagentInlineList collapsed) and missing throughput hidden!
@@ -1754,7 +1792,7 @@ internal static partial class ConversationBranchChecks
                 $"v13 initial headers mismatch: {string.Join(" | ", VisibleHeaders())}");
 
             // Compact rows keep their text and independent actions outside the avatar.
-            var surfaceA = Descendants<Border>(panel).Single(b => b.Name == "IdleMemberSurface" && ReferenceEquals(b.DataContext, rowA));
+            var surfaceA = Descendants<Border>(panel).Single(b => b.Name == "MemberSurface" && ReferenceEquals(b.DataContext, rowA));
             var whoA = Descendants<Button>(surfaceA).Single(b => b.Name == "OverflowWho");
             Assert(!whoA.IsAncestorOf(Descendants<TextBlock>(surfaceA).Single(t => t.Name == "OverflowName")),
                 "idle member name remained inside the avatar button");
@@ -2097,6 +2135,463 @@ internal static partial class ConversationBranchChecks
             FocusCue.Current.SetValue(FocusCue.IsKeyboardNavigationProperty, false);
             win.Close();
         }
+    }
+
+    private static void CheckPersistentMemberStatusBarAndCompaction(string? output)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+
+        static MemberViewModel MakeMember(string name, Color start, Color end) => new(
+            name, "developer", start, end, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = Guid.NewGuid()
+        };
+
+        static HarnessHub.Contracts.Telemetry.CounterValue C(long v) => new()
+        {
+            Value = v,
+            Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Reported,
+            Source = "status-bar.test"
+        };
+
+        static ReceiverRuntime MakeRuntime(DateTimeOffset at, long used, long window, long? compactions, long? cachedInput = 16000, long? inputTokens = 20000, long? outTokens = 900, long? elapsedMs = 20000) => new()
+        {
+            ObservedAt = at,
+            Context = new ReceiverRuntimeContext
+            {
+                UsedTokens = C(used),
+                WindowTokens = new HarnessHub.Contracts.Telemetry.WindowValue
+                {
+                    Value = window,
+                    Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Reported,
+                    Source = "status-bar.test"
+                },
+                Basis = HarnessHub.Contracts.Telemetry.ContextBasis.EstimatedWindow,
+                CompactionCount = compactions
+            },
+            SessionUsage = cachedInput is not null && inputTokens is not null ? new ReceiverRuntimeUsage
+            {
+                Coverage = "self",
+                InputTokens = C(inputTokens.Value),
+                CachedInputTokens = C(cachedInput.Value),
+                OutputTokens = C(outTokens ?? 400),
+                ReasoningOutputTokens = C(0)
+            } : null,
+            OutputThroughput = outTokens is not null && elapsedMs is not null ? new ReceiverOutputThroughput
+            {
+                SampleId = $"tp-{at.ToUnixTimeMilliseconds()}",
+                TimingBasis = ReceiverTimingBases.TurnElapsed,
+                Scope = ReceiverThroughputScopes.Turn,
+                TokenBasis = ReceiverTokenBases.MainLoopOutput,
+                OutputTokens = C(outTokens.Value),
+                ElapsedMs = C(elapsedMs.Value)
+            } : null
+        };
+
+        var alpha = MakeMember("阿尔法", Colors.CadetBlue, Colors.SteelBlue);
+        var beta = MakeMember("贝塔", Colors.MediumPurple, Colors.SlateBlue);
+        var gamma = MakeMember("伽马", Colors.SeaGreen, Colors.Teal);
+
+        void ReportState(MemberViewModel target, bool working, ReceiverRuntime? runtime, string? actionId = null, long generation = 1, string sessionState = ReceiverSessionStates.Ready)
+        {
+            var ws = new ReceiverWorkspaceReport { Generation = generation, RequestId = target.MembershipId!.Value, State = "ready" };
+            target.UpdateConnection(1, now, working);
+            target.UpdateWorkspace(new ReceiverWorkspaceView { Generation = generation, RequestId = target.MembershipId!.Value, HistoryAfterEventSeq = 0, State = "ready", Applied = ws });
+            target.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = sessionState,
+                Activity = working ? ReceiverActivities.Responding : ReceiverActivities.Idle,
+                ActivitySince = working ? now.AddSeconds(-30) : null,
+                ActiveTurn = working ? new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = actionId ?? "act-1", StartedAt = now.AddSeconds(-30), NativeProgressAt = now.AddSeconds(-25) } : null,
+                LastOutcome = !working && actionId is not null ? new ReceiverOutcome { EventId = Guid.NewGuid(), ActionId = actionId, Outcome = ReceiverOutcomes.Replied, At = DateTimeOffset.UtcNow } : null,
+                Workspace = ws,
+                Runtime = runtime,
+                ReportedAt = DateTimeOffset.UtcNow,
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            }, true, DateTimeOffset.UtcNow));
+        }
+
+        ReportState(alpha, working: false, runtime: null);
+        ReportState(beta, working: false, runtime: null);
+        ReportState(gamma, working: false, runtime: null);
+
+        var group = new GroupViewModel("常驻状态栏测试群", "", [Colors.Teal], [alpha, beta, gamma], new Channel())
+        {
+            ProjectId = projectId
+        };
+        group.Thinking.Update(group.Members);
+        _ = group.ChatItems;
+
+        var host = new SimpleChatHost(group);
+        var panel = new ActivityOverflowView { Host = host, Group = group, FillsHost = true, ShowsClose = true, Width = 440 };
+        var win = new Window { Content = panel, Width = 468, Height = 720, ShowActivated = true, ShowInTaskbar = false, Title = "Persistent member status bar check" };
+        win.Show();
+        win.Activate();
+        try
+        {
+            Phase1MainWindowFixture.Drain();
+
+            var rowAlpha = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, alpha));
+            var rowBeta = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, beta));
+            var rowGamma = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, gamma));
+
+            Border SurfaceOf(ActivityRowViewModel row) =>
+                Descendants<Border>(panel).Single(b => b.Name == "MemberSurface" && ReferenceEquals(b.DataContext, row));
+            FriendActivityBubbleView StatusBarOf(Border surface) =>
+                Descendants<FriendActivityBubbleView>(surface).Single();
+
+            // 1. Initial no-metrics idle: status bar collapsed, active task/activity rows collapsed, full-row hover active with normal arrow.
+            var surfaceAlpha0 = SurfaceOf(rowAlpha);
+            var statusBarAlpha0 = StatusBarOf(surfaceAlpha0);
+            var roundMetricsAlpha0 = (WrapPanel)statusBarAlpha0.FindName("RoundMetrics");
+            var compactionAlpha0 = (StackPanel)statusBarAlpha0.FindName("CompactionMetric");
+            var statusVmAlpha0 = rowAlpha.StatusBar!;
+            Assert(statusVmAlpha0 is not null && !statusVmAlpha0.HasStatusBarMetrics && !statusBarAlpha0.IsVisible
+                && !Descendants<Button>(surfaceAlpha0).Any(b => b.Name == "StepButton" && b.IsVisible)
+                && !Descendants<Grid>(surfaceAlpha0).Any(g => g.Name == "CurrentSummary" && g.IsVisible)
+                && Descendants<TextBlock>(surfaceAlpha0).Single(t => t.Name == "IdleStatus").IsVisible,
+                "initial no-metrics idle card did not collapse status bar or task/activity rows");
+
+            void AssertIdleRowHover(Border surface, MemberViewModel member, string stage)
+            {
+                var avatar = Descendants<Button>(surface).Single(b => b.Name == "OverflowWho");
+                Assert(surface.Cursor != Cursors.Hand && surface.ToolTip is ToolTip,
+                    $"{stage}: idle MemberSurface lost tooltip or switched to hand cursor");
+                foreach (var area in new[] { "OverflowName", "IdleStatus", "whitespace" })
+                {
+                    var point = area == "whitespace"
+                        ? new Point(surface.ActualWidth - 6, 18)
+                        : Descendants<TextBlock>(surface).Single(t => t.Name == area && t.IsVisible)
+                            .TranslatePoint(new Point(4, 6), surface);
+                    var hit = surface.InputHitTest(point) as UIElement;
+                    Assert(hit is not null && !ReferenceEquals(hit, avatar) && !avatar.IsAncestorOf(hit),
+                        $"{stage}: invalid hit test at {area}");
+                    for (DependencyObject? n = hit; n is not null && n != panel; n = VisualTreeHelper.GetParent(n))
+                        if (n is FrameworkElement fe)
+                            Assert(fe.Cursor != Cursors.Hand, $"{stage}: unexpected hand cursor at {area}");
+                    foreach (var ev in new[] { Mouse.PreviewMouseDownEvent, Mouse.MouseDownEvent, Mouse.MouseUpEvent })
+                        hit!.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = ev });
+                    Assert(!panel.MemberDetailPopup.IsOpen, $"{stage}: clicking {area} opened member detail popup");
+                }
+                var tip = (ToolTip)surface.ToolTip;
+                tip.PlacementTarget = surface;
+                tip.IsOpen = true;
+                try
+                {
+                    WaitFor(() => tip.IsOpen && ReferenceEquals(tip.Content, member.RuntimeCard)
+                        && Descendants<FrameworkElement>(tip).Any(e => e.Name == "RuntimeCardRoot"),
+                        $"{stage}: idle row summary tooltip content");
+                }
+                finally
+                {
+                    tip.IsOpen = false;
+                    tip.ClearValue(ToolTip.PlacementTargetProperty);
+                }
+            }
+
+            AssertIdleRowHover(surfaceAlpha0, alpha, "initial-idle");
+
+            // 2. Alpha starts Round 1 (unknown compaction -> 0 -> 1) with plan, command, tools and running+completed subagents.
+            var owners = new Dictionary<Guid, WorkOwner>
+            {
+                [alpha.AgentId!.Value] = new(alpha.AgentId!.Value, alpha.Name, alpha.Initial, alpha.StartColor, alpha.EndColor, null, true)
+            };
+            group.Work.Apply(new ReceiverWorkListView
+            {
+                ProjectId = projectId,
+                Items =
+                [
+                    new ReceiverWorkView
+                    {
+                        AgentId = alpha.AgentId!.Value, AgentName = alpha.Name, MembershipId = alpha.MembershipId!.Value,
+                        BranchId = branchId, SessionKey = "sess-alpha", Revision = 1, ReceivedAt = now, Current = true,
+                        Snapshot = new ReceiverWorkSnapshot
+                        {
+                            UpdatedAt = now, Files = [],
+                            Plan =
+                            [
+                                new ReceiverWorkPlanEntry { Id = "p1", Text = "分析状态栏模板", Status = ReceiverWorkPlanStatuses.InProgress, StartedAt = now.AddSeconds(-30) },
+                                new ReceiverWorkPlanEntry { Id = "p2", Text = "复用控件并验证", Status = ReceiverWorkPlanStatuses.Pending }
+                            ],
+                            Steps =
+                            [
+                                new ReceiverWorkStep
+                                {
+                                    PlanEntryId = "p1",
+                                    Items =
+                                    [
+                                        new ReceiverWorkItem { Id = "a-cmd-1", Kind = ReceiverWorkItemKinds.Command, Command = "dotnet build", Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddSeconds(-25), EndedAt = now.AddSeconds(-20) },
+                                        new ReceiverWorkItem { Id = "a-cmd-2", Kind = ReceiverWorkItemKinds.Command, Command = "dotnet test", Status = ReceiverWorkItemStatuses.Running, StartedAt = now.AddSeconds(-10) },
+                                        new ReceiverWorkItem { Id = "a-read-1", Kind = ReceiverWorkItemKinds.Read, Title = "ActivityOverflowView.xaml", Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddSeconds(-28), EndedAt = now.AddSeconds(-27) },
+                                        new ReceiverWorkItem { Id = "a-edit-1", Kind = ReceiverWorkItemKinds.Edit, Title = "ActivityOverflowView.xaml.cs", Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddSeconds(-15), EndedAt = now.AddSeconds(-14) }
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }, owners);
+            var bgViews = new BackgroundTaskView[]
+            {
+                new()
+                {
+                    AgentId = alpha.AgentId!.Value, AgentName = alpha.Name, MembershipId = alpha.MembershipId!.Value,
+                    BranchId = Guid.Empty, SessionKey = "sess-alpha", ReceivedAt = now, Live = true,
+                    Task = new ReceiverBackgroundTask { Id = "sub-run", Kind = ReceiverBackgroundTaskKinds.Subagent, Title = "research", Status = ReceiverWorkItemStatuses.Running, StartedAt = now.AddSeconds(-20), UpdatedAt = now }
+                },
+                new()
+                {
+                    AgentId = alpha.AgentId!.Value, AgentName = alpha.Name, MembershipId = alpha.MembershipId!.Value,
+                    BranchId = Guid.Empty, SessionKey = "sess-alpha", ReceivedAt = now, Live = true,
+                    Task = new ReceiverBackgroundTask { Id = "sub-done", Kind = ReceiverBackgroundTaskKinds.Subagent, Title = "review", Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddSeconds(-26), EndedAt = now.AddSeconds(-21), UpdatedAt = now }
+                }
+            };
+            group.DefaultTurnAnchorResolver.SetBackgroundTaskAttribution(null, alpha.MembershipId!.Value, "sess-alpha", "sub-run", alpha.AgentId!.Value, "act-1", null, null);
+            group.DefaultTurnAnchorResolver.SetBackgroundTaskAttribution(null, alpha.MembershipId!.Value, "sess-alpha", "sub-done", alpha.AgentId!.Value, "act-1", null, null);
+            group.Background.Apply(bgViews, bgViews.Select(v => HarnessHub.Client.ViewModels.Background.BackgroundTaskRow.Create(v, owners[v.AgentId], now)).ToArray());
+
+            ReportState(alpha, working: true, runtime: MakeRuntime(now, 24000, 128000, compactions: null), actionId: "act-1");
+            group.Thinking.Update(group.Members);
+            Phase1MainWindowFixture.Drain();
+
+            var surfaceAlphaWork1 = SurfaceOf(rowAlpha);
+            var statusBarAlphaWork1 = StatusBarOf(surfaceAlphaWork1);
+            Assert(ReferenceEquals(surfaceAlphaWork1, surfaceAlpha0)
+                && ReferenceEquals(statusBarAlphaWork1, statusBarAlpha0)
+                && ReferenceEquals(statusBarAlphaWork1.FindName("RoundMetrics"), roundMetricsAlpha0)
+                && ReferenceEquals(statusBarAlphaWork1.FindName("CompactionMetric"), compactionAlpha0)
+                && ReferenceEquals(rowAlpha.StatusBar, statusVmAlpha0)
+                && ReferenceEquals(rowAlpha.LiveActivity, statusVmAlpha0),
+                "Idle -> Working recreated member card or status bar controls");
+            Assert(surfaceAlphaWork1.ToolTip is null, "Working card should not keep idle full-row tooltip");
+            Assert(statusBarAlphaWork1.IsVisible
+                && !compactionAlpha0.IsVisible
+                && Descendants<Button>(surfaceAlphaWork1).Single(b => b.Name == "StepButton").IsVisible
+                && Descendants<Grid>(surfaceAlphaWork1).Single(g => g.Name == "CurrentSummary").IsVisible
+                && ((Border)statusBarAlphaWork1.FindName("SubagentInlineSection")).IsVisible,
+                "Working card missing step, current activity, inline subagent or hid unknown compaction");
+
+            // Explicit 0 -> compaction completed 1
+            ReportState(alpha, working: true, runtime: MakeRuntime(now.AddSeconds(2), 24000, 128000, compactions: 0), actionId: "act-1");
+            Phase1MainWindowFixture.Drain();
+            Assert(compactionAlpha0.IsVisible && Descendants<TextBlock>(compactionAlpha0).Single().Text == "0",
+                "explicit compaction count 0 did not show 0");
+
+            ReportState(alpha, working: true, runtime: MakeRuntime(now.AddSeconds(5), 26000, 128000, compactions: 1), actionId: "act-1");
+            Phase1MainWindowFixture.Drain();
+            Assert(compactionAlpha0.IsVisible && Descendants<TextBlock>(compactionAlpha0).Single().Text == "1",
+                "compaction count did not update to 1");
+
+            // 3. Multi-member section move: Alpha finishes (Working -> Idle, moving below Beta) while Beta starts (Idle -> Working, moving above Alpha).
+            var surfaceBetaBefore = SurfaceOf(rowBeta);
+            var statusBarBetaBefore = StatusBarOf(surfaceBetaBefore);
+            ReportState(alpha, working: false, runtime: MakeRuntime(now.AddSeconds(10), 26000, 128000, compactions: null), actionId: "act-1");
+            ReportState(beta, working: true, runtime: MakeRuntime(now.AddSeconds(10), 12000, 128000, compactions: 0), actionId: "act-beta-1");
+            group.Thinking.Update(group.Members);
+            WaitFor(() => rowAlpha.ListSection == MemberListSection.Idle && rowBeta.ListSection == MemberListSection.Working,
+                "multi-member swap settles after thinking stop delay");
+            Phase1MainWindowFixture.Drain();
+
+            var surfaceAlphaIdle = SurfaceOf(rowAlpha);
+            var statusBarAlphaIdle = StatusBarOf(surfaceAlphaIdle);
+            var surfaceBetaWork = SurfaceOf(rowBeta);
+            var statusBarBetaWork = StatusBarOf(surfaceBetaWork);
+            Assert(rowAlpha.ListSection == MemberListSection.Idle && rowBeta.ListSection == MemberListSection.Working
+                && rowAlpha.LiveActivity is null && ReferenceEquals(rowAlpha.StatusBar, statusVmAlpha0),
+                "multi-member swap did not land in expected sections");
+            Assert(ReferenceEquals(surfaceAlphaIdle, surfaceAlpha0)
+                && ReferenceEquals(statusBarAlphaIdle, statusBarAlpha0)
+                && ReferenceEquals(statusBarAlphaIdle.FindName("RoundMetrics"), roundMetricsAlpha0)
+                && ReferenceEquals(statusBarAlphaIdle.FindName("CompactionMetric"), compactionAlpha0)
+                && ReferenceEquals(surfaceBetaWork, surfaceBetaBefore)
+                && ReferenceEquals(statusBarBetaWork, statusBarBetaBefore),
+                "multi-member Working <-> Idle section move recreated member card or status bar controls");
+
+            // Alpha is idle: task progress, elapsed, current activity and inline subagent rows MUST collapse, while bottom status bar persists!
+            Assert(!Descendants<Button>(surfaceAlphaIdle).Single(b => b.Name == "StepButton").IsVisible
+                && !Descendants<TextBlock>(surfaceAlphaIdle).Single(t => t.Name == "OverflowElapsed").IsVisible
+                && !Descendants<Grid>(surfaceAlphaIdle).Single(g => g.Name == "CurrentSummary").IsVisible
+                && !((Border)statusBarAlphaIdle.FindName("SubagentInlineSection")).IsVisible
+                && Descendants<TextBlock>(surfaceAlphaIdle).Single(t => t.Name == "IdleStatus").IsVisible
+                && statusBarAlphaIdle.IsVisible
+                && compactionAlpha0.IsVisible && Descendants<TextBlock>(compactionAlpha0).Single().Text == "1"
+                && ((Button)statusBarAlphaIdle.FindName("SubagentsCountButton")).IsVisible
+                && ((Button)statusBarAlphaIdle.FindName("ToolsCountButton")).IsVisible
+                && ((Button)statusBarAlphaIdle.FindName("LiveContextMetric")).IsVisible
+                && ((Button)statusBarAlphaIdle.FindName("LiveCacheHitMetric")).IsVisible
+                && ((Button)statusBarAlphaIdle.FindName("LiveThroughputMetric")).IsVisible,
+                "idle member card failed to collapse active rows or lost persistent status bar metrics");
+
+            AssertIdleRowHover(surfaceAlphaIdle, alpha, "post-work-idle");
+            Phase1MainWindowFixture.SaveElement(panel, output, "persistent-status-bar-idle.png");
+
+            // In-place update while idle (new context, compaction count omitted -> context updates in place, compaction stays 1).
+            ReportState(alpha, working: false, runtime: MakeRuntime(now.AddSeconds(14), 32000, 128000, compactions: null), actionId: "act-1");
+            Phase1MainWindowFixture.Drain();
+            Assert(ReferenceEquals(StatusBarOf(SurfaceOf(rowAlpha)), statusBarAlpha0)
+                && rowAlpha.StatusBar!.LiveContextText!.Contains("32", StringComparison.Ordinal)
+                && rowAlpha.StatusBar.CompactionCount == 1
+                && Descendants<TextBlock>(compactionAlpha0).Single().Text == "1",
+                "idle in-place runtime update failed or dropped compaction count");
+
+            // 4. Round 2 starts (Idle -> Working, multi-member swap back) with unknown compaction count -> still 1, old turn tools/subagents cleared!
+            group.Work.Apply(new ReceiverWorkListView
+            {
+                ProjectId = projectId,
+                Items =
+                [
+                    new ReceiverWorkView
+                    {
+                        AgentId = alpha.AgentId!.Value, AgentName = alpha.Name, MembershipId = alpha.MembershipId!.Value,
+                        BranchId = branchId, SessionKey = "sess-alpha", Revision = 2, ReceivedAt = now.AddSeconds(20), Current = true,
+                        Snapshot = new ReceiverWorkSnapshot
+                        {
+                            UpdatedAt = now.AddSeconds(20), Files = [],
+                            Plan = [new ReceiverWorkPlanEntry { Id = "r2-1", Text = "第二轮验证", Status = ReceiverWorkPlanStatuses.InProgress, StartedAt = now.AddSeconds(20) }],
+                            Steps =
+                            [
+                                new ReceiverWorkStep
+                                {
+                                    PlanEntryId = "r2-1",
+                                    Items = [new ReceiverWorkItem { Id = "a2-cmd-1", Kind = ReceiverWorkItemKinds.Command, Command = "git status", Status = ReceiverWorkItemStatuses.Running, StartedAt = now.AddSeconds(20) }]
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }, owners);
+            ReportState(alpha, working: true, runtime: MakeRuntime(now.AddSeconds(20), 36000, 128000, compactions: null), actionId: "act-2");
+            ReportState(beta, working: false, runtime: MakeRuntime(now.AddSeconds(20), 14000, 128000, compactions: 0), actionId: "act-beta-1");
+            group.Thinking.Update(group.Members);
+            WaitFor(() => rowAlpha.ListSection == MemberListSection.Working && rowBeta.ListSection == MemberListSection.Idle,
+                "Round 2 multi-member swap settles");
+            Phase1MainWindowFixture.Drain();
+
+            Assert(ReferenceEquals(SurfaceOf(rowAlpha), surfaceAlpha0)
+                && ReferenceEquals(StatusBarOf(SurfaceOf(rowAlpha)), statusBarAlpha0)
+                && rowAlpha.LiveActivity is not null
+                && rowAlpha.StatusBar!.CompactionCount == 1
+                && compactionAlpha0.IsVisible && Descendants<TextBlock>(compactionAlpha0).Single().Text == "1"
+                && Descendants<Button>(SurfaceOf(rowAlpha)).Single(b => b.Name == "StepButton").IsVisible
+                && Descendants<Grid>(SurfaceOf(rowAlpha)).Single(g => g.Name == "CurrentSummary").IsVisible
+                && rowAlpha.StatusBar.CommandToolCount == 1 && rowAlpha.StatusBar.ReadToolCount == 0 && rowAlpha.StatusBar.RealSubagentCount == 0,
+                $"Round 2 with unknown compaction count failed (comp={rowAlpha.StatusBar?.CompactionCount}, cmd={rowAlpha.StatusBar?.CommandToolCount}, read={rowAlpha.StatusBar?.ReadToolCount}, sub={rowAlpha.StatusBar?.RealSubagentCount})");
+
+            // 5. Native session reset (workspace generation 1 -> 2) clears retained compaction/metrics cleanly.
+            ReportState(alpha, working: false, runtime: null, actionId: null, generation: 2);
+            group.Thinking.Update(group.Members);
+            WaitFor(() => rowAlpha.ListSection == MemberListSection.Idle, "session reset settles to idle");
+            Phase1MainWindowFixture.Drain();
+            Assert(rowAlpha.StatusBar!.CompactionCount is null && !rowAlpha.StatusBar.HasStatusBarMetrics && !statusBarAlpha0.IsVisible,
+                "workspace session generation switch leaked prior session compaction or status bar metrics");
+
+            // 6. Hub historical runtime fallback when live count is unknown; explicit live 0 overrides historical count.
+            gamma.UpdateHistoricalRuntime(new ReceiverHistoricalRuntime
+            {
+                Generation = 1,
+                ObservedAt = now.AddMinutes(-2),
+                Runtime = MakeRuntime(now.AddMinutes(-2), 40000, 128000, compactions: 3)
+            });
+            Phase1MainWindowFixture.Drain();
+            var statusBarGamma = StatusBarOf(SurfaceOf(rowGamma));
+            Assert(rowGamma.StatusBar!.CompactionCount == 3 && statusBarGamma.IsVisible
+                && Descendants<TextBlock>((StackPanel)statusBarGamma.FindName("CompactionMetric")).Single().Text == "3",
+                "idle status bar did not fall back to same-session Hub HistoricalRuntime compaction/context");
+
+            ReportState(gamma, working: false, runtime: MakeRuntime(now.AddSeconds(25), 42000, 128000, compactions: 0), actionId: null);
+            Phase1MainWindowFixture.Drain();
+            Assert(rowGamma.StatusBar.CompactionCount == 0
+                && Descendants<TextBlock>((StackPanel)statusBarGamma.FindName("CompactionMetric")).Single().Text == "0",
+                "explicit live compaction 0 did not override historical count");
+
+            // 7. Conversation switch isolates cached cards and status bar state.
+            var otherMember = MakeMember("新会话成员", Colors.IndianRed, Colors.DarkSalmon);
+            ReportState(otherMember, working: false, runtime: null);
+            var group2 = new GroupViewModel("另一会话", "", [Colors.IndianRed], [otherMember], new Channel()) { ProjectId = Guid.NewGuid() };
+            group2.Thinking.Update(group2.Members);
+            _ = group2.ChatItems;
+            panel.Group = group2;
+            Phase1MainWindowFixture.Drain();
+            var otherRow = group2.Activity.AllRows.Single();
+            var otherSurface = SurfaceOf(otherRow);
+            Assert(!ReferenceEquals(otherSurface, surfaceAlpha0)
+                && otherRow.StatusBar!.CompactionCount is null && !StatusBarOf(otherSurface).IsVisible,
+                "conversation switch leaked status bar state or cached card");
+        }
+        finally
+        {
+            win.Close();
+        }
+
+        // 8. Branch switch isolation & zero extra gateway reads during Working <-> Idle transitions.
+        using var hub = new BranchHub();
+        var branchConv = new GroupViewModel("分支隔离测试", "", [Colors.Teal], [],
+            new ProjectMessageChannel(hub.Gateway, hub.ProjectId)) { ProjectId = hub.ProjectId };
+        using var conn = new ProjectConnection(hub.Gateway, branchConv, Dispatcher.CurrentDispatcher, _ => { });
+        hub.SetBaseActiveTurn("小岚", now.AddSeconds(-10), "br-act-1");
+        hub.SetBaseRuntime("小岚", MakeRuntime(now, 18000, 128000, compactions: 1));
+        Pump(conn.StartAsync());
+        var branches = branchConv.Branches!;
+        Pump(branches.RefreshAsync());
+        _ = branchConv.ChatItems;
+
+        var branchPanel = new ActivityOverflowView { Host = new SimpleChatHost(branchConv), Group = branchConv, FillsHost = true, ShowsClose = true, Width = 440 };
+        var branchWin = new Window { Content = branchPanel, Width = 468, Height = 640, ShowActivated = false, ShowInTaskbar = false };
+        branchWin.Show();
+        try
+        {
+            Phase1MainWindowFixture.Drain();
+            var friendRow = branchConv.Activity.AllRows.Single(r => r.Name == "小岚");
+            WaitFor(() => friendRow.LiveActivity is not null && friendRow.StatusBar?.CompactionCount == 1, "branch working status bar");
+            var branchBar = Descendants<FriendActivityBubbleView>(branchPanel).Single(v => ReferenceEquals(v.DataContext, friendRow.StatusBar));
+
+            var queriesBeforeToggle = hub.TotalQueryCalls;
+            var idleRuntime = MakeRuntime(DateTimeOffset.UtcNow, 18000, 128000, compactions: null);
+            hub.EndBaseActiveTurn("小岚", DateTimeOffset.UtcNow, "br-act-1");
+            hub.SetBaseRuntime("小岚", idleRuntime);
+            branchConv.TurnControls?.ApplySnapshot([], []);
+            var friendMember = friendRow.Member!;
+            friendMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Idle,
+                LastOutcome = new ReceiverOutcome { EventId = Guid.NewGuid(), ActionId = "br-act-1", Outcome = ReceiverOutcomes.Replied, At = DateTimeOffset.UtcNow },
+                Runtime = idleRuntime,
+                ReportedAt = DateTimeOffset.UtcNow,
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            }, true, DateTimeOffset.UtcNow));
+            branchConv.Thinking.Update(branchConv.Members);
+            WaitFor(() => friendRow.ListSection == MemberListSection.Idle && friendRow.LiveActivity is null,
+                "branch friend settles to idle");
+            Phase1MainWindowFixture.Drain();
+
+            Assert(friendRow.ListSection == MemberListSection.Idle
+                && friendRow.LiveActivity is null
+                && friendRow.StatusBar!.CompactionCount == 1
+                && ReferenceEquals(Descendants<FriendActivityBubbleView>(branchPanel).Single(v => ReferenceEquals(v.DataContext, friendRow.StatusBar)), branchBar)
+                && hub.TotalQueryCalls == queriesBeforeToggle,
+                $"Working -> Idle triggered extra gateway reads ({hub.TotalQueryCalls - queriesBeforeToggle}) or dropped persistent status bar");
+
+            branches.CreateCommand.Execute(null);
+            WaitFor(() => !branches.IsBusy && branches.Branches.Any(b => b.BranchId == hub.Created), "create target branch");
+            branches.RequestSwitchCommand.Execute(branches.Branches.Single(b => b.BranchId == hub.Created));
+            WaitFor(() => branches.ViewedBranchId == hub.Created && !branchConv.ChatStream.ActiveBubbles.Any(), "switch to empty branch");
+            Phase1MainWindowFixture.Drain();
+            var switchedRow = branchConv.Activity.AllRows.Single(r => r.Name == "小岚");
+            Assert(switchedRow.StatusBar!.CompactionCount is null && !switchedRow.StatusBar.HasStatusBarMetrics,
+                "branch switch leaked prior branch compaction or runtime metrics into new branch");
+        }
+        finally
+        {
+            branchWin.Close();
+        }
+        Console.WriteLine("PASS: persistent member status bar reuse, multi-member swap, idle hover/collapse, compaction 0/1/unknown/history, zero reads and session/branch isolation");
     }
 
     private sealed class V13ChatHost(GroupViewModel selectedGroup, Action onEdit) : IChatHost

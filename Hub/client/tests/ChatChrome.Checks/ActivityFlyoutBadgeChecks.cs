@@ -651,8 +651,9 @@ internal static class ActivityFlyoutBadgeChecks
         metric = (StackPanel)LiveView().FindName("CompactionMetric");
         CheckValue(metric, 12);
         Save(panel, screenshots, "activity-compaction-dark.png");
+        // Within the same session, an unknown (null) compaction report retains the last known session count.
         Report(null);
-        Assert(metric.Visibility == Visibility.Collapsed, "cleared compaction count stayed on screen");
+        CheckValue(metric, 12);
 
         var snapshot = new ChatActivitySnapshotView
         {
@@ -678,20 +679,42 @@ internal static class ActivityFlyoutBadgeChecks
                 snapshot with { Context = null });
             Drain();
             Assert(historical.Visibility == Visibility.Collapsed, "history borrowed current compaction count");
+            // Same-session next turn and idle reports keep the member status bar's session compaction count,
+            // while a standalone non-status-bar bubble without an active action still refuses to borrow live runtime.
             Report(9, "next");
-            Assert(live.CompactionCount is null, "the prior activity borrowed the next turn's runtime");
+            CheckValue(metric, 9);
             member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
             {
                 Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready,
                 Activity = ReceiverActivities.Idle, ReportedAt = now, ExpiresAt = now.AddMinutes(5),
                 Runtime = runtime with { Context = context with { CompactionCount = 10 } }
             }, true, now));
+            Drain();
+            CheckValue(metric, 10);
+            member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Idle, ReportedAt = now, ExpiresAt = now.AddMinutes(5),
+                Runtime = runtime with { Context = context with { CompactionCount = null } }
+            }, true, now));
+            Drain();
+            CheckValue(metric, 10);
             var unattributed = new FriendActivityBubbleViewModel(fixture.Group, member, "unattributed");
-            Assert(unattributed.CompactionCount is null && live.CompactionCount is null,
-                "without an active receiver action, a pending or previous row borrowed the latest runtime");
+            Assert(unattributed.CompactionCount is null,
+                "without an active receiver action, a standalone bubble borrowed the latest runtime");
+            // Session close resets the retained member status bar compaction count back to unknown (Collapsed).
+            member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.None,
+                Activity = ReceiverActivities.Idle, ReportedAt = now, ExpiresAt = now.AddMinutes(5),
+                Runtime = null
+            }, true, now));
+            Drain();
+            Assert(live.CompactionCount is null && metric.Visibility == Visibility.Collapsed,
+                "session reset retained prior compaction count");
         }
         finally { history.Window.Close(); }
-        Console.WriteLine("PASS: compact subagent badge, live, missing, zero and historical context compactions, turn changes and narrow member layout");
+        Console.WriteLine("PASS: compact subagent badge, session-scoped live/idle/unknown/zero and historical context compactions, session reset and narrow member layout");
     }
 
     // ---------- 2026-12-13 第四轮：快照气泡的数值展示（有历史数据 / 缺失数据） ----------

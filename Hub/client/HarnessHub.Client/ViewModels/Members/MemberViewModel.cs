@@ -389,6 +389,7 @@ public sealed class MemberViewModel : ObservableObject
         if (Equals(historicalRuntime, value)) return;
         historicalRuntime = value;
         runtimeCard = null;
+        OnPropertyChanged(nameof(HistoricalRuntime));
         OnPropertyChanged(nameof(RuntimeCard));
     }
 
@@ -904,6 +905,8 @@ public sealed class MemberViewModel : ObservableObject
             receiver.IsStopped == newReceiver.IsStopped &&
             receiver.IsPaused == newReceiver.IsPaused &&
             receiver.IsCurrentTurnEnded == newReceiver.IsCurrentTurnEnded &&
+            receiver.SessionState == newReceiver.SessionState &&
+            Equals(receiver.Workspace, newReceiver.Workspace) &&
             receiver.ActivitySince == newReceiver.ActivitySince &&
             Equals(receiver.ActiveTurn, newReceiver.ActiveTurn) &&
             Equals(receiver.TurnStop, newReceiver.TurnStop) &&

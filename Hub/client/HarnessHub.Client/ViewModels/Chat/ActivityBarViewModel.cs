@@ -172,7 +172,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
             or nameof(MemberViewModel.Role))
         {
             if (args.PropertyName is null or "" or nameof(MemberViewModel.ConnectionDot) or nameof(MemberViewModel.ConnectionText)
-                or nameof(MemberViewModel.Receiver) or nameof(MemberViewModel.Workspace)
+                or nameof(MemberViewModel.Workspace)
                 or nameof(MemberViewModel.IsUnavailable) or nameof(MemberViewModel.CloneStartState)
                 or nameof(MemberViewModel.ParticipationState) or nameof(MemberViewModel.Presence)
                 or nameof(MemberViewModel.VisibleStatusText) or nameof(MemberViewModel.ChatStatusText))
@@ -645,6 +645,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     private DateTimeOffset? executionObservedSince;
 
     private FriendActivityBubbleViewModel? liveActivity;
+    private FriendActivityBubbleViewModel? statusBar;
     public FriendActivityBubbleViewModel? LiveActivity
     {
         get => liveActivity;
@@ -653,9 +654,18 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
             if (liveActivity == value) return;
             liveActivity = value;
             OnPropertyChanged(nameof(LiveActivity));
-            OnPropertyChanged(nameof(IsWorkingSection));
-            OnPropertyChanged(nameof(IsAbnormalSection));
-            OnPropertyChanged(nameof(ListSection));
+            NotifySectionDisplayChanged();
+        }
+    }
+    /// <summary>Persistent member-card status bar model retained across Working ↔ Idle within the same session.</summary>
+    public FriendActivityBubbleViewModel? StatusBar
+    {
+        get => statusBar;
+        internal set
+        {
+            if (ReferenceEquals(statusBar, value)) return;
+            statusBar = value;
+            OnPropertyChanged(nameof(StatusBar));
         }
     }
     public string Key { get; } = key;
@@ -703,11 +713,22 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         OnPropertyChanged(nameof(Status));
         OnPropertyChanged(nameof(HasWorkspaceSelectionIssue));
         OnPropertyChanged(nameof(WorkspaceFailureText));
-        OnPropertyChanged(nameof(IsWorkingSection));
-        OnPropertyChanged(nameof(IsAbnormalSection));
-        OnPropertyChanged(nameof(ListSection));
+        NotifySectionDisplayChanged();
         OnPropertyChanged(nameof(IdleStatusText));
         OnPropertyChanged(nameof(AccessibleName));
+    }
+
+    private void NotifySectionDisplayChanged()
+    {
+        OnPropertyChanged(nameof(IsWorkingSection));
+        OnPropertyChanged(nameof(IsIdleSection));
+        OnPropertyChanged(nameof(IsAbnormalSection));
+        OnPropertyChanged(nameof(ListSection));
+        OnPropertyChanged(nameof(ShowsActiveTaskRows));
+        OnPropertyChanged(nameof(ShowsStepRow));
+        OnPropertyChanged(nameof(ShowsStateFallback));
+        OnPropertyChanged(nameof(ShowsActivityRow));
+        OnPropertyChanged(nameof(ShowsElapsedRow));
     }
 
     public bool HasModelSpeed => modelSpeed is ModelServiceTiers.Fast or ModelServiceTiers.Ultrafast;
@@ -783,9 +804,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         OnPropertyChanged(nameof(HasTurn));
         OnPropertyChanged(nameof(TurnEnabled));
         OnPropertyChanged(nameof(TurnTip));
-        OnPropertyChanged(nameof(IsWorkingSection));
-        OnPropertyChanged(nameof(IsAbnormalSection));
-        OnPropertyChanged(nameof(ListSection));
+        NotifySectionDisplayChanged();
     }
     public bool IsRetrying => retrying;
     /// <summary>The friend stopped: the row stays in place (no layout change) until another friend takes the slot.</summary>
@@ -817,6 +836,12 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         }
     }
     public bool IsWorkingSection => ListSection == MemberListSection.Working;
+    public bool IsIdleSection => ListSection == MemberListSection.Idle;
+    public bool ShowsActiveTaskRows => ListSection is MemberListSection.Working or MemberListSection.Paused;
+    public bool ShowsStepRow => ShowsActiveTaskRows && HasStep;
+    public bool ShowsStateFallback => ShowsActiveTaskRows && !HasStep;
+    public bool ShowsActivityRow => ShowsActiveTaskRows && HasActivity;
+    public bool ShowsElapsedRow => ShowsActiveTaskRows && HasElapsed;
     // The receipt may precede the controls refresh. Accepting a resume is not a new execution.
     public MemberListSection ListSection =>
         IsAbnormalSection ? MemberListSection.Abnormal
@@ -972,9 +997,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         OnPropertyChanged(nameof(WorkspaceFailureText));
         OnPropertyChanged(nameof(AvatarConnection));
         OnPropertyChanged(nameof(AvatarConnectionText));
-        OnPropertyChanged(nameof(IsWorkingSection));
-        OnPropertyChanged(nameof(IsAbnormalSection));
-        OnPropertyChanged(nameof(ListSection));
+        NotifySectionDisplayChanged();
         OnPropertyChanged(nameof(IdleStatusText));
         OnPropertyChanged(nameof(TipText));
         OnPropertyChanged(nameof(AccessibleName));
@@ -1224,6 +1247,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         {
             OnPropertyChanged(nameof(ElapsedText));
             OnPropertyChanged(nameof(HasElapsed));
+            OnPropertyChanged(nameof(ShowsElapsedRow));
             OnPropertyChanged(nameof(ActivityElapsedText));
             OnPropertyChanged(nameof(HasActivityElapsed));
             OnPropertyChanged(nameof(TipText));

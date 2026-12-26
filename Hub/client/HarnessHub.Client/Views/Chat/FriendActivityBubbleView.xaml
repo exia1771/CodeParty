@@ -193,10 +193,10 @@
             </Button>
         </WrapPanel>
 
-        <!-- 本轮总数和菜单保留所有子代理，下方只列仍在活动的子代理。 -->
+        <!-- 本轮总数和菜单保留所有子代理，下方只列仍在活动的子代理；成员进入空闲时收起。 -->
         <Border x:Name="SubagentInlineSection" Margin="0,6,0,0" Padding="0,6,0,0"
                 BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0"
-                Visibility="{Binding SubagentItems.Count, Converter={StaticResource VisibleWhen}}">
+                Visibility="{Binding ShowsInlineSubagents, Converter={StaticResource VisibleWhen}}">
             <ItemsControl x:Name="SubagentInlineList" ItemsSource="{Binding SubagentItems}" Focusable="False">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate DataType="{x:Type bg:BackgroundTaskItemViewModel}">

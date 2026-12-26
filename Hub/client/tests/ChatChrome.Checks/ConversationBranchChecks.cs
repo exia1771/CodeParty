@@ -2582,6 +2582,7 @@ internal static partial class ConversationBranchChecks
         public (Guid Branch, TaskCompletionSource<PageResult<MessageView>> Page)? HoldBranchPage;
         public TaskCompletionSource? BranchPageEntered;
         public List<Guid> BranchPageCalls = [];
+        public int TotalQueryCalls;
         public long Revision = 1;
         public readonly Dictionary<Guid, List<MessageView>> Messages = [];
         public readonly List<ConversationBranchView> Branches = [];
@@ -2625,17 +2626,21 @@ internal static partial class ConversationBranchChecks
             AddBranch(B4, 4, null, 4, 150);
             AddBranch(B5, 5, null, 2, 170);
             foreach (var name in new[] { "小岚", "阿澈", "老周", "青禾", "木木" }) members.Add(Member(name, online: name != "青禾"));
-            var queries = SearchChecksProxy.Make<IQueryService>((method, args) => method.Name switch
+            var queries = SearchChecksProxy.Make<IQueryService>((method, args) =>
             {
-                nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = [] }),
-                nameof(IQueryService.GetSnapshotAsync) => ReadSnapshot(),
-                nameof(IQueryService.GetMessagesAsync) => Task.FromResult(Page()),
-                nameof(IQueryService.GetMessageAsync) => Task.FromResult(Messages.Values.SelectMany(items => items).Single(message => message.MessageId == (Guid)args![1]!)),
-                nameof(IQueryService.GetBranchMessagesAsync) => ReadBranchPage((Guid)args![1]!),
-                nameof(IQueryService.GetConversationBranchesAsync) => ReadBranchList(),
-                nameof(IQueryService.SearchMessagesAsync) => Task.FromResult(Search()),
-                nameof(IQueryService.GetUsageAsync) => throw new NotSupportedException("no runs in this fixture"),
-                _ => throw new NotSupportedException(method.Name)
+                Interlocked.Increment(ref TotalQueryCalls);
+                return method.Name switch
+                {
+                    nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = [] }),
+                    nameof(IQueryService.GetSnapshotAsync) => ReadSnapshot(),
+                    nameof(IQueryService.GetMessagesAsync) => Task.FromResult(Page()),
+                    nameof(IQueryService.GetMessageAsync) => Task.FromResult(Messages.Values.SelectMany(items => items).Single(message => message.MessageId == (Guid)args![1]!)),
+                    nameof(IQueryService.GetBranchMessagesAsync) => ReadBranchPage((Guid)args![1]!),
+                    nameof(IQueryService.GetConversationBranchesAsync) => ReadBranchList(),
+                    nameof(IQueryService.SearchMessagesAsync) => Task.FromResult(Search()),
+                    nameof(IQueryService.GetUsageAsync) => throw new NotSupportedException("no runs in this fixture"),
+                    _ => throw new NotSupportedException(method.Name)
+                };
             });
             var admin = SearchChecksProxy.Make<IAdminService>((method, args) => method.Name switch
             {
@@ -2872,6 +2877,11 @@ internal static partial class ConversationBranchChecks
                 Activity = activity,
                 Queue = new ReceiverQueueCounts { Queued = 0, InFlight = activity == ReceiverActivities.Responding ? 1 : 0, WaitingUser = 0, Failed = 0, Unknown = 0 }
             }
+        });
+
+        public void SetBaseRuntime(string name, ReceiverRuntime? runtime) => Update(name, member => member with
+        {
+            Receiver = member.Receiver! with { Runtime = runtime }
         });
 
         public void SetBaseActiveTurn(string name, DateTimeOffset startedAt, string actionId = "fixed-action-1") => Update(name, member => member with

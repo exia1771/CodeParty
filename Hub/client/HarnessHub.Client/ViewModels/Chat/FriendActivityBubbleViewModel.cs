@@ -180,8 +180,28 @@ public sealed class BubbleHistoryEntryViewModel : ObservableObject
 /// </summary>
 public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 {
+    private readonly record struct MemberStatusSessionKey(
+        Guid? MembershipId,
+        Guid? ConnectorId,
+        Guid? BranchId,
+        long WorkspaceGeneration,
+        Guid? WorkspaceRequestId);
+
     private readonly GroupViewModel group;
+    private readonly bool isMemberStatusBar;
     private MemberViewModel member;
+    private MemberStatusSessionKey trackedSessionKey;
+    private string? lastWorkSessionKey;
+    private bool sawSessionReady;
+    private bool isIdleStatus;
+    private long? retainedCompactionCount;
+    private ChatRuntimeViewModel? retainedRuntime;
+    private ChatRuntimeViewModel? ignoredLiveRuntime;
+    private ReceiverHistoricalRuntime? retainedHistoricalRuntimeSource;
+    private ChatRuntimeViewModel? retainedHistoricalRuntimeView;
+    private ReceiverHistoricalRuntime? ignoredHistoricalRuntime;
+    private string? lastActiveRoundActionId;
+    private Guid? lastActiveExecutionId;
     private readonly List<MessageItemViewModel> messages = [];
     private IReadOnlyList<InteractionCardViewModel> historyCards = [];
     private readonly List<TimelineActivityView> attributedTimelineActivities = [];
@@ -240,13 +260,19 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private string processSummaryText = string.Empty;
     private string? lastPublishedElapsedText;
 
-    public FriendActivityBubbleViewModel(GroupViewModel group, MemberViewModel member, string memberKey, string? bubbleKey = null)
+    public FriendActivityBubbleViewModel(GroupViewModel group, MemberViewModel member, string memberKey, string? bubbleKey = null, bool isMemberStatusBar = false)
     {
         this.group = group;
+        this.isMemberStatusBar = isMemberStatusBar;
         this.member = member;
         lastAuthorName = member.Name;
         MemberKey = memberKey;
         BubbleKey = string.IsNullOrEmpty(bubbleKey) ? memberKey : bubbleKey;
+        if (isMemberStatusBar)
+        {
+            trackedSessionKey = SessionKeyOf(group, member);
+            SyncSessionMetrics(workSessionKey: null, notify: false);
+        }
 
         previousMessageCommand = new LocalCommand(GoPreviousMessage, () => CanGoPrevious);
         nextMessageCommand = new LocalCommand(GoNextMessage, () => CanGoNext);
@@ -279,6 +305,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         member = next;
         lastAuthorName = next.Name;
         PropertyChangedEventManager.AddHandler(next, OnMemberChanged, string.Empty);
+        if (isMemberStatusBar) SyncSessionMetrics(workSessionKey: null, notify: false);
         OnPropertyChanged(nameof(Member));
         OnPropertyChanged(nameof(AgentId));
         OnPropertyChanged(nameof(AuthorName));
@@ -548,10 +575,11 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public string Status => isHistoricalSnapshot
         ? (HasPendingInteractions ? "waiting" : HasRunningBackgroundTasks ? "working" : "snapshot")
         : (activityRow?.Status ?? "idle");
-    public bool IsWorking => !isHistoricalSnapshot && activityRow?.IsWorking == true;
-    public bool IsWaiting => (!isHistoricalSnapshot && Status is "waiting" or "retrying") || HasPendingInteractions;
-    public bool IsPaused => !isHistoricalSnapshot && Status is "paused";
-    public bool IsBlocked => !isHistoricalSnapshot && (Status is "blocked" or "unavailable" || HasWorkspaceWarning);
+    public bool IsIdleStatus => isIdleStatus;
+    public bool IsWorking => !isHistoricalSnapshot && !isIdleStatus && activityRow?.IsWorking == true;
+    public bool IsWaiting => (!isHistoricalSnapshot && !isIdleStatus && Status is "waiting" or "retrying") || HasPendingInteractions;
+    public bool IsPaused => !isHistoricalSnapshot && !isIdleStatus && Status is "paused";
+    public bool IsBlocked => !isHistoricalSnapshot && !isIdleStatus && (Status is "blocked" or "unavailable" || HasWorkspaceWarning);
     public bool HasLiveStatus => IsWorking || IsWaiting || IsPaused || IsBlocked || IsHistoricalBackgroundRunning;
     public string? LiveStatusText =>
         !isHistoricalSnapshot && HasWorkspaceWarning ? WorkspaceFailure!.ShortStatusText
@@ -571,21 +599,80 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public string? AvatarConnectionText => !isHistoricalSnapshot
         ? (activityRow?.AvatarConnectionText ?? Member.ConnectionText)
         : null;
-    public bool HasLiveContext => !isHistoricalSnapshot && Member.ChatRuntime is { HasContext: true };
-    public double LiveContextRingValue => !isHistoricalSnapshot && Member.ChatRuntime is { } rt ? rt.ContextRingValue : double.NaN;
-    public string? LiveContextText => HasLiveContext ? Member.ChatRuntime!.ChatContextText : null;
-    public string? LiveContextDetail => HasLiveContext ? Member.ChatRuntime!.ChatContextDetail : null;
-    public string? LiveContextAccessibleText => HasLiveContext ? Member.ChatRuntime!.ContextAccessibleText : null;
+    private ReceiverHistoricalRuntime? EffectiveHistoricalRuntime
+    {
+        get
+        {
+            var history = Member.HistoricalRuntime;
+            if (history is null || ReferenceEquals(history, ignoredHistoricalRuntime)) return null;
+            if (member.Receiver.IsStopped) return null;
+            if (trackedSessionKey.WorkspaceGeneration > 0 && history.Generation > 0
+                && history.Generation != trackedSessionKey.WorkspaceGeneration)
+                return null;
+            return history;
+        }
+    }
+
+    private ChatRuntimeViewModel? HistoricalRuntimeView
+    {
+        get
+        {
+            if (EffectiveHistoricalRuntime is not { } history)
+            {
+                retainedHistoricalRuntimeSource = null;
+                retainedHistoricalRuntimeView = null;
+                return null;
+            }
+            if (retainedHistoricalRuntimeView is null || !ReferenceEquals(retainedHistoricalRuntimeSource, history))
+            {
+                retainedHistoricalRuntimeSource = history;
+                retainedHistoricalRuntimeView = new ChatRuntimeViewModel(history);
+            }
+            return retainedHistoricalRuntimeView;
+        }
+    }
+
+    private ChatRuntimeViewModel? EffectiveMemberChatRuntime
+    {
+        get
+        {
+            var live = Member.ChatRuntime;
+            if (live is null) return null;
+            if (isMemberStatusBar)
+            {
+                if (member.Receiver.IsStopped || ReferenceEquals(live, ignoredLiveRuntime)) return null;
+                if (member.Workspace is { Generation: > 0 } ws
+                    && member.Receiver.Workspace is { Generation: > 0 } rws
+                    && ws.Generation != rws.Generation)
+                    return null;
+            }
+            return live;
+        }
+    }
+
+    private ChatRuntimeViewModel? EffectiveLiveRuntime => isHistoricalSnapshot ? null
+        : isMemberStatusBar
+            ? (member.Receiver.IsStopped ? null
+                : isIdleStatus
+                    ? EffectiveMemberChatRuntime ?? retainedRuntime ?? HistoricalRuntimeView
+                    : EffectiveMemberChatRuntime)
+        : Member.ChatRuntime;
+
+    public bool HasLiveContext => EffectiveLiveRuntime is { HasContext: true };
+    public double LiveContextRingValue => EffectiveLiveRuntime is { } rt ? rt.ContextRingValue : double.NaN;
+    public string? LiveContextText => HasLiveContext ? EffectiveLiveRuntime!.ChatContextText : null;
+    public string? LiveContextDetail => HasLiveContext ? EffectiveLiveRuntime!.ChatContextDetail : null;
+    public string? LiveContextAccessibleText => HasLiveContext ? EffectiveLiveRuntime!.ContextAccessibleText : null;
     /// <summary>缓存命中率（2026-12-13 Exia：“给会话活动气泡的第二行状态栏增加一个缓存命中率，位于上下文图标右边”）。</summary>
-    public bool HasLiveCacheHit => !isHistoricalSnapshot && Member.ChatRuntime is { HasCacheHitBar: true };
-    public string? LiveCacheHitText => HasLiveCacheHit ? Member.ChatRuntime!.ChatCacheHitText : null;
-    public string? LiveCacheHitLabel => HasLiveCacheHit ? Member.ChatRuntime!.CacheHitLabel : null;
-    public string? LiveCacheHitDetail => HasLiveCacheHit ? Member.ChatRuntime!.CacheHitBarTip : null;
-    public string? LiveCacheHitAccessibleText => HasLiveCacheHit ? Member.ChatRuntime!.ChatCacheHitAccessibleText : null;
-    public bool HasLiveThroughput => !isHistoricalSnapshot && Member.ChatRuntime is { HasThroughputValue: true };
-    public string? LiveThroughputText => HasLiveThroughput ? Member.ChatRuntime!.PillThroughputValueText : null;
-    public string? LiveThroughputLine => HasLiveThroughput ? Member.ChatRuntime!.ThroughputLine : null;
-    public string? LiveThroughputDetail => HasLiveThroughput ? Member.ChatRuntime!.ThroughputDetail : null;
+    public bool HasLiveCacheHit => EffectiveLiveRuntime is { HasCacheHitBar: true };
+    public string? LiveCacheHitText => HasLiveCacheHit ? EffectiveLiveRuntime!.ChatCacheHitText : null;
+    public string? LiveCacheHitLabel => HasLiveCacheHit ? EffectiveLiveRuntime!.CacheHitLabel : null;
+    public string? LiveCacheHitDetail => HasLiveCacheHit ? EffectiveLiveRuntime!.CacheHitBarTip : null;
+    public string? LiveCacheHitAccessibleText => HasLiveCacheHit ? EffectiveLiveRuntime!.ChatCacheHitAccessibleText : null;
+    public bool HasLiveThroughput => EffectiveLiveRuntime is { HasThroughputValue: true };
+    public string? LiveThroughputText => HasLiveThroughput ? EffectiveLiveRuntime!.PillThroughputValueText : null;
+    public string? LiveThroughputLine => HasLiveThroughput ? EffectiveLiveRuntime!.ThroughputLine : null;
+    public string? LiveThroughputDetail => HasLiveThroughput ? EffectiveLiveRuntime!.ThroughputDetail : null;
     public bool ShowsSpeedMetric => HasModelSpeed || HasLiveThroughput;
     public string? LiveThroughputToolTip => !HasLiveThroughput ? ModelSpeedName
         : (HasModelSpeed ? $"{ModelSpeedName} · " : string.Empty) + $"{LiveThroughputLine}\n{LiveThroughputDetail}";
@@ -696,11 +783,11 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     }
     public string? SnapshotCacheHitAccessibleText => SnapshotCacheHit is { } hit ? $"{SnapshotCacheHitLabel} {SnapshotCacheHitText}" : null;
 
-    // Turn control (real Stop / Resume ONLY on live bubble — historical snapshots NEVER point Stop at a new round!).
-    public bool HasTurn => !isHistoricalSnapshot && activityRow?.HasTurn == true;
-    public string? TurnAction => isHistoricalSnapshot ? null : activityRow?.TurnAction;
-    public bool TurnEnabled => !isHistoricalSnapshot && activityRow?.TurnEnabled == true;
-    public string TurnTip => isHistoricalSnapshot ? string.Empty : activityRow?.TurnTip ?? string.Empty;
+    // Turn control (real Stop / Resume ONLY on live bubble — historical snapshots and idle status bars NEVER point Stop at a new round!).
+    public bool HasTurn => !isHistoricalSnapshot && !isIdleStatus && activityRow?.HasTurn == true;
+    public string? TurnAction => isHistoricalSnapshot || isIdleStatus ? null : activityRow?.TurnAction;
+    public bool TurnEnabled => !isHistoricalSnapshot && !isIdleStatus && activityRow?.TurnEnabled == true;
+    public string TurnTip => isHistoricalSnapshot || isIdleStatus ? string.Empty : activityRow?.TurnTip ?? string.Empty;
     public ICommand ToggleTurnCommand => toggleTurnCommand;
 
     // Workspace failure recovery (live bubble only).
@@ -709,7 +796,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool HasWorkspaceSelectionRequired => !isHistoricalSnapshot && activityRow?.HasWorkspaceSelectionRequired == true;
 
     // Evidence-backed process / plan / activity / background / recorded completed-turn usage summary.
-    public ActivityRowViewModel? ActivityRow => isHistoricalSnapshot ? null : activityRow;
+    public ActivityRowViewModel? ActivityRow => isHistoricalSnapshot || isIdleStatus ? null : activityRow;
     public WorkPlanViewModel? Plan => isHistoricalSnapshot ? frozenHistoricalPlan : plan;
     public ObservableCollection<BackgroundTaskItemViewModel> BackgroundTasks => backgroundTasks;
     public IReadOnlyList<BackgroundTaskItemViewModel> SubagentTasks => subagentTasks;
@@ -737,13 +824,21 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool HasSplitToolCounts => HasCommandToolCount || HasReadToolCount || HasEditToolCount;
     public int RealSubagentCount => subagentTasks.Count;
     public ObservableCollection<BackgroundTaskItemViewModel> SubagentItems => subagentItems;
+    public bool ShowsInlineSubagents => !isIdleStatus && subagentItems.Count > 0;
 
-    // Session total as observed for this action. During a turn change the old row can
-    // briefly remain bound after the receiver has already reported the next action.
+    // Session total: member-card status bar retains the last reported value within the same session
+    // across idle and unknown-count next turns, distinguishing explicit 0 from unknown (null).
     public long? CompactionCount => isHistoricalSnapshot
         ? durableSnapshot?.Context?.CompactionCount
-        : ActionId is not null && ActionId == Member.Receiver.ActiveTurn?.ActionId
-            ? Member.ChatRuntime?.Runtime.Context?.CompactionCount : null;
+        : isMemberStatusBar
+            ? (member.Receiver.IsStopped
+                ? null
+                : EffectiveMemberChatRuntime?.Runtime.Context?.CompactionCount
+                    ?? retainedCompactionCount
+                    ?? EffectiveHistoricalRuntime?.Runtime.Context?.CompactionCount)
+            : ActionId is not null && ActionId == Member.Receiver.ActiveTurn?.ActionId
+                ? Member.ChatRuntime?.Runtime.Context?.CompactionCount
+                : null;
     public bool HasCompactionCount => CompactionCount.HasValue;
     public string? CompactionToolTip => CompactionCount is { } count
         ? Loc.F("Member.0189", Loc.F("Member.0482", count)) : null;
@@ -751,6 +846,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool HasLeftMetrics => HasSubagents || HasTools || HasCompactionCount || HasPendingInteractions;
     public bool HasRightMetrics => HasLiveContext || HasLiveCacheHit || ShowsSpeedMetric;
     public bool ShowMetricsDivider => HasLeftMetrics && HasRightMetrics;
+    public bool HasStatusBarMetrics => HasLeftMetrics || HasRightMetrics || HasPendingModelSwitch || ShowsInlineSubagents;
     public int RealBackgroundCommandCount => realBackgroundCommandCount;
     public bool HasTools => realToolCount > 0;
     public bool HasSubagents => RealSubagentCount > 0;
@@ -784,7 +880,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public string? RecordedSpeed => FormatThroughputCompact(LastRecordedTurn?.OutputThroughput);
     public string? ElapsedText => isHistoricalSnapshot
         ? LastRecordedTurn?.TurnDurationMs is long ms && ms > 0 ? WorkText.Duration(TimeSpan.FromMilliseconds(ms)) : null
-        : activityRow is { IsWorking: true, HasElapsed: true } ? activityRow.ElapsedText : null;
+        : !isIdleStatus && activityRow is { IsWorking: true, HasElapsed: true } ? activityRow.ElapsedText : null;
     public string ElapsedTip => Loc.T(isHistoricalSnapshot ? "Chat.Activity.LastDuration" : "Chat.Activity.Elapsed");
     public bool HasElapsed => !string.IsNullOrEmpty(ElapsedText);
     public bool HasRecordedUsage => recordedUsageSamples.Count > 0;
@@ -958,6 +1054,182 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         RaiseAllDisplayProperties();
     }
 
+    private static MemberStatusSessionKey SessionKeyOf(GroupViewModel group, MemberViewModel member)
+    {
+        var branchId = group.Branches is { IsSupported: true } branches
+            ? branches.ViewedBranchId
+            : member.Workspace?.BranchId ?? member.Receiver.Workspace?.BranchId;
+        var generation = member.Workspace?.Generation ?? member.Receiver.Workspace?.Generation ?? 0;
+        var requestId = member.Workspace?.RequestId ?? member.Receiver.Workspace?.RequestId;
+        return new(member.MembershipId, member.ParticipationConnectorId, branchId, generation, requestId);
+    }
+
+    private bool ResetSessionRetainedState()
+    {
+        var changed = retainedCompactionCount.HasValue
+            || retainedRuntime is not null
+            || retainedHistoricalRuntimeView is not null
+            || lastActiveRoundActionId is not null
+            || lastActiveExecutionId is not null;
+        retainedCompactionCount = null;
+        retainedRuntime = null;
+        retainedHistoricalRuntimeSource = null;
+        retainedHistoricalRuntimeView = null;
+        lastActiveRoundActionId = null;
+        lastActiveExecutionId = null;
+        changed |= ClearTurnScopedState();
+        return changed;
+    }
+
+    private bool ClearTurnScopedState()
+    {
+        var changed = realToolCount > 0 || commandToolCount > 0 || readToolCount > 0 || editToolCount > 0 || otherToolCount > 0
+            || realBackgroundCommandCount > 0 || subagentTasks.Count > 0 || backgroundTasks.Count > 0 || subagentItems.Count > 0
+            || attributedTimelineActivities.Count > 0 || detailRecentOperations.Count > 0
+            || plan is not null || hasPlanProgress || !string.IsNullOrEmpty(stepBadge)
+            || latestTimelineActivity is not null || recordedOutcome is not null;
+        realToolCount = commandToolCount = readToolCount = editToolCount = otherToolCount = realBackgroundCommandCount = 0;
+        subagentTasks.Clear();
+        backgroundTasks.Clear();
+        backgroundCommandTasks.Clear();
+        subagentItems.Clear();
+        attributedTimelineActivities.Clear();
+        detailRecentOperations.Clear();
+        planSegments.Clear();
+        detailPlanEntries.Clear();
+        recordedUsageSamples.Clear();
+        plan = null;
+        deferredAtReport = null;
+        hasPlanProgress = false;
+        hasPlanEntriesNotRecorded = false;
+        planFractionText = null;
+        stepBadge = stepShortBadge = stepText = null;
+        latestTimelineActivity = null;
+        recordedOutcome = null;
+        processSummaryText = string.Empty;
+        return changed;
+    }
+
+    private static bool IsSessionSwitched(MemberStatusSessionKey previous, MemberStatusSessionKey next)
+    {
+        if (previous.MembershipId != next.MembershipId
+            || previous.ConnectorId != next.ConnectorId
+            || previous.BranchId != next.BranchId)
+            return true;
+        if (previous.WorkspaceGeneration > 0 && next.WorkspaceGeneration != previous.WorkspaceGeneration)
+            return true;
+        if (previous.WorkspaceRequestId is not null && next.WorkspaceRequestId != previous.WorkspaceRequestId)
+            return true;
+        return false;
+    }
+
+    internal bool SyncSessionMetrics(string? workSessionKey = null, bool notify = false)
+    {
+        if (!isMemberStatusBar || isHistoricalSnapshot) return false;
+        var changed = false;
+        var nextKey = SessionKeyOf(group, member);
+        var sessionClosedOrAbsent = member.Receiver.IsStopped
+            || (member.Receiver.HasReport
+                && member.Receiver.SessionState == ReceiverSessionStates.None
+                && member.ChatRuntime is null);
+        var sessionRestarted = sawSessionReady
+            && member.Receiver.SessionState == ReceiverSessionStates.Starting;
+        var workSessionChanged = !string.IsNullOrEmpty(workSessionKey)
+            && !string.IsNullOrEmpty(lastWorkSessionKey)
+            && !string.Equals(workSessionKey, lastWorkSessionKey, StringComparison.Ordinal);
+        if (IsSessionSwitched(trackedSessionKey, nextKey) || workSessionChanged || sessionClosedOrAbsent || sessionRestarted)
+        {
+            trackedSessionKey = nextKey;
+            ignoredLiveRuntime = member.ChatRuntime;
+            ignoredHistoricalRuntime = member.HistoricalRuntime;
+            changed |= ResetSessionRetainedState();
+            lastWorkSessionKey = string.IsNullOrEmpty(workSessionKey) ? null : workSessionKey;
+            sawSessionReady = false;
+            if (sessionClosedOrAbsent)
+            {
+                if (notify && changed) RaiseAllDisplayProperties();
+                return changed;
+            }
+        }
+        else
+        {
+            trackedSessionKey = nextKey;
+            if (!string.IsNullOrEmpty(workSessionKey))
+                lastWorkSessionKey = workSessionKey;
+            if (ignoredLiveRuntime is not null && !ReferenceEquals(member.ChatRuntime, ignoredLiveRuntime))
+                ignoredLiveRuntime = null;
+            if (ignoredHistoricalRuntime is not null && !ReferenceEquals(member.HistoricalRuntime, ignoredHistoricalRuntime))
+                ignoredHistoricalRuntime = null;
+        }
+
+        if (member.Receiver.SessionState == ReceiverSessionStates.Ready && !member.Receiver.IsStopped)
+            sawSessionReady = true;
+
+        var nextLiveRuntime = EffectiveMemberChatRuntime;
+        if (nextLiveRuntime is not null && !ReferenceEquals(retainedRuntime, nextLiveRuntime))
+        {
+            retainedRuntime = nextLiveRuntime;
+            changed = true;
+        }
+
+        if (nextLiveRuntime?.Runtime.Context?.CompactionCount is { } liveCount)
+        {
+            if (retainedCompactionCount != liveCount)
+            {
+                retainedCompactionCount = liveCount;
+                changed = true;
+            }
+        }
+        else if (!retainedCompactionCount.HasValue
+            && EffectiveHistoricalRuntime?.Runtime.Context?.CompactionCount is { } histCount)
+        {
+            retainedCompactionCount = histCount;
+            changed = true;
+        }
+
+        if (notify && changed) RaiseAllDisplayProperties();
+        return changed;
+    }
+
+    internal void PrepareActiveRound(ActivityRowViewModel row, string? nextActionId, Guid? nextExecutionId, string? workSessionKey)
+    {
+        SyncSessionMetrics(workSessionKey, notify: false);
+        var startingNewRound = isIdleStatus
+            ? nextActionId is null
+                || !string.Equals(lastActiveRoundActionId, nextActionId, StringComparison.Ordinal)
+                || (nextExecutionId is not null && lastActiveExecutionId is not null && nextExecutionId != lastActiveExecutionId)
+            : lastActiveRoundActionId is not null
+                && !string.Equals(lastActiveRoundActionId, nextActionId, StringComparison.Ordinal);
+        if (startingNewRound) ClearTurnScopedState();
+        isIdleStatus = false;
+        lastActiveRoundActionId = nextActionId;
+        lastActiveExecutionId = nextExecutionId;
+        AttachActivityRow(row);
+    }
+
+    internal void SyncIdleStatus(ActivityRowViewModel row, string? workSessionKey)
+    {
+        var changed = SyncSessionMetrics(workSessionKey, notify: false);
+        var wasRowDifferent = !ReferenceEquals(activityRow, row);
+        AttachActivityRow(row);
+        if (!isIdleStatus)
+        {
+            isIdleStatus = true;
+            changed = true;
+        }
+        if (pendingInteractions.Count > 0)
+        {
+            UpdatePendingInteractions([]);
+            changed = true;
+        }
+        if (subagentItems.Count > 0)
+        {
+            subagentItems.Clear();
+            changed = true;
+        }
+        if (changed || wasRowDifferent) RaiseAllDisplayProperties();
+    }
+
     internal void Detach()
     {
         PropertyChangedEventManager.RemoveHandler(Member, OnMemberChanged, string.Empty);
@@ -978,6 +1250,20 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
                 ? nameof(AvatarConnection) : nameof(AvatarConnectionText));
             return;
         }
+        else if (isMemberStatusBar)
+        {
+            if (args.PropertyName is not (null or "" or nameof(MemberViewModel.ChatRuntime)
+                or nameof(MemberViewModel.HistoricalRuntime) or nameof(MemberViewModel.Workspace)
+                or nameof(MemberViewModel.Receiver)))
+                return;
+            if (SyncSessionMetrics(workSessionKey: null, notify: false))
+            {
+                // A session change can reset tool/subagent counts as well as runtime metrics.
+                RaiseAllDisplayProperties();
+                return;
+            }
+            if (args.PropertyName == nameof(MemberViewModel.Receiver)) return;
+        }
         else if (args.PropertyName is not (null or "" or nameof(MemberViewModel.ChatRuntime))) return;
         OnPropertyChanged(nameof(ConnectorOrModelText));
         if (!isHistoricalSnapshot)
@@ -995,6 +1281,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             OnPropertyChanged(nameof(HasLeftMetrics));
             OnPropertyChanged(nameof(HasRightMetrics));
             OnPropertyChanged(nameof(ShowMetricsDivider));
+            OnPropertyChanged(nameof(HasStatusBarMetrics));
             OnPropertyChanged(nameof(HasLiveCacheHit));
             OnPropertyChanged(nameof(LiveCacheHitText));
             OnPropertyChanged(nameof(LiveCacheHitLabel));
@@ -1022,6 +1309,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         {
             PropertyChangedEventManager.RemoveHandler(activityRow, OnActivityRowChanged, string.Empty);
             if (activityRow.LiveActivity == this) activityRow.LiveActivity = null;
+            if (activityRow.StatusBar == this) activityRow.StatusBar = null;
         }
         activityRow = next;
         lastPublishedElapsedText = ElapsedText;
@@ -1032,7 +1320,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 
     private void OnActivityRowChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName == nameof(ActivityRowViewModel.LiveActivity)) return;
+        if (args.PropertyName is nameof(ActivityRowViewModel.LiveActivity) or nameof(ActivityRowViewModel.StatusBar)) return;
         if (args.PropertyName == nameof(ActivityRowViewModel.AvatarConnectionText))
         {
             OnPropertyChanged(nameof(AvatarConnectionText));
@@ -1040,11 +1328,13 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         }
         if (args.PropertyName == nameof(ActivityRowViewModel.ElapsedText))
         {
-            RaiseElapsedChanged();
+            if (!isIdleStatus) RaiseElapsedChanged();
             return;
         }
         // The row sets all fields before publishing a group of dependent properties.
-        if (args.PropertyName is nameof(ActivityRowViewModel.HasElapsed) or nameof(ActivityRowViewModel.TipText)
+        if (args.PropertyName is nameof(ActivityRowViewModel.HasElapsed) or nameof(ActivityRowViewModel.ShowsElapsedRow)
+            or nameof(ActivityRowViewModel.ActivityElapsedText) or nameof(ActivityRowViewModel.HasActivityElapsed)
+            or nameof(ActivityRowViewModel.TipText)
             or nameof(ActivityRowViewModel.HasTurn) or nameof(ActivityRowViewModel.TurnEnabled) or nameof(ActivityRowViewModel.TurnTip))
             return;
         RefreshStepState();
@@ -1304,6 +1594,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         OnPropertyChanged(nameof(HasSubagents));
         OnPropertyChanged(nameof(HasLeftMetrics));
         OnPropertyChanged(nameof(ShowMetricsDivider));
+        OnPropertyChanged(nameof(ShowsInlineSubagents));
+        OnPropertyChanged(nameof(HasStatusBarMetrics));
         OnPropertyChanged(nameof(SubagentsToolTip));
         OnPropertyChanged(nameof(SubagentsAccessibleName));
     }

@@ -1,6 +1,7 @@
-<!-- 成员活动列表（2026-12-24 改版）：分成「工作中」「空闲」「异常」三组并带人数；
-     工作中卡片展示 4 行（名字/步骤/目标/总耗时/停止按钮、当前命令及耗时、子代理与工具/运行指标、内联子代理行），
-     仅头像打开成员详情和悬浮卡，行内按钮各自独立。 -->
+<!-- 成员活动列表：分成「工作中」「已暂停」「空闲」「异常」分组并带人数；
+     工作中/已暂停/空闲成员共用同一套卡片模板与常驻底部状态栏，切换工作与空闲时就地更新并复用控件：
+     空闲时收起任务进度、当前活动与内联子代理行，整行悬停（姓名/状态/留白）展示成员摘要且保持普通箭头，
+     仅头像打开成员详情，行内按钮各自独立。 -->
 <UserControl x:Class="HarnessHub.Client.Views.Chat.ActivityOverflowView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
@@ -242,11 +243,12 @@
             </StackPanel>
         </DataTemplate>
 
-        <!-- 工作中成员卡片：无渐变底；4 行结构（名字/步骤/目标/耗时、当前命令及耗时、子代理与工具/指标、内联子代理） -->
-        <DataTemplate x:Key="WorkingMemberTemplate" DataType="{x:Type chat:ActivityRowViewModel}">
+        <!-- 工作中 / 已暂停 / 空闲成员共用卡片内容模板：通过 MemberCardSlot 跨分组移动复用同一批控件与底部状态栏 -->
+        <DataTemplate x:Key="MemberCardContentTemplate" DataType="{x:Type chat:ActivityRowViewModel}">
             <Border x:Name="MemberSurface" Margin="2,4" CornerRadius="12" Padding="10,10"
                     Background="{DynamicResource Brush.Surface.Card}"
-                    BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}" BorderThickness="1">
+                    BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}" BorderThickness="1"
+                    local:ActivityOverflowView.IdleHoverSummary="{Binding IsIdleSection}">
                 <DockPanel ContextMenu="{StaticResource OverflowMemberMenu}">
                     <Grid DockPanel.Dock="Left" Width="44" Margin="-2,0,8,0" VerticalAlignment="Top">
                         <Grid.RowDefinitions>
@@ -257,7 +259,7 @@
                         <Button x:Name="OverflowWho" Grid.Row="0" Style="{StaticResource OverflowAvatarButton}"
                                 Margin="0,-2,0,0" HorizontalAlignment="Center"
                                 Click="OnAvatarClick"
-                                behaviors:DoubleClick.Command="{Binding PopOutMemberCommand, ElementName=Root}"
+                                behaviors:DoubleClick.Command="{Binding PopOutMemberCommand, RelativeSource={RelativeSource AncestorType=local:ActivityOverflowView}}"
                                 behaviors:DoubleClick.Parameter="{Binding Member}"
                                 ContextMenu="{StaticResource OverflowMemberMenu}"
                                 AutomationProperties.Name="{Binding AccessibleName}"
@@ -305,14 +307,14 @@
                         </Button>
                     </Grid>
 
-                    <!-- 中间四行主体 -->
-                    <StackPanel VerticalAlignment="Top">
-                        <!-- 第一行：名字、步骤（1/4 + 目标，可点击展开计划）、右侧总耗时 -->
+                    <!-- 主体区域：空闲时保留成员基本信息与底部状态栏，收起任务进度、当前活动与内联子代理 -->
+                    <StackPanel x:Name="MemberContentStack" VerticalAlignment="Top">
+                        <!-- 第一行：名字、模型速度图标、工作中步骤/状态或空闲在线状态、右侧总耗时 -->
                         <DockPanel LastChildFill="True">
                             <TextBlock x:Name="OverflowElapsed" DockPanel.Dock="Right" Text="{Binding ElapsedText}"
                                        FontSize="12" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
                                        Margin="6,0,0,0" VerticalAlignment="Center"
-                                       Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}" />
+                                       Visibility="{Binding ShowsElapsedRow, Converter={StaticResource VisibleWhen}}" />
                             <TextBlock x:Name="ResumePendingText" DockPanel.Dock="Right" Text="{loc:T Members.Turn.Resuming}"
                                        Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="6,0,0,0"
                                        Visibility="Collapsed" />
@@ -327,11 +329,11 @@
                                                   ToolTip="{Binding ModelSpeedName}" AutomationProperties.Name="{Binding ModelSpeedName}"
                                                   Visibility="{Binding HasModelSpeed, Converter={StaticResource VisibleWhen}}" />
 
-                                <!-- 有步骤时：1/4 + 步骤目标（点击打开计划浮层） -->
+                                <!-- 有步骤时：1/4 + 步骤目标（点击打开计划浮层，空闲时收起） -->
                                 <Button x:Name="StepButton" Style="{StaticResource OverflowInlineLinkButton}" Margin="4,0,0,0"
                                         Click="OnStepClick" ToolTip="{Binding StepTip}"
                                         AutomationProperties.Name="{Binding StepTip}"
-                                        Visibility="{Binding HasStep, Converter={StaticResource VisibleWhen}}">
+                                        Visibility="{Binding ShowsStepRow, Converter={StaticResource VisibleWhen}}">
                                     <DockPanel LastChildFill="True">
                                         <TextBlock x:Name="StepNumberText" DockPanel.Dock="Left" Text="{Binding StepFraction}"
                                                    FontSize="12" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"
@@ -343,17 +345,23 @@
                                     </DockPanel>
                                 </Button>
 
-                                <!-- 无步骤时：显示简洁状态（工作中 / 工作区失败 / 已暂停） -->
+                                <!-- 工作中且无步骤时：显示简洁状态（工作中 / 已暂停等） -->
                                 <TextBlock x:Name="OverflowStateFallback" Text="{Binding StateText}" FontSize="12" Margin="8,0,0,0"
                                            Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
                                            TextWrapping="NoWrap" VerticalAlignment="Center"
-                                           Visibility="{Binding HasStep, Converter={StaticResource CollapsedWhen}}" />
+                                           Visibility="{Binding ShowsStateFallback, Converter={StaticResource VisibleWhen}}" />
+
+                                <!-- 空闲时：显示在线/空闲状态 -->
+                                <TextBlock x:Name="IdleStatus" Text="{Binding IdleStatusText}" FontSize="12" Margin="8,0,0,0"
+                                           Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
+                                           TextWrapping="NoWrap" VerticalAlignment="Center"
+                                           Visibility="{Binding IsIdleSection, Converter={StaticResource VisibleWhen}}" />
                             </DockPanel>
                         </DockPanel>
 
-                        <!-- 第二行：当前命令（等宽单行截断）及其已运行时间，点击定位到精确命令 -->
+                        <!-- 第二行：当前命令（等宽单行截断）及其已运行时间，空闲时收起 -->
                         <Grid x:Name="CurrentSummary" Margin="0,5,0,0"
-                              Visibility="{Binding HasActivity, Converter={StaticResource VisibleWhen}}">
+                              Visibility="{Binding ShowsActivityRow, Converter={StaticResource VisibleWhen}}">
                             <Button x:Name="CurrentSummaryButton" Style="{StaticResource OverflowInlineLinkButton}" Padding="2,2"
                                     Click="OnCurrentActivityClick" ToolTip="{Binding ActivityTip}"
                                     AutomationProperties.Name="{Binding ActivityAccessibleName}"
@@ -373,24 +381,25 @@
                             </Button>
                         </Grid>
 
-                        <!-- 工作区阻塞提示行（无当前命令时显示） -->
+                        <!-- 工作区阻塞提示行 -->
                         <TextBlock x:Name="WorkspaceWarningLine" Text="{Binding InlineText}" FontSize="12" FontWeight="SemiBold"
                                    Foreground="{DynamicResource Brush.Danger}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"
                                    Visibility="{Binding HasWorkspaceWarning, Converter={StaticResource VisibleWhen}}" />
 
-                        <!-- 第三行 & 第四行：子代理数、工具分类计数、上下文/缓存/tok/s 及内联子代理行 -->
-                        <ContentControl Margin="0,6,0,0" HorizontalContentAlignment="Stretch" Focusable="False"
-                                        Content="{Binding LiveActivity}" Visibility="{Binding LiveActivity, Converter={StaticResource VisibleWhen}}">
-                            <ContentControl.Resources>
-                                <DataTemplate DataType="{x:Type chat:FriendActivityBubbleViewModel}">
-                                    <local:FriendActivityBubbleView />
-                                </DataTemplate>
-                            </ContentControl.Resources>
-                        </ContentControl>
+                        <!-- 第三行 & 第四行：常驻底部状态栏（子代理数、工具分类计数、压缩次数、上下文/缓存/tok/s；工作时附带内联子代理行） -->
+                        <local:FriendActivityBubbleView x:Name="MemberStatusBar" Margin="0,6,0,0"
+                                                        DataContext="{Binding StatusBar}"
+                                                        Visibility="{Binding HasStatusBarMetrics, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                     </StackPanel>
                 </DockPanel>
             </Border>
             <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsIdleSection}" Value="True">
+                    <Setter TargetName="MemberSurface" Property="Padding" Value="10,8" />
+                    <Setter TargetName="MemberSurface" Property="Margin" Value="2,3" />
+                    <Setter TargetName="MemberContentStack" Property="VerticalAlignment" Value="Center" />
+                    <Setter TargetName="OverflowName" Property="MaxWidth" Value="168" />
+                </DataTrigger>
                 <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
                     <Setter TargetName="ResumePendingText" Property="Visibility" Value="Visible" />
                     <Setter TargetName="OverflowElapsed" Property="Visibility" Value="Collapsed" />
@@ -409,47 +418,8 @@
             </DataTemplate.Triggers>
         </DataTemplate>
 
-        <DataTemplate x:Key="IdleMemberTemplate" DataType="{x:Type chat:ActivityRowViewModel}">
-            <Border x:Name="IdleMemberSurface" Height="44" Margin="2,1" CornerRadius="10"
-                    Background="Transparent" ContextMenu="{StaticResource OverflowMemberMenu}">
-                <DockPanel x:Name="IdleMemberRow" VerticalAlignment="Center" LastChildFill="True" Margin="0,0,10,0">
-                    <Button x:Name="OverflowWho" DockPanel.Dock="Left" Style="{StaticResource OverflowCompactAvatarButton}"
-                            Click="OnAvatarClick"
-                            behaviors:DoubleClick.Command="{Binding PopOutMemberCommand, ElementName=Root}"
-                            behaviors:DoubleClick.Parameter="{Binding Member}"
-                            ContextMenu="{StaticResource OverflowMemberMenu}"
-                            AutomationProperties.Name="{Binding AccessibleName}"
-                            AutomationProperties.HelpText="{loc:T Chat.0517}"
-                            ToolTipService.InitialShowDelay="250">
-                        <Button.ToolTip>
-                            <ToolTip Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0" MaxWidth="380"
-                                     Template="{StaticResource RuntimeCardTemplate}"
-                                     Content="{Binding PlacementTarget.DataContext.Member.RuntimeCard, RelativeSource={RelativeSource Self}}"
-                                     ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
-                        </Button.ToolTip>
-                        <controls:Avatar Size="32"
-                                         Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
-                                         ImageSource="{Binding Member.AvatarImage}"
-                                         Connection="{Binding AvatarConnection}" ConnectionText="{Binding AvatarConnectionText}"
-                                         HasPendingModelSwitch="{Binding HasPendingModelSwitch}"
-                                         HorizontalAlignment="Center" VerticalAlignment="Center"
-                                         Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
-                    </Button>
-                    <DockPanel VerticalAlignment="Center" LastChildFill="True">
-                        <TextBlock x:Name="OverflowName" DockPanel.Dock="Left" Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                   MaxWidth="168" VerticalAlignment="Center" />
-                        <controls:HubIcon x:Name="OverflowModelSpeed" DockPanel.Dock="Left" Kind="{Binding ModelSpeedIcon}"
-                                          Width="12" Height="12" Margin="4,0,0,0" VerticalAlignment="Center"
-                                          Foreground="{DynamicResource Brush.AccentStrong}"
-                                          ToolTip="{Binding ModelSpeedName}" AutomationProperties.Name="{Binding ModelSpeedName}"
-                                          Visibility="{Binding HasModelSpeed, Converter={StaticResource VisibleWhen}}" />
-                        <TextBlock x:Name="IdleStatus" Text="{Binding IdleStatusText}" FontSize="12" Margin="8,0,0,0"
-                                   Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
-                                   TextWrapping="NoWrap" VerticalAlignment="Center" />
-                    </DockPanel>
-                </DockPanel>
-            </Border>
+        <DataTemplate x:Key="MemberCardTemplate" DataType="{x:Type chat:ActivityRowViewModel}">
+            <local:MemberCardSlot />
         </DataTemplate>
 
         <DataTemplate x:Key="AbnormalMemberTemplate" DataType="{x:Type chat:ActivityRowViewModel}">
@@ -524,8 +494,8 @@
 
         <local:MemberSectionTemplateSelector x:Key="MemberSectionSelector"
                                              HeaderTemplate="{StaticResource SectionHeaderTemplate}"
-                                             WorkingTemplate="{StaticResource WorkingMemberTemplate}"
-                                             IdleTemplate="{StaticResource IdleMemberTemplate}"
+                                             WorkingTemplate="{StaticResource MemberCardTemplate}"
+                                             IdleTemplate="{StaticResource MemberCardTemplate}"
                                              AbnormalTemplate="{StaticResource AbnormalMemberTemplate}" />
     </UserControl.Resources>
 

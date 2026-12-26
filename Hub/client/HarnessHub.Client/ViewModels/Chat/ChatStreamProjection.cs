@@ -34,6 +34,7 @@ public sealed class ChatStreamProjection : IDisposable
     private readonly GroupViewModel group;
     private readonly ChatItemCollection items = [];
     private readonly Dictionary<string, FriendActivityBubbleViewModel> bubblesByKey = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, FriendActivityBubbleViewModel> memberStatusByKey = new(StringComparer.Ordinal);
     private Dictionary<Guid, MessageItemViewModel> displayParents = [];
     internal event Action? DisplayParentsChanged;
     private readonly List<(MessageItemViewModel Root, int Start, int End)> expandedThreads = [];
@@ -225,7 +226,7 @@ public sealed class ChatStreamProjection : IDisposable
             return;
         }
         foreach (var row in group.Activity.AllRows)
-            if (row.Member is { } member && (!liveState.TryGetValue(member, out var previous)
+            if (row.Member is { } member && (row.StatusBar is null || !liveState.TryGetValue(member, out var previous)
                 || previous != StateOf(member, row) || row.LiveActivity?.CanResolveDeferredPlan == true))
             {
                 Rebuild();
@@ -275,8 +276,13 @@ public sealed class ChatStreamProjection : IDisposable
     {
         suppressAnimationsForRebuild = true;
         items.CancelAnimations();
-        foreach (var bubble in bubblesByKey.Values) bubble.Detach();
+        var detached = new HashSet<FriendActivityBubbleViewModel>(ReferenceEqualityComparer.Instance);
+        foreach (var bubble in bubblesByKey.Values)
+            if (detached.Add(bubble)) bubble.Detach();
+        foreach (var bubble in memberStatusByKey.Values)
+            if (detached.Add(bubble)) bubble.Detach();
         bubblesByKey.Clear();
+        memberStatusByKey.Clear();
         displayParents.Clear();
         expandedThreads.Clear();
         liveState.Clear();
@@ -471,6 +477,7 @@ public sealed class ChatStreamProjection : IDisposable
     {
         var resolver = group.TurnAnchorResolver;
         var activeKeys = new HashSet<string>(StringComparer.Ordinal);
+        var currentRowKeys = new HashSet<string>(StringComparer.Ordinal);
         var pending = group.Items.OfType<InteractionCardViewModel>()
             .Where(card => card.IsPending && card.Requester is not null)
             .ToLookup(card => ActivityBarViewModel.MemberKey(card.Requester!));
@@ -480,32 +487,48 @@ public sealed class ChatStreamProjection : IDisposable
         foreach (var row in group.Activity.AllRows)
         {
             if (row.Member is not { } member) continue;
+            currentRowKeys.Add(row.Key);
             var state = liveState[member] = StateOf(member, row);
             var cards = pending[row.Key].ToArray();
-            if (!state.Working && !state.Turn && cards.Length == 0) continue;
+            var rawPlan = member.AgentId is { } workAgentId ? group.Work.FindPlan(workAgentId) : null;
+            var workSessionKey = rawPlan?.SessionKey;
+
+            if (!memberStatusByKey.TryGetValue(row.Key, out var statusBubble))
+                memberStatusByKey[row.Key] = statusBubble = new FriendActivityBubbleViewModel(group, member, row.Key, $"status:{row.Key}", isMemberStatusBar: true);
+            else if (!ReferenceEquals(statusBubble.Member, member))
+                statusBubble.RebindMember(member);
+            row.StatusBar = statusBubble;
+
+            if (!state.Working && !state.Turn && cards.Length == 0)
+            {
+                row.LiveActivity = null;
+                statusBubble.SyncIdleStatus(row, workSessionKey);
+                continue;
+            }
 
             // No previous publication is a fallback for a new live turn.
             var attr = resolver.ResolveAnchor(group, member, [], cards, row, messageIndex);
             // Branch changes clear the projection. Retries of the same action can change execution IDs.
             var key = $"live:{row.Key}:{state.Membership}:{attr.ActionId ?? "working"}";
             activeKeys.Add(key);
-            bubblesByKey.TryGetValue(key, out var activity);
+            bubblesByKey.TryGetValue(key, out var existingActive);
+            var activity = statusBubble;
             // A new message or attribution can resolve a previously unloaded anchor.
-            var sameTurn = reuseUnchanged && activity is not null && activity.Member == member
+            var sameTurn = reuseUnchanged && ReferenceEquals(existingActive, activity) && !activity.IsIdleStatus
+                && activity.Member == member
                 && row.LiveActivity == activity && activity.ActivityRow == row && activity.ActionId == attr.ActionId
                 && activity.AnchorRootMessageId == attr.AnchorRootMessageId && activity.TriggerMessageId == attr.SourceMessageId
                 && activity.UnloadedAnchorMessageId == attr.UnloadedAnchorMessageId;
-            if (activity is null)
-                bubblesByKey[key] = activity = new FriendActivityBubbleViewModel(group, member, row.Key, key);
-            else if (!ReferenceEquals(activity.Member, member))
-                activity.RebindMember(member);
+            bubblesByKey[key] = activity;
 
+            var priorPlan = row.LiveActivity is { } priorBubble && priorBubble.Plan == rawPlan ? priorBubble : null;
+            var priorActionId = priorPlan?.ActionId;
+            activity.PrepareActiveRound(row, attr.ActionId, member.Receiver.ActiveTurn?.ExecutionId, workSessionKey);
             activity.ActionId = attr.ActionId;
             activity.AnchorRootMessageId = attr.AnchorRootMessageId;
             activity.TriggerMessageId = attr.SourceMessageId;
             activity.UnloadedAnchorMessageId = attr.UnloadedAnchorMessageId;
-            var plan = member.AgentId is { } id ? group.Work.FindPlan(id) : null;
-            if (plan?.IsLastKnown == true) plan = null;
+            var plan = rawPlan?.IsLastKnown == true ? null : rawPlan;
             var tools = new List<TimelineActivityView>();
             string? planAction = null;
             if (group.TimelineActivities is { } feed && member.AgentId is { } agent)
@@ -530,8 +553,8 @@ public sealed class ChatStreamProjection : IDisposable
                 if (plan?.PlanUpdatedAt is { } version)
                     planAction ??= snapshots.FirstOrDefault(s => s.Attribution.MembershipId == member.MembershipId
                         && s.Plan?.PlanUpdatedAt == version)?.Attribution.ActionId;
-                if (plan is not null && row.LiveActivity is { } prior && prior != activity && prior.Plan == plan)
-                    planAction ??= prior.ActionId;
+                if (plan is not null && priorActionId is not null && !string.Equals(priorActionId, attr.ActionId, StringComparison.Ordinal))
+                    planAction ??= priorActionId;
                 plan = activity.ResolveRoundPlan(plan, planAction);
             }
             var tasks = SubagentsFor(activity, messageIndex);
@@ -546,10 +569,18 @@ public sealed class ChatStreamProjection : IDisposable
             activity.PublishDisplay();
         }
 
+        foreach (var staleRowKey in memberStatusByKey.Keys.Where(k => !currentRowKeys.Contains(k)).ToArray())
+        {
+            memberStatusByKey[staleRowKey].Detach();
+            memberStatusByKey.Remove(staleRowKey);
+        }
+
+        var retainedStatus = memberStatusByKey.Values.ToHashSet(ReferenceEqualityComparer.Instance);
         foreach (var key in bubblesByKey.Keys.Where(k => !activeKeys.Contains(k)).ToArray())
         {
-            bubblesByKey[key].Detach();
+            var bubble = bubblesByKey[key];
             bubblesByKey.Remove(key);
+            if (!retainedStatus.Contains(bubble)) bubble.Detach();
         }
     }
 
