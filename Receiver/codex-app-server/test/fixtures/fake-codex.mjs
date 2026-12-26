@@ -438,6 +438,26 @@ input.on('line', line => {
       setTimeout(() => complete('completed'), 20);
       return;
     }
+    if (mode === 'retrying-recovered') {
+      const fail = (willRetry, info) => send({ method: 'error', params: { threadId, turnId: currentTurnId, willRetry,
+        error: { message: 'synthetic-secret upstream text', codexErrorInfo: info } } });
+      fail(true, { responseStreamDisconnected: {} });
+      send({ method: 'item/reasoning/summaryTextDelta', params: { threadId, turnId: currentTurnId, itemId: 'r1', delta: 'resumed' } });
+      fail(true, { httpConnectionFailed: { httpStatusCode: null } });
+      send({ method: 'thread/tokenUsage/updated', params: { threadId, turnId: currentTurnId,
+        tokenUsage: { last: { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, total: { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, modelContextWindow: 128000 } } });
+      setTimeout(() => complete('completed'), 20);
+      return;
+    }
+    if (mode === 'retrying-persistent') {
+      const fail = (willRetry, info) => send({ method: 'error', params: { threadId, turnId: currentTurnId, willRetry,
+        error: { message: 'synthetic-secret upstream text', codexErrorInfo: info } } });
+      fail(true, { responseStreamDisconnected: {} });
+      fail(true, { responseStreamDisconnected: {} });
+      fail(false, { responseStreamDisconnected: {} });
+      setTimeout(() => complete('failed', { codexErrorInfo: { responseStreamDisconnected: {} } }), 20);
+      return;
+    }
     if (mode === 'final-answer' || mode === 'commentary-only') {
       // The text itself never matters to the receiver, only whether a final answer was written.
       const phase = mode === 'final-answer' ? 'final_answer' : 'commentary';

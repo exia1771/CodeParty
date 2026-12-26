@@ -76,6 +76,21 @@ internal static class BranchReceiverProjection
         if (session.ConnectorId != member.ParticipationConnectorId || session.ReceiverInstanceId is null || session.ReceiverInstanceId != source.ReceiverInstanceId ||
             session.ReportedAt is null || session.Queue is null || session.Session is null)
             return null;
+        // For the base session, a fresher live snapshot from the exact same receiver and workspace generation already
+        // carries this branch's authoritative report (e.g. cleared upstream error). Prefer it immediately instead of
+        // regressing to the older session list while RefreshSessionsAsync catches up.
+        if (session.IsBase
+            && source.ReportedAt is { } sourceReportedAt
+            && sourceReportedAt > session.ReportedAt
+            && (session.Workspace.Generation == 0
+                || (source.Workspace is { } sourceWorkspace
+                    && sourceWorkspace.Generation == session.Workspace.Generation
+                    && sourceWorkspace.RequestId == session.Workspace.RequestId))
+            && !(source.Activity == ReceiverActivities.Queued
+                && session.Error?.Code == BranchSessionView.ModelUnavailableErrorCode))
+        {
+            return source with { Workspace = source.Workspace ?? session.Workspace.Applied };
+        }
         var scoped = source with
         {
             Session = session.Session, Activity = session.Activity, ActivitySince = session.ActivitySince,

@@ -1017,7 +1017,7 @@ export class NativeRuntime extends EventEmitter {
     }
     const turn = { id: randomUUID(), owned: true, permissionMode: thread.permissionMode,
       done: deferred(), terminal: false, interrupting: null, tools: new Map(),
-      itemSeq: 0, sendSeq: 0, workSeq: 0, answerSeq: 0, finalText: false, assistantError: null, retryKind: null, usage: new Map(),
+      itemSeq: 0, sendSeq: 0, workSeq: 0, answerSeq: 0, finalText: false, assistantError: null, retryKind: null, retrying: false, usage: new Map(),
       live: null, liveDisabled: !this.liveActivity.enabled,
       // Our inputs (the prompt, then steers) and steers Claude has queued but not yet taken into a turn.
       inputs: new Set(), pendingSteers: new Set(), heldResult: null,
@@ -1202,7 +1202,11 @@ export class NativeRuntime extends EventEmitter {
       case 'stream_event':
         // Subagent streams stay out of the route's own activity.
         if (!message.parent_tool_use_id) {
-          native?.timing?.progress(streamProgressKind(message.event));
+          if ((native?.timing && !native.timing.progressSeen) || native?.retrying) {
+            const progressKind = streamProgressKind(message.event);
+            native.timing?.progress(progressKind);
+            if (progressKind) this._noteTurnRecovered(thread, native, progressKind);
+          }
           this._live(thread, native)?.stream(message.event);
           this._streamRequestBoundary(thread, message.event);
         }
@@ -1243,6 +1247,7 @@ export class NativeRuntime extends EventEmitter {
     } else if (message.subtype === 'api_retry' && turn) {
       const status = Number.isSafeInteger(message.error_status) ? message.error_status : null;
       turn.retryKind = errorKind(message.error, status);
+      turn.retrying = true;
       this.emit('turn-error', { threadId: thread.id, willRetry: true, kind: turn.retryKind });
     } else if (message.subtype === 'compact_boundary' && turn) {
       this.emit('metric-item', { threadId: thread.id, turnId: turn.id, itemId: text(message.uuid) ?? randomUUID(), phase: 'completed',
@@ -1331,14 +1336,17 @@ export class NativeRuntime extends EventEmitter {
     if (!turn) return;
     if (typeof message.error === 'string') turn.assistantError = message.error;
     const timing = message.error ? null : turn.timing;
+    const okAssistant = !message.error && message.aborted !== true;
     for (const block of Array.isArray(body.content) ? body.content : []) {
       if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
         timing?.progress('reply');
+        if (okAssistant) this._noteTurnRecovered(thread, turn, 'reply');
         turn.itemSeq += 1; turn.answerSeq = turn.itemSeq; turn.finalText = true;
       } else if (block?.type === 'tool_use' && text(block.id) && text(block.name)) {
         turn.finalText = false;
         if (turn.tools.has(block.id)) continue;
         timing?.progress('tool');
+        if (okAssistant) this._noteTurnRecovered(thread, turn, 'tool');
         const name = block.name;
         const startedAt = Date.now();
         turn.tools.set(block.id, { name, input: block.input, startedAt, tick: performance.now() });
@@ -1349,8 +1357,15 @@ export class NativeRuntime extends EventEmitter {
         this._metric(thread, turn, block.id, name, 'started', 'running', null);
       } else if (block?.type === 'thinking' || block?.type === 'redacted_thinking') {
         timing?.progress('reasoning');
+        if (okAssistant) this._noteTurnRecovered(thread, turn, 'reasoning');
       }
     }
+  }
+
+  _noteTurnRecovered(thread, turn, kind) {
+    if (!turn?.owned || turn.terminal || !turn.retrying) return;
+    turn.retrying = false;
+    this.emit('turn-recovered', { threadId: thread.id, turnId: turn.id, kind });
   }
 
   _toolResults(thread, turn, message) {

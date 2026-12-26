@@ -1,4 +1,9 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Media;
+using System.Windows.Threading;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
@@ -10,6 +15,7 @@ using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Telemetry;
 
 internal static class TurnProgressChecks
 {
@@ -24,6 +30,7 @@ internal static class TurnProgressChecks
             CheckReceiverMemberConnectionThinkingActivityAndDetail();
             CheckBranchStatusAndSummary();
             CheckTurnControlsPriorityAndTaskIsolation();
+            CheckOpenMemberCardUpstreamRecoveryAndPersistentDisconnect();
             CheckEnglishLocalizationParity();
         }
         finally
@@ -271,6 +278,279 @@ internal static class TurnProgressChecks
         taskControls.ApplySnapshot([MakeTarget(taskProjectId, "任务会话", taskMembershipId, confirmedTurn)], [MakeMember(taskMembershipId, ReceiverActivities.Responding, confirmedTurn)]);
         Assert(taskControls.CompactStateText == "工作中" && taskControls.StatusRows.Single().StateText == "工作中",
             $"task target E5 mismatch: compact='{taskControls.CompactStateText}', row='{taskControls.StatusRows.Single().StateText}'");
+    }
+
+    private static void CheckOpenMemberCardUpstreamRecoveryAndPersistentDisconnect()
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+
+        // 1. Open MemberRuntimeCardTemplate bound to MemberViewModel.RuntimeCard (both Runtime==null fallback and live Runtime).
+        //    Keep the card open throughout with zero window reopen, conversation switch, or manual refresh.
+        foreach (var withLiveRuntime in new[] { false, true })
+        {
+            var now = DateTimeOffset.UtcNow;
+            var member = new MemberViewModel("Astra", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+            {
+                AgentId = Guid.NewGuid(),
+                MembershipId = Guid.NewGuid(),
+                ParticipationConnectorId = Guid.NewGuid()
+            };
+            member.UpdateConnection(1, now, false);
+            member.UpdateRouteModelSettings(new RouteModelSettingsView
+            {
+                ProjectId = Guid.NewGuid(),
+                MembershipId = member.MembershipId!.Value,
+                AgentId = member.AgentId!.Value,
+                ConnectorId = member.ParticipationConnectorId,
+                Supported = true,
+                Online = true,
+                RouteRevision = 1,
+                Effective = new RouteModelEffectiveSelection
+                {
+                    Source = RouteModelSources.Override,
+                    Provider = "openai",
+                    ModelId = "gpt-6.3-astra",
+                    ReasoningEffort = "ultra"
+                }
+            });
+            var sampleRuntime = withLiveRuntime
+                ? new ReceiverRuntime
+                {
+                    ObservedAt = now,
+                    Model = new RuntimeModel { Provider = "openai", Id = "gpt-6.3-astra", Basis = ModelBasis.Effective },
+                    Reasoning = new RuntimeReasoning { EffortRaw = "ultra", Basis = ReasoningBasis.Effective },
+                    Context = new ReceiverRuntimeContext
+                    {
+                        UsedTokens = new CounterValue { Value = 50_000, Quality = MetricQuality.Reported },
+                        WindowTokens = new WindowValue { Value = 200_000, Quality = MetricQuality.Reported },
+                        Basis = ContextBasis.ExactWindow
+                    }
+                }
+                : null;
+            var turn = new ReceiverActiveTurn
+            {
+                ExecutionId = Guid.NewGuid(),
+                ActionId = "e" + Guid.NewGuid().ToString("N"),
+                StartedAt = now.AddSeconds(-30),
+                NativeProgressAt = now.AddSeconds(-25)
+            };
+
+            var presenter = new ContentPresenter
+            {
+                ContentTemplate = (DataTemplate)Application.Current.FindResource("MemberRuntimeCardTemplate")
+            };
+            presenter.SetBinding(ContentPresenter.ContentProperty,
+                new Binding(nameof(MemberViewModel.RuntimeCard)) { Source = member });
+            var window = new Window { Content = presenter, Width = 380, Height = 420, ShowActivated = false, ShowInTaskbar = false };
+            window.Show();
+            try
+            {
+                void Push(string activity, ReceiverActiveTurn? activeTurn, string? error = null, string status = ReceiverStatuses.Live, int offsetSeconds = 0)
+                {
+                    var ts = now.AddSeconds(offsetSeconds);
+                    member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+                    {
+                        Status = status,
+                        Session = ReceiverSessionStates.Ready,
+                        Activity = activity,
+                        ActivitySince = activeTurn?.StartedAt,
+                        ReportedAt = ts,
+                        ExpiresAt = status == ReceiverStatuses.Live ? ts.AddMinutes(5) : ts.AddMinutes(-1),
+                        ActiveTurn = activeTurn,
+                        Runtime = sampleRuntime,
+                        Queue = new ReceiverQueueCounts { Queued = 0, InFlight = activeTurn is null ? 0 : 1, WaitingUser = 0, Failed = 0, Unknown = 0 },
+                        Error = error is null ? null : new ReceiverError { Code = error, At = ts }
+                    }, true, ts));
+                    Phase1MainWindowFixture.Drain();
+                }
+                (string Line, ConnectionState? Dot) ReadOpenCard()
+                {
+                    Phase1MainWindowFixture.Drain();
+                    var line = FindVisual<TextBlock>(presenter, "StatusLineText")?.Text ?? string.Empty;
+                    var avatar = FindVisual<Avatar>(presenter, null);
+                    return (line, avatar?.Connection);
+                }
+
+                // Working -> Disconnect -> Mid-turn recovery -> Complete on the SAME open card.
+                Push(ReceiverActivities.Responding, turn, offsetSeconds: 1);
+                var working = ReadOpenCard();
+                Assert(working.Line == "工作中 · openai · gpt-6.3-astra · ultra" && working.Dot == ConnectionState.Busy,
+                    $"open card initial working mismatch (liveRuntime={withLiveRuntime}): '{working.Line}' dot={working.Dot}");
+
+                Push(ReceiverActivities.Responding, turn, error: ReceiverErrorCodes.AgentUpstreamUnavailable, offsetSeconds: 2);
+                var disconnected = ReadOpenCard();
+                Assert(disconnected.Line == "连不上服务 · openai · gpt-6.3-astra · ultra" && disconnected.Dot == ConnectionState.WaitingUser,
+                    $"open card disconnect mismatch (liveRuntime={withLiveRuntime}): '{disconnected.Line}' dot={disconnected.Dot}");
+
+                // Persistent disconnect keeps showing the real error.
+                Push(ReceiverActivities.Responding, turn, error: ReceiverErrorCodes.AgentUpstreamUnavailable, offsetSeconds: 3);
+                var stillDisconnected = ReadOpenCard();
+                Assert(stillDisconnected.Line == "连不上服务 · openai · gpt-6.3-astra · ultra" && stillDisconnected.Dot == ConnectionState.WaitingUser,
+                    $"open card persistent disconnect mismatch (liveRuntime={withLiveRuntime}): '{stillDisconnected.Line}' dot={stillDisconnected.Dot}");
+
+                // Mid-turn recovery clears old status immediately on the open card without reopening.
+                Push(ReceiverActivities.Responding, turn, error: null, offsetSeconds: 4);
+                var recovered = ReadOpenCard();
+                Assert(recovered.Line == "工作中 · openai · gpt-6.3-astra · ultra" && recovered.Dot == ConnectionState.Busy && member.CompactStatusLine == "工作中",
+                    $"open card failed to recover mid-turn (liveRuntime={withLiveRuntime}): '{recovered.Line}' dot={recovered.Dot} compact='{member.CompactStatusLine}'");
+
+                // Turn completion updates open card to 在线.
+                Push(ReceiverActivities.Idle, null, error: null, offsetSeconds: 5);
+                var idle = ReadOpenCard();
+                Assert(idle.Line == "在线 · openai · gpt-6.3-astra · ultra" && idle.Dot == ConnectionState.Ready,
+                    $"open card failed to settle to online (liveRuntime={withLiveRuntime}): '{idle.Line}' dot={idle.Dot}");
+
+                // Persistent hard failures still report real error states on the open card.
+                Push(ReceiverActivities.Responding, turn, error: ReceiverErrorCodes.AgentUpstreamUnavailable, status: ReceiverStatuses.Expired, offsetSeconds: 6);
+                var expired = ReadOpenCard();
+                Assert(expired.Line == "失联 · openai · gpt-6.3-astra · ultra" && expired.Dot == ConnectionState.Lost,
+                    $"open card expired mismatch (liveRuntime={withLiveRuntime}): '{expired.Line}' dot={expired.Dot}");
+
+                Push(ReceiverActivities.Blocked, null, error: ReceiverErrorCodes.Internal, status: ReceiverStatuses.Live, offsetSeconds: 7);
+                var blocked = ReadOpenCard();
+                Assert(blocked.Line == "接入受阻 · openai · gpt-6.3-astra · ultra" && blocked.Dot == ConnectionState.Blocked,
+                    $"open card blocked mismatch (liveRuntime={withLiveRuntime}): '{blocked.Line}' dot={blocked.Dot}");
+            }
+            finally { window.Close(); }
+        }
+
+        // 2. End-to-end live ProjectConnection + ConversationBranchesViewModel + BranchReceiverProjection with open card:
+        //    covers base branch (including delayed GetBranchSessionsAsync), non-base branch B2, and persistent disconnect.
+        using var hub = new ConversationBranchChecks.BranchHub();
+        var astraMembership = hub.Membership("小岚");
+        hub.SetRouteModelCatalog(astraMembership, new ReceiverModelCatalog
+        {
+            Version = "1",
+            Models = [new ReceiverModelOption { Provider = "openai", ModelId = "gpt-6.3-astra", ReasoningEfforts = ["ultra"] }]
+        }, initialEffort: "ultra");
+        var group = new GroupViewModel("断连恢复联调群", "", [], [], new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
+        { ProjectId = hub.ProjectId };
+        using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        Phase1MainWindowFixture.PumpTask(connection.StartAsync());
+        WaitUntil(() => group.Members.Any(item => item.Name == "小岚") && group.Branches is { IsSupported: true }, "initial live connection");
+        var liveMember = group.Members.Single(item => item.Name == "小岚");
+        WaitUntil(() => liveMember.RouteModelSettings is not null, "route model settings loaded");
+
+        var livePresenter = new ContentPresenter
+        {
+            ContentTemplate = (DataTemplate)Application.Current.FindResource("MemberRuntimeCardTemplate")
+        };
+        livePresenter.SetBinding(ContentPresenter.ContentProperty,
+            new Binding(nameof(MemberViewModel.RuntimeCard)) { Source = liveMember });
+        var liveWindow = new Window { Content = livePresenter, Width = 380, Height = 420, ShowActivated = false, ShowInTaskbar = false };
+        liveWindow.Show();
+        try
+        {
+            string LiveCardLine()
+            {
+                Phase1MainWindowFixture.Drain();
+                return FindVisual<TextBlock>(livePresenter, "StatusLineText")?.Text ?? string.Empty;
+            }
+            ConnectionState? LiveCardDot()
+            {
+                Phase1MainWindowFixture.Drain();
+                return FindVisual<Avatar>(livePresenter, null)?.Connection;
+            }
+
+            var t0 = DateTimeOffset.UtcNow;
+            var liveTurn = new ReceiverActiveTurn
+            {
+                ExecutionId = Guid.NewGuid(),
+                ActionId = "e" + Guid.NewGuid().ToString("N"),
+                StartedAt = t0.AddSeconds(-20),
+                NativeProgressAt = t0.AddSeconds(-15)
+            };
+
+            // Base branch B1: Working -> Disconnect -> Persistent disconnect -> Recovery (even while sessions read is held!) -> Complete.
+            hub.PublishBaseReport("小岚", ReceiverActivities.Responding, liveTurn, reportedAt: t0.AddSeconds(1));
+            WaitUntil(() => LiveCardLine() == "工作中 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.Busy,
+                "live open card working on base branch");
+
+            hub.PublishBaseReport("小岚", ReceiverActivities.Responding, liveTurn,
+                error: new ReceiverError { Code = ReceiverErrorCodes.AgentUpstreamUnavailable, At = t0.AddSeconds(2) },
+                reportedAt: t0.AddSeconds(2));
+            WaitUntil(() => LiveCardLine() == "连不上服务 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.WaitingUser,
+                "live open card disconnect on base branch");
+
+            // Persistent outage keeps showing 连不上服务.
+            hub.PublishBaseReport("小岚", ReceiverActivities.Responding, liveTurn,
+                error: new ReceiverError { Code = ReceiverErrorCodes.AgentUpstreamUnavailable, At = t0.AddSeconds(2) },
+                reportedAt: t0.AddSeconds(3));
+            Phase1MainWindowFixture.Drain();
+            Assert(LiveCardLine() == "连不上服务 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.WaitingUser,
+                $"live persistent disconnect regressed: '{LiveCardLine()}' dot={LiveCardDot()}");
+
+            // Hold GetBranchSessionsAsync while mid-turn recovery arrives: open card must recover immediately from fresher snapshot,
+            // and remain recovered after the held session read returns.
+            var releaseStaleSessions = hub.HoldNextSessions();
+            hub.PublishBaseReport("小岚", ReceiverActivities.Responding, liveTurn, error: null, reportedAt: t0.AddSeconds(4));
+            WaitUntil(() => LiveCardLine() == "工作中 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.Busy,
+                "live open card immediate recovery before delayed branch sessions");
+            releaseStaleSessions();
+            Phase1MainWindowFixture.Drain();
+            WaitUntil(() => LiveCardLine() == "工作中 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.Busy,
+                "live open card stays working after branch sessions catch up");
+
+            hub.PublishBaseReport("小岚", ReceiverActivities.Idle, null, error: null, reportedAt: t0.AddSeconds(5));
+            WaitUntil(() => LiveCardLine() == "在线 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.Ready,
+                "live open card completion on base branch");
+
+            // Non-base branch B2: open card recovers automatically via SSE receiver.reported without switching branches or reopening.
+            hub.OpenRow("小岚", hub.B2, BranchNativeHistories.Resumed, DateTimeOffset.UtcNow.AddMinutes(20));
+            Phase1MainWindowFixture.PumpTask(group.Branches!.EnsureListAsync());
+            var b2Row = group.Branches.Branches.Single(item => item.BranchId == hub.B2);
+            group.Branches.RequestSwitchCommand.Execute(b2Row);
+            WaitUntil(() => group.Branches.ViewedBranchId == hub.B2, "switch view to B2");
+
+            var b2Turn = new ReceiverActiveTurn
+            {
+                ExecutionId = Guid.NewGuid(),
+                ActionId = "e" + Guid.NewGuid().ToString("N"),
+                StartedAt = t0.AddSeconds(6),
+                NativeProgressAt = t0.AddSeconds(7)
+            };
+            hub.PublishBranchReport(hub.B2, "小岚", ReceiverActivities.Responding, b2Turn, reportedAt: t0.AddSeconds(8));
+            WaitUntil(() => LiveCardLine() == "工作中 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.Busy,
+                "live open card working on non-base branch B2");
+
+            hub.PublishBranchReport(hub.B2, "小岚", ReceiverActivities.Responding, b2Turn,
+                error: new ReceiverError { Code = ReceiverErrorCodes.AgentUpstreamUnavailable, At = t0.AddSeconds(9) },
+                reportedAt: t0.AddSeconds(9));
+            WaitUntil(() => LiveCardLine() == "连不上服务 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.WaitingUser,
+                "live open card disconnect on non-base branch B2");
+
+            hub.PublishBranchReport(hub.B2, "小岚", ReceiverActivities.Responding, b2Turn, error: null, reportedAt: t0.AddSeconds(10));
+            WaitUntil(() => LiveCardLine() == "工作中 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.Busy,
+                "live open card mid-turn recovery on non-base branch B2");
+
+            hub.PublishBranchReport(hub.B2, "小岚", ReceiverActivities.Idle, null, error: null, reportedAt: t0.AddSeconds(11));
+            WaitUntil(() => LiveCardLine() == "在线 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.Ready,
+                "live open card completion on non-base branch B2");
+        }
+        finally { liveWindow.Close(); }
+    }
+
+    private static T? FindVisual<T>(DependencyObject root, string? name) where T : FrameworkElement
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match && (name is null || match.Name == name)) return match;
+            if (FindVisual<T>(child, name) is { } nested) return nested;
+        }
+        return null;
+    }
+
+    private static void WaitUntil(Func<bool> predicate, string description)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            Phase1MainWindowFixture.Drain();
+            if (predicate()) return;
+            Thread.Sleep(15);
+        }
+        throw new InvalidOperationException($"Timed out waiting for: {description}");
     }
 
     private static void CheckEnglishLocalizationParity()

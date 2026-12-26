@@ -1181,8 +1181,10 @@ public sealed partial class ProjectConnection : IDisposable
             eventCursor = Math.Max(eventCursor, projectEvent.Seq);
             if (projectEvent.Type != "message.created" && projectEvent.Seq <= runtimeEventCursor)
             {
-                // Snapshot already contains non-message state up to runtimeEventCursor; preserve only deletions for unread.
+                // Snapshot already contains non-message state up to runtimeEventCursor; preserve deletions for unread
+                // and let branch sessions still re-read when a receiver report raced with GetSnapshotAsync.
                 if (projectEvent.Type == "conversation.branch_deleted") group.ForgetBranchUnread(projectEvent.EntityId);
+                if (projectEvent.Type == "receiver.reported") receiverChanged = true;
                 continue;
             }
             if (projectEvent.Type != "message.created")

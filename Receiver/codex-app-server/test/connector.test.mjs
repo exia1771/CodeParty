@@ -2413,6 +2413,131 @@ test('while the Harness retries its model service the report says so, if the Hub
   }
 });
 
+test('mid-turn upstream recovery clears agent_upstream_unavailable before turn completion and re-reports later disconnects', async t => {
+  let step1, step2, step3, finish;
+  const g1 = new Promise(resolve => { step1 = resolve; });
+  const g2 = new Promise(resolve => { step2 = resolve; });
+  const g3 = new Promise(resolve => { step3 = resolve; });
+  const g4 = new Promise(resolve => { finish = resolve; });
+  class ControlledDisconnect extends Native {
+    async prompt(thread, text) {
+      this.prompts.push({ thread, text });
+      // 1. Working normally -> 2. Brief disconnect
+      await g1;
+      this.emit('turn-error', { threadId: thread, willRetry: true, kind: 'network' });
+      // 3. Reconnected mid-turn (still working!)
+      await g2;
+      this.emit('turn-recovered', { threadId: thread, turnId: 'turn-1', kind: 'reasoning' });
+      // 4. Second disconnect in same turn -> must be reported again (not swallowed by dedupe)
+      await g3;
+      this.emit('turn-error', { threadId: thread, willRetry: true, kind: 'network' });
+      // 5. Recover via live work item started -> then finish
+      await g4;
+      this.emit('work', { threadId: thread, turnId: 'turn-1', type: 'item', phase: 'started', item: { id: 'cmd-1', kind: 'command', title: 'test', status: 'running' } });
+      return { status: 'completed' };
+    }
+  }
+  const lines = [];
+  const logger = { info: (event, fields) => lines.push([event, fields]), warn: (event, fields) => lines.push([event, fields]), error: handled, debug: handled };
+  const hub = fakeHub();
+  const meta = hub.meta.bind(hub);
+  hub.meta = async () => { const value = await meta(); value.entries.receiver_upstream_errors = true; return value; };
+  const { store } = await setup(t, { hub, runtime: new ControlledDisconnect(), logger });
+  hub.message();
+  await until(() => hub.reports.at(-1)?.activity === 'responding' && hub.reports.at(-1)?.error === null);
+
+  step1();
+  await until(() => hub.reports.at(-1)?.activity === 'responding' && hub.reports.at(-1)?.error?.code === 'agent_upstream_unavailable');
+
+  step2();
+  await until(() => hub.reports.at(-1)?.activity === 'responding' && hub.reports.at(-1)?.error === null);
+  assert.equal(store.event(eventId)?.state, 'in_flight', 'recovered mid-turn while still working');
+  assert.ok(lines.some(([event]) => event === 'native-retrying-recovered'));
+
+  step3();
+  await until(() => hub.reports.at(-1)?.activity === 'responding' && hub.reports.at(-1)?.error?.code === 'agent_upstream_unavailable');
+
+  finish();
+  await until(() => store.event(eventId)?.state === 'completed');
+  await until(() => hub.reports.at(-1)?.activity === 'idle' && hub.reports.at(-1)?.error === null);
+  assert.equal(lines.find(([event]) => event === 'turn-done')[1].retried, true);
+});
+
+test('protocol noise belongs only to the turn where it occurred and does not leak to the next clean turn', async t => {
+  class NoisyThenClean extends Native {
+    async prompt(thread, text) {
+      this.prompts.push({ thread, text });
+      if (this.prompts.length === 1) {
+        this.emit('protocol-noise', { projectId });
+      } else if (this.prompts.length === 3) {
+        this.emit('protocol-noise', { projectId });
+        this.emit('turn-error', { threadId: thread, willRetry: true, kind: 'network' });
+        this.emit('turn-recovered', { threadId: thread, turnId: 'turn-3', kind: 'reasoning' });
+      }
+      return { status: 'completed' };
+    }
+  }
+  const hub = fakeHub();
+  const meta = hub.meta.bind(hub);
+  hub.meta = async () => { const value = await meta(); value.entries.receiver_upstream_errors = true; return value; };
+  const { store, instance, runtime } = await setup(t, { hub, runtime: new NoisyThenClean() });
+
+  hub.message();
+  await until(() => store.event(eventId)?.state === 'completed');
+  await until(() => !instance.routes.get(projectId).executing);
+  assert.equal(hub.reports.at(-1)?.error?.code, 'protocol_violation');
+
+  hub.message({ event: ids[8], source: ids[10], seq: 2 });
+  await until(() => store.event(ids[8])?.state === 'completed');
+  await until(() => !instance.routes.get(projectId).executing);
+  assert.equal(runtime.prompts.length, 2);
+  assert.equal(hub.reports.at(-1)?.error, null);
+
+  hub.message({ event: ids[11], source: ids[12], seq: 3 });
+  await until(() => store.event(ids[11])?.state === 'completed');
+  await until(() => !instance.routes.get(projectId).executing);
+  assert.equal(hub.reports.at(-1)?.error?.code, 'protocol_violation');
+
+  hub.message({ event: ids[13], source: ids[14], seq: 4 });
+  await until(() => store.event(ids[13])?.state === 'completed');
+  await until(() => !instance.routes.get(projectId).executing);
+  assert.equal(runtime.prompts.length, 4);
+  assert.equal(hub.reports.at(-1)?.error, null);
+});
+
+test('helper approval events do not clear a main-turn upstream outage', async t => {
+  let end;
+  const waiting = new Promise(resolve => { end = resolve; });
+  class Disconnected extends Native {
+    async prompt(thread, text) {
+      this.prompts.push({ thread, text });
+      this.emit('turn-error', { threadId: thread, willRetry: true, kind: 'network' });
+      await waiting;
+      return { status: 'completed' };
+    }
+  }
+  const hub = fakeHub();
+  const meta = hub.meta.bind(hub);
+  hub.meta = async () => { const value = await meta(); value.entries.receiver_upstream_errors = true; return value; };
+  const { instance, runtime, store } = await setup(t, { hub, runtime: new Disconnected() });
+  hub.message();
+  try {
+    await until(() => hub.reports.at(-1)?.error?.code === 'agent_upstream_unavailable');
+    const route = instance.routes.get(projectId);
+    const outage = route.upstream;
+    runtime.emit('approval', { threadId: route.threadId, helperThreadId: 'prior-helper', respond: handled });
+    assert.strictEqual(route.upstream, outage);
+    assert.equal(hub.reports.at(-1)?.error?.code, 'agent_upstream_unavailable');
+
+    // A non-helper current main-turn approval still counts as recovery for the main turn.
+    runtime.emit('approval', { threadId: route.threadId, respond: handled });
+    assert.equal(route.upstream, null);
+  } finally {
+    end();
+    await until(() => store.event(eventId)?.state === 'completed');
+  }
+});
+
 test('an answer left in the native session gets one reminder to publish it', async t => {
   const lines = [];
   const logger = { info: (event, fields) => lines.push([event, fields]), warn: handled, error: handled, debug: handled };
@@ -3317,6 +3442,88 @@ test('Codex upstream recovery preserves native history, action, execution and co
   await f.instance.report(f.instance.routes.get(projectId), { force: true });
   assert.equal(hub.reports.at(-1).error, null);
   assert.equal(hub.reports.at(-1).activity, 'idle');
+});
+
+test('Codex upstream recovery keeps agent_upstream_unavailable during persistent disconnects and clears immediately on real post-retry progress', async t => {
+  const advance = recoveryClock(t), hub = recoveryHub(), runtime = new Native();
+  const { waits, logger } = recoveryLogger();
+  let releaseAttempt3Progress, finishAttempt3;
+  const attempt3Gate = new Promise(resolve => { releaseAttempt3Progress = resolve; });
+  const finishGate = new Promise(resolve => { finishAttempt3 = resolve; });
+  let attempt3Started = false;
+  let reportCountAfterFirstFailure = 0;
+  runtime.prompt = async (thread, text, options = {}) => {
+    runtime.prompts.push({ thread, text });
+    const attempt = runtime.prompts.length;
+    if (attempt === 1) return upstreamFailure();
+    if (attempt === 2) {
+      // Persistent outage: attempt 2 starts locally, receives no upstream progress, and fails again.
+      options.onInputSubmitted?.();
+      return upstreamFailure();
+    }
+    options.onInputSubmitted?.();
+    attempt3Started = true;
+    await attempt3Gate;
+    options.onTiming?.('native-prompt-first-progress', { kind: 'reasoning', elapsedMs: 12 });
+    await finishGate;
+    return { status: 'completed' };
+  };
+  const f = await workspaceSetup(t, { hub, runtime, logger });
+  hub.message();
+  await until(() => waits.length === 1 && hub.reports.at(-1)?.error?.code === 'agent_upstream_unavailable');
+  reportCountAfterFirstFailure = hub.reports.length - 1;
+  advance(6000);
+  await until(() => waits.length === 2);
+  advance(11000);
+  await until(() => attempt3Started);
+  // Every report across persistent attempt 2 and before attempt 3's first upstream progress must keep the real error.
+  const outageReports = hub.reports.slice(reportCountAfterFirstFailure);
+  assert.ok(outageReports.length >= 1 && outageReports.every(report => report.activity === 'responding' && report.error?.code === 'agent_upstream_unavailable'),
+    'persistent disconnect flickered away from agent_upstream_unavailable before real upstream progress');
+
+  releaseAttempt3Progress();
+  await until(() => hub.reports.at(-1)?.activity === 'responding' && hub.reports.at(-1)?.error === null);
+  assert.equal(f.store.event(eventId).state, 'in_flight', 'error cleared mid-turn as soon as upstream progress resumed');
+
+  finishAttempt3();
+  await until(() => f.store.event(eventId)?.state === 'completed' && hub.reports.at(-1)?.activity === 'idle');
+  assert.equal(hub.reports.at(-1).error, null);
+});
+
+test('a mid-turn retry during a reminder prompt or an aborted turn never leaks agent_upstream_unavailable to the next message', async t => {
+  let call = 0;
+  class ReminderRetry extends Native {
+    async prompt(thread, text) {
+      this.prompts.push({ thread, text });
+      call++;
+      if (call === 1) return { status: 'completed', finalAnswer: true };
+      if (call === 2) {
+        // Reminder turn after L5581 experiences a native retry and fails with TIMEOUT.
+        this.emit('turn-error', { threadId: thread, willRetry: true, kind: 'network' });
+        const err = new Error('timed out');
+        err.code = 'TIMEOUT';
+        throw err;
+      }
+      return { status: 'completed' };
+    }
+  }
+  const hub = fakeHub();
+  const meta = hub.meta.bind(hub);
+  hub.meta = async () => { const value = await meta(); value.entries.receiver_upstream_errors = true; return value; };
+  const f = await setup(t, { hub, runtime: new ReminderRetry() });
+  hub.message();
+  await until(() => call === 2 && !f.instance.routes.get(projectId).executing);
+  assert.equal(f.instance.routes.get(projectId).upstream, null, 'processItem finally must clear route.upstream on exception');
+  f.instance.routes.get(projectId).retryAt = 0;
+  const secondId = '22222222-2222-4222-8222-222222222222';
+  const secondMessageId = '33333333-3333-4333-8333-333333333333';
+  const beforeSecond = hub.reports.length;
+  hub.message({ event: secondId, source: secondMessageId, seq: 2 });
+  f.instance.scheduleRoute(f.instance.routes.get(projectId), 0);
+  await until(() => f.store.event(secondId)?.state === 'completed');
+  const secondReports = hub.reports.slice(beforeSecond);
+  assert.ok(secondReports.every(report => report.error?.code !== 'agent_upstream_unavailable'),
+    'previous turn upstream error leaked into the next turn');
 });
 
 for (const [name, result] of [

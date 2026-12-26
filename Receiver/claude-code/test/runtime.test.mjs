@@ -362,6 +362,29 @@ test('failed turns: temporary upstream failures are marked, sign-in failures rej
   assert.deepEqual(await runtime.prompt(id, 'c'), { status: 'failed' });
 });
 
+test('api_retry emits turn-recovered only after healthy assistant progress and never on error frames', async () => {
+  const scripts = [
+    q => {
+      q.emit({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 1000, error_status: 529, error: 'overloaded' });
+      q.emit(assistant([{ type: 'text', text: 'API Error' }], { error: 'overloaded' }));
+      q.emit(result({ subtype: 'success', is_error: true, api_error_status: 529 }));
+    },
+    q => {
+      q.emit({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 1000, error_status: 503, error: 'server_error' });
+      q.emit(assistant([{ type: 'text', text: 'recovered answer' }]));
+      q.emit(result());
+    },
+  ];
+  const { runtime } = await runtimeWith({ onInput: async q => scripts.shift()(q) });
+  await runtime.start();
+  const id = await runtime.open();
+  const recovered = collect(runtime, 'turn-recovered');
+  assert.equal((await runtime.prompt(id, 'a')).status, 'failed');
+  assert.deepEqual(recovered, [], 'error assistant frame must not emit turn-recovered');
+  assert.equal((await runtime.prompt(id, 'b')).status, 'completed');
+  assert.deepEqual(recovered.map(event => event.kind), ['reply']);
+});
+
 test('cancel interrupts the active turn and reports it interrupted', async () => {
   const { runtime } = await runtimeWith({ onInput: async q => {
     q.onInterrupt = () => q.emit(result({ subtype: 'error_during_execution', is_error: true }));

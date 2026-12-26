@@ -885,11 +885,60 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         RebuildMembers();
         // A snapshot may observe an accepted receiver report before the session list does: the shown state keeps the
         // list's last report (no blank in between) and the out-of-date list is re-read.
-        if (sessions?.Items.Any(session => session.ReportedAt is { } reportedAt &&
-            members.Any(member => member.MembershipId == session.MembershipId &&
-                (member.Receiver is not { Status: ReceiverStatuses.Live } ||
-                 member.Receiver.ReportedAt > reportedAt))) == true)
+        if (SessionReadError is not null || SessionsBehindSnapshot(sessions, members, ViewedBranchId))
             _ = RefreshSessionsAsync();
+    }
+
+    private static bool SessionsBehindSnapshot(BranchSessionListView? currentSessions, IReadOnlyList<MemberView> members, Guid? viewedBranchId)
+    {
+        if (currentSessions is null) return false;
+        foreach (var session in currentSessions.Items)
+        {
+            var member = members.FirstOrDefault(candidate => candidate.MembershipId == session.MembershipId);
+            if (member is null) continue;
+            if (session.ReportedAt is not null && member.Receiver is not { Status: ReceiverStatuses.Live })
+                return true;
+            if (member.Receiver is not { Status: ReceiverStatuses.Live } receiver) continue;
+            if (session.ReportedAt is null && receiver.ReportedAt is not null
+                && !(session.IsBase && session.ConnectorId is null && session.Activity is null))
+                return true;
+            if (session.ReportedAt is { } reportedAt && receiver.ReportedAt > reportedAt) return true;
+            if (session.ReportedAt is not null && receiver.ReceiverInstanceId is not null
+                && session.ReceiverInstanceId != receiver.ReceiverInstanceId)
+                return true;
+            if (session.IsBase && session.ReportedAt is not null && member.Workspace is { } workspace
+                && workspace.BranchId == session.BranchId
+                && workspace.Generation == session.Workspace.Generation
+                && workspace.RequestId == session.Workspace.RequestId
+                && BaseReceiverDiffers(session, receiver))
+                return true;
+        }
+        if (viewedBranchId is { } viewed)
+        {
+            foreach (var member in members)
+            {
+                if (member.MembershipId == Guid.Empty || member.Workspace?.BranchId != viewed
+                    || member.Receiver is not { Status: ReceiverStatuses.Live, ReportedAt: not null })
+                    continue;
+                if (!currentSessions.Items.Any(session => session.MembershipId == member.MembershipId && session.BranchId == viewed))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool BaseReceiverDiffers(BranchSessionView session, ReceiverStatusView receiver)
+    {
+        if (!string.Equals(session.Session, receiver.Session, StringComparison.Ordinal)) return true;
+        if (!string.Equals(session.Activity, receiver.Activity, StringComparison.Ordinal)) return true;
+        if (!Equals(session.ActiveTurn, receiver.ActiveTurn)) return true;
+        if (!Equals(session.TurnStop, receiver.TurnStop)) return true;
+        if (!Equals(session.LastOutcome, receiver.LastOutcome)) return true;
+        // Desktop BranchSessionView synthesizes model_unavailable only on a queued base session whose route model failed.
+        var syntheticModelUnavailable = session.Activity == ReceiverActivities.Queued
+            && session.Error?.Code == BranchSessionView.ModelUnavailableErrorCode
+            && receiver.Error is null;
+        return !syntheticModelUnavailable && !Equals(session.Error, receiver.Error);
     }
 
     // ---- Queries and commands ---------------------------------------------------------------------------

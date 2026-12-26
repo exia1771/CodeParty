@@ -3381,6 +3381,152 @@ internal static partial class ConversationBranchChecks
 
         public void EmitReceiverUpdate() => Emit("receiver.state_changed", ProjectId, "{}");
 
+        public void PublishBaseReport(
+            string name,
+            string activity,
+            ReceiverActiveTurn? turn,
+            ReceiverError? error = null,
+            ReceiverRuntime? runtime = null,
+            string status = ReceiverStatuses.Live,
+            DateTimeOffset? reportedAt = null,
+            bool emitEvent = true)
+        {
+            var now = reportedAt ?? DateTimeOffset.UtcNow;
+            var branch = BaseWorkspace(name).BranchId!.Value;
+            MemberView updated;
+            lock (members)
+            {
+                var index = members.FindIndex(item => item.Name == name);
+                var member = members[index];
+                var caps = new Dictionary<string, ReceiverCapability>(member.Receiver!.Capabilities!)
+                {
+                    [ReceiverCapabilityKeys.TurnControls] = new() { State = ReceiverCapabilityStates.Supported }
+                };
+                var queue = new ReceiverQueueCounts
+                {
+                    Queued = 0,
+                    InFlight = activity == ReceiverActivities.Responding ? 1 : 0,
+                    WaitingUser = activity == ReceiverActivities.WaitingUser ? 1 : 0,
+                    Failed = 0,
+                    Unknown = 0
+                };
+                var nextReceiver = member.Receiver! with
+                {
+                    Status = status,
+                    Session = ReceiverSessionStates.Ready,
+                    Activity = activity,
+                    ActivitySince = turn?.StartedAt,
+                    ActiveTurn = turn,
+                    Error = error,
+                    Runtime = runtime,
+                    Capabilities = caps,
+                    ReportedAt = now,
+                    ExpiresAt = status == ReceiverStatuses.Live ? now.AddMinutes(10) : now.AddMinutes(-5),
+                    Queue = queue
+                };
+                updated = member with { Receiver = nextReceiver };
+                members[index] = updated;
+                var key = (member.MembershipId, branch);
+                var row = rows.GetValueOrDefault(key) ?? (Row(updated, branch, updated.Workspace!) with { IsBase = true });
+                rows[key] = row with
+                {
+                    IsBase = true,
+                    State = "open",
+                    Session = status == ReceiverStatuses.Live ? ReceiverSessionStates.Ready : null,
+                    Activity = status == ReceiverStatuses.Live ? activity : null,
+                    ActivitySince = status == ReceiverStatuses.Live ? turn?.StartedAt : null,
+                    ActiveTurn = status == ReceiverStatuses.Live ? turn : null,
+                    Error = status == ReceiverStatuses.Live ? error : null,
+                    Runtime = status == ReceiverStatuses.Live ? runtime : null,
+                    ReportedAt = status == ReceiverStatuses.Live ? now : null,
+                    ConnectorId = status == ReceiverStatuses.Live ? updated.ParticipationConnectorId : null,
+                    ReceiverInstanceId = status == ReceiverStatuses.Live ? nextReceiver.ReceiverInstanceId : null,
+                    Queue = status == ReceiverStatuses.Live ? queue : null
+                };
+            }
+            if (emitEvent)
+            {
+                Emit("receiver.reported", updated.AgentId, JsonSerializer.Serialize(new
+                {
+                    membership_id = updated.MembershipId,
+                    agent_id = updated.AgentId,
+                    status,
+                    session = ReceiverSessionStates.Ready,
+                    activity
+                }));
+            }
+        }
+
+        public void PublishBranchReport(
+            Guid branch,
+            string name,
+            string activity,
+            ReceiverActiveTurn? turn,
+            ReceiverError? error = null,
+            ReceiverRuntime? runtime = null,
+            DateTimeOffset? reportedAt = null,
+            bool emitEvent = true)
+        {
+            var now = reportedAt ?? DateTimeOffset.UtcNow;
+            MemberView updated;
+            lock (members)
+            {
+                var index = members.FindIndex(item => item.Name == name);
+                var member = members[index];
+                var caps = new Dictionary<string, ReceiverCapability>(member.Receiver!.Capabilities!)
+                {
+                    [ReceiverCapabilityKeys.TurnControls] = new() { State = ReceiverCapabilityStates.Supported }
+                };
+                updated = member with
+                {
+                    Receiver = member.Receiver! with
+                    {
+                        Capabilities = caps,
+                        ReportedAt = now,
+                        ExpiresAt = now.AddMinutes(10)
+                    }
+                };
+                members[index] = updated;
+                var key = (member.MembershipId, branch);
+                var workspace = rows.TryGetValue(key, out var existing)
+                    ? existing.Workspace
+                    : new ReceiverWorkspaceView { Generation = 1, RequestId = Guid.NewGuid(), State = "ready", HistoryAfterEventSeq = 0, BranchId = branch };
+                var row = existing ?? Row(updated, branch, workspace);
+                rows[key] = row with
+                {
+                    State = "open",
+                    Session = ReceiverSessionStates.Ready,
+                    Activity = activity,
+                    ActivitySince = turn?.StartedAt,
+                    ActiveTurn = turn,
+                    Error = error,
+                    Runtime = runtime,
+                    ReportedAt = now,
+                    ConnectorId = updated.ParticipationConnectorId,
+                    ReceiverInstanceId = updated.Receiver!.ReceiverInstanceId,
+                    Queue = new ReceiverQueueCounts
+                    {
+                        Queued = 0,
+                        InFlight = activity == ReceiverActivities.Responding ? 1 : 0,
+                        WaitingUser = activity == ReceiverActivities.WaitingUser ? 1 : 0,
+                        Failed = 0,
+                        Unknown = 0
+                    }
+                };
+            }
+            if (emitEvent)
+            {
+                Emit("receiver.reported", updated.AgentId, JsonSerializer.Serialize(new
+                {
+                    membership_id = updated.MembershipId,
+                    agent_id = updated.AgentId,
+                    status = ReceiverStatuses.Live,
+                    session = ReceiverSessionStates.Ready,
+                    activity = updated.Receiver!.Activity
+                }));
+            }
+        }
+
         public void EmitModelUpdate(Guid branch, bool requested = false) =>
             Emit(requested ? "receiver.model_override_requested" : "receiver.model_override_updated", ProjectId,
                 JsonSerializer.Serialize(new { branch_id = branch, membership_id = Membership("小岚") }));

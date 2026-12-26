@@ -1748,7 +1748,13 @@ export class NativeRuntime extends EventEmitter {
       earlyLive: new Map(), earlyLiveActivities: new Set(), earlyLiveBytes: 0,
       metricsStarted: false, metricsDisabled: false, metricGapEmitted: false,
       metricItems: new Map(), earlyMetrics: [], earlyReroutes: new Map(), earlyUsage: new Map(), reroutedModel: null,
-      nonRetryFailures: new Map(), earlyTurnErrors: [] };
+      nonRetryFailures: new Map(), earlyTurnErrors: [], retrying: false };
+  }
+
+  _noteTurnRecovered(threadId, turn, kind) {
+    if (!turn?.owned || turn.terminal || !turn.id || !turn.retrying) return;
+    turn.retrying = false;
+    this.emit('turn-recovered', { threadId, turnId: turn.id, kind });
   }
 
   _beginNativeTurn(threadId, turn, id) {
@@ -1763,8 +1769,11 @@ export class NativeRuntime extends EventEmitter {
     }
     const errors = turn.earlyTurnErrors;
     turn.earlyTurnErrors = [];
-    for (const event of errors) if (event.turnId === id) this.emit('turn-error', {
-      threadId, willRetry: event.willRetry, kind: event.kind });
+    for (const event of errors) if (event.turnId === id) {
+      if (event.willRetry === true) turn.retrying = true;
+      this.emit('turn-error', {
+        threadId, willRetry: event.willRetry, kind: event.kind });
+    }
     // Publish the accepted native identity before flushing early work so the receiver
     // has the delivery binding when the first tool or plan is observed.
     const startMetrics = turn.owned && !turn.metricsStarted && !turn.terminal;
@@ -1798,15 +1807,27 @@ export class NativeRuntime extends EventEmitter {
   _observePromptProgress(method, params) {
     const turn = this.threads.get(params?.threadId)?.active;
     const timing = turn?.timing;
-    if (!turn?.owned || turn.terminal || !timing || timing.progressSeen) return;
+    if (!turn?.owned || turn.terminal) return;
+    const needFirstProgress = Boolean(timing && !timing.progressSeen);
+    if (!needFirstProgress && !turn.retrying) return;
     const turnId = this._metadataText(params.turnId, 200);
     if (!turnId || turn.early.has(turnId) || (turn.id && turn.id !== turnId)) return;
     const kind = promptProgressKind(method, params);
-    if (!kind) return;
-    const receivedTick = performance.now();
-    if (turn.id) timing.progress(kind, receivedTick);
-    // Keep timing only until the RPC identifies the owned turn.
-    else if (!turn.earlyProgress.has(turnId) && turn.earlyProgress.size < 8) turn.earlyProgress.set(turnId, { kind, receivedTick });
+    if (!kind) {
+      if (turn.retrying && turn.id && [
+        'item/plan/delta', 'item/commandExecution/outputDelta', 'item/fileChange/outputDelta', 'item/mcpToolCall/progress',
+      ].includes(method)) {
+        this._noteTurnRecovered(params.threadId, turn, method === 'item/plan/delta' ? 'plan' : 'tool');
+      }
+      return;
+    }
+    if (needFirstProgress) {
+      const receivedTick = performance.now();
+      if (turn.id) timing.progress(kind, receivedTick);
+      // Keep timing only until the RPC identifies the owned turn.
+      else if (!turn.earlyProgress.has(turnId) && turn.earlyProgress.size < 8) turn.earlyProgress.set(turnId, { kind, receivedTick });
+    }
+    if (turn.retrying && turn.id) this._noteTurnRecovered(params.threadId, turn, kind);
   }
 
   _metricItem(phase, params) {
@@ -1953,6 +1974,7 @@ export class NativeRuntime extends EventEmitter {
     const turnId = this._metadataText(params.turnId, 200);
     const model = this._metadataText(params.toModel, 200);
     if (!turnId || !model || turn.early.has(turnId) || (turn.id && turn.id !== turnId)) return;
+    this._noteTurnRecovered(params.threadId, turn, 'model');
     if (turn.metricsStarted) this._publishModelRerouted(params.threadId, turn, model);
     else if (turn.earlyReroutes.has(turnId) || turn.earlyReroutes.size < 8) turn.earlyReroutes.set(turnId, model);
   }
@@ -2231,7 +2253,10 @@ export class NativeRuntime extends EventEmitter {
           modelContextWindow: modelContextWindow > 0 ? modelContextWindow : null } };
       if (!turn.metricsStarted) {
         if (turn.earlyUsage.has(turnId) || turn.earlyUsage.size < 8) turn.earlyUsage.set(turnId, event);
-      } else this.emit('usage', event);
+      } else {
+        this._noteTurnRecovered(params.threadId, turn, 'usage');
+        this.emit('usage', event);
+      }
     } else if (method === 'turn/plan/updated') {
       if (Array.isArray(params?.plan)) {
         this._work(params, { type: 'plan', plan: params.plan.map(step => ({ text: typeof step?.step === 'string' ? step.step : null,
@@ -2273,8 +2298,10 @@ export class NativeRuntime extends EventEmitter {
           else if (params.willRetry === true) turn.nonRetryFailures.delete(turnId);
         }
         const event = { threadId: params.threadId, willRetry: params.willRetry === true, kind: errorKind(params.error?.codexErrorInfo) };
-        if (turn.id) this.emit('turn-error', event);
-        else if (turn.earlyTurnErrors.length < 64) turn.earlyTurnErrors.push({ ...event, turnId });
+        if (turn.id) {
+          if (event.willRetry) turn.retrying = true;
+          this.emit('turn-error', event);
+        } else if (turn.earlyTurnErrors.length < 64) turn.earlyTurnErrors.push({ ...event, turnId });
       }
     }
     this._nativeLive(method, params);
@@ -2360,6 +2387,7 @@ export class NativeRuntime extends EventEmitter {
         this._send({ id, result: { decision } });
         return true;
       } };
+    if (!helperThreadId) this._noteTurnRecovered(routeThreadId, originalTurn, 'tool');
     this.approvals.set(id, approval);
     if (!this.emit('approval', approval)) approval.respond('cancel');
   }

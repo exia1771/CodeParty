@@ -693,6 +693,75 @@ public sealed partial class ReceiverInsightsTests : IClassFixture<ServerTestFixt
     }
 
     [Fact]
+    public async Task A_harness_that_recovers_from_upstream_unavailability_clears_the_error_mid_turn_and_notifies_the_event_stream()
+    {
+        var route = await CreateRouteAsync();
+        var receiver = new Instance();
+        var startedAt = DateTimeOffset.UtcNow.AddSeconds(-20);
+        var errorAt = DateTimeOffset.UtcNow.AddSeconds(-10);
+
+        Task<HttpResponseMessage> Send(long seq, string activity, int inFlight, ReceiverError? error) => fixture.PostCommandRawAsync(
+            route.Client,
+            route.Project.ProjectId,
+            CommandOperations.ReceiversReport,
+            JsonSerializer.SerializeToElement(
+                Report(route, receiver, seq, null, activity, inFlight: inFlight) with
+                {
+                    ActivitySince = startedAt,
+                    Error = error
+                },
+                HarnessJson.Options),
+            ReceiverKeys.Report(receiver.InstanceId, seq));
+
+        // 1. Working normally.
+        using (var working = await Send(1, ReceiverActivities.Responding, 1, null))
+            Assert.Equal(HttpStatusCode.OK, working.StatusCode);
+        var cursorWorking = (await Queries.GetSnapshotAsync(route.Project.ProjectId)).EventCursor;
+        var workingView = await ReceiverOfAsync(route);
+        Assert.Equal(ReceiverActivities.Responding, workingView!.Activity);
+        Assert.Null(workingView.Error);
+
+        // 2. Transient upstream outage -> agent_upstream_unavailable.
+        using (var outage = await Send(2, ReceiverActivities.Responding, 1, new ReceiverError { Code = ReceiverErrorCodes.AgentUpstreamUnavailable, At = errorAt }))
+            Assert.Equal(HttpStatusCode.OK, outage.StatusCode);
+        var cursorOutage = (await Queries.GetSnapshotAsync(route.Project.ProjectId)).EventCursor;
+        Assert.True(cursorOutage > cursorWorking, "outage report must emit receiver.reported");
+        var outageView = await ReceiverOfAsync(route);
+        Assert.Equal(ReceiverActivities.Responding, outageView!.Activity);
+        Assert.Equal(ReceiverErrorCodes.AgentUpstreamUnavailable, outageView.Error?.Code);
+
+        // 3. Persistent outage still keeps the real error.
+        using (var persistent = await Send(3, ReceiverActivities.Responding, 1, new ReceiverError { Code = ReceiverErrorCodes.AgentUpstreamUnavailable, At = errorAt }))
+            Assert.Equal(HttpStatusCode.OK, persistent.StatusCode);
+        var persistentView = await ReceiverOfAsync(route);
+        Assert.Equal(ReceiverErrorCodes.AgentUpstreamUnavailable, persistentView!.Error?.Code);
+
+        // 4. Mid-turn recovery: activity stays responding, error clears to null -> must overwrite StateJson and emit receiver.reported.
+        using (var recovered = await Send(4, ReceiverActivities.Responding, 1, null))
+            Assert.Equal(HttpStatusCode.OK, recovered.StatusCode);
+        var snapshotRecovered = await Queries.GetSnapshotAsync(route.Project.ProjectId);
+        Assert.True(snapshotRecovered.EventCursor > cursorOutage, "clearing agent_upstream_unavailable mid-turn must emit receiver.reported");
+        var recoveredView = await ReceiverOfAsync(route);
+        Assert.Equal(ReceiverActivities.Responding, recoveredView!.Activity);
+        Assert.Null(recoveredView.Error);
+        var sessionsRecovered = await Admin.GetBranchSessionsAsync(route.Project.ProjectId);
+        var baseSessionRecovered = sessionsRecovered.Items.Single(item => item.MembershipId == route.MembershipId && item.IsBase);
+        Assert.Equal(ReceiverActivities.Responding, baseSessionRecovered.Activity);
+        Assert.Null(baseSessionRecovered.Error);
+
+        // 5. Turn completes -> idle with no error.
+        using (var completed = await Send(5, ReceiverActivities.Idle, 0, null))
+            Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
+        var doneView = await ReceiverOfAsync(route);
+        Assert.Equal(ReceiverActivities.Idle, doneView!.Activity);
+        Assert.Null(doneView.Error);
+        var sessionsDone = await Admin.GetBranchSessionsAsync(route.Project.ProjectId);
+        var baseSessionDone = sessionsDone.Items.Single(item => item.MembershipId == route.MembershipId && item.IsBase);
+        Assert.Equal(ReceiverActivities.Idle, baseSessionDone.Activity);
+        Assert.Null(baseSessionDone.Error);
+    }
+
+    [Fact]
     public async Task Thoughts_attach_to_the_first_reply_and_a_resubmission_overwrites()
     {
         var route = await CreateRouteAsync();

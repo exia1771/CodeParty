@@ -157,11 +157,13 @@ public sealed class MemberViewModel : ObservableObject
     {
         if (Equals(workspace, value)) return;
         workspace = value;
+        runtimeCard = null;
         OnPropertyChanged(nameof(Workspace));
         OnPropertyChanged(nameof(CompactStatusLine));
         OnPropertyChanged(nameof(ChatStatusText));
         OnPropertyChanged(nameof(ChatStatusDetail));
         OnPropertyChanged(nameof(ChatStatusState));
+        OnPropertyChanged(nameof(RuntimeCard));
     }
 
     /// <summary>
@@ -186,6 +188,7 @@ public sealed class MemberViewModel : ObservableObject
         OnPropertyChanged(nameof(FriendConnectionSummary));
         if (!changed) return;
 
+        runtimeCard = null;
         OnPropertyChanged(nameof(Connection));
         OnPropertyChanged(nameof(ConnectionDot));
         OnPropertyChanged(nameof(ConnectionText));
@@ -198,6 +201,7 @@ public sealed class MemberViewModel : ObservableObject
         OnPropertyChanged(nameof(MemberTip));
         OnPropertyChanged(nameof(AccessibleSummary));
         OnPropertyChanged(nameof(AccessibleName));
+        OnPropertyChanged(nameof(RuntimeCard));
     }
 
     /// <summary>Service avatar reference as stored (e.g. <c>avatar:…png</c>); null when the friend has none.</summary>
@@ -522,9 +526,11 @@ public sealed class MemberViewModel : ObservableObject
         quotaConnectorId = ParticipationConnectorId;
         quotaBuiltAt = now;
         quota = FriendQuotaViewModel.From(value, ParticipationConnectorId, now);
+        runtimeCard = null;
         OnPropertyChanged(nameof(Quota));
         OnPropertyChanged(nameof(HasQuota));
         OnPropertyChanged(nameof(QuotaAccessibleText));
+        OnPropertyChanged(nameof(RuntimeCard));
     }
 
     // Compare the ordered connector and meter lists directly. Serializing these
@@ -877,6 +883,7 @@ public sealed class MemberViewModel : ObservableObject
         participationState = newParticipationState;
         participationContextVersion = newParticipationContextVersion;
         participationUpdatedAt = newParticipationUpdatedAt;
+        runtimeCard = null;
         OnPropertyChanged(string.Empty);
     }
 
@@ -929,6 +936,7 @@ public sealed class MemberViewModel : ObservableObject
 
         receiver = newReceiver;
         connection = ConnectionStatus.Evaluate(activeConnectorCount, connectorLastSeenAt, receiver, hasActiveRuns, DateTimeOffset.UtcNow);
+        runtimeCard = null;
         OnPropertyChanged(string.Empty);
     }
 
@@ -975,6 +983,7 @@ public sealed class MemberViewModel : ObservableObject
         selectedRun = newRuns.FirstOrDefault(run => run.RunId is not null && run.RunId == selectedRunId) ?? newRuns.FirstOrDefault();
 
         // Every derived property may have changed; an empty name refreshes all bindings at once.
+        runtimeCard = null;
         OnPropertyChanged(string.Empty);
     }
 }

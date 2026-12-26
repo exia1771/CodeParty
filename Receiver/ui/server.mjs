@@ -430,8 +430,9 @@ export function summarizeJournal(text) {
       continue;
     }
     if (last?.event === 'native-retrying') {
-      // A native turn can finish before the Hub finishes reconciling its outputs.
-      if (entry.event === 'native-prompt-ended' && ['completed', 'interrupted'].includes(entry.status)) {
+      // Mid-turn recovery or turn completion clears the retry warning immediately.
+      if (entry.event === 'native-retrying-recovered'
+        || (entry.event === 'native-prompt-ended' && ['completed', 'interrupted'].includes(entry.status))) {
         last = { event: 'native-retry-ended', at: entry.ts };
         continue;
       }

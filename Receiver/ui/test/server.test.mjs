@@ -823,6 +823,7 @@ test('the overview stops showing a retry when Codex resumes or the turn ends', (
   ) }, 'zh-CN');
   assert.match(status({ ts: '2', event: 'context-refreshed' }).text, /正在重试/);
   assert.match(status({ ts: '2', event: 'native-prompt-ended', status: 'failed' }).text, /正在重试/);
+  assert.equal(status({ ts: '2', event: 'native-retrying-recovered' }).tone, 'ok');
   assert.equal(status({ ts: '2', event: 'native-prompt-ended', status: 'completed' }).tone, 'ok');
   assert.equal(status({ ts: '2', event: 'native-prompt-ended', status: 'interrupted' }).tone, 'ok');
   assert.match(status({ ts: '2', event: 'event-failed', code: 'TIMEOUT' }).text, /上一轮.*没有完成/);

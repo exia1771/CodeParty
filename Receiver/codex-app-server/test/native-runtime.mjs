@@ -1449,6 +1449,28 @@ test('turn errors leave only their category; repeated categories are reported ag
   assert.ok(!JSON.stringify(seen).includes('synthetic-secret'), 'the upstream message never leaves the runtime');
 });
 
+test('turn-recovered emits only after genuine post-retry upstream progress and never on persistent failure', async t => {
+  const recovered = [];
+  const { runtime: okRuntime } = await setup(t, 'retrying-recovered');
+  okRuntime.on('turn-recovered', event => recovered.push(event));
+  await okRuntime.start();
+  const okId = await okRuntime.open();
+  assert.deepEqual(await okRuntime.prompt(okId, 'synthetic prompt'), { status: 'completed' });
+  assert.deepEqual(recovered.map(event => event.kind), ['reasoning', 'usage']);
+  await okRuntime.stop();
+
+  const failedRecovered = [];
+  const { runtime: failRuntime } = await setup(t, 'retrying-persistent');
+  failRuntime.on('turn-recovered', event => failedRecovered.push(event));
+  await failRuntime.start();
+  const failId = await failRuntime.open();
+  const outcome = await failRuntime.prompt(failId, 'synthetic prompt');
+  assert.equal(outcome.status, 'failed');
+  assert.equal(outcome.upstreamFailure?.code, 'responseStreamDisconnected');
+  assert.deepEqual(failedRecovered, [], 'persistent disconnect must never emit turn-recovered');
+  await failRuntime.stop();
+});
+
 test('a refused native request is named, not silent', async t => {
   const { runtime, events } = await setup(t, 'elicit');
   const refused = [];

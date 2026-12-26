@@ -318,7 +318,12 @@ export class Connector {
     // Desktop work panel (receiver-work): only while the Hub declares receiver_work.
     this.runtime.on('work', data => {
       const route = [...this.routes.values()].find(item => item.threadId === data.threadId);
-      if (route && this.current(route) && this.workSync.enabled) this.applyWork(route, data);
+      if (!route || !this.current(route)) return;
+      const liveProgress = data.type === 'plan'
+        || (data.type === 'item' && (data.phase === 'started' || data.item?.status === 'completed'))
+        || (data.type === 'live' && data.event?.type !== 'end');
+      if (liveProgress) this.clearUpstreamRetry(route);
+      if (this.workSync.enabled) this.applyWork(route, data);
     });
     // Background tasks (receiver-background-tasks): only while the Hub also declares receiver_background_tasks.
     this.runtime.on('background', data => {
@@ -327,6 +332,7 @@ export class Connector {
     });
     this.runtime.on('native-turn-completed', data => {
       const route = [...this.routes.values()].find(item => item.threadId === data.threadId);
+      if (route && this.current(route) && data.status === 'completed') this.clearUpstreamRetry(route);
       if (!route?.work || !this.current(route) || !this.workSync.enabled || route.work.sessionKey !== this.workKey(route)) return;
       if (route.liveActivity?.executionId === data.turnId)
         route.liveActivity.finish(data.status === 'interrupted' ? 'cancelled' : data.status);
@@ -419,6 +425,10 @@ export class Connector {
             route.operation.turn.rebind = false;
           }
           route.insights[method](data);
+          if (event === 'model-rerouted'
+            || (event === 'metric-item' && (data.phase === 'started' || data.status === 'completed'))) {
+            this.clearUpstreamRetry(route);
+          }
           if (event === 'metric-item' && data.turnId && route.steering?.turnId === data.turnId) route.steering.replies.tool(data);
           if (event === 'native-turn-started' && route.steering) route.steering.turnId = data.turnId;
           if (this.runtimeReports && (this.runtimeV2Reports || this.harness.midTurnReport === true
@@ -437,6 +447,7 @@ export class Connector {
     this.runtime.on('turn-error', ({ threadId, willRetry, kind }) => {
       const route = [...this.routes.values()].find(item => item.threadId === threadId);
       if (!route) return;
+      route.turnRetried = true;
       const key = `${willRetry}:${kind}`;
       if (route.nativeError === key) return;
       route.nativeError = key;
@@ -447,12 +458,16 @@ export class Connector {
         void this.report(route).catch(() => {});
       }
     });
+    this.runtime.on('turn-recovered', ({ threadId }) => {
+      const route = [...this.routes.values()].find(item => item.threadId === threadId);
+      if (route && this.current(route)) this.clearUpstreamRetry(route);
+    });
     this.runtime.on('unsupported-request', ({ method }) => this.log.warn(`${this.harness.kind}-request-unsupported`, { method }));
     this.runtime.on('protocol-noise', ({ projectId } = {}) => {
       for (const route of this.routes.values()) {
         if (!this.current(route) || projectId && projectId !== this.routeKey(route)) continue;
         route.error = 'protocol_violation';
-        route.nativeError = 'protocol_violation';
+        route.protocolViolation = true;
         this.track(this.report(route).catch(error => this.handleFailure(error)));
       }
     });
@@ -1798,17 +1813,32 @@ export class Connector {
     return turn;
   }
 
+  clearUpstreamRetry(route, { report = true, log = true } = {}) {
+    if (!route || !this.current(route)) return;
+    const hadUpstream = Boolean(route.upstream);
+    const wasRetrying = typeof route.nativeError === 'string' && route.nativeError.startsWith('true:');
+    if (!hadUpstream && !wasRetrying) return;
+    route.upstream = null;
+    if (wasRetrying) route.nativeError = null;
+    if (log) this.log.info('native-retrying-recovered', {});
+    if (report && hadUpstream) this.track(this.report(route).catch(error => this.handleFailure(error)));
+  }
+
   noteNativeProgress(route, execution, threadId, generation, actionId, event, fields) {
-    if (event !== 'native-prompt-first-progress' || !this.turnProgressReports) return;
+    if (event !== 'native-prompt-first-progress') return;
     if (!['reasoning', 'reply', 'tool', 'plan'].includes(fields?.kind)) return;
-    if (execution.nativeProgressAt) return;
     const workspace = route.binding.workspace;
     const identity = this.capturedProgressIdentity(execution);
-    if (!this.leaseValid() || !this.current(route) || route.threadId !== threadId
-      || !workspace || !identity || generation !== identity.generation || workspace.generation !== identity.generation
-      || (workspace.branch_id ?? null) !== identity.branchId
-      || (workspace.request_id ?? null) !== identity.requestId || execution.actionId !== actionId
-      || !this.turnControls.current(route, execution)) return;
+    const matchesCurrent = this.current(route) && route.threadId === threadId
+      && (workspace?.generation ?? undefined) === generation;
+    const canReportProgress = this.turnProgressReports && !execution.nativeProgressAt
+      && this.leaseValid() && matchesCurrent && workspace && identity
+      && generation === identity.generation && workspace.generation === identity.generation
+      && (workspace.branch_id ?? null) === identity.branchId
+      && (workspace.request_id ?? null) === identity.requestId && execution.actionId === actionId
+      && this.turnControls.current(route, execution);
+    if (matchesCurrent) this.clearUpstreamRetry(route, { report: !canReportProgress });
+    if (!canReportProgress) return;
     execution.nativeProgressAt = new Date().toISOString();
     this.track(this.report(route).catch(error => this.handleFailure(error)));
   }
@@ -5273,7 +5303,10 @@ export class Connector {
               return { status: 'interrupted' };
             throw error;
           }
-          if (result.status !== 'failed' || !result.upstreamFailure) return result;
+          if (result.status !== 'failed' || !result.upstreamFailure) {
+            if (result.status !== 'failed') this.clearUpstreamRetry(route);
+            return result;
+          }
           await this.store.updateEvent(item.eventId, { nativeInputFailed: true });
           // Finish the old operation grant before another native attempt. A new
           // command can request fresh approval; it cannot inherit a failed grant.
@@ -5403,6 +5436,10 @@ export class Connector {
         await this.store.updateEvent(item.eventId, { state: 'in_flight', attempts: sourceAttempt });
       }
       route.error = null;
+      route.upstream = null;
+      route.turnRetried = false;
+      route.protocolViolation = false;
+      route.nativeError = null;
       if (!await this.validateExtensionSelection(route, { inputBoundary: true })) {
         throw Object.assign(fault('EXTENSIONS_CATALOG_CHANGED'), { nativeInputNotSubmitted: true });
       }
@@ -5450,6 +5487,7 @@ export class Connector {
           threadId: route.threadId, turn: null };
         route.operation = operation;
       }
+      route.turnRetried = false;
       route.nativeError = null;
       route.upstream = null;
       // A follow-up's source already replied in an earlier turn: only newer replies count for it.
@@ -5576,7 +5614,7 @@ export class Connector {
           result = await prompt(PLAN_CONTINUATION_PROMPT, inputThread, inputGeneration);
         }
       }
-      const retried = route.nativeError;
+      const retried = route.turnRetried === true || route.nativeError !== null;
       route.nativeError = null;
       route.upstream = null;
       if (['max_turn_requests', 'max_tokens'].includes(result.stopReason) && canContinue()
@@ -5638,7 +5676,7 @@ export class Connector {
       if (sourceStopped && route.currentSource) route.currentSource.stopped = true;
       if (!followup) route.lastSource = route.currentSource;
       if (result.status === 'failed') this.backOff(route, 'internal');
-      else if (result.status === 'completed') { route.failures = 0; route.retryAt = 0; route.error = retried === 'protocol_violation' ? 'protocol_violation' : null; }
+      else if (result.status === 'completed') { route.failures = 0; route.retryAt = 0; route.error = route.protocolViolation === true ? 'protocol_violation' : null; }
       operationState = result.status === 'completed' ? 'completed' : result.status === 'interrupted' ? 'cancelled' : 'failed';
       const state = !sourceStopped && (result.status === 'completed'
           || replied && this.harness.interruptedTurnState === undefined && result.status === 'interrupted')
@@ -5649,7 +5687,7 @@ export class Connector {
       if (!followup) await this.store.updateEvent(item.eventId, { state, reason: state === 'unknown' ? 'native_interrupted' : null });
       route.outcome = { event_id: item.eventId, action_id: actionIdOf(item.eventId),
         outcome: replied ? 'replied' : state === 'completed' ? 'no_public_reply' : 'unknown', at: new Date().toISOString() };
-      this.log.info('turn-done', { eventId: item.eventId, outcome: route.outcome.outcome, status: result.status, retried: retried !== null, nudged });
+      this.log.info('turn-done', { eventId: item.eventId, outcome: route.outcome.outcome, status: result.status, retried: retried || route.turnRetried === true, nudged });
     } catch (error) {
       if (error?.nativeInputNotSubmitted === true && !nativeInputSubmitted) definitelyNotSubmitted = true;
       if (!this.current(route)) return;
@@ -5694,6 +5732,10 @@ export class Connector {
         await operation.approval.close(operation.approval.blocked ? 'cancelled' : operationState);
       }
       route.executing = false;
+      route.upstream = null;
+      route.turnRetried = false;
+      route.protocolViolation = false;
+      route.nativeError = null;
       if (followup && sourceStopped) followup.source.stopped = true;
       if (lastExecution) this.turnControls.complete(route, lastExecution);
       route.followupActive = false;
@@ -5756,6 +5798,7 @@ export class Connector {
     // It cannot borrow a main operation grant, wait for a steer scope, or poison main plan continuation.
     if (typeof request.helperThreadId === 'string' && request.helperThreadId)
       return this.approvalRequest(request, route);
+    if (route && (request.isCurrent?.() ?? true)) this.clearUpstreamRetry(route, { report: false });
     const scopeDeadline = performance.now() + STEER_SCOPE_WAIT_MS;
     while (!request.forcePrompt && route?.steering?.gate) {
       // A supplement was submitted to the native side and its new operation scope
