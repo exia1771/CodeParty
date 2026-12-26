@@ -20,19 +20,19 @@ public sealed class TrapezoidChrome : Decorator
 
     public static readonly DependencyProperty BorderThicknessProperty = DependencyProperty.Register(
         nameof(BorderThickness), typeof(double), typeof(TrapezoidChrome),
-        new FrameworkPropertyMetadata(1d, FrameworkPropertyMetadataOptions.AffectsRender));
+        new FrameworkPropertyMetadata(1d, FrameworkPropertyMetadataOptions.AffectsArrange | FrameworkPropertyMetadataOptions.AffectsRender));
 
     public static readonly DependencyProperty SlopeProperty = DependencyProperty.Register(
         nameof(Slope), typeof(double), typeof(TrapezoidChrome),
-        new FrameworkPropertyMetadata(12d, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+        new FrameworkPropertyMetadata(12d, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsArrange | FrameworkPropertyMetadataOptions.AffectsRender));
 
     public static readonly DependencyProperty CornerRadiusProperty = DependencyProperty.Register(
         nameof(CornerRadius), typeof(double), typeof(TrapezoidChrome),
-        new FrameworkPropertyMetadata(7d, FrameworkPropertyMetadataOptions.AffectsRender));
+        new FrameworkPropertyMetadata(7d, FrameworkPropertyMetadataOptions.AffectsArrange | FrameworkPropertyMetadataOptions.AffectsRender));
 
     public static readonly DependencyProperty PaddingProperty = DependencyProperty.Register(
         nameof(Padding), typeof(Thickness), typeof(TrapezoidChrome),
-        new FrameworkPropertyMetadata(new Thickness(0), FrameworkPropertyMetadataOptions.AffectsMeasure));
+        new FrameworkPropertyMetadata(new Thickness(0), FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsArrange));
 
     public Brush? Background
     {
@@ -94,8 +94,38 @@ public sealed class TrapezoidChrome : Decorator
                 pad.Top,
                 Math.Max(0, arrangeSize.Width - pad.Left - pad.Right),
                 Math.Max(0, arrangeSize.Height - pad.Top - pad.Bottom)));
+            Child.Clip = BuildInteriorClipGeometry(arrangeSize, pad);
         }
         return arrangeSize;
+    }
+
+    /// <summary>
+    /// Clips child visuals and hit-testing strictly inside the trapezoid stroke (left/right slopes and bottom corners)
+    /// so hover/pressed fills never bleed over or outside the border.
+    /// </summary>
+    internal Geometry? BuildInteriorClipGeometry(Size size, Thickness pad)
+    {
+        var width = size.Width;
+        var height = size.Height;
+        if (width <= 2 || height <= 2) return null;
+
+        var stroke = Math.Max(0, BorderThickness);
+        var half = stroke * 0.5;
+        var slope = Math.Clamp(Slope, 0, Math.Max(0, width * 0.35));
+        var bottomWidth = Math.Max(0, width - 2 * slope);
+        var radius = Math.Clamp(CornerRadius, 0, Math.Min(height - stroke, bottomWidth * 0.5));
+
+        var strokeBottomY = Math.Max(1d, height - half);
+        var sideLength = Math.Sqrt(slope * slope + strokeBottomY * strokeBottomY);
+        var horizontalInset = stroke > 0 ? half + half * sideLength / strokeBottomY : 0;
+        var verticalInset = stroke;
+        var clipBottomY = Math.Max(0, height - verticalInset);
+        var innerSlope = slope * clipBottomY / strokeBottomY;
+        var innerRadius = Math.Max(0, radius - half);
+        if (width - 2 * horizontalInset <= 1 || clipBottomY <= 1) return null;
+
+        var geometry = BuildGeometry(width, height, innerSlope, innerRadius, horizontalInset, verticalInset, closedTop: true, offsetX: -pad.Left, offsetY: -pad.Top);
+        return geometry;
     }
 
     protected override void OnRender(DrawingContext drawing)
@@ -131,38 +161,44 @@ public sealed class TrapezoidChrome : Decorator
         }
     }
 
-    private static StreamGeometry BuildGeometry(double width, double height, double slope, double radius, double inset, bool closedTop)
+    private static StreamGeometry BuildGeometry(double width, double height, double slope, double radius, double inset, bool closedTop) =>
+        BuildGeometry(width, height, slope, radius, horizontalInset: inset, verticalInset: inset, closedTop, offsetX: 0, offsetY: 0);
+
+    private static StreamGeometry BuildGeometry(double width, double height, double slope, double radius,
+        double horizontalInset, double verticalInset, bool closedTop, double offsetX, double offsetY)
     {
-        var leftTopX = inset;
-        var rightTopX = width - inset;
-        var bottomY = height - inset;
-        var leftBottomX = slope + inset;
-        var rightBottomX = width - slope - inset;
+        var leftTopX = horizontalInset + offsetX;
+        var rightTopX = width - horizontalInset + offsetX;
+        var topY = offsetY;
+        var bottomY = height - verticalInset + offsetY;
+        var leftBottomX = slope + horizontalInset + offsetX;
+        var rightBottomX = width - slope - horizontalInset + offsetX;
 
         // Compute the tangent points on the left/right sloped sides so the rounded corners join seamlessly.
-        var sideLength = Math.Sqrt(slope * slope + bottomY * bottomY);
+        var sideHeight = Math.Max(0, height - verticalInset);
+        var sideLength = Math.Sqrt(slope * slope + sideHeight * sideHeight);
         var cornerOffset = sideLength > 0.001 ? Math.Min(radius, sideLength * 0.45) : 0;
         var dx = sideLength > 0.001 ? slope / sideLength * cornerOffset : 0;
-        var dy = sideLength > 0.001 ? bottomY / sideLength * cornerOffset : 0;
+        var dy = sideLength > 0.001 ? sideHeight / sideLength * cornerOffset : 0;
         var flatCorner = Math.Min(cornerOffset, Math.Max(0, (rightBottomX - leftBottomX) * 0.5));
 
         var geometry = new StreamGeometry();
         using (var context = geometry.Open())
         {
-            context.BeginFigure(new Point(leftTopX, 0), isFilled: closedTop, isClosed: closedTop);
+            context.BeginFigure(new Point(leftTopX, topY), isFilled: closedTop, isClosed: closedTop);
             if (flatCorner > 0.25)
             {
                 context.LineTo(new Point(leftBottomX - dx, bottomY - dy), isStroked: true, isSmoothJoin: true);
                 context.QuadraticBezierTo(new Point(leftBottomX, bottomY), new Point(leftBottomX + flatCorner, bottomY), isStroked: true, isSmoothJoin: true);
                 context.LineTo(new Point(rightBottomX - flatCorner, bottomY), isStroked: true, isSmoothJoin: true);
                 context.QuadraticBezierTo(new Point(rightBottomX, bottomY), new Point(rightBottomX + dx, bottomY - dy), isStroked: true, isSmoothJoin: true);
-                context.LineTo(new Point(rightTopX, 0), isStroked: true, isSmoothJoin: false);
+                context.LineTo(new Point(rightTopX, topY), isStroked: true, isSmoothJoin: false);
             }
             else
             {
                 context.LineTo(new Point(leftBottomX, bottomY), isStroked: true, isSmoothJoin: true);
                 context.LineTo(new Point(rightBottomX, bottomY), isStroked: true, isSmoothJoin: true);
-                context.LineTo(new Point(rightTopX, 0), isStroked: true, isSmoothJoin: false);
+                context.LineTo(new Point(rightTopX, topY), isStroked: true, isSmoothJoin: false);
             }
         }
         geometry.Freeze();

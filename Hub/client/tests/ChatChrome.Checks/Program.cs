@@ -461,6 +461,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--trace-shade-real-mouse-only"))
+            {
+                TraceShadeChecks.Run(output, useSystemMouse: true);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--extensions-only"))
             {
                 ConversationExtensionChecks.Run(output);

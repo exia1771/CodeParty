@@ -1,4 +1,5 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
@@ -6,7 +7,9 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
@@ -22,7 +25,7 @@ using HarnessHub.Contracts.Sessions;
 
 internal static class TraceShadeChecks
 {
-    internal static void Run(string? screenshots)
+    internal static void Run(string? screenshots, bool useSystemMouse = false)
     {
         var previousStore = ShellLayoutStore.Shared;
         var tempDir = Path.Combine(Path.GetTempPath(), "HarnessHub-trace-shade-" + Guid.NewGuid().ToString("N"));
@@ -34,9 +37,10 @@ internal static class TraceShadeChecks
         try
         {
             CheckHandleToggleDragResizeAndScroll(store, screenshots);
+            if (useSystemMouse) CheckHandleHoverPressedAndRealMouse(screenshots);
             CheckNarrowWindowAndFilterPopup(screenshots);
             CheckTaskTraceLocateWithoutActivityBubbles();
-            Console.WriteLine("PASS: trace roll-down shade handle, drag, resize, narrow window, filter, scroll preservation, and task-trace locate verified");
+            Console.WriteLine("PASS: trace roll-down shade handle, highlight clipping and hit targets, drag, resize, narrow window, filter, scroll preservation, and task-trace locate verified");
         }
         finally
         {
@@ -81,6 +85,29 @@ internal static class TraceShadeChecks
             Assert(handleChrome.ActualWidth > 60 && handleChrome.ActualHeight >= 24 && shadePanel.Visibility == Visibility.Collapsed && !filter.IsVisible,
                 $"closed trapezoid handle or panel state unexpected: chrome={handleChrome.RenderSize}, panel={shadePanel.Visibility}");
             var compactHandleWidth = handleChrome.ActualWidth;
+            var face = FindTemplateChild<Border>(toggle, "Face") ?? throw new InvalidOperationException("TraceShadeToggle template missing Face border");
+            void CheckHandleHitTargets()
+            {
+                var size = handleChrome.RenderSize;
+                Assert(handleChrome.Child?.Clip is not null, "trace shade handle did not clip highlight to the trapezoid");
+                bool Hits(Visual target, Point point) =>
+                    handleChrome.InputHitTest(point) is Visual hit && (hit == target || target.IsAncestorOf(hit));
+
+                Assert(Hits(toggle, new Point(size.Width / 3, size.Height / 2)), "left trace hit target was lost");
+                Assert(!Hits(toggle, new Point(2, size.Height - 3)), "trace hit target leaked outside the left slope");
+                var faceBounds = face.TransformToAncestor(handleChrome).TransformBounds(new Rect(face.RenderSize));
+                if (filter.IsVisible)
+                {
+                    var filterBounds = filter.TransformToAncestor(handleChrome).TransformBounds(new Rect(filter.RenderSize));
+                    Assert(faceBounds.Right <= filterBounds.Left, "trace highlight overlapped the filter button");
+                    var filterCenter = new Point(filterBounds.Left + filterBounds.Width / 2, filterBounds.Top + filterBounds.Height / 2);
+                    Assert(Hits(filter, filterCenter) && !Hits(toggle, filterCenter), "filter hit target was not independent");
+                }
+                else
+                {
+                    Assert(Hits(toggle, new Point(size.Width * 2 / 3, size.Height / 2)), "closed trace handle lost its right hit target");
+                }
+            }
             void CheckHandleLabel()
             {
                 var bounds = label.TransformToAncestor(handleChrome).TransformBounds(new Rect(label.RenderSize));
@@ -92,6 +119,7 @@ internal static class TraceShadeChecks
                         "the filter covered the centered trace label");
             }
             CheckHandleLabel();
+            CheckHandleHitTargets();
             var closedHandleTop = handleContainer.TranslatePoint(default, reading).Y;
             var closedHandleBottom = handleContainer.TranslatePoint(new Point(0, handleContainer.ActualHeight), reading).Y;
             var historyTop = history.TranslatePoint(default, reading).Y;
@@ -123,6 +151,7 @@ internal static class TraceShadeChecks
             Assert(chat.IsListMode && shadePanel.Visibility == Visibility.Visible && shadePanel.ActualHeight >= ChatView.TraceShadeMinHeight - 1,
                 $"clicking trapezoid handle did not open trace shade: open={chat.IsListMode}, height={shadePanel.ActualHeight:F1}");
             CheckHandleLabel();
+            CheckHandleHitTargets();
             Assert(Math.Abs(history.ActualHeight - baselineHistoryHeight) <= 0.5,
                 $"opening trace shade changed MessageHistory height: before={baselineHistoryHeight:F1}, after={history.ActualHeight:F1}");
             Assert(Math.Abs(chatScroll.VerticalOffset - baselineOffset) <= 0.5,
@@ -661,6 +690,366 @@ internal static class TraceShadeChecks
             return null;
         }), null);
         Dispatcher.PushFrame(frame);
+    }
+
+    private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+    private const uint GA_ROOT = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X; public int Y; }
+
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT point);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT point);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
+
+    private static void CheckHandleHoverPressedAndRealMouse(string? screenshots)
+    {
+        var group = CreateSyntheticConversation(messageCount: 30, out _, out var projectId, out var branchId, out _);
+        using var feed = new TimelineActivitiesViewModel(new ServiceGateway(() => null, null), projectId, () => branchId);
+        group.SetTimelineActivities(feed);
+        var host = new ChatFixture(group);
+        var chat = new ChatView { DataContext = host };
+        var window = new Window
+        {
+            Content = chat,
+            Width = 1040,
+            Height = 720,
+            Left = SystemParameters.WorkArea.Left + 80,
+            Top = SystemParameters.WorkArea.Top + 60,
+            Topmost = true,
+            ShowActivated = true,
+            ShowInTaskbar = false,
+            Title = "Real-mouse trace shade handle check"
+        };
+        window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        Assert(GetCursorPos(out var originCursor), "could not read the desktop cursor position");
+        window.Show();
+        try
+        {
+            var hwnd = new WindowInteropHelper(window).Handle;
+            SetForegroundWindow(hwnd);
+            window.Activate();
+            var history = (ChatHistoryHost)chat.FindName("MessageHistory");
+            ChatSwitchCoverChecks.WaitReady(history);
+            Pump(120);
+
+            var handleContainer = (FrameworkElement)chat.FindName("TraceShadeHandleContainer");
+            var handleChrome = (TrapezoidChrome)chat.FindName("TraceShadeHandleChrome");
+            var toggle = (ToggleButton)chat.FindName("TraceShadeToggle");
+            var label = (TextBlock)chat.FindName("TraceShadeLabel");
+            var filter = (ToggleButton)chat.FindName("ListFilterButton");
+            var popup = (Popup)chat.FindName("ListFilterPopup");
+            var shadePanel = (Grid)chat.FindName("TraceShadePanel");
+
+            Assert(handleChrome.Child?.Clip is not null, "TrapezoidChrome did not apply an interior clip geometry to its child");
+            var face = FindTemplateChild<Border>(toggle, "Face") ?? throw new InvalidOperationException("TraceShadeToggle template missing Face border");
+
+            Point ScreenOf(FrameworkElement element, double rx, double ry) =>
+                element.PointToScreen(new Point(element.ActualWidth * rx, element.ActualHeight * ry));
+            Point ScreenAt(FrameworkElement element, double x, double y) =>
+                element.PointToScreen(new Point(x, y));
+
+            void MoveRealMouse(Point screen, string what)
+            {
+                var pt = new POINT { X = (int)Math.Round(screen.X), Y = (int)Math.Round(screen.Y) };
+                Assert(GetAncestor(WindowFromPoint(pt), GA_ROOT) == hwnd,
+                    $"{what}: target point ({pt.X},{pt.Y}) is occluded by another window");
+                for (var attempt = 1; attempt <= 4; attempt++)
+                {
+                    Assert(SetCursorPos(pt.X, pt.Y), $"{what}: SetCursorPos failed");
+                    Pump(70);
+                    GetCursorPos(out var actual);
+                    if (Math.Abs(actual.X - pt.X) <= 1 && Math.Abs(actual.Y - pt.Y) <= 1) return;
+                }
+                throw new InvalidOperationException($"{what}: cursor moved externally during check");
+            }
+
+            void MoveAway() => MoveRealMouse(ScreenAt(chat, 24, 24), "move cursor away from handle");
+
+            // Render handleChrome on a transparent surface so exterior pixels outside the trapezoid stay alpha=0 (or backdrop)
+            // and never receive any hover/pressed fill bleed past the sloped sides or bottom corners.
+            Color[,] RenderHandlePixels()
+            {
+                Drain();
+                var w = Math.Max(1, (int)Math.Ceiling(handleChrome.ActualWidth));
+                var h = Math.Max(1, (int)Math.Ceiling(handleChrome.ActualHeight));
+                var bitmap = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+                bitmap.Render(handleChrome);
+                var raw = new byte[w * h * 4];
+                bitmap.CopyPixels(raw, w * 4, 0);
+                var result = new Color[w, h];
+                for (var y = 0; y < h; y++)
+                    for (var x = 0; x < w; x++)
+                    {
+                        var offset = (y * w + x) * 4;
+                        result[x, y] = Color.FromArgb(raw[offset + 3], raw[offset + 2], raw[offset + 1], raw[offset]);
+                    }
+                return result;
+            }
+
+            static bool ColorsClose(Color a, Color b, int tolerance = 14) =>
+                Math.Abs(a.A - b.A) <= tolerance && Math.Abs(a.R - b.R) <= tolerance
+                && Math.Abs(a.G - b.G) <= tolerance && Math.Abs(a.B - b.B) <= tolerance;
+
+            void AssertExteriorTransparent(Color[,] pixels, string state)
+            {
+                var w = pixels.GetLength(0);
+                var h = pixels.GetLength(1);
+                // Sample strictly outside the left slope, right slope, and bottom-left / bottom-right corner zones.
+                (int X, int Y)[] exteriorPoints =
+                [
+                    (1, h - 2), (4, h - 2), (6, h - 5), (3, h / 2),
+                    (w - 2, h - 2), (w - 5, h - 2), (w - 7, h - 5), (w - 4, h / 2)
+                ];
+                foreach (var (x, y) in exteriorPoints)
+                {
+                    var px = pixels[x, y];
+                    Assert(px.A == 0,
+                        $"{state}: highlight bled outside trapezoid border at ({x},{y}), pixel={px}");
+                }
+            }
+
+            void SaveHandleShot(string fileName)
+            {
+                if (screenshots is null) return;
+                Drain();
+                var pad = 16;
+                var w = (int)Math.Ceiling(handleContainer.ActualWidth) + pad * 2;
+                var h = (int)Math.Ceiling(handleContainer.ActualHeight) + pad * 2;
+                var topLeft = handleContainer.TranslatePoint(new Point(-pad, -pad), chat);
+                var bitmap = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+                var visual = new DrawingVisual();
+                using (var dc = visual.RenderOpen())
+                {
+                    dc.PushTransform(new TranslateTransform(-topLeft.X, -topLeft.Y));
+                    dc.DrawRectangle(new VisualBrush(chat) { Stretch = Stretch.None }, null, new Rect(chat.RenderSize));
+                }
+                bitmap.Render(visual);
+                Directory.CreateDirectory(screenshots);
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using var stream = File.Create(Path.Combine(screenshots, fileName));
+                encoder.Save(stream);
+            }
+
+            // Capture idle closed baseline pixel inside the trapezoid (far left interior and right interior, avoiding text/icon).
+            MoveAway();
+            Assert(!toggle.IsMouseOver && !filter.IsVisible, "closed baseline unexpectedly hovered or exposed filter");
+            var closedIdle = RenderHandlePixels();
+            var wPx = closedIdle.GetLength(0);
+            var hPx = closedIdle.GetLength(1);
+            var leftSample = (X: 10, Y: 6);
+            var rightSample = (X: wPx - 12, Y: 6);
+            var closedIdleColor = closedIdle[leftSample.X, leftSample.Y];
+            AssertExteriorTransparent(closedIdle, "closed idle");
+
+            // 1. Collapsed state: exterior corner outside left slope must NOT trigger hover.
+            MoveRealMouse(ScreenAt(handleChrome, 2, handleChrome.ActualHeight - 3), "closed exterior corner");
+            Assert(!toggle.IsMouseOver, "mouse outside left trapezoid slope falsely triggered TraceShadeToggle hover");
+
+            // 2. Collapsed state: real mouse hover on handle -> inside filled cleanly, ZERO bleed past slopes/corners.
+            MoveRealMouse(ScreenOf(label, 0.5, 0.5), "closed handle hover");
+            PumpUntil(() => toggle.IsMouseOver, 1000);
+            Assert(toggle.IsMouseOver && !filter.IsVisible, "real mouse hover did not activate closed TraceShadeToggle");
+            var closedHover = RenderHandlePixels();
+            AssertExteriorTransparent(closedHover, "closed hover");
+            Assert(!ColorsClose(closedHover[leftSample.X, leftSample.Y], closedIdleColor, 3)
+                && !ColorsClose(closedHover[rightSample.X, rightSample.Y], closedIdleColor, 3),
+                $"closed hover did not fill trapezoid interior: idle={closedIdleColor}, left={closedHover[leftSample.X, leftSample.Y]}, right={closedHover[rightSample.X, rightSample.Y]}");
+            SaveHandleShot("trace-handle-closed-hover.png");
+
+            // 3. Collapsed state: real mouse press -> pressed fill stays strictly inside trapezoid, then release opens shade.
+            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+            try
+            {
+                PumpUntil(() => toggle.IsPressed, 1000);
+                Assert(toggle.IsPressed, "real mouse press did not set TraceShadeToggle.IsPressed");
+                var closedPressed = RenderHandlePixels();
+                AssertExteriorTransparent(closedPressed, "closed pressed");
+                Assert(!ColorsClose(closedPressed[leftSample.X, leftSample.Y], closedIdleColor, 3),
+                    "closed pressed did not fill trapezoid interior");
+                SaveHandleShot("trace-handle-closed-pressed.png");
+            }
+            finally
+            {
+                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+            }
+            PumpUntil(() => chat.IsListMode && filter.IsVisible, 1500);
+            Assert(chat.IsListMode && toggle.IsChecked == true && filter.IsVisible,
+                "real click on collapsed handle did not open trace shade");
+
+            // Capture idle expanded baseline pixel inside left zone and inside filter zone.
+            MoveAway();
+            PumpUntil(() => !toggle.IsMouseOver && !filter.IsMouseOver, 1000);
+            var openIdle = RenderHandlePixels();
+            AssertExteriorTransparent(openIdle, "open idle");
+            var filterCenterInChrome = filter.TranslatePoint(new Point(filter.ActualWidth * 0.5, filter.ActualHeight * 0.5), handleChrome);
+            var filterBackgroundSample = (X: Math.Clamp((int)Math.Round(filterCenterInChrome.X) - 8, 0, wPx - 1), Y: 6);
+            var openIdleLeftColor = openIdle[leftSample.X, leftSample.Y];
+            var openIdleFilterColor = openIdle[filterBackgroundSample.X, filterBackgroundSample.Y];
+
+            // 4. Expanded state: real mouse hover on left 「轨迹」 -> ONLY left open/close region highlights; filter area stays unhighlighted.
+            MoveRealMouse(ScreenOf(label, 0.5, 0.5), "open handle hover toggle");
+            PumpUntil(() => toggle.IsMouseOver, 1000);
+            Assert(toggle.IsMouseOver && !filter.IsMouseOver, "hovering open TraceShadeToggle unexpectedly hovered ListFilterButton");
+            var faceBounds = face.TransformToAncestor(handleChrome).TransformBounds(new Rect(face.RenderSize));
+            var filterBounds = filter.TransformToAncestor(handleChrome).TransformBounds(new Rect(filter.RenderSize));
+            Assert(faceBounds.Right <= filterBounds.Left + 0.5,
+                $"open toggle highlight Face overlapped ListFilterButton: face={faceBounds}, filter={filterBounds}");
+            var openHoverToggle = RenderHandlePixels();
+            AssertExteriorTransparent(openHoverToggle, "open hover toggle");
+            Assert(!ColorsClose(openHoverToggle[leftSample.X, leftSample.Y], openIdleLeftColor, 3),
+                $"open hover toggle did not highlight left zone: idle={openIdleLeftColor}, hover={openHoverToggle[leftSample.X, leftSample.Y]}");
+            Assert(ColorsClose(openHoverToggle[filterBackgroundSample.X, filterBackgroundSample.Y], openIdleFilterColor, 2),
+                $"open hover toggle bled highlight into filter button: idle={openIdleFilterColor}, hover={openHoverToggle[filterBackgroundSample.X, filterBackgroundSample.Y]}");
+            SaveHandleShot("trace-handle-open-hover-toggle.png");
+
+            // 5. Expanded state: real mouse hover on right ListFilterButton -> ONLY filter highlights; left 「轨迹」 stays unhighlighted.
+            MoveRealMouse(ScreenOf(filter, 0.5, 0.5), "open handle hover filter");
+            PumpUntil(() => filter.IsMouseOver && !toggle.IsMouseOver, 1000);
+            Assert(filter.IsMouseOver && !toggle.IsMouseOver,
+                "hovering ListFilterButton did not isolate hover from TraceShadeToggle");
+            var openHoverFilter = RenderHandlePixels();
+            AssertExteriorTransparent(openHoverFilter, "open hover filter");
+            Assert(ColorsClose(openHoverFilter[leftSample.X, leftSample.Y], openIdleLeftColor, 2),
+                $"hovering filter button changed left toggle background: idle={openIdleLeftColor}, hover={openHoverFilter[leftSample.X, leftSample.Y]}");
+            Assert(!ColorsClose(openHoverFilter[filterBackgroundSample.X, filterBackgroundSample.Y], openIdleFilterColor, 3),
+                $"hovering filter button did not highlight filter zone: idle={openIdleFilterColor}, hover={openHoverFilter[filterBackgroundSample.X, filterBackgroundSample.Y]}");
+            SaveHandleShot("trace-handle-open-hover-filter.png");
+
+            // Real mouse click on filter button opens popup and keeps shade open.
+            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+            Pump(60);
+            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+            PumpUntil(() => popup.IsOpen && filter.IsChecked == true, 1500);
+            Assert(popup.IsOpen && filter.IsChecked == true && chat.IsListMode,
+                "real click on ListFilterButton did not open filter popup");
+
+            // Escape closes popup first, leaving shade open.
+            filter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(filter), 0, Key.Escape)
+            {
+                RoutedEvent = Keyboard.PreviewKeyDownEvent
+            });
+            Pump(100);
+            Assert(!popup.IsOpen && chat.IsListMode, "Escape did not close filter popup while keeping shade open");
+
+            // 6. Expanded state: real mouse press on left 「轨迹」 -> ONLY left region pressed, release closes shade.
+            MoveRealMouse(ScreenOf(label, 0.5, 0.5), "open handle press toggle");
+            PumpUntil(() => toggle.IsMouseOver && !filter.IsMouseOver, 1000);
+            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+            try
+            {
+                PumpUntil(() => toggle.IsPressed, 1000);
+                Assert(toggle.IsPressed && !filter.IsPressed, "open toggle press failed or affected filter");
+                var openPressedToggle = RenderHandlePixels();
+                AssertExteriorTransparent(openPressedToggle, "open pressed toggle");
+                Assert(!ColorsClose(openPressedToggle[leftSample.X, leftSample.Y], openIdleLeftColor, 3),
+                    "open pressed toggle did not darken left zone");
+                Assert(ColorsClose(openPressedToggle[filterBackgroundSample.X, filterBackgroundSample.Y], openIdleFilterColor, 2),
+                    "open pressed toggle bled into filter zone");
+                SaveHandleShot("trace-handle-open-pressed-toggle.png");
+            }
+            finally
+            {
+                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+            }
+            PumpUntil(() => !chat.IsListMode && !filter.IsVisible, 1500);
+            Assert(!chat.IsListMode && !filter.IsVisible, "real click on open left toggle did not close shade");
+
+            // 7. Real mouse downward pull drag opens shade; upward pull drag closes shade.
+            var startClosed = ScreenOf(label, 0.5, 0.5);
+            MoveRealMouse(startClosed, "drag open start");
+            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+            try
+            {
+                Pump(50);
+                for (var step = 1; step <= 6; step++)
+                {
+                    SetCursorPos((int)Math.Round(startClosed.X), (int)Math.Round(startClosed.Y + step * 35));
+                    Pump(35);
+                }
+            }
+            finally
+            {
+                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+            }
+            PumpUntil(() => chat.IsListMode && shadePanel.ActualHeight >= ChatView.TraceShadeMinHeight - 1, 1500);
+            Assert(chat.IsListMode && filter.IsVisible, "real mouse downward drag did not open trace shade");
+
+            var startOpen = ScreenOf(label, 0.5, 0.5);
+            MoveRealMouse(startOpen, "drag close start");
+            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+            try
+            {
+                Pump(50);
+                for (var step = 1; step <= 6; step++)
+                {
+                    SetCursorPos((int)Math.Round(startOpen.X), (int)Math.Round(startOpen.Y - step * 35));
+                    Pump(35);
+                }
+            }
+            finally
+            {
+                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+            }
+            PumpUntil(() => !chat.IsListMode && !filter.IsVisible, 1500);
+            Assert(!chat.IsListMode && !filter.IsVisible, "real mouse upward drag did not close trace shade");
+
+            // 8. Keyboard toggle (Space open -> Escape close).
+            MoveAway();
+            toggle.Focus();
+            Drain();
+            Assert(toggle.IsKeyboardFocused, "TraceShadeToggle did not accept keyboard focus");
+            toggle.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(toggle), 0, Key.Space)
+            {
+                RoutedEvent = UIElement.KeyDownEvent
+            });
+            toggle.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(toggle), 0, Key.Space)
+            {
+                RoutedEvent = UIElement.KeyUpEvent
+            });
+            PumpUntil(() => chat.IsListMode && filter.IsVisible, 1500);
+            Assert(chat.IsListMode && filter.IsVisible, "Space key on focused TraceShadeToggle did not open shade");
+            handleContainer.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(handleContainer), 0, Key.Escape)
+            {
+                RoutedEvent = Keyboard.KeyDownEvent
+            });
+            PumpUntil(() => !chat.IsListMode && !filter.IsVisible, 1500);
+            Assert(!chat.IsListMode && !filter.IsVisible, "Escape did not close keyboard-opened trace shade");
+            Console.WriteLine("PASS: real-mouse trace hover/press clipping, independent filter hover and click, drag and keyboard");
+        }
+        finally
+        {
+            window.Topmost = false;
+            window.Close();
+            SetCursorPos(originCursor.X, originCursor.Y);
+            Drain();
+        }
+    }
+
+    private static T? FindTemplateChild<T>(DependencyObject root, string name) where T : FrameworkElement
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match && match.Name == name) return match;
+            if (FindTemplateChild<T>(child, name) is { } nested) return nested;
+        }
+        return null;
+    }
+
+    private static void Pump(int ms)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(ms);
+        while (DateTime.UtcNow < deadline)
+        {
+            Drain();
+            Thread.Sleep(10);
+        }
     }
 
     private static void Assert(bool condition, string message)
