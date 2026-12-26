@@ -101,7 +101,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     private readonly MemberSectionHeader pausedHeader = new(Loc.T("Member.0063"), 0, isFirst: false);
     private readonly MemberSectionHeader idleHeader = new(Loc.T("Members.Section.Idle"), 0, isFirst: false);
     private readonly MemberSectionHeader abnormalHeader = new(Loc.T("Members.Section.Abnormal"), 0, isFirst: false);
-    private Border? pressedWorkingSurface;
     private ActivityRowViewModel? trackedTurnRow;
     private string? trackedTurnPendingAction;
     private bool dismissedTurnError;
@@ -1149,69 +1148,10 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     private void OnAvatarClick(object sender, RoutedEventArgs args)
     {
         if (sender is Button { DataContext: ActivityRowViewModel { Member: { } member } } avatar)
-            OpenMemberDetailPopup(member, avatar, allowToggleClose: true,
-                toggleRegion: FindNamedAncestor<Border>(avatar, "MemberSurface"));
-    }
-
-    private void OnWorkingRowMouseLeftButtonDown(object sender, MouseButtonEventArgs args)
-    {
-        pressedWorkingSurface = null;
-        if (sender is not Border surface || FindAncestor<ButtonBase>(args.OriginalSource as DependencyObject) is not null)
-            return;
-        pressedWorkingSurface = surface;
-    }
-
-    private void OnWorkingRowMouseLeftButtonUp(object sender, MouseButtonEventArgs args)
-    {
-        var pressed = pressedWorkingSurface;
-        pressedWorkingSurface = null;
-        if (sender is not Border { DataContext: ActivityRowViewModel { Member: { } member } } surface
-            || !ReferenceEquals(pressed, surface)
-            || FindAncestor<ButtonBase>(args.OriginalSource as DependencyObject) is not null)
         {
-            return;
+            CloseTaskDetailPopup(restoreFocus: false);
+            memberDetailHost.Open(HostWindow(), EffectiveHost, EffectiveGroup, member, avatar);
         }
-
-        OpenMemberDetailPopup(member, ResolveMemberAnchor(member, surface), allowToggleClose: true, toggleRegion: surface);
-        args.Handled = true;
-    }
-
-    private void OpenMemberDetailPopup(ViewModels.Members.MemberViewModel member, FrameworkElement anchor, bool allowToggleClose, FrameworkElement? toggleRegion = null)
-    {
-        CloseTaskDetailPopup(restoreFocus: false);
-        memberDetailHost.Open(HostWindow(), EffectiveHost, EffectiveGroup, member, anchor, allowToggleClose, toggleRegion);
-    }
-
-    private FrameworkElement ResolveMemberAnchor(ViewModels.Members.MemberViewModel member, FrameworkElement? preferred = null)
-    {
-        if (preferred is Button { Name: "OverflowWho", IsVisible: true, DataContext: ActivityRowViewModel preferredRow }
-            && MatchesMember(preferredRow.Member, member))
-        {
-            return preferred;
-        }
-
-        for (var index = 0; index < OverflowItems.Items.Count; index++)
-        {
-            if (OverflowItems.Items[index] is ActivityRowViewModel row && MatchesMember(row.Member, member)
-                && OverflowItems.ItemContainerGenerator.ContainerFromIndex(index) is DependencyObject container
-                && FindDescendant<Button>(container, button => button.Name == "OverflowWho" && button.IsVisible) is { } avatarButton)
-            {
-                return avatarButton;
-            }
-        }
-
-        return preferred is { IsVisible: true } ? preferred : this;
-    }
-
-    private static bool MatchesMember(ViewModels.Members.MemberViewModel? candidate, ViewModels.Members.MemberViewModel target)
-    {
-        if (ReferenceEquals(candidate, target)) return true;
-        if (candidate is null) return false;
-        if (candidate.MembershipId is { } leftMembership && target.MembershipId is { } rightMembership)
-            return leftMembership == rightMembership;
-        if (candidate.AgentId is { } leftAgent && target.AgentId is { } rightAgent)
-            return leftAgent == rightAgent;
-        return false;
     }
 
     private void OnInviteClick(object sender, RoutedEventArgs args)
@@ -1385,17 +1325,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         while (source is not null)
         {
             if (source is T match) return match;
-            source = VisualTreeHelper.GetParent(source);
-        }
-
-        return null;
-    }
-
-    private static T? FindNamedAncestor<T>(DependencyObject? source, string name) where T : FrameworkElement
-    {
-        while (source is not null)
-        {
-            if (source is T match && match.Name == name) return match;
             source = VisualTreeHelper.GetParent(source);
         }
 

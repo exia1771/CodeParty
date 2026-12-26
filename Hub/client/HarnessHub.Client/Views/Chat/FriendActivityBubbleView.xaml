@@ -193,25 +193,18 @@
             </Button>
         </WrapPanel>
 
-        <!-- 第四行：内联子代理列表（名称、当前命令或状态、步数与耗时、进行中圆环或完成勾） -->
+        <!-- 本轮总数和菜单保留所有子代理，下方只列仍在活动的子代理。 -->
         <Border x:Name="SubagentInlineSection" Margin="0,6,0,0" Padding="0,6,0,0"
                 BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0"
-                Visibility="{Binding HasSubagents, Converter={StaticResource VisibleWhen}}">
+                Visibility="{Binding SubagentItems.Count, Converter={StaticResource VisibleWhen}}">
             <ItemsControl x:Name="SubagentInlineList" ItemsSource="{Binding SubagentItems}" Focusable="False">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate DataType="{x:Type bg:BackgroundTaskItemViewModel}">
                         <Button x:Name="SubagentInlineRowButton" Style="{StaticResource SubagentRowBtn}" Click="OnSubagentItemClick"
                                 AutomationProperties.Name="{Binding AccessibleName}">
                             <DockPanel LastChildFill="True">
-                                <!-- 右侧状态圆环/完成勾固定在最右，窄窗也不被裁切 -->
-                                <Grid DockPanel.Dock="Right" Width="14" Height="14" VerticalAlignment="Center">
-                                    <Ellipse x:Name="SubagentSpinner" Width="11" Height="11" Stroke="{DynamicResource Brush.Presence.Working}"
-                                             StrokeThickness="2" Visibility="{Binding IsLiveRunning, Converter={StaticResource VisibleWhen}}" />
-                                    <controls:HubIcon Kind="Check" Width="12" Height="12" Foreground="{DynamicResource Brush.AccentStrong}"
-                                                      Visibility="{Binding IsCompletedStatus, Converter={StaticResource VisibleWhen}}" />
-                                    <controls:HubIcon Kind="Warning" Width="12" Height="12" Foreground="{DynamicResource Brush.Danger}"
-                                                      Visibility="{Binding IsFailedStatus, Converter={StaticResource VisibleWhen}}" />
-                                </Grid>
+                                <Ellipse x:Name="SubagentSpinner" DockPanel.Dock="Right" Width="11" Height="11" Margin="1.5,0"
+                                         Stroke="{DynamicResource Brush.Presence.Working}" StrokeThickness="2" VerticalAlignment="Center" />
                                 <TextBlock x:Name="SubagentMetaText" DockPanel.Dock="Right" Text="{Binding InlineMetaText}" FontSize="11.5"
                                            Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
                                            TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="168"
@@ -239,12 +232,6 @@
                             <DataTrigger Binding="{Binding InlineStatusIsCode}" Value="True">
                                 <Setter TargetName="SubagentActivityText" Property="FontFamily" Value="{StaticResource Font.Code}" />
                                 <Setter TargetName="SubagentActivityText" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-                            </DataTrigger>
-                            <DataTrigger Binding="{Binding IsCompletedStatus}" Value="True">
-                                <Setter TargetName="SubagentActivityText" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-                            </DataTrigger>
-                            <DataTrigger Binding="{Binding IsFailedStatus}" Value="True">
-                                <Setter TargetName="SubagentActivityText" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
                             </DataTrigger>
                         </DataTemplate.Triggers>
                     </DataTemplate>

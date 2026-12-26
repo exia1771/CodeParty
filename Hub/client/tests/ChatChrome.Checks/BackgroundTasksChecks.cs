@@ -23,8 +23,8 @@ using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Receivers;
 
 /// <summary>
-/// Background tasks are reached through search. The member panel shows only live subagents.
-/// that follows the viewed branch, and the honest states (上次 / 状态未确认 / unknown never 0). All data is fixed synthetic
+/// Background tasks follow the viewed branch. The member panel lists active subagents
+/// inline and the whole turn in the menu. All data is fixed synthetic
 /// text ("合成"); window titles say "synthetic". Nothing is read from a real receiver.
 /// </summary>
 internal static class BackgroundTasksChecks
@@ -38,6 +38,7 @@ internal static class BackgroundTasksChecks
         CheckCommandTextScrollbars(screenshots);
         CheckPoller();
         CheckFriendMenus(screenshots);
+        CheckTurnSubagents();
         CheckInCardPanel(screenshots);
         CheckEmptyAndStates(screenshots);
         CheckSubagentHistory(screenshots);
@@ -145,6 +146,135 @@ internal static class BackgroundTasksChecks
         Drain();
         Assert(list.Items.Count == 1 && list.Items[0] == tasks.Items.Single(), "search reveal retained the previous friend scope");
         Console.WriteLine("PASS: live subagent menu, status before name, local counts, removal and search reveal");
+    }
+
+    internal static void CheckTurnSubagents()
+    {
+        var owner = Friend("合成成员");
+        var group = new GroupViewModel("合成子代理", "", [Colors.Teal], [owner], new Channel()) { ProjectId = Guid.NewGuid() };
+        var background = group.Background;
+        background.SetAvailable(true);
+        background.ConfigureHistory(true, (key, _) => Task.FromResult(new BackgroundTaskHistoryView
+        {
+            Operations = [new ReceiverBackgroundTaskOperation { Id = key.TaskId, Tool = "read_file", At = Now }]
+        }));
+        void StartTurn(string action, DateTimeOffset started)
+        {
+            owner.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+                ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = action, StartedAt = started },
+                ReportedAt = Now, ExpiresAt = Now.AddMinutes(5)
+            }, true, Now));
+            group.Thinking.Update(group.Members);
+            group.RefreshChatStream();
+            Drain();
+        }
+        void Apply(params BackgroundTaskView[] page)
+        {
+            background.Apply(page, Rows(page, owner));
+            Drain();
+        }
+        StartTurn("first", Now.AddMinutes(-4));
+        var first = Make(owner, Guid.Empty, "one", "subagent", "running", true, "合成一");
+        var second = Make(owner, Guid.Empty, "two", "subagent", "running", true, "合成二");
+        var done = first with { Task = first.Task with { Status = "completed", EndedAt = Now } };
+        var failed = second with { Task = second.Task with { Status = "failed", EndedAt = Now } };
+        group.DefaultTurnAnchorResolver.SetBackgroundTaskAttribution(null, first.MembershipId, first.SessionKey,
+            first.Task.Id, first.AgentId, "first", null, null);
+        Apply(first, second);
+        var (window, panel) = Show(group, 420, 480, "Synthetic turn subagents");
+        try
+        {
+            var row = group.Activity.AllRows.Single();
+            var activity = row.LiveActivity!;
+            var metrics = Descendants<FriendActivityBubbleView>(panel).Single(view => view.DataContext == activity);
+            var badge = (Button)metrics.FindName("SubagentsCountButton");
+            var inline = (ItemsControl)metrics.FindName("SubagentInlineList");
+            var section = (Border)metrics.FindName("SubagentInlineSection");
+            void CheckRunning(params string[] running)
+            {
+                Assert(row.LiveActivity == activity && row.IsWorking && badge.IsVisible && badge.IsEnabled
+                    && activity.RealSubagentCount == 2 && Descendants<TextBlock>(badge).Any(t => t.Text == "2")
+                    && inline.Items.Cast<BackgroundTaskItemViewModel>().Select(t => t.Key.TaskId).SequenceEqual(running)
+                    && section.IsVisible == (running.Length > 0), $"subagent count or active list mismatch for {running.Length} running");
+            }
+            CheckRunning("one", "two");
+            Apply(first);
+            CheckRunning("one");
+            Apply(first, second);
+            CheckRunning("one", "two");
+            Apply(done, second);
+            CheckRunning("two");
+            Apply(done, failed);
+            CheckRunning();
+            Apply(failed);
+            CheckRunning();
+            Apply();
+            group.RefreshChatStream();
+            Drain();
+            CheckRunning();
+            Assert(background.Items.Count == 0, "turn history leaked into the background page");
+            StartTurn("first", Now.AddSeconds(-30)); // New native attempt, same logical action.
+            CheckRunning();
+
+            ContextMenu OpenMenu()
+            {
+                Invoke(badge);
+                Drain();
+                return PresentationSource.CurrentSources.OfType<PresentationSource>()
+                    .Where(source => source.RootVisual != null)
+                    .SelectMany(source => Descendants<ContextMenu>(source.RootVisual!))
+                    .Single(menu => menu.IsOpen && menu.PlacementTarget == badge);
+            }
+            var menu = OpenMenu();
+            var entries = menu.Items.Cast<MenuItem>().ToArray();
+            Assert(entries.Length == 2 && entries.Select(item => ((BackgroundTaskItemViewModel)item.Header).StatusKey)
+                .Order().SequenceEqual(["completed", "failed"]), "badge lost a finished subagent after a missing page");
+            var finished = entries.Single(item => ((BackgroundTaskItemViewModel)item.Header).Key.TaskId == "one");
+            finished.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            menu.IsOpen = false;
+            WaitFor(() => panel.TaskDetailPopup is { IsOpen: true, SubagentContent: not null,
+                Item: { Key.TaskId: "one", HistoryState: BackgroundTaskHistoryState.Loaded, Operations.Count: 1 } });
+            panel.CloseTaskDetailPopup(false);
+            Drain();
+
+            // The page can return with new instances while the menu is open.
+            menu = OpenMenu();
+            var entry = menu.Items.Cast<MenuItem>().Single(item => ((BackgroundTaskItemViewModel)item.Header).Key.TaskId == "two");
+            var cancelled = second with { Task = second.Task with { Status = "cancelled", EndedAt = Now } };
+            Apply(done, cancelled);
+            CheckRunning();
+            entry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            menu.IsOpen = false;
+            WaitFor(() => panel.TaskDetailPopup.Item == background.Items[1] && panel.TaskDetailPopup.Item.StatusKey == "cancelled");
+            panel.CloseTaskDetailPopup(false);
+
+            // Late ownership overrides provisional unassigned running work, even on an empty page.
+            Apply();
+            group.DefaultTurnAnchorResolver.SetBackgroundTaskAttribution(null, second.MembershipId, second.SessionKey,
+                second.Task.Id, second.AgentId, "earlier", null, null);
+            group.RefreshChatStream();
+            Drain();
+            Assert(activity.SubagentTasks is [{ Key.TaskId: "one" }] && badge.IsVisible, "late attribution kept a different turn's task");
+            Invoke(badge);
+            WaitFor(() => panel.TaskDetailPopup.Item?.Key.TaskId == "one");
+            panel.CloseTaskDetailPopup(false);
+            var oldRunning = first with { Task = first.Task with { Id = "old-running" } };
+            Apply(done, cancelled, oldRunning);
+            StartTurn("next", Now.AddSeconds(-5));
+            Assert(row.LiveActivity is { ActionId: "next", RealSubagentCount: 0, SubagentItems.Count: 0 },
+                "next turn inherited earlier subagents");
+            var next = first with { Task = first.Task with { Id = "three", StartedAt = Now } };
+            Apply(done, cancelled, oldRunning, next);
+            Assert(row.LiveActivity!.SubagentTasks is [{ Key.TaskId: "three" }] && row.LiveActivity.SubagentItems.Count == 1,
+                "next turn did not count only its own subagent");
+            Console.WriteLine("PASS: turn subagent count, running-only list, partial/empty refresh, menu history, late ownership and next turn");
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 
     private static void CheckCommandTextScrollbars(string? screenshots)

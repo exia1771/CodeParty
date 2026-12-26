@@ -439,12 +439,34 @@ public sealed class ChatStreamProjection : IDisposable
     {
         var member = activity.Member;
         if (member.AgentId is not { } agent) return [];
-        return group.Background.Items.Where(task => task.IsSubagent && task.Owner.AgentId == agent
-            && (member.MembershipId is null || task.Row.Source.MembershipId == member.MembershipId)
-            && (trackedBranchId is null || task.Row.Source.BranchId == trackedBranchId)
-            && (group.TurnAnchorResolver.ResolveBackgroundTaskAttribution(group, task, index)?.ActionId is not { } action
-                ? task.IsLiveRunning : action == activity.ActionId)).ToArray();
+        if (group.Background.Items.Count == 0 && activity.SubagentTasks.Count == 0) return [];
+
+        // This bubble belongs to one turn. A shorter background page must not erase its
+        // menu, but a later, confirmed attribution to another turn takes precedence.
+        var previous = activity.SubagentTasks.ToDictionary(task => task.Key);
+        var result = new List<BackgroundTaskItemViewModel>();
+        foreach (var task in group.Background.Items)
+        {
+            if (!task.IsSubagent || task.Owner.AgentId != agent
+                || member.MembershipId is { } membership && task.Key.MembershipId != membership
+                || trackedBranchId is { } branch && task.Key.BranchId != branch) continue;
+
+            var known = previous.Remove(task.Key);
+            if (BelongsToTurn(task, known)) result.Add(task);
+        }
+        foreach (var task in previous.Values)
+            if (BelongsToTurn(task, known: true)) result.Add(task);
+        return result.ToArray();
+
+        bool BelongsToTurn(BackgroundTaskItemViewModel task, bool known)
+        {
+            var action = group.TurnAnchorResolver.ResolveBackgroundTaskAttribution(group, task, index)?.ActionId;
+            if (action is not null) return action == activity.ActionId;
+            return known || task.IsLiveRunning && (member.Receiver.ActiveTurn is not { } turn
+                || task.Row.Source.Task.StartedAt >= turn.StartedAt);
+        }
     }
+
     private void RefreshMemberActivities(Dictionary<Guid, MessageItemViewModel> messageIndex, bool reuseUnchanged)
     {
         var resolver = group.TurnAnchorResolver;
@@ -464,7 +486,8 @@ public sealed class ChatStreamProjection : IDisposable
 
             // No previous publication is a fallback for a new live turn.
             var attr = resolver.ResolveAnchor(group, member, [], cards, row, messageIndex);
-            var key = $"live:{row.Key}:{attr.ActionId ?? "working"}";
+            // Branch changes clear the projection. Retries of the same action can change execution IDs.
+            var key = $"live:{row.Key}:{state.Membership}:{attr.ActionId ?? "working"}";
             activeKeys.Add(key);
             bubblesByKey.TryGetValue(key, out var activity);
             // A new message or attribution can resolve a previously unloaded anchor.
@@ -514,7 +537,7 @@ public sealed class ChatStreamProjection : IDisposable
             var tasks = SubagentsFor(activity, messageIndex);
             if (sameTurn && cards.Length == 0 && !activity.HasPendingInteractions
                 && activity.Plan == plan && ReferenceEquals(activity.DurableSnapshot, snapshot)
-                && activity.BackgroundTasks.SequenceEqual(tasks) && activity.HasSameToolActivity(tools))
+                && activity.HasSameBackgroundTasks(tasks) && activity.HasSameToolActivity(tools))
                 continue;
 
             activity.UpdateState([], [], cards, row, plan, tasks, false, messageIndex, snapshot, tools,

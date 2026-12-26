@@ -104,23 +104,23 @@ public partial class FriendActivityBubbleView : UserControl
 
     private void OnSubagentsClick(object sender, RoutedEventArgs args)
     {
-        if (Bubble is not { SubagentTasks: { Count: > 0 } tasks } || sender is not FrameworkElement anchor) return;
+        if (Bubble is not { SubagentTasks: { Count: > 0 } tasks } bubble || sender is not FrameworkElement anchor) return;
         if (tasks.Count == 1)
         {
             RaiseEvent(new BackgroundTaskRoutedEventArgs(OpenSubagentRequestedEvent, tasks[0], anchor));
             return;
         }
-        OpenTaskPickerMenu(anchor, tasks);
+        OpenTaskPickerMenu(anchor, bubble);
     }
 
-    private void OpenTaskPickerMenu(FrameworkElement anchor, IReadOnlyList<BackgroundTaskItemViewModel> tasks)
+    private void OpenTaskPickerMenu(FrameworkElement anchor, FriendActivityBubbleViewModel bubble)
     {
         var menu = new ContextMenu();
         menu.SetResourceReference(Control.BackgroundProperty, "Brush.Surface.Card");
         menu.SetResourceReference(Control.BorderBrushProperty, "Brush.Border");
         menu.SetResourceReference(Control.ForegroundProperty, "Brush.Text");
 
-        foreach (var task in tasks)
+        foreach (var task in bubble.SubagentTasks)
         {
             var item = new MenuItem
             {
@@ -134,8 +134,9 @@ public partial class FriendActivityBubbleView : UserControl
                 // Defer past ContextMenu teardown so exiting MenuMode does not steal focus from the opened in-place popup.
                 Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
                 {
-                    if (IsLoaded && IsVisible)
-                        RaiseEvent(new BackgroundTaskRoutedEventArgs(OpenSubagentRequestedEvent, task, anchor));
+                    if (IsLoaded && IsVisible && Bubble == bubble
+                        && bubble.SubagentTasks.FirstOrDefault(current => current.Key == task.Key) is { } selected)
+                        RaiseEvent(new BackgroundTaskRoutedEventArgs(OpenSubagentRequestedEvent, selected, anchor));
                 });
             };
             menu.Items.Add(item);

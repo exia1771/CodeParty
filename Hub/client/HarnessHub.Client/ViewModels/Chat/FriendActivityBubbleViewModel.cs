@@ -236,7 +236,6 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private int readToolCount;
     private int editToolCount;
     private int otherToolCount;
-    private int realSubagentCount;
     private int realBackgroundCommandCount;
     private string processSummaryText = string.Empty;
     private string? lastPublishedElapsedText;
@@ -736,7 +735,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool HasEditToolCount => editToolCount > 0;
     public bool HasOtherToolCount => otherToolCount > 0;
     public bool HasSplitToolCounts => HasCommandToolCount || HasReadToolCount || HasEditToolCount;
-    public int RealSubagentCount => realSubagentCount;
+    public int RealSubagentCount => subagentTasks.Count;
     public ObservableCollection<BackgroundTaskItemViewModel> SubagentItems => subagentItems;
 
     // Session total as observed for this action. During a turn change the old row can
@@ -754,12 +753,12 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool ShowMetricsDivider => HasLeftMetrics && HasRightMetrics;
     public int RealBackgroundCommandCount => realBackgroundCommandCount;
     public bool HasTools => realToolCount > 0;
-    public bool HasSubagents => realSubagentCount > 0;
+    public bool HasSubagents => RealSubagentCount > 0;
     public bool HasBackgroundCommands => realBackgroundCommandCount > 0;
     public string ToolsAccessibleName => HasTools ? Loc.F("Chat.Activity.ToolsCount", realToolCount) : string.Empty;
     public string? ToolsToolTip => HasTools ? Loc.F("Chat.Activity.ToolsTip", realToolCount) : null;
-    public string SubagentsAccessibleName => HasSubagents ? Loc.F("Chat.Activity.SubagentsCount", realSubagentCount) : string.Empty;
-    public string? SubagentsToolTip => HasSubagents ? Loc.F("Chat.Activity.SubagentsTip", realSubagentCount) : null;
+    public string SubagentsAccessibleName => HasSubagents ? Loc.F("Chat.Activity.SubagentsCount", RealSubagentCount) : string.Empty;
+    public string? SubagentsToolTip => HasSubagents ? Loc.F("Chat.Activity.SubagentsTip", RealSubagentCount) : null;
     public string BackgroundAccessibleName => HasBackgroundCommands ? Loc.F("Chat.Activity.BackgroundCount", realBackgroundCommandCount) : string.Empty;
     public string? BackgroundToolTip => HasBackgroundCommands ? Loc.F("Chat.Activity.BackgroundTip", realBackgroundCommandCount) : null;
     public bool HasPlanProgress => hasPlanProgress;
@@ -1297,7 +1296,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 
     internal void RefreshSubagents(IReadOnlyList<BackgroundTaskItemViewModel> tasks)
     {
-        if (backgroundTasks.SequenceEqual(tasks)) return;
+        // Apply updates the same task objects in place, including running → finished.
+        if (HasSameBackgroundTasks(tasks)) return;
         SetBackgroundTasks(tasks);
         RebuildProcessSummary();
         OnPropertyChanged(nameof(RealSubagentCount));
@@ -1307,6 +1307,12 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         OnPropertyChanged(nameof(SubagentsToolTip));
         OnPropertyChanged(nameof(SubagentsAccessibleName));
     }
+
+    private bool IsActiveSubagent(BackgroundTaskItemViewModel task) =>
+        task.IsSubagent && task.IsLiveRunning && group.Background.Contains(task);
+
+    internal bool HasSameBackgroundTasks(IReadOnlyList<BackgroundTaskItemViewModel> tasks) =>
+        backgroundTasks.SequenceEqual(tasks) && subagentItems.SequenceEqual(tasks.Where(IsActiveSubagent));
 
     private void SetBackgroundTasks(IReadOnlyList<BackgroundTaskItemViewModel> nextBackground)
     {
@@ -1320,19 +1326,18 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             else backgroundCommandTasks.Add(task);
         }
 
-        // Reconcile inline subagent rows in place so live ticks keep visual containers stable.
-        for (var i = subagentItems.Count - 1; i >= 0; i--)
+        // Only the inline list follows the live page. Keep unchanged rows and their focus.
+        var index = 0;
+        foreach (var task in subagentTasks)
         {
-            if (!subagentTasks.Contains(subagentItems[i])) subagentItems.RemoveAt(i);
+            if (!IsActiveSubagent(task)) continue;
+            var at = subagentItems.IndexOf(task);
+            if (at < 0) subagentItems.Insert(index, task);
+            else if (at != index) subagentItems.Move(at, index);
+            index++;
         }
-        for (var i = 0; i < subagentTasks.Count; i++)
-        {
-            var at = subagentItems.IndexOf(subagentTasks[i]);
-            if (at < 0) subagentItems.Insert(i, subagentTasks[i]);
-            else if (at != i) subagentItems.Move(at, i);
-        }
+        while (subagentItems.Count > index) subagentItems.RemoveAt(subagentItems.Count - 1);
 
-        realSubagentCount = subagentTasks.Count;
         realBackgroundCommandCount = backgroundCommandTasks.Count;
     }
     private void UpdatePlanActivitiesAndUsage(
@@ -1713,7 +1718,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     {
         var parts = new List<string>(5);
         if (realToolCount > 0) parts.Add(Loc.F("Chat.Activity.ToolsCount", realToolCount));
-        if (realSubagentCount > 0) parts.Add(Loc.F("Chat.Activity.SubagentsCount", realSubagentCount));
+        if (RealSubagentCount > 0) parts.Add(Loc.F("Chat.Activity.SubagentsCount", RealSubagentCount));
         if (realBackgroundCommandCount > 0) parts.Add(Loc.F("Chat.Activity.BackgroundCount", realBackgroundCommandCount));
         if (HasPlanProgress) parts.Add(Loc.T("Chat.Activity.PlanLabel"));
         if (parts.Count == 0 && !string.IsNullOrWhiteSpace(CurrentActivityText))

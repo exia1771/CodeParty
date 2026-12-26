@@ -106,6 +106,7 @@ internal static partial class ConversationBranchChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckFriendsResizeMeasure();
         CheckMemberActivityAppend();
+        BackgroundTasksChecks.CheckTurnSubagents();
         using (var fixture = Phase1MainWindowFixture.Open())
         {
             var chat = fixture.ChatView;
@@ -257,14 +258,18 @@ internal static partial class ConversationBranchChecks
             AssertBorderlessMemberChromeAndFocus(who);
             AssertInlineActionAndFocus(turn, focusOutlineOnly: true);
             Assert(stopSquare.IsVisible, "working member stop button did not display red square glyph");
-            row.SetTurn((MemberTurnAction.Resume, true));
+            // The fixture still reports Stop. Hold that refresh while inspecting the injected Resume state.
+            using (group.BeginMemberUpdate())
+            {
+                row.SetTurn((MemberTurnAction.Resume, true));
+                Phase1MainWindowFixture.Drain();
+                Assert(row.TurnAction == "resume" && Descendants<HubIcon>(turn).Single(i => i.Name == "TurnResumeIcon").IsVisible,
+                    "the turn button under the avatar did not switch to the resume glyph");
+                AssertInlineActionAndFocus(turn, focusOutlineOnly: true);
+                Phase1MainWindowFixture.SaveElement(panel, output, "member-live-resume.png");
+            }
             Phase1MainWindowFixture.Drain();
-            Assert(row.TurnAction == "resume" && Descendants<HubIcon>(turn).Single(i => i.Name == "TurnResumeIcon").IsVisible,
-                "the turn button under the avatar did not switch to the resume glyph");
-            AssertInlineActionAndFocus(turn, focusOutlineOnly: true);
-            Phase1MainWindowFixture.SaveElement(panel, output, "member-live-resume.png");
-            row.SetTurn((MemberTurnAction.Stop, true));
-            Phase1MainWindowFixture.Drain();
+            Assert(row.TurnAction == "stop" && stopSquare.IsVisible, "real turn control did not restore Stop");
             AssertInlineActionAndFocus(step);
             AssertRestingOutline(turn);
             AssertInlineActionAndFocus((Button)metric.FindName("ToolsCountButton"), focusOutlineOnly: true);
@@ -293,7 +298,7 @@ internal static partial class ConversationBranchChecks
             who.Focus();
             WaitFor(() => !panel.TaskDetailPopup.IsOpen, "subagent popup closes on focus loss");
 
-            // Verify member avatar UIA click & context menu "查看详情" open in-place detail Popup (zero DialogHostWindow),
+            // Verify member avatar UIA clicks open an in-place detail Popup (zero DialogHostWindow),
             // have no close button, retarget cleanly, toggle on re-click, and auto-close on blur / Esc / deactivation.
             var bobRow = group.Activity.AllRows.Single(r => r.Member == fixture.Bob);
             var bobWho = Descendants<Button>(panel).Single(b => b.Name == "OverflowWho" && b.DataContext == bobRow);
@@ -448,6 +453,8 @@ internal static partial class ConversationBranchChecks
                 && Descendants<SelectableMessage>(chat).Any(body => body.DataContext == existing && body.IsVisible),
                 "trajectory jump missed the original publication");
 
+            if (!panel.IsVisible) Invoke(toggle);
+            WaitFor(() => panel.IsVisible, "show main window members for avatar checks");
             CheckPopOutChatWindowRemovalFeedback(fixture);
         }
 
@@ -486,8 +493,8 @@ internal static partial class ConversationBranchChecks
         CheckCurrentActivityLocateAndBranchSwitch(output);
         CheckDelayedRemovePopupIsolation();
         CheckItem6GroupedMembersSubagentsAndStopFeedback(output);
-        CheckUiV13HeaderFullRowAndSections(output);
-        Console.WriteLine("PASS: member activity, Item 6 grouped working/idle/abnormal/subagents/stop-feedback, UI v13 header hover-border/trash-only/full-row-click/new-session-online/transitions, current-activity duplicate-text & branch-switch locate, delayed-remove popup isolation, borders/focus/row-height/narrow-wrap, primary metrics, tools, plan, timeline navigation, pending cards, final message and branch reset");
+        CheckUiV13HeaderAvatarAndSections(output);
+        Console.WriteLine("PASS: member activity, Item 6 grouped working/idle/abnormal/subagents/stop-feedback, UI v13 header hover-border/trash-only/avatar-only/new-session-online/transitions, current-activity duplicate-text & branch-switch locate, delayed-remove popup isolation, borders/focus/row-height/narrow-wrap, primary metrics, tools, plan, timeline navigation, pending cards, final message and branch reset");
     }
 
     private static void AssertInlineActionAndFocus(Button button, bool focusOutlineOnly = false)
@@ -780,6 +787,104 @@ internal static partial class ConversationBranchChecks
         }
     }
 
+    private static void CheckMemberAvatarTargets(Phase1MainWindowFixture fixture, params ActivityOverflowView[] panels)
+    {
+        static void SendKey(UIElement target, Key key)
+        {
+            InputManager.Current.ProcessInput(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(target),
+                Environment.TickCount, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent, Source = target });
+            Phase1MainWindowFixture.Drain();
+        }
+
+        var member = fixture.Charlie;
+        var now = DateTimeOffset.UtcNow;
+        member.UpdateConnection(1, now, false);
+        foreach (var (section, surfaceName, statusName) in new[]
+        {
+            (MemberListSection.Idle, "IdleMemberSurface", "IdleStatus"),
+            (MemberListSection.Working, "MemberSurface", "OverflowStateFallback"),
+            (MemberListSection.Abnormal, "AbnormalMemberSurface", "AbnormalStatus")
+        })
+        {
+            var working = section == MemberListSection.Working;
+            var expired = section == MemberListSection.Abnormal;
+            member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = expired ? ReceiverStatuses.Expired : ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = working ? ReceiverActivities.Responding : ReceiverActivities.Idle,
+                ActiveTurn = working ? new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "avatar", StartedAt = now } : null,
+                ReportedAt = expired ? now.AddMinutes(-6) : now,
+                ExpiresAt = expired ? now.AddMinutes(-1) : now.AddMinutes(5)
+            }, true, now));
+            fixture.Group.Thinking.Update(fixture.Group.Members);
+            Phase1MainWindowFixture.Drain();
+            var row = fixture.Group.Activity.AllRows.Single(r => r.Member == member);
+            Assert(row.ListSection == section, $"expected {section}, got {row.ListSection}");
+            foreach (var panel in panels) CheckRow(panel, row, surfaceName, statusName);
+        }
+        Console.WriteLine("PASS: MainWindow and ChatWindow idle/working/abnormal avatar hit, hover card, Tab/Enter and passive text/whitespace");
+
+        void CheckRow(ActivityOverflowView panel, ActivityRowViewModel row, string surfaceName, string statusName)
+        {
+            var host = Window.GetWindow(panel);
+            host.Activate();
+            Phase1MainWindowFixture.Drain();
+            var label = $"{host.GetType().Name} {row.ListSection}";
+            var surface = Descendants<Border>(panel).Single(b => b.Name == surfaceName && b.DataContext == row);
+            var avatar = Descendants<Button>(surface).Single(b => b.Name == "OverflowWho");
+            avatar.BringIntoView();
+            Phase1MainWindowFixture.Drain();
+            var center = avatar.TranslatePoint(new Point(avatar.ActualWidth / 2, avatar.ActualHeight / 2), surface);
+            var hit = surface.InputHitTest(center) as DependencyObject;
+            Assert(hit != null && (hit == avatar || avatar.IsAncestorOf(hit)) && avatar.ActualWidth <= 44
+                && avatar.Cursor == Cursors.Hand && avatar.ToolTip is ToolTip && avatar.IsTabStop && avatar.Focusable,
+                $"{label} lost avatar hit target, pointer, tooltip or tab stop");
+
+            void CheckPassiveHit(Point point, string area)
+            {
+                var target = surface.InputHitTest(point) as UIElement;
+                Assert(target != null, $"{label} had no hit at {area}");
+                for (DependencyObject? node = target; node is not null && node != panel; node = VisualTreeHelper.GetParent(node))
+                    if (node is FrameworkElement element)
+                        Assert(element != avatar && element.Cursor != Cursors.Hand && element.ToolTip is null,
+                            $"{label} exposed the avatar action at {area}");
+                foreach (var routedEvent in new[] { Mouse.PreviewMouseDownEvent, Mouse.MouseDownEvent, Mouse.MouseUpEvent })
+                    target!.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                        { RoutedEvent = routedEvent });
+                Assert(!panel.MemberDetailPopup.IsOpen, $"{label} opened details at {area}");
+            }
+
+            foreach (var name in new[] { "OverflowName", statusName })
+            {
+                var text = Descendants<TextBlock>(surface).Single(t => t.Name == name && t.IsVisible);
+                CheckPassiveHit(text.TranslatePoint(new Point(3, text.ActualHeight / 2), surface), name);
+            }
+            var whitespace = new Point(surface.ActualWidth - 4, surface.ActualHeight / 2);
+            CheckPassiveHit(whitespace, "whitespace");
+
+            var tip = (ToolTip)avatar.ToolTip;
+            tip.PlacementTarget = avatar;
+            tip.IsOpen = true;
+            WaitFor(() => tip.IsOpen && ReferenceEquals(tip.Content, member.RuntimeCard), $"{label} hover card");
+            tip.IsOpen = false;
+            tip.ClearValue(ToolTip.PlacementTargetProperty);
+            Invoke(avatar);
+            WaitFor(() => panel.MemberDetailPopup.IsOpen && panel.MemberDetailPopup.AnchorElement == avatar
+                && panel.MemberDetailPopup.Member == member, $"{label} avatar click");
+            Phase1MainWindowFixture.Drain();
+            CheckPassiveHit(whitespace, "whitespace after opening");
+            Assert(avatar.Focus() && avatar.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous)),
+                $"{label} could not move to the preceding tab stop");
+            SendKey((UIElement)Keyboard.FocusedElement, Key.Tab);
+            Assert(avatar.IsKeyboardFocused, $"{label} Tab missed the avatar");
+            SendKey(avatar, Key.Enter);
+            WaitFor(() => panel.MemberDetailPopup.IsOpen && panel.MemberDetailPopup.AnchorElement == avatar, $"{label} Enter");
+            Invoke(avatar);
+            WaitFor(() => !panel.MemberDetailPopup.IsOpen, $"{label} repeated avatar click");
+        }
+    }
+
     private static void CheckPopOutChatWindowRemovalFeedback(Phase1MainWindowFixture fixture)
     {
         var group = fixture.Group;
@@ -808,6 +913,7 @@ internal static partial class ConversationBranchChecks
                 WaitFor(() => popFriends.IsVisible, "show pop-out members tile");
             }
 
+            CheckMemberAvatarTargets(fixture, fixture.ChatView.MemberPanel!, popFriends);
             Button PopAvatarOf(MemberViewModel target) =>
                 Descendants<Button>(popFriends).Single(b => b.Name == "OverflowWho" && b.DataContext is ActivityRowViewModel r && ReferenceEquals(r.Member, target));
             void InvokePopRemove()
@@ -1333,7 +1439,7 @@ internal static partial class ConversationBranchChecks
             Assert(idleRows.All(r => r.ActualHeight is >= 36 and <= 52) && abnormalRows.All(r => r.ActualHeight is >= 36 and <= 52),
                 "compact member row exceeded 1-line height");
 
-            // 3. Opus has 2 inline subagents (research running + reviewer completed), split tool counts (12/9/2), throughput visible;
+            // 3. Opus has 2 subagents but only research is running, split tool counts (12/9/2), throughput visible;
             //    Hakimi has 0 subagents (SubagentInlineList collapsed) and missing throughput hidden!
             var opusRow = group.Activity.AllRows.Single(r => r.Member == opus);
             var hakimiRow = group.Activity.AllRows.Single(r => r.Member == hakimi);
@@ -1341,7 +1447,8 @@ internal static partial class ConversationBranchChecks
             var hakimiMetric = Descendants<FriendActivityBubbleView>(panel).Single(v => v.DataContext == hakimiRow.LiveActivity);
 
             Assert(opusRow.LiveActivity!.CommandToolCount == 12 && opusRow.LiveActivity.ReadToolCount == 9 && opusRow.LiveActivity.EditToolCount == 2
-                && opusRow.LiveActivity.SubagentItems.Count == 2
+                && opusRow.LiveActivity.RealSubagentCount == 2
+                && opusRow.LiveActivity.SubagentItems is [{ IsLiveRunning: true, Key.TaskId: "sub-research" }]
                 && ((ItemsControl)opusMetric.FindName("SubagentInlineList")).IsVisible
                 && ((Button)opusMetric.FindName("LiveThroughputMetric")).IsVisible,
                 $"Opus working card lost split tool counts, inline subagents or throughput (cmd={opusRow.LiveActivity!.CommandToolCount}, read={opusRow.LiveActivity.ReadToolCount}, edit={opusRow.LiveActivity.EditToolCount}, sub={opusRow.LiveActivity.SubagentItems.Count}, subVis={((ItemsControl)opusMetric.FindName("SubagentInlineList")).IsVisible}, tpVis={((Button)opusMetric.FindName("LiveThroughputMetric")).IsVisible})");
@@ -1469,7 +1576,7 @@ internal static partial class ConversationBranchChecks
         }
     }
 
-    private static void CheckUiV13HeaderFullRowAndSections(string? output)
+    private static void CheckUiV13HeaderAvatarAndSections(string? output)
     {
         var now = DateTimeOffset.UtcNow;
         var projectId = Guid.NewGuid();
@@ -1646,35 +1753,30 @@ internal static partial class ConversationBranchChecks
             Assert(VisibleHeaders().SequenceEqual([Loc.T("Members.Section.Idle"), "2", Loc.T("Members.Section.Abnormal"), "2"]),
                 $"v13 initial headers mismatch: {string.Join(" | ", VisibleHeaders())}");
 
-            // 2. Attachment 4: full-row entry on Idle (avatar, name text, right whitespace all hit OverflowWho) & Abnormal (independent RecoverWorkspace sibling).
+            // Compact rows keep their text and independent actions outside the avatar.
             var surfaceA = Descendants<Border>(panel).Single(b => b.Name == "IdleMemberSurface" && ReferenceEquals(b.DataContext, rowA));
             var whoA = Descendants<Button>(surfaceA).Single(b => b.Name == "OverflowWho");
-            var nameA = Descendants<TextBlock>(surfaceA).Single(t => t.Name == "OverflowName");
-            Assert(Math.Abs(whoA.ActualWidth - surfaceA.ActualWidth) <= 1.0 && Math.Abs(whoA.ActualHeight - surfaceA.ActualHeight) <= 1.0
-                && whoA.IsAncestorOf(nameA),
-                $"idle row OverflowWho did not span entire highlighted row (who={whoA.ActualWidth}x{whoA.ActualHeight}, surface={surfaceA.ActualWidth}x{surfaceA.ActualHeight})");
-            var rightEdgeHit = VisualTreeHelper.HitTest(surfaceA, new Point(surfaceA.ActualWidth - 8, surfaceA.ActualHeight / 2))?.VisualHit;
-            Assert(rightEdgeHit is not null && (ReferenceEquals(rightEdgeHit, whoA) || whoA.IsAncestorOf(rightEdgeHit)),
-                "idle row right-side whitespace did not hit the unified OverflowWho entry");
+            Assert(!whoA.IsAncestorOf(Descendants<TextBlock>(surfaceA).Single(t => t.Name == "OverflowName")),
+                "idle member name remained inside the avatar button");
 
             var surfaceC = Descendants<Border>(panel).Single(b => b.Name == "AbnormalMemberSurface" && ReferenceEquals(b.DataContext, rowC));
             var whoC = Descendants<Button>(surfaceC).Single(b => b.Name == "OverflowWho");
             var recoverC = Descendants<Button>(surfaceC).Single(b => b.Name == "RecoverWorkspace");
             var warningLineC = Descendants<TextBlock>(surfaceC).Single(t => t.Name == "WorkspaceWarningLine");
             var textGroupC = Descendants<DockPanel>(surfaceC).Single(d => d.Name == "AbnormalTextGroup");
-            Assert(Math.Abs(whoC.ActualWidth - surfaceC.ActualWidth) <= 1.0 && !whoC.IsAncestorOf(recoverC)
+            Assert(!whoC.IsAncestorOf(textGroupC) && !whoC.IsAncestorOf(recoverC)
                 && recoverC.IsVisible && warningLineC.IsVisible && warningLineC.Text == Loc.T("Chat.0797"),
-                "abnormal row lost full-row entry or independent sibling RecoverWorkspace button");
+                "abnormal member text or recovery button overlapped the avatar entry");
             var textRectC = textGroupC.TransformToAncestor(surfaceC).TransformBounds(new Rect(textGroupC.RenderSize));
             var recoverRectC = recoverC.TransformToAncestor(surfaceC).TransformBounds(new Rect(recoverC.RenderSize));
             Assert(textRectC.Right <= recoverRectC.Left + 0.5,
                 $"abnormal row text overlapped RecoverWorkspace button (textRight={textRectC.Right:0.#}, recoverLeft={recoverRectC.Left:0.#})");
 
-            // Clicking the unified entry on A opens member detail popup; verify Attachment 1 header buttons inside!
+            // Open the avatar popup and verify the header buttons.
             FocusCue.Current.SetValue(FocusCue.IsKeyboardNavigationProperty, false);
             Invoke(whoA);
             WaitFor(() => panel.MemberDetailPopup.IsOpen && ReferenceEquals(panel.MemberDetailPopup.Member, memberA),
-                "open member detail popup from full-row entry");
+                "open member detail popup from the avatar");
             var detail = panel.MemberDetailPopup.DetailContent!;
             var editBtn = (Button)detail.FindName("EditFriendButton");
             var removeBtn = (Button)detail.FindName("RemoveFromGroupButton");
@@ -1734,9 +1836,9 @@ internal static partial class ConversationBranchChecks
             Phase1MainWindowFixture.Drain();
             Phase1MainWindowFixture.SaveElement(panel.MemberDetailPopup.ContentElement!, output, "ui-v13-member-detail-header.png");
 
-            // Re-invoking the same full row toggles the popup closed.
+            // Re-invoking the same avatar toggles the popup closed.
             Invoke(whoA);
-            WaitFor(() => !panel.MemberDetailPopup.IsOpen, "re-invoking full row did not toggle member detail popup closed");
+            WaitFor(() => !panel.MemberDetailPopup.IsOpen, "re-invoking avatar did not toggle member detail popup closed");
 
             // Verify EditFriendButton command wiring works via the same header button.
             Invoke(whoA);
@@ -1808,7 +1910,7 @@ internal static partial class ConversationBranchChecks
             Assert(abnormalWarnC.IsVisible && abnormalWarnC.Text == Loc.T("Chat.0797") && abnormalRecoverC.IsVisible,
                 "abnormal row with stale resume/pending signals lost its directory_unavailable warning or RecoverWorkspace button");
 
-            // The full-row detail action must not capture the turn or directory recovery clicks.
+            // The turn and directory recovery buttons have independent hit targets.
             var turnC = Descendants<Button>(abnormalSurfaceC).Single(b => b.Name == "OverflowRowTurn");
             var requests = new List<(ActivityRowViewModel Row, string? Action)>();
             panel.TurnRequested += row => requests.Add((row, row.TurnAction));
@@ -1872,7 +1974,7 @@ internal static partial class ConversationBranchChecks
                 && VisibleHeaders().SequenceEqual([Loc.T("Members.Section.Idle"), "1", Loc.T("Members.Section.Abnormal"), "3"]),
                 $"directory recovery mismatch: C=({rowC.ListSection},{rowC.IdleStatusText}), headers=[{string.Join(" | ", VisibleHeaders())}]");
 
-            // 5. Member C starts working -> moves to Working 1 (Idle disappears, Abnormal stays 3), and clicking working row's OverflowName opens detail popup!
+            // 5. Member C starts working -> moves to Working 1 (Idle disappears, Abnormal stays 3).
             memberC.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
             {
                 Status = ReceiverStatuses.Live,
@@ -1891,19 +1993,9 @@ internal static partial class ConversationBranchChecks
 
             var surfaceWorkC = Descendants<Border>(panel).Single(b => b.Name == "MemberSurface" && ReferenceEquals(b.DataContext, rowC));
             var nameWorkC = Descendants<TextBlock>(surfaceWorkC).Single(t => t.Name == "OverflowName");
-            var whoWorkC = Descendants<Button>(surfaceWorkC).Single(b => b.Name == "OverflowWho");
             nameWorkC.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.MouseDownEvent });
             nameWorkC.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.MouseUpEvent });
-            WaitFor(() => panel.MemberDetailPopup.IsOpen
-                && ReferenceEquals(panel.MemberDetailPopup.Member, memberC)
-                && ReferenceEquals(panel.MemberDetailPopup.AnchorElement, whoWorkC),
-                "clicking working member name text did not open member detail popup via the same avatar anchor");
-            // Clicking the same working row name again (with host PreviewMouseDown) toggles closed cleanly.
-            nameWorkC.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
-            nameWorkC.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.MouseDownEvent });
-            nameWorkC.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.MouseUpEvent });
-            WaitFor(() => !panel.MemberDetailPopup.IsOpen,
-                "re-clicking working member name text did not toggle member detail popup closed");
+            Assert(!panel.MemberDetailPopup.IsOpen, "working member name opened the detail popup after switching sections");
 
             // 5b. Explicit abnormal precedence while working: directory_unavailable combined with active working,
             //     resume-turn and pending-interaction signals must move C from 「工作中」 into 「异常」 immediately

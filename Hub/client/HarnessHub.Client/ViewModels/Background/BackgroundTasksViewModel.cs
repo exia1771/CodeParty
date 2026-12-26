@@ -81,6 +81,9 @@ public sealed class BackgroundTasksViewModel : ObservableObject
     /// <summary>Every listed task of the viewed branch, in service order.</summary>
     public IReadOnlyList<BackgroundTaskItemViewModel> Items => ordered;
 
+    internal bool Contains(BackgroundTaskItemViewModel item) =>
+        byKey.TryGetValue(item.Key, out var current) && ReferenceEquals(current, item);
+
     /// <summary>Live running tasks in the viewed branch (the header badge); last-known "running" rows are not counted.</summary>
     public int RunningCount { get; private set; }
 
@@ -475,7 +478,8 @@ public sealed class BackgroundTasksViewModel : ObservableObject
         void FinishOnUi()
         {
             bool IsCurrent() => generation == scopeGeneration && !token.IsCancellationRequested
-                && byKey.TryGetValue(item.Key, out var current) && ReferenceEquals(current, item);
+                // A turn's menu can still open a subagent omitted from the latest page.
+                && (Contains(item) || item.IsHistoryWatched);
             try
             {
                 if (IsCurrent())
