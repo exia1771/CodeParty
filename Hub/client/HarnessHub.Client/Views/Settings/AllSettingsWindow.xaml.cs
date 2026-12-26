@@ -31,12 +31,6 @@ public partial class AllSettingsWindow : Window
         if (sequence == copySequence) IdentityNotice.Text = string.Empty;
     }
 
-    private void OnFontSizeLostFocus(object sender, KeyboardFocusChangedEventArgs args)
-    {
-        var input = (System.Windows.Controls.TextBox)sender;
-        input.GetBindingExpression(System.Windows.Controls.TextBox.TextProperty)?.UpdateTarget();
-    }
-
     private void OnCallNameLostFocus(object sender, KeyboardFocusChangedEventArgs args)
         => _ = viewModel.AllSettings.Profile.CommitPendingAsync();
 
@@ -101,6 +95,10 @@ public partial class AllSettingsWindow : Window
 
             if (e.Key == Key.Escape)
             {
+                // Let the open drop-down handle cancellation before closing its owner.
+                if (e.OriginalSource is System.Windows.Controls.ComboBox { IsDropDownOpen: true }
+                    || e.OriginalSource is System.Windows.Media.Visual target
+                    && PresentationSource.FromVisual(target) != PresentationSource.FromVisual(this)) return;
                 e.Handled = true;
                 if (SettingsSearchBox.IsKeyboardFocusWithin && viewModel.AllSettings.HasSearchText)
                 {
@@ -412,11 +410,12 @@ public partial class AllSettingsWindow : Window
         var narrow = ActualWidth > 0 && ActualWidth < 680;
         NavColumn.Width = new GridLength(narrow ? 156 : 206);
         NavRail.Padding = narrow ? new Thickness(8, 10, 8, 12) : new Thickness(10, 12, 10, 14);
-        ContentScroll.Padding = narrow ? new Thickness(18, 10, 18, 16) : new Thickness(28, 16, 28, 24);
+        ContentScroll.Padding = narrow ? new Thickness(18, 10, 18, 16) : new Thickness(24, 12, 24, 24);
         var selectorRowPadding = narrow ? new Thickness(9, 14, 9, 14) : new Thickness(18, 14, 18, 14);
         AppearanceThemeRow.Padding = selectorRowPadding;
         AppearanceLanguageRow.Padding = selectorRowPadding;
-        FontOptions.Tag = narrow;
+        FontOptions.Tag = ActualWidth < 820;
+        PasteLimits.Columns = ActualWidth < 800 ? 1 : 2;
         ServerIdentityCard.Tag = narrow;
         System.Windows.Controls.DockPanel.SetDock(UpdateHeaderActions, narrow ? System.Windows.Controls.Dock.Bottom : System.Windows.Controls.Dock.Right);
         UpdateHeaderActions.Margin = narrow ? new Thickness(0, 8, 0, 0) : new Thickness(14, 0, 0, 0);
@@ -424,6 +423,5 @@ public partial class AllSettingsWindow : Window
         UpdateSourceSegment.Width = narrow ? double.NaN : 312;
         UpdateSourceSegment.HorizontalAlignment = narrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
         UpdateSourceSegment.Margin = narrow ? new Thickness(0, 6, 0, 0) : new Thickness(14, 0, 0, 0);
-        MemoryPanel.ApplyResponsivePadding(narrow);
     }
 }

@@ -619,7 +619,7 @@ internal static class DecisionChecks
         item.IsActive = true;
         Until(() => vm.HasActive && !vm.IsSwitching);
         Assert(item.IsActive && f.ActiveProviderId == item.ProviderId, "single-active toggle updates from server response");
-        SecondaryWindowsChecks.AssertCaption(window, "全部设置", "Settings");
+        SecondaryWindowsChecks.AssertCaption(window, "全部设置", "SettingsGear");
         Save(window, screenshots, "decision-providers.png");
 
         vm.DeactivateAllCommand.Execute(null);

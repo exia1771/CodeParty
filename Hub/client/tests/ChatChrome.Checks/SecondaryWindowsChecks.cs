@@ -759,7 +759,7 @@ internal static class SecondaryWindowsChecks
             Drain();
             Thread.Sleep(280);
             Drain();
-            AssertCaption(window, "全部设置", "Settings");
+            AssertCaption(window, "全部设置", "SettingsGear");
             Assert(!ContainsExactText((Border)window.FindName("NavRail"), "全部设置"),
                 "AllSettings still repeats its window title in the navigation rail");
             var readingSolid = (Brush)Application.Current.FindResource("Brush.Surface.ReadingSolid");
@@ -774,21 +774,21 @@ internal static class SecondaryWindowsChecks
             WithPalette("Dark", () =>
             {
                 Drain();
-                AssertCaption(window, "全部设置", "Settings");
+                AssertCaption(window, "全部设置", "SettingsGear");
                 Save(window, screenshots, "all-settings-dark.png");
             });
 
             WithPalette("HighContrast", () =>
             {
                 Drain();
-                AssertCaption(window, "全部设置", "Settings");
+                AssertCaption(window, "全部设置", "SettingsGear");
                 Save(window, screenshots, "all-settings-hc.png");
             });
 
             window.Width = 580;
             window.Height = 620;
             Drain();
-            AssertCaption(window, "全部设置", "Settings");
+            AssertCaption(window, "全部设置", "SettingsGear");
             Assert(Math.Abs(navCol.Width.Value - 156) < 0.5,
                 $"AllSettings narrow nav column expected 156, got {navCol.Width.Value}");
             Save(window, screenshots, "all-settings-narrow.png");

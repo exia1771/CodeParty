@@ -28,6 +28,8 @@ internal static class FontAppearanceChecks
         CheckSharedResourcesAndHierarchy();
         CheckSettingsWindowAndComposerToggle(screenshots);
         CheckHostPreferencesPersistence();
+        using var fixture = Phase1MainWindowFixture.Open(width: 1400, height: 1150, theme: ThemeChoice.Light, railExpanded: true);
+        ChatRedesignPhase1Checks.CheckFontSettings(fixture, screenshots);
         Console.WriteLine("PASS: font appearance (3-group derived sizes, immutable base fonts, AllSettingsWindow live left+right, ChatFont composer toggle, shared ToolTip/HubWindow/ActivityFlyout, host JSON persistence)");
     }
 
@@ -344,6 +346,12 @@ internal static class FontAppearanceChecks
                     Assert(DoubleRes("Size.Composer") == 21.0 && DoubleRes("Size.ComposerHint") == 20.5,
                         "Composer did not track ChatFont size independently while toggle ON");
 
+                    var samples = Descendants<TextBlock>(fontOptions).Where(t => t.Name == "Sample").ToArray();
+                    Assert(samples.Length == 3 && ReferenceEquals(samples[0].FontFamily, expectedMenu)
+                        && ReferenceEquals(samples[1].FontFamily, expectedChat)
+                        && ReferenceEquals(samples[2].FontFamily, Application.Current.FindResource("Font.TimelineBody"))
+                        && samples.Select(s => s.FontSize).SequenceEqual(model.Settings.TextFonts.Select(f => f.Size)),
+                        "each preview must reflect its own live family and size");
                     Save(settingsWindow, screenshots, "font-settings-custom-toggle-on.png");
 
                     // Toggle OFF reverts Composer immediately to MenuFont (m=15 -> 15.5 / 15).

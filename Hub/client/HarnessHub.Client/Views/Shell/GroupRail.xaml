@@ -416,7 +416,7 @@
                 <ToggleButton x:Name="SettingsAction" Style="{StaticResource RailToggleAction}" IsChecked="{Binding IsSettingsOpen}"
                               ToolTip="{loc:T Shell.0109}" AutomationProperties.Name="{loc:T Shell.0109}">
                     <Grid Width="20" Height="20">
-                        <controls:HubIcon Kind="Settings" Width="17" Height="17" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <controls:HubIcon Kind="SettingsGear" Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center" />
                         <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Top"
                                  Fill="{DynamicResource Brush.AccentStrong}"
                                  Stroke="{DynamicResource Brush.Surface.Card}" StrokeThickness="1.2"

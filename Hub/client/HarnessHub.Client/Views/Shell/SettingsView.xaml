@@ -47,7 +47,7 @@
                     Command="{Binding DataContext.OpenAllSettingsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                     AutomationProperties.Name="{loc:T Settings.0309}" AutomationProperties.HelpText="{loc:T Settings.0546}">
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Right" Style="{StaticResource Text.Icon}" Text="&#xE8A7;" FontSize="12" Margin="10,0,0,0" />
+                    <controls:HubIcon DockPanel.Dock="Right" Kind="SettingsGear" Width="16" Height="16" Margin="10,0,0,0" />
                     <StackPanel>
                         <TextBlock Text="{loc:T Settings.0309}" FontWeight="Medium" />
 

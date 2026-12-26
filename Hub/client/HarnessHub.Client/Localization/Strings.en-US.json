@@ -10,6 +10,8 @@
   "Settings.TimelineRenderCountHint": "Number of timeline rows shown initially and per earlier batch.",
   "Chat.List.ShowEarlier": "Show earlier timeline rows",
   "Settings.TimelineFont": "Timeline body font",
+  "Settings.FontSizeCaption": "Size",
+  "Settings.FontSample": "Sample text Aa 123",
   "Settings.FontSize": "{0} size (8–72 px)",
   "Settings.FontReset": "Reset {0} size",
   "Settings.ChatFontUseInComposer": "Also use in message input",

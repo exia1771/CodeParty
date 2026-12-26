@@ -3,8 +3,8 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
-             FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}">
-    <StackPanel Margin="0,0,8,0">
+             FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.MenuSub}" Foreground="{DynamicResource Brush.Text}">
+    <StackPanel>
         <Grid Margin="0,0,0,10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
@@ -14,7 +14,7 @@
                        Margin="0,0,12,0" VerticalAlignment="Center" TextWrapping="Wrap"
                        Visibility="{Binding HasStatusText, Converter={StaticResource VisibleWhen}}" />
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                <Button Style="{StaticResource IconButton}" Width="28" Height="28" Margin="0,0,8,0"
+                <Button Style="{StaticResource IconButton}" Width="32" Height="32" Margin="0,0,8,0"
                         Command="{Binding RefreshCommand}" ToolTip="{loc:T KeyVault.Refresh}"
                         AutomationProperties.Name="{loc:T KeyVault.Refresh}">
                     <controls:HubIcon Kind="Refresh" Width="13" Height="13" />
@@ -43,7 +43,7 @@
                       Visibility="{Binding HasGroups, Converter={StaticResource VisibleWhen}}">
             <ItemsControl.ItemTemplate>
                 <DataTemplate>
-                    <Border Style="{StaticResource Secondary.SectionFlushPanel}" Margin="0,0,0,10" Padding="14,12">
+                    <Border Style="{StaticResource Secondary.SectionFlushPanel}" Margin="0,0,0,14" Padding="16,14,16,4">
                         <StackPanel>
                             <Grid>
                                 <Grid.ColumnDefinitions>
@@ -51,7 +51,8 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="{Binding DisplayOrigin}" FontSize="13.5" FontWeight="SemiBold"
+                                    <controls:HubIcon Kind="Globe" Width="16" Height="16" Margin="0,0,8,0" Foreground="{DynamicResource Brush.AccentStrong}" />
+                                    <TextBlock Text="{Binding DisplayOrigin}" FontSize="{DynamicResource Size.MenuHeading}" FontWeight="SemiBold"
                                                TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0" />
                                     <Border Style="{StaticResource Secondary.Badge}" Padding="6,1" VerticalAlignment="Center"
                                             Visibility="{Binding IsHttpOnly, Converter={StaticResource VisibleWhen}}">
@@ -65,9 +66,7 @@
                             <ItemsControl ItemsSource="{Binding Accounts}" Margin="0,8,0,0">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Border Background="{DynamicResource Brush.Surface.Card}"
-                                                BorderBrush="{DynamicResource Brush.Border}"
-                                                BorderThickness="1" CornerRadius="7" Padding="11,8" Margin="0,0,0,6">
+                                        <Border Style="{StaticResource Secondary.FlatRow}" Padding="0,12" Margin="0">
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*" />
@@ -75,7 +74,7 @@
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Grid.Column="0" VerticalAlignment="Center">
                                                     <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding Label}" FontSize="13" FontWeight="SemiBold"
+                                                        <TextBlock Text="{Binding Label}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold"
                                                                    Margin="0,0,8,0" VerticalAlignment="Center" />
                                                         <TextBlock Text="{Binding UsernameHint}" Style="{StaticResource Text.Caption}"
                                                                    Margin="0,0,8,0" VerticalAlignment="Center"

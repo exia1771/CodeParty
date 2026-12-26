@@ -3,8 +3,8 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
-             FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}">
-    <Grid x:Name="RootPaddingHost" Margin="24,12,24,18">
+             FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.MenuSub}" Foreground="{DynamicResource Brush.Text}">
+    <Grid VerticalAlignment="Top">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -22,7 +22,10 @@
             <Button Grid.Column="1" x:Name="RefreshMemoryButton" Style="{StaticResource CardPrimaryButton}"
                     Command="{Binding RefreshCommand}" Margin="12,0,0,0" VerticalAlignment="Top"
                     AutomationProperties.Name="{loc:T Memory.Settings.Refresh}">
-                <TextBlock Text="{loc:T Memory.Settings.Refresh}" VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE72C;" FontSize="12" Margin="0,0,6,0" Foreground="{DynamicResource Brush.OnAccent}" />
+                    <TextBlock Text="{loc:T Memory.Settings.Refresh}" VerticalAlignment="Center" />
+                </StackPanel>
             </Button>
         </Grid>
 
@@ -52,7 +55,7 @@
         <Border Grid.Row="2" x:Name="SettingsCard" Style="{StaticResource Secondary.SectionFlushPanel}"
                 Visibility="{Binding HasSelection, Converter={StaticResource VisibleWhen}}">
             <StackPanel>
-                <Border Style="{StaticResource Secondary.SectionHeaderRow}">
+                <Border Style="{StaticResource Secondary.SectionHeaderRow}" Padding="16,14">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -61,14 +64,14 @@
                         <StackPanel>
                             <ComboBox x:Name="ReceiverSelector" Style="{StaticResource Secondary.ComboBox}"
                                       ItemsSource="{Binding Targets}" SelectedItem="{Binding SelectedTarget, Mode=TwoWay}"
-                                      DisplayMemberPath="DisplayName" MinWidth="220" MaxWidth="360" HorizontalAlignment="Left"
+                                      DisplayMemberPath="DisplayName" MinWidth="130" MaxWidth="360" HorizontalAlignment="Left"
                                       IsEnabled="{Binding CanChangeTarget}"
                                       AutomationProperties.Name="{loc:T Memory.Settings.ReceiverLabel}" />
                             <TextBlock Text="{Binding SelectionDetail}" Style="{StaticResource Text.Caption}"
                                        Margin="2,4,0,0" TextTrimming="CharacterEllipsis" />
                         </StackPanel>
                         <TextBlock Grid.Column="1" Text="{Binding StatusText}" Style="{StaticResource Text.Caption}"
-                                   VerticalAlignment="Center" Margin="12,0,0,0" />
+                                   VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="132" Margin="12,0,0,0" />
                     </Grid>
                 </Border>
 
@@ -80,7 +83,7 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel>
-                                <TextBlock Text="{Binding EnabledLabel}" FontSize="14" FontWeight="Normal" />
+                                <TextBlock Text="{Binding EnabledLabel}" FontSize="{DynamicResource Size.MenuHeading}" FontWeight="SemiBold" />
                                 <TextBlock Text="{loc:T Memory.Settings.MasterHint}" Style="{StaticResource Text.Caption}"
                                            TextWrapping="Wrap" Margin="0,2,12,0" />
                             </StackPanel>
@@ -90,18 +93,17 @@
                                       AutomationProperties.Name="{Binding EnabledLabel}" />
                         </Grid>
 
-                        <Border x:Name="ScopeCard" CornerRadius="10" Padding="14,4" Margin="0,12,0,0"
-                                Background="{DynamicResource Brush.Surface.Sunken}"
-                                BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="1"
+                        <Border x:Name="ScopeCard" Padding="0,2,0,0" Margin="0,14,0,0"
+                                BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0"
                                 IsEnabled="{Binding CanEditScopes}">
                             <StackPanel>
-                                <Grid Margin="0,7">
+                                <Grid Margin="0,11">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
-                                        <TextBlock Text="{Binding ConversationLabel}" FontSize="13.5" FontWeight="Normal" />
+                                        <TextBlock Text="{Binding ConversationLabel}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold" />
                                         <TextBlock Text="{loc:T Memory.Settings.ScopeConversationHint}" Style="{StaticResource Text.Caption}"
                                                    TextWrapping="Wrap" Margin="0,1,12,0" />
                                     </StackPanel>
@@ -111,13 +113,13 @@
                                               AutomationProperties.Name="{Binding ConversationLabel}" />
                                 </Grid>
                                 <Border Style="{StaticResource Secondary.HairlineDivider}" />
-                                <Grid Margin="0,7">
+                                <Grid Margin="0,11">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
-                                        <TextBlock Text="{Binding FriendLabel}" FontSize="13.5" FontWeight="Normal" />
+                                        <TextBlock Text="{Binding FriendLabel}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold" />
                                         <TextBlock Text="{loc:T Memory.Settings.ScopeFriendHint}" Style="{StaticResource Text.Caption}"
                                                    TextWrapping="Wrap" Margin="0,1,12,0" />
                                     </StackPanel>
@@ -127,13 +129,13 @@
                                               AutomationProperties.Name="{Binding FriendLabel}" />
                                 </Grid>
                                 <Border Style="{StaticResource Secondary.HairlineDivider}" />
-                                <Grid Margin="0,7">
+                                <Grid Margin="0,11">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
-                                        <TextBlock Text="{Binding GlobalLabel}" FontSize="13.5" FontWeight="Normal" />
+                                        <TextBlock Text="{Binding GlobalLabel}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold" />
                                         <TextBlock Text="{loc:T Memory.Settings.ScopeGlobalHint}" Style="{StaticResource Text.Caption}"
                                                    TextWrapping="Wrap" Margin="0,1,12,0" />
                                     </StackPanel>
