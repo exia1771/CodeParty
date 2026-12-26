@@ -416,6 +416,11 @@ public partial class AllSettingsWindow : Window
         AppearanceLanguageRow.Padding = selectorRowPadding;
         FontOptions.Tag = ActualWidth < 820;
         PasteLimits.Columns = ActualWidth < 800 ? 1 : 2;
+        foreach (var actions in new[] { ProviderActions, PresetActions })
+        {
+            System.Windows.Controls.DockPanel.SetDock(actions, narrow ? System.Windows.Controls.Dock.Bottom : System.Windows.Controls.Dock.Right);
+            actions.Margin = narrow ? new Thickness(0, 8, 0, 0) : new Thickness(10, 0, 0, 0);
+        }
         ServerIdentityCard.Tag = narrow;
         System.Windows.Controls.DockPanel.SetDock(UpdateHeaderActions, narrow ? System.Windows.Controls.Dock.Bottom : System.Windows.Controls.Dock.Right);
         UpdateHeaderActions.Margin = narrow ? new Thickness(0, 8, 0, 0) : new Thickness(14, 0, 0, 0);

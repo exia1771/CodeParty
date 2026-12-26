@@ -41,7 +41,11 @@ internal static class UiV9Checks
     {
         CheckRailBrandIconAndTwoLineSessionList(screenshots);
         CheckSettingsVisualOverhaulAndFonts(screenshots);
-        CheckSettingsProfileRolesAndNavScrollbar(screenshots);
+        // Role loading awaits the service gateway before adding to a WPF-bound collection.
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        try { CheckSettingsProfileRolesAndNavScrollbar(screenshots); }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
         CheckProfileTeamAndGenerationRace();
         Console.WriteLine("PASS: UI v9 (BrandToggleIcon collapse/expand, 2-line session list with trace summary & idle icon hidden, Material settings cards/pill switches/color-only nav icons/3 independent font rows/no redundant status/no Deleted nav/profile auto-save & team-generation isolation/roles empty state & error/left nav independent scrollbar)");
     }
@@ -738,6 +742,18 @@ internal static class UiV9Checks
             Drain();
             Assert(!rolesEmpty.IsVisible && rolesTopBtn.IsVisible && rolesDesc.IsVisible,
                 "Populated roles page should hide empty state and show top guidance + create button");
+
+            var rolesCatalog = (ItemsControl)window.FindName("RolesCatalog");
+            Assert(!shell.AllSettings.Roles.HasError && !rolesErrBlock.IsVisible && rolesCatalog.Items.Count == 1
+                && Descendants<TextBlock>(rolesCatalog).Any(t => t.IsVisible && t.Text == rolesList[0].DisplayName),
+                "a successful refresh must clear the earlier error and render the loaded role");
+            SettingsHeaderChecks.Check(window, window, screenshots, "roles", "RolesCard", "RolesHeader",
+                "RolesCatalog", ["RolesTopNewButton"]);
+            SettingsHeaderChecks.Invoke(rolesTopBtn);
+            var newRoleWindow = window.OwnedWindows.OfType<RoleEditWindow>().Single();
+            SettingsUsabilityChecks.CheckHint(newRoleWindow, "RolePromptHelp", "Settings.0477");
+            newRoleWindow.Close();
+            Drain();
 
             // === 3. Left Nav DialogScrollViewer independent scrollbar column (wide & narrow 560 DIP) ===
             var navScroll = (ScrollViewer)window.FindName("NavScroll");

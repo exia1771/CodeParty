@@ -704,10 +704,11 @@ internal static class LocalizationChecks
 
             // Switch to ZhCn via Settings and verify persistence
             restoredModel.Settings.Language = LanguageChoice.ZhCn;
-            // Allow background save to complete
-            WaitFor(() => LanguagePreferencesStore.LoadFrom(tempDir) == LanguageChoice.ZhCn);
-            Assert(!AppLocalization.Current.IsEnglish && LanguagePreferencesStore.LoadFrom(tempDir) == LanguageChoice.ZhCn,
-                "switching Settings.Language to ZhCn did not apply and persist");
+            // Wait for the writer before opening the file, so the check cannot block its atomic replacement.
+            restoredModel.WaitForPreferenceSavesAsync().GetAwaiter().GetResult();
+            Assert(!AppLocalization.Current.IsEnglish, "switching Settings.Language to ZhCn did not apply");
+            Assert(LanguagePreferencesStore.LoadFrom(tempDir) == LanguageChoice.ZhCn,
+                "switching Settings.Language to ZhCn did not persist");
 
             // Corrupted JSON falls back cleanly to System
             File.WriteAllText(Path.Combine(tempDir, "client-language.json"), "{ not valid json");
@@ -940,16 +941,6 @@ internal static class LocalizationChecks
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
         using var stream = File.Create(Path.Combine(dir, fileName));
         encoder.Save(stream);
-    }
-
-    private static void WaitFor(Func<bool> condition, int timeoutMs = 3000)
-    {
-        var deadline = Environment.TickCount64 + timeoutMs;
-        while (!condition() && Environment.TickCount64 < deadline)
-        {
-            Thread.Sleep(25);
-            Drain();
-        }
     }
 
     private static void Drain()

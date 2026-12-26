@@ -90,7 +90,8 @@ internal static class DecisionChecks
                 Assert(!first.Main.AllSettings.IsDecisionApiEnabled && !first.Main.AllSettings.ShowsDecisionNav,
                     "fresh Main view model did not hide Decision");
                 first.Main.AllSettings.IsDecisionApiEnabled = true;
-                Until(() => new LabPreferencesStore(directory).Load().DecisionApiEnabled);
+                Wait(first.Main.WaitForPreferenceSavesAsync());
+                Assert(store.Load().DecisionApiEnabled, "DecisionApi enabled=true was not persisted");
                 Assert(first.Main.AllSettings.ShowsDecisionNav && first.Main.AllSettings.ShowsDecisionServerProxy,
                     "enabled experiment failed to expose supported settings");
                 Assert(first.CatalogReads == 0 && first.PresetReads == 0 && first.ProxyReads == 0,
@@ -107,7 +108,8 @@ internal static class DecisionChecks
                 Assert(reopened.Main.AllSettings.IsDecisionApiEnabled && reopened.Main.AllSettings.ShowsDecisionNav,
                     "new view model with same local data did not restore lab visibility");
                 reopened.Main.AllSettings.IsDecisionApiEnabled = false;
-                Until(() => !new LabPreferencesStore(directory).Load().DecisionApiEnabled);
+                Wait(reopened.Main.WaitForPreferenceSavesAsync());
+                Assert(!store.Load().DecisionApiEnabled, "DecisionApi enabled=false was not persisted");
             }
             using var closed = new Fixture(supportsDecisionApi: true, dataDirectory: directory);
             Assert(!closed.Main.AllSettings.IsDecisionApiEnabled && !closed.Main.AllSettings.ShowsDecisionNav
@@ -263,7 +265,8 @@ internal static class DecisionChecks
                 Assert(toggle.IsVisible && toggle.IsChecked == false, "BrowserUseToggle is not visible or initially off");
                 ((IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)!).Toggle();
                 Drain();
-                Until(() => new LabPreferencesStore(directory).Load().BrowserUseEnabled);
+                Wait(f.Main.WaitForPreferenceSavesAsync());
+                Assert(store.Load().BrowserUseEnabled, "BrowserUse enabled=true was not persisted");
                 Assert(all.IsBrowserUseEnabled && f.Main.IsBrowserUseEnabled && popOutVm.IsBrowserUseEnabled,
                     "enabling Browser Use lab did not update main and pop-out hosts");
                 Assert(mainBtn.Visibility == Visibility.Visible && popBtn.Visibility == Visibility.Visible,
@@ -288,7 +291,8 @@ internal static class DecisionChecks
                 // Turning Browser Use off immediately closes open BrowserPreviewWindow and hides both buttons without closing WebPreviewWindow.
                 ((IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)!).Toggle();
                 Drain();
-                Until(() => !new LabPreferencesStore(directory).Load().BrowserUseEnabled);
+                Wait(f.Main.WaitForPreferenceSavesAsync());
+                Assert(!store.Load().BrowserUseEnabled, "BrowserUse enabled=false was not persisted");
                 Assert(BrowserPreviewWindow.OpenCount == 0 && !previewWin.IsVisible,
                     "disabling Browser Use did not close already open BrowserPreviewWindow");
                 Assert(mainBtn.Visibility == Visibility.Collapsed && popBtn.Visibility == Visibility.Collapsed,
@@ -297,7 +301,8 @@ internal static class DecisionChecks
 
                 // Re-enable to verify persistence across restart.
                 all.IsBrowserUseEnabled = true;
-                Until(() => new LabPreferencesStore(directory).Load().BrowserUseEnabled);
+                Wait(f.Main.WaitForPreferenceSavesAsync());
+                Assert(store.Load().BrowserUseEnabled, "BrowserUse enabled=true was not persisted");
 
                 staticWin.Close();
                 settingsWindow.Close();
@@ -621,6 +626,13 @@ internal static class DecisionChecks
         Assert(item.IsActive && f.ActiveProviderId == item.ProviderId, "single-active toggle updates from server response");
         SecondaryWindowsChecks.AssertCaption(window, "全部设置", "SettingsGear");
         Save(window, screenshots, "decision-providers.png");
+        SettingsHeaderChecks.Check(window, window, screenshots, "providers", "DecisionProvidersCard", "ProviderHeader",
+            "DecisionProviderList", ["RefreshProviderButton", "NewDecisionProvider"], () =>
+            {
+                var reads = f.CatalogReads;
+                Invoke((Button)window.FindName("RefreshProviderButton"));
+                Until(() => f.CatalogReads > reads && vm.RefreshCommand.CanExecute(null));
+            });
 
         vm.DeactivateAllCommand.Execute(null);
         Until(() => !vm.HasActive && !vm.IsSwitching);
@@ -629,7 +641,8 @@ internal static class DecisionChecks
         // Switch to Presets sub-page, create named preset in popup, expand read-only, then two-step delete.
         f.Main.AllSettings.Category = SettingsCategory.DecisionPresets;
         Until(() => f.PresetReads >= 1 && !f.Main.AllSettings.DecisionPresets!.IsLoading);
-        f.Main.AllSettings.DecisionPresets!.NewCommand.Execute(null);
+        Assert(((Border)window.FindName("DecisionPresetsEmpty")).IsVisible, "empty preset card missing");
+        Invoke((Button)window.FindName("NewDecisionPreset"));
         var presetWindow = window.OwnedWindows.OfType<DecisionRuleSetEditWindow>().Single();
         var presetEditor = (DecisionRuleSetEditorViewModel)presetWindow.DataContext;
         presetEditor.Name = "默认开发分工";
@@ -643,7 +656,15 @@ internal static class DecisionChecks
         presetEditor.SaveCommand.Execute(null);
         Until(() => f.Presets.Count == 1 && !presetWindow.IsVisible);
 
-        var presetItem = f.Main.AllSettings.DecisionPresets.Items.Single();
+        var presets = f.Main.AllSettings.DecisionPresets!;
+        SettingsHeaderChecks.Check(window, window, screenshots, "presets", "DecisionPresetsCard", "PresetHeader",
+            "DecisionPresetList", ["RefreshPresetButton", "NewDecisionPreset"], () =>
+            {
+                var reads = f.PresetReads;
+                Invoke((Button)window.FindName("RefreshPresetButton"));
+                Until(() => f.PresetReads > reads && presets.RefreshCommand.CanExecute(null));
+            });
+        var presetItem = presets.Items.Single();
         presetItem.IsExpanded = true;
         Until(() => presetItem.Rules.Count == 2);
         Save(window, screenshots, "decision-presets.png");
@@ -654,7 +675,7 @@ internal static class DecisionChecks
         Assert(!presetItem.IsConfirmingDelete && f.PresetDeletes == 0, "cancel keeps preset");
         presetItem.DeleteCommand.Execute(null);
         presetItem.DeleteCommand.Execute(null);
-        Until(() => f.PresetDeletes == 1 && f.Main.AllSettings.DecisionPresets.Items.Count == 0);
+        Until(() => f.PresetDeletes == 1 && presets.Items.Count == 0);
 
         f.Main.AllSettings.IsDecisionApiEnabled = false;
         Drain();

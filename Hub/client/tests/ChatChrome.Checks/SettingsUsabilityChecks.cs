@@ -64,15 +64,64 @@ internal static class SettingsUsabilityChecks
             : second.X >= first.X + chars.ActualWidth && Math.Abs(second.Y - first.Y) <= 1,
             "paste controls overlap or have different baselines");
         SaveElement(window, screenshots, narrow ? "settings-input-narrow.png" : "settings-input.png");
-        if (!narrow)
-        {
-            model.AllSettings.Category = SettingsCategory.Lab;
-            Drain();
-            Assert(((CheckBox)window.FindName("BrowserUseToggle")).IsVisible, "laboratory controls unavailable");
-            SaveElement(window, screenshots, "settings-lab.png");
-        }
+        CheckLabHints(window, model, screenshots, narrow);
         ((ISelectionItemProvider)new RadioButtonAutomationPeer(appearance).GetPattern(PatternInterface.SelectionItem)!).Select();
         Drain();
+    }
+
+    internal static SettingsHint CheckHint(FrameworkElement host, string name, string key)
+    {
+        var hint = (SettingsHint)host.FindName(name);
+        var text = Loc.T(key);
+        var peer = UIElementAutomationPeer.CreatePeerForElement(hint);
+        Assert(hint.IsVisible && hint.Focusable && KeyboardNavigation.GetIsTabStop(hint)
+            && hint.IsHitTestVisible && ToolTipService.GetIsEnabled(hint)
+            && ToolTipService.GetShowsToolTipOnKeyboardFocus(hint) == true
+            && Equals(hint.ToolTip, text) && !string.IsNullOrWhiteSpace(text)
+            && !string.IsNullOrWhiteSpace(peer?.GetName()) && peer?.GetHelpText() == text,
+            $"{name} must expose the localized hint to mouse, keyboard and automation");
+        Assert(hint.TranslatePoint(new Point(hint.ActualWidth, 0), host).X <= host.ActualWidth + 1,
+            $"{name} should remain inside the window");
+        return hint;
+    }
+
+    private static void CheckLabHints(AllSettingsWindow window, MainWindowViewModel model, string? screenshots, bool narrow)
+    {
+        model.AllSettings.Category = SettingsCategory.Lab;
+        Drain();
+        Assert(((CheckBox)window.FindName("BrowserUseToggle")).IsVisible, "laboratory controls unavailable");
+        var previous = AppLocalization.Current.Choice;
+        try
+        {
+            foreach (var choice in new[] { LanguageChoice.ZhCn, LanguageChoice.EnUs })
+            {
+                AppLocalization.Current.Apply(choice);
+                Drain();
+                CheckHint(window, "SearchHelp", "Settings.0311");
+                CheckHint(window, "DecisionHelp", "Settings.0353");
+                var browser = CheckHint(window, "BrowserUseHelp", "Settings.0548");
+                foreach (var key in new[] { "Settings.0354", "Settings.0549", "Settings.Appearance.SeeThroughHint", "Settings.0311",
+                             "Settings.0477", "Settings.0478", "Settings.0388", "Settings.0403", "KeyVault.GrantEditor.Purposes" })
+                    Assert(!Loc.T(key).Contains('（') && !Loc.T(key).Contains('('), $"trailing parenthesis returned to {key}");
+                var locale = choice == LanguageChoice.EnUs ? "en" : "zh";
+                SaveElement(window, screenshots, $"settings-lab-{(narrow ? "560" : "920")}-{locale}.png");
+                if (narrow)
+                {
+                    window.Activate();
+                    browser.Focus();
+                    Drain();
+                    Assert(browser.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous))
+                        && Keyboard.FocusedElement is UIElement previousStop
+                        && previousStop.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next))
+                        && browser.IsKeyboardFocused, "Tab should reach the Browser Use hint");
+                }
+            }
+        }
+        finally
+        {
+            AppLocalization.Current.Apply(previous);
+            Drain();
+        }
     }
 
     private static void CheckSizePicker(AllSettingsWindow window, MainWindowViewModel model, ItemsControl fonts, string? screenshots)
@@ -554,6 +603,11 @@ internal static class SettingsUsabilityChecks
                 Invoke(editProxy);
                 Assert(model.AllSettings.IsProxyCategory, "clicking the connection mode should open proxy settings");
                 model.AllSettings.Server.IsHttpProxy = true;
+                Drain();
+                CheckHint(window, "ClientProxyHelp", "Settings.0389");
+                Assert(Descendants<TextBlock>(window).Any(t => t.IsVisible && t.Text == Loc.T("Settings.0388")),
+                    "proxy address format and port requirement must stay visible");
+                SaveElement(window, screenshots, "settings-proxy.png");
                 model.AllSettings.Server.ProxyAddressDraft = "http://127.0.0.1:7890";
                 model.AllSettings.IsServerCategory = true;
                 Drain();
@@ -592,6 +646,7 @@ internal static class SettingsUsabilityChecks
 
     private static void AssertHintsAndTogglesFit(Window window, TextBlock[] hints, CheckBox[] toggles, string label)
     {
+        CheckHint(window, "TransparencyHelp", "Settings.Appearance.SeeThroughRequirements");
         var scroll = (ScrollViewer)window.FindName("ContentScroll");
         foreach (var h in hints)
         {

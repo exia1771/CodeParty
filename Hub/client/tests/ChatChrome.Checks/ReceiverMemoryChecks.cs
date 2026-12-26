@@ -27,6 +27,7 @@ internal static class ReceiverMemoryChecks
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckUnsupportedHub();
+        CheckRefreshWithoutSelection(screenshots);
         CheckDefaultOffAndRestore(screenshots);
         CheckReceiverFailureDoesNotFakeSave();
         CheckTargetSwitchFencesLateLoadAndSave();
@@ -49,6 +50,94 @@ internal static class ReceiverMemoryChecks
             Assert(banner.IsVisible, "Hub unsupported banner should be visible");
         }
         finally { settings.Close(); Drain(); }
+    }
+
+    private static void CheckRefreshWithoutSelection(string? screenshots)
+    {
+        var language = AppLocalization.Current.Choice;
+        var service = new FakeMemoryService();
+        var fixture = new MemoryFixture(service, supportsMemorySettings: true) { HasProject = false };
+        var vm = fixture.Main.AllSettings.Memory!;
+        var window = ShowSettings(fixture);
+        try
+        {
+            window.Width = 560;
+            window.Height = 700;
+            fixture.Main.AllSettings.IsMemoryCategory = true;
+            var view = (ReceiverMemoryView)window.FindName("MemoryPanel");
+            var header = (Border)view.FindName("MemoryHeader");
+            var refresh = (Button)view.FindName("RefreshMemoryButton");
+            var status = (TextBlock)view.FindName("MemoryStatus");
+            var warning = (Border)view.FindName("ErrorBanner");
+            var empty = (Border)view.FindName("EmptyStateCard");
+            var toggle = (CheckBox)view.FindName("MemoryEnabledToggle");
+            WaitFor(() => vm.IsEmpty && vm.CanRefresh && refresh.IsEnabled, "empty Memory ready to refresh");
+            Pause(350);
+            Assert(!vm.HasSelection && service.GetCalls == 0 && empty.IsVisible && !toggle.IsVisible,
+                "an empty target list must not present switches for a nonexistent receiver");
+            Assert(header.IsAncestorOf(refresh) && header.IsAncestorOf(status)
+                && refresh.IsVisible && status.IsVisible && status.Text == Loc.T("Memory.Settings.NoReceiver"),
+                "refresh and receiver status must remain inside the visible header");
+            Save(window, screenshots, "memory-560-empty-zh.png");
+
+            void Refresh() => ((IInvokeProvider)new ButtonAutomationPeer(refresh)
+                .GetPattern(PatternInterface.Invoke)!).Invoke();
+
+            fixture.DiscoveryFails = true;
+            Refresh();
+            WaitFor(() => vm.HasError && !vm.IsRefreshing && refresh.IsEnabled, "retry after failed discovery");
+            Assert(!vm.HasSelection && warning.IsVisible && !empty.IsVisible && status.Text == Loc.T("Memory.Settings.Unavailable"),
+                "failed discovery must retain error and refresh, not report an empty receiver list");
+            Save(window, screenshots, "memory-560-discovery-error.png");
+            vm.DismissErrorCommand.Execute(null);
+            Drain();
+            Assert(!warning.IsVisible && !empty.IsVisible && refresh.IsEnabled && status.Text == Loc.T("Memory.Settings.Unavailable"),
+                "dismissing a discovery error must leave the header unsynced and refreshable");
+
+            fixture.DiscoveryFails = false;
+            fixture.HasProject = true;
+            var pending = Wait<ReceiverMemorySettingsView>();
+            service.GetWaits[fixture.InstanceId] = pending;
+            Refresh();
+            WaitFor(() => service.GetCalls == 1 && vm.IsLoading, "refresh discovers a receiver");
+            Assert(!vm.CanRefresh && !toggle.IsEnabled, "loading must block overlapping refresh and edits");
+            pending.SetResult(new ReceiverMemorySettingsView
+            {
+                ConnectorId = fixture.ConnectorId, ReceiverInstanceId = fixture.InstanceId,
+                State = "failed", ErrorCode = "unavailable"
+            });
+            WaitFor(() => vm.HasError && !vm.IsRefreshing && refresh.IsEnabled, "retry after failed read");
+            Assert(warning.IsVisible && status.Text == Loc.T("Memory.Settings.Unavailable") && !toggle.IsEnabled,
+                "read failure needs visible unsynced state and disabled switches");
+            Save(window, screenshots, "memory-560-offline-zh.png");
+            vm.DismissErrorCommand.Execute(null);
+            Drain();
+            Assert(!warning.IsVisible && status.Text == Loc.T("Memory.Settings.Unavailable"),
+                "dismissing a failure cannot imply loading or synchronization");
+            Refresh();
+            WaitFor(() => service.GetCalls == 2 && vm.CanEdit && !vm.HasError && refresh.IsEnabled, "retry restores editing");
+            Assert(toggle.IsEnabled && !warning.IsVisible && !empty.IsVisible && service.UpdateCalls == 0,
+                "refresh must restore the confirmed state without saving");
+            Save(window, screenshots, "memory-560-zh.png");
+
+            AppLocalization.Current.Apply(LanguageChoice.EnUs);
+            Drain();
+            Assert(!CjkRegex.IsMatch(status.Text) && status.Text == Loc.F("Memory.Settings.Synced", 0),
+                "Memory status did not follow the display language");
+            Save(window, screenshots, "memory-560-en.png");
+            fixture.HasProject = false;
+            Refresh();
+            WaitFor(() => vm.IsEmpty && !vm.HasSelection && refresh.IsEnabled, "empty again after disconnect");
+            Assert(empty.IsVisible && refresh.IsVisible && !toggle.IsVisible && status.Text == Loc.T("Memory.Settings.NoReceiver"),
+                "refresh disappeared when the last receiver went away");
+            Save(window, screenshots, "memory-560-empty-en.png");
+        }
+        finally
+        {
+            window.Close();
+            AppLocalization.Current.Apply(language);
+            Drain();
+        }
     }
 
     private static void CheckDefaultOffAndRestore(string? screenshots)
@@ -127,6 +216,13 @@ internal static class ReceiverMemoryChecks
             Assert(service.UpdateCalls == 1, "one failed update should be attempted");
             Assert(vm.HasError, "a failed save must be shown as an error");
             Assert(!vm.IsReceiverUnsupported, "offline is not the same as unsupported");
+            vm.DismissErrorCommand.Execute(null);
+            Assert(!vm.ShowsError && vm.StatusText == Loc.T("Memory.Settings.Unavailable"),
+                "dismissing a failed save cannot make the previous revision appear synchronized");
+            vm.RefreshCommand.Execute(null);
+            WaitFor(() => !vm.IsRefreshing && vm.CanEdit && !vm.HasError, "successful read clears the failed save");
+            Assert(vm.StatusText == Loc.F("Memory.Settings.Synced", service.Current.Revision),
+                "only a fresh receipt should restore the synced status");
         }
         finally { settings.Close(); Drain(); }
 
@@ -238,7 +334,7 @@ internal static class ReceiverMemoryChecks
                      "Memory.NavTitle", "Memory.HubUnsupported", "Memory.Settings.Description",
                      "Memory.Settings.Master", "Memory.Settings.MasterHint",
                      "Memory.Settings.ScopeConversation", "Memory.Settings.ScopeFriend", "Memory.Settings.ScopeGlobal",
-                     "Memory.Settings.CloseNotice", "Memory.Settings.Footer", "Memory.Settings.Empty",
+                     "Memory.Settings.Refresh", "Memory.Settings.Unavailable", "Memory.Settings.Empty",
                      "Member.MemorySettings"
                  })
         {
@@ -424,6 +520,8 @@ internal static class ReceiverMemoryChecks
         public readonly Guid SecondConnectorId = Guid.NewGuid();
         public readonly Guid SecondInstanceId = Guid.NewGuid();
         public MainWindowViewModel Main { get; }
+        public bool HasProject { get; set; } = true;
+        public bool DiscoveryFails { get; set; }
 
         public MemoryFixture(IReceiverMemoryService memoryService, bool supportsMemorySettings, bool twoTargets = false)
         {
@@ -508,7 +606,9 @@ internal static class ReceiverMemoryChecks
             };
             var queries = ContextMenuServiceProxy.Make<IQueryService>((method, _) => method.Name switch
             {
-                nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = [project] }),
+                nameof(IQueryService.GetProjectsAsync) when DiscoveryFails =>
+                    Task.FromException<ProjectsResult>(new InvalidOperationException("Synthetic discovery failure")),
+                nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = HasProject ? [project] : [] }),
                 nameof(IQueryService.GetSnapshotAsync) => Task.FromResult(snapshot),
                 _ => throw new NotSupportedException(method.Name)
             });

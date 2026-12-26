@@ -4,42 +4,50 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.MenuSub}" Foreground="{DynamicResource Brush.Text}">
-    <Grid VerticalAlignment="Top">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
-
-        <Grid Grid.Row="0" Margin="0,0,0,12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <TextBlock Text="{Binding DescriptionText}" Style="{StaticResource Text.Caption}"
-                       TextWrapping="Wrap" MaxWidth="760" HorizontalAlignment="Left" VerticalAlignment="Center" />
-            <Button Grid.Column="1" x:Name="RefreshMemoryButton" Style="{StaticResource CardPrimaryButton}"
-                    Command="{Binding RefreshCommand}" Margin="12,0,0,0" VerticalAlignment="Top"
-                    AutomationProperties.Name="{loc:T Memory.Settings.Refresh}">
-                <StackPanel Orientation="Horizontal">
-                    <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE72C;" FontSize="12" Margin="0,0,6,0" Foreground="{DynamicResource Brush.OnAccent}" />
-                    <TextBlock Text="{loc:T Memory.Settings.Refresh}" VerticalAlignment="Center" />
+    <Border x:Name="SettingsCard" VerticalAlignment="Top" Style="{StaticResource Secondary.SectionFlushPanel}">
+        <StackPanel>
+            <!-- Header and feedback stay reachable even before discovery finds a Receiver. -->
+            <Border x:Name="MemoryHeader" Style="{StaticResource Secondary.SectionHeaderRow}" Padding="16,14">
+                <StackPanel>
+                    <DockPanel>
+                        <Button x:Name="RefreshMemoryButton" DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}"
+                                Command="{Binding RefreshCommand}" Margin="12,0,0,0" VerticalAlignment="Top"
+                                AutomationProperties.Name="{loc:T Memory.Settings.Refresh}">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE72C;" FontSize="12" Margin="0,0,6,0" />
+                                <TextBlock Text="{loc:T Memory.Settings.Refresh}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <StackPanel VerticalAlignment="Center">
+                            <ComboBox x:Name="ReceiverSelector" Style="{StaticResource Secondary.ComboBox}"
+                                      ItemsSource="{Binding Targets}" SelectedItem="{Binding SelectedTarget, Mode=TwoWay}"
+                                      DisplayMemberPath="DisplayName" MinWidth="180" MaxWidth="300" HorizontalAlignment="Left"
+                                      IsEnabled="{Binding CanChangeTarget}" Margin="0,0,0,5"
+                                      Visibility="{Binding HasTargets, Converter={StaticResource VisibleWhen}}"
+                                      AutomationProperties.Name="{loc:T Memory.Settings.ReceiverLabel}" />
+                            <WrapPanel>
+                                <TextBlock Text="{Binding SelectionDetail}" Style="{StaticResource Text.Caption}"
+                                           TextWrapping="Wrap" Margin="0,0,12,0"
+                                           Visibility="{Binding HasSelection, Converter={StaticResource VisibleWhen}}" />
+                                <TextBlock x:Name="MemoryStatus" Text="{Binding StatusText}" Style="{StaticResource Text.Caption}"
+                                           Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </DockPanel>
+                    <TextBlock Text="{Binding DescriptionText}" Style="{StaticResource Text.Caption}"
+                               TextWrapping="Wrap" Margin="0,8,0,0" />
                 </StackPanel>
-            </Button>
-        </Grid>
-
-        <StackPanel Grid.Row="1">
-            <Border x:Name="HubUnsupportedBanner" Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,8"
+            </Border>
+            <Border x:Name="HubUnsupportedBanner" Style="{StaticResource Secondary.CalloutWarning}" Margin="16,12,16,12"
                     Visibility="{Binding IsHubUnsupported, Converter={StaticResource VisibleWhen}}">
                 <TextBlock Text="{Binding UnsupportedText}" TextWrapping="Wrap" />
             </Border>
-            <Border x:Name="ReceiverUnsupportedBanner" Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,8"
+            <Border x:Name="ReceiverUnsupportedBanner" Style="{StaticResource Secondary.CalloutWarning}" Margin="16,12,16,12"
                     Visibility="{Binding IsReceiverUnsupported, Converter={StaticResource VisibleWhen}}">
                 <TextBlock Text="{Binding UnsupportedText}" TextWrapping="Wrap" />
             </Border>
-            <Border x:Name="ErrorBanner" Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,8"
-                    Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}">
+            <Border x:Name="ErrorBanner" Style="{StaticResource Secondary.CalloutWarning}" Margin="16,12,16,12"
+                    Visibility="{Binding ShowsError, Converter={StaticResource VisibleWhen}}">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -50,119 +58,83 @@
                             Command="{Binding DismissErrorCommand}" Margin="12,0,0,0" />
                 </Grid>
             </Border>
-        </StackPanel>
-
-        <Border Grid.Row="2" x:Name="SettingsCard" Style="{StaticResource Secondary.SectionFlushPanel}"
-                Visibility="{Binding HasSelection, Converter={StaticResource VisibleWhen}}">
-            <StackPanel>
-                <Border Style="{StaticResource Secondary.SectionHeaderRow}" Padding="16,14">
+            <Border Padding="16,14,16,4" Visibility="{Binding HasSelection, Converter={StaticResource VisibleWhen}}">
+                <StackPanel>
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel>
-                            <ComboBox x:Name="ReceiverSelector" Style="{StaticResource Secondary.ComboBox}"
-                                      ItemsSource="{Binding Targets}" SelectedItem="{Binding SelectedTarget, Mode=TwoWay}"
-                                      DisplayMemberPath="DisplayName" MinWidth="130" MaxWidth="360" HorizontalAlignment="Left"
-                                      IsEnabled="{Binding CanChangeTarget}"
-                                      AutomationProperties.Name="{loc:T Memory.Settings.ReceiverLabel}" />
-                            <TextBlock Text="{Binding SelectionDetail}" Style="{StaticResource Text.Caption}"
-                                       Margin="2,4,0,0" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding EnabledLabel}" FontSize="{DynamicResource Size.MenuHeading}" FontWeight="SemiBold" />
+                            <TextBlock x:Name="MasterHint" Text="{loc:T Memory.Settings.MasterHint}" Style="{StaticResource Text.Caption}"
+                                       TextWrapping="Wrap" Margin="0,4,12,0" />
                         </StackPanel>
-                        <TextBlock Grid.Column="1" Text="{Binding StatusText}" Style="{StaticResource Text.Caption}"
-                                   VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="132" Margin="12,0,0,0" />
+                        <CheckBox Grid.Column="1" x:Name="MemoryEnabledToggle" Style="{StaticResource ToggleSwitch}"
+                                  IsChecked="{Binding IsEnabled, Mode=TwoWay}" IsEnabled="{Binding CanEdit}"
+                                  VerticalAlignment="Center"
+                                  AutomationProperties.Name="{Binding EnabledLabel}" />
                     </Grid>
-                </Border>
 
-                <Border Padding="16,14">
-                    <StackPanel>
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel>
-                                <TextBlock Text="{Binding EnabledLabel}" FontSize="{DynamicResource Size.MenuHeading}" FontWeight="SemiBold" />
-                                <TextBlock Text="{loc:T Memory.Settings.MasterHint}" Style="{StaticResource Text.Caption}"
-                                           TextWrapping="Wrap" Margin="0,2,12,0" />
-                            </StackPanel>
-                            <CheckBox Grid.Column="1" x:Name="MemoryEnabledToggle" Style="{StaticResource ToggleSwitch}"
-                                      IsChecked="{Binding IsEnabled, Mode=TwoWay}" IsEnabled="{Binding CanEdit}"
-                                      VerticalAlignment="Center"
-                                      AutomationProperties.Name="{Binding EnabledLabel}" />
-                        </Grid>
-
-                        <Border x:Name="ScopeCard" Padding="0,2,0,0" Margin="0,14,0,0"
-                                BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0"
-                                IsEnabled="{Binding CanEditScopes}">
-                            <StackPanel>
-                                <Grid Margin="0,11">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel>
-                                        <TextBlock Text="{Binding ConversationLabel}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold" />
-                                        <TextBlock Text="{loc:T Memory.Settings.ScopeConversationHint}" Style="{StaticResource Text.Caption}"
-                                                   TextWrapping="Wrap" Margin="0,1,12,0" />
-                                    </StackPanel>
-                                    <CheckBox Grid.Column="1" x:Name="ConversationScopeToggle" Style="{StaticResource ToggleSwitch}"
-                                              IsChecked="{Binding IsConversationEnabled, Mode=TwoWay}"
-                                              VerticalAlignment="Center"
-                                              AutomationProperties.Name="{Binding ConversationLabel}" />
-                                </Grid>
-                                <Border Style="{StaticResource Secondary.HairlineDivider}" />
-                                <Grid Margin="0,11">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel>
-                                        <TextBlock Text="{Binding FriendLabel}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold" />
-                                        <TextBlock Text="{loc:T Memory.Settings.ScopeFriendHint}" Style="{StaticResource Text.Caption}"
-                                                   TextWrapping="Wrap" Margin="0,1,12,0" />
-                                    </StackPanel>
-                                    <CheckBox Grid.Column="1" x:Name="FriendScopeToggle" Style="{StaticResource ToggleSwitch}"
-                                              IsChecked="{Binding IsFriendEnabled, Mode=TwoWay}"
-                                              VerticalAlignment="Center"
-                                              AutomationProperties.Name="{Binding FriendLabel}" />
-                                </Grid>
-                                <Border Style="{StaticResource Secondary.HairlineDivider}" />
-                                <Grid Margin="0,11">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel>
-                                        <TextBlock Text="{Binding GlobalLabel}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold" />
-                                        <TextBlock Text="{loc:T Memory.Settings.ScopeGlobalHint}" Style="{StaticResource Text.Caption}"
-                                                   TextWrapping="Wrap" Margin="0,1,12,0" />
-                                    </StackPanel>
-                                    <CheckBox Grid.Column="1" x:Name="GlobalScopeToggle" Style="{StaticResource ToggleSwitch}"
-                                              IsChecked="{Binding IsGlobalEnabled, Mode=TwoWay}"
-                                              VerticalAlignment="Center"
-                                              AutomationProperties.Name="{Binding GlobalLabel}" />
-                                </Grid>
-                            </StackPanel>
-                        </Border>
-
-                        <TextBlock Text="{loc:T Memory.Settings.CloseNotice}" Style="{StaticResource Text.Caption}"
-                                   TextWrapping="Wrap" Margin="0,12,0,0" />
-                    </StackPanel>
-                </Border>
-            </StackPanel>
-        </Border>
-
-        <Border Grid.Row="2" x:Name="EmptyStateCard" Padding="18,28" CornerRadius="12"
-                Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}"
-                BorderThickness="1" VerticalAlignment="Top"
-                Visibility="{Binding IsEmpty, Converter={StaticResource VisibleWhen}}">
-            <TextBlock x:Name="EmptyStateText" Text="{Binding EmptyText}" Style="{StaticResource Text.Caption}"
-                       TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" />
-        </Border>
-
-        <TextBlock Grid.Row="3" Text="{loc:T Memory.Settings.Footer}" Style="{StaticResource Text.Caption}"
-                   TextWrapping="Wrap" Margin="0,12,0,0" />
-    </Grid>
+                    <Border x:Name="ScopeCard" Padding="0,2,0,0" Margin="0,14,0,0"
+                            BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0"
+                            IsEnabled="{Binding CanEditScopes}">
+                        <StackPanel>
+                            <Grid Margin="0,11">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding ConversationLabel}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold" />
+                                    <TextBlock Text="{loc:T Memory.Settings.ScopeConversationHint}" Style="{StaticResource Text.Caption}"
+                                               TextWrapping="Wrap" Margin="0,1,12,0" />
+                                </StackPanel>
+                                <CheckBox Grid.Column="1" x:Name="ConversationScopeToggle" Style="{StaticResource ToggleSwitch}"
+                                          IsChecked="{Binding IsConversationEnabled, Mode=TwoWay}"
+                                          VerticalAlignment="Center"
+                                          AutomationProperties.Name="{Binding ConversationLabel}" />
+                            </Grid>
+                            <Border Style="{StaticResource Secondary.HairlineDivider}" />
+                            <Grid Margin="0,11">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding FriendLabel}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold" />
+                                    <TextBlock Text="{loc:T Memory.Settings.ScopeFriendHint}" Style="{StaticResource Text.Caption}"
+                                               TextWrapping="Wrap" Margin="0,1,12,0" />
+                                </StackPanel>
+                                <CheckBox Grid.Column="1" x:Name="FriendScopeToggle" Style="{StaticResource ToggleSwitch}"
+                                          IsChecked="{Binding IsFriendEnabled, Mode=TwoWay}"
+                                          VerticalAlignment="Center"
+                                          AutomationProperties.Name="{Binding FriendLabel}" />
+                            </Grid>
+                            <Border Style="{StaticResource Secondary.HairlineDivider}" />
+                            <Grid Margin="0,11">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding GlobalLabel}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold" />
+                                    <TextBlock Text="{loc:T Memory.Settings.ScopeGlobalHint}" Style="{StaticResource Text.Caption}"
+                                               TextWrapping="Wrap" Margin="0,1,12,0" />
+                                </StackPanel>
+                                <CheckBox Grid.Column="1" x:Name="GlobalScopeToggle" Style="{StaticResource ToggleSwitch}"
+                                          IsChecked="{Binding IsGlobalEnabled, Mode=TwoWay}"
+                                          VerticalAlignment="Center"
+                                          AutomationProperties.Name="{Binding GlobalLabel}" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Border>
+            <Border x:Name="EmptyStateCard" Padding="16,22" Visibility="{Binding IsEmpty, Converter={StaticResource VisibleWhen}}">
+                <TextBlock x:Name="EmptyStateText" Text="{Binding EmptyText}" Style="{StaticResource Text.Caption}"
+                           TextWrapping="Wrap" TextAlignment="Center" />
+            </Border>
+        </StackPanel>
+    </Border>
 </UserControl>
