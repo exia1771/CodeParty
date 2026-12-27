@@ -58,7 +58,7 @@ public partial class ConversationBranchesWindow : Window
     {
         if (windows.TryGetValue(model, out var existing))
         {
-            OwnedWindowFocus.ActivateAndFocus(existing, owner);
+            OwnedWindowFocus.Reopen(existing, owner);
             return existing;
         }
 

@@ -7,6 +7,17 @@ namespace HarnessHub.Client.Views;
 
 internal static class OwnedWindowFocus
 {
+    /// <summary>An explicitly reopened conversation window follows its latest caller.</summary>
+    public static void Reopen(Window window, Window? caller)
+    {
+        if (caller is { IsLoaded: true } && window.Owner != caller)
+        {
+            window.Owner = caller;
+            window.ShowActivated = caller.ShowActivated;
+        }
+        ActivateAndFocus(window, caller);
+    }
+
     public static void ReturnToOwner(Window child) =>
         ReturnToTarget(child, child.Owner);
 

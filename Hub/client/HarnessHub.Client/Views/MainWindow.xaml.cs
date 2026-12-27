@@ -127,6 +127,7 @@ public partial class MainWindow : Window
         Deactivated += (_, _) => UpdateAmbient();
         Motion.ReducedMotionChanged += OnReducedMotionChanged;
         PreviewKeyDown += OnPreviewKeyDown;
+        PreviewGotKeyboardFocus += OnPreviewLauncherFocus;
         GotKeyboardFocus += OnGotKeyboardFocus;
         viewModel.PropertyChanged += OnViewModelChanged;
         viewModel.PopOutRequested += ShowChatWindow;
@@ -175,7 +176,6 @@ public partial class MainWindow : Window
                 window.Close();
             }
         };
-        Rail.SizeChanged += (_, _) => Settings.Margin = new Thickness(Rail.ActualWidth + 24, 18, 0, 18);
     }
 
     private void ApplyAppearance() =>
@@ -298,6 +298,17 @@ public partial class MainWindow : Window
             window.ApplyMaterial(appearance.MaterialActive, appearance.IsDark, appearance.SeeThroughActive);
         };
         window.Activated += (_, _) => viewModel.NotePopOutOpened(group);
+        // The rail can open quick settings while the chat retains keyboard focus.
+        window.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key != Key.Escape || !viewModel.IsSettingsOpen) return;
+            viewModel.IsSettingsOpen = false;
+            args.Handled = true;
+        };
+        window.PreviewMouseDown += (_, _) =>
+        {
+            if (viewModel.IsSettingsOpen) viewModel.IsSettingsOpen = false;
+        };
         window.Closing += (_, _) => viewModel.SaveLastChatWindow();
         void OnGroupSettingsRequested() => preferredDialogOwners["group-settings"] = window;
         void OnFriendEditorRequested()
@@ -426,7 +437,7 @@ public partial class MainWindow : Window
         OwnedWindowFocus.ActivateAndFocus(window, owner);
     }
 
-    private readonly Dictionary<Window, List<(Window Window, CancelEventHandler Handler)>> singletonOwnerGuards = [];
+    private readonly Dictionary<Window, List<Action>> singletonOwnerGuards = [];
 
     /// <summary>
     /// A shared window belongs to the window that asked for it, and the main window adopts it again before that
@@ -436,10 +447,10 @@ public partial class MainWindow : Window
     private void AdoptSingletonOwner(Window shared, Window owner)
     {
         ReleaseSingletonOwner(shared);
-        shared.Owner = owner;
+        if (shared.Owner != owner) shared.Owner = owner;
         if (ReferenceEquals(owner, this)) return;
 
-        var guards = new List<(Window, CancelEventHandler)>();
+        var guards = new List<Action>();
         var seen = new HashSet<Window>();
         for (var window = owner; window is not null && !ReferenceEquals(window, this) && seen.Add(window); window = window.Owner)
         {
@@ -452,7 +463,15 @@ public partial class MainWindow : Window
             }
 
             closing.Closing += OnClosing;
-            guards.Add((closing, OnClosing));
+            guards.Add(() => closing.Closing -= OnClosing);
+
+            // Reopening a preview from another chat changes the ancestors of its open settings.
+            if (closing is Preview.BrowserPreviewWindow preview)
+            {
+                void FollowCaller() => AdoptSingletonOwner(shared, owner);
+                preview.CallerChanged += FollowCaller;
+                guards.Add(() => preview.CallerChanged -= FollowCaller);
+            }
         }
 
         singletonOwnerGuards[shared] = guards;
@@ -461,7 +480,7 @@ public partial class MainWindow : Window
     private void ReleaseSingletonOwner(Window shared)
     {
         if (!singletonOwnerGuards.Remove(shared, out var guards)) return;
-        foreach (var (window, handler) in guards) window.Closing -= handler;
+        foreach (var unsubscribe in guards) unsubscribe();
     }
 
     private string DescribeMaterial()
@@ -718,7 +737,7 @@ public partial class MainWindow : Window
 
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
-            if (Keyboard.FocusedElement is not UIElement { IsVisible: true })
+            if (IsActive && Keyboard.FocusedElement is not UIElement { IsVisible: true })
             {
                 focusOverlay();
             }
@@ -877,14 +896,18 @@ public partial class MainWindow : Window
         // Overlays can stack (drawer → member detail), so each close returns to its own invoker.
         if (opened)
         {
-            focusBeforeOverlays.Push(Keyboard.FocusedElement);
-            Dispatcher.BeginInvoke(DispatcherPriority.Input, focusOverlay);
+            focusBeforeOverlays.Push(IsActive ? Keyboard.FocusedElement : null);
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+            {
+                if (IsActive && viewModel.IsSettingsOpen) focusOverlay();
+            });
             return;
         }
 
         var target = focusBeforeOverlays.Count > 0 ? focusBeforeOverlays.Pop() : null;
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
+            if (!IsActive) return;
             if (target is UIElement { IsVisible: true } element)
             {
                 element.Focus();
@@ -896,10 +919,36 @@ public partial class MainWindow : Window
         });
     }
 
+    // Only these shared actions live exclusively on the main rail. Let an active pop-out
+    // keep focus through both native mouse activation and ButtonBase.Focus on mouse down.
+    private bool IsPopOutLauncher(DependencyObject? hit)
+    {
+        // Hit testing the rest of the main window can return a text Run, not a visual.
+        if (IsActive || hit is not Visual || !chatWindows.Values.Any(chat => chat.IsActive)) return false;
+        return IsHit(Rail.SettingsAction) || IsHit(Rail.UsageDashboardAction)
+            || IsHit(Settings.CloseButton) || IsHit(Settings.AllSettingsAction) || IsHit(Settings.UpdateSettingsAction);
+
+        bool IsHit(UIElement button) => hit == button || button.IsAncestorOf(hit);
+    }
+
+    private void OnPreviewLauncherFocus(object sender, KeyboardFocusChangedEventArgs args)
+    {
+        if (Mouse.LeftButton == MouseButtonState.Pressed && IsPopOutLauncher(args.NewFocus as DependencyObject))
+            args.Handled = true;
+    }
+
     private IntPtr OnWindowFrameMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         const int windowPosChanged = 0x0047, settingChange = 0x001a, displayChange = 0x007e, dpiChanged = 0x02e0;
         const int sysCommand = 0x0112, scClose = 0xF060;
+        const int mouseActivate = 0x0021, leftButtonDown = 0x0201, noActivate = 3;
+        if (message == mouseActivate && (lParam.ToInt64() >> 16) == leftButtonDown
+            && IsPopOutLauncher(InputHitTest(Mouse.GetPosition(this)) as DependencyObject))
+        {
+            handled = true;
+            return new IntPtr(noActivate);
+        }
+
         // Alt+F4 and the taskbar's 关闭窗口 arrive as SC_CLOSE: ask first when other windows would close with this one.
         if (message == sysCommand && (wParam.ToInt64() & 0xFFF0) == scClose && !askingToClose && RelatedWindows().Count > 0)
         {
@@ -1264,6 +1313,19 @@ public partial class MainWindow : Window
         }
 
         eventArgs.Handled = true;
+    }
+
+    private void OnQuickSettingsVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
+    {
+        if (args.NewValue is not true) return;
+        // The gear scales around its centre on hover/press. Use its resting fill bounds.
+        var gear = Rail.SettingsAction;
+        var half = new Vector(gear.ActualWidth / 2, gear.ActualHeight / 2);
+        var origin = gear.TranslatePoint((Point)half, Root) - half;
+        var inset = gear.BorderThickness;
+        Settings.Margin = new Thickness(origin.X + inset.Left, 16, 0, Root.ActualHeight - origin.Y - inset.Top);
+        Motion.Pop(Settings);
+        Settings.RenderTransformOrigin = new Point(0, 1);
     }
 
     private void OnSettingsScrimClick(object sender, MouseButtonEventArgs eventArgs) => viewModel.IsSettingsOpen = false;

@@ -620,6 +620,7 @@
                         VerticalAlignment="Top" HorizontalAlignment="Left" Margin="0,2,0,0"
                         Focusable="True" FocusVisualStyle="{StaticResource FocusRing}"
                         GotKeyboardFocus="OnAvatarKeyboardFocus" LostKeyboardFocus="OnAvatarKeyboardBlur"
+                        ToolTipOpening="OnAvatarToolTipOpening" ToolTipService.ShowsToolTipOnKeyboardFocus="False"
                         PreviewKeyDown="OnAvatarPreviewKeyDown"
                         ContextMenu="{StaticResource AvatarMenu}" Tag="{Binding DataContext.SelectedGroup, RelativeSource={RelativeSource AncestorType=ListBox}}"
                         CommandParameter="{Binding Author}" ToolTip="{StaticResource RuntimeTip}" ToolTipService.InitialShowDelay="250"

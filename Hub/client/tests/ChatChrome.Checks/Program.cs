@@ -801,7 +801,19 @@ internal static class Program
             }
             if (args.Contains("--friend-editor-window-only"))
             {
-                ChatWindowEditChecks.RunFriendEditor(output);
+                ChatWindowEditChecks.RunFriendEditor(output, args.Contains("--avatar-real-mouse"));
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--quick-settings-only"))
+            {
+                ChatWindowEditChecks.RunQuickSettings(output, args.Contains("--quick-settings-real-mouse"));
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--shared-window-mouse-only"))
+            {
+                ChatWindowEditChecks.RunSharedMouse(output);
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }

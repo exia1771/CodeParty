@@ -28,6 +28,7 @@ internal static class ReceiverMemoryChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckUnsupportedHub();
         CheckRefreshWithoutSelection(screenshots);
+        CheckOriginalReceivers(screenshots);
         CheckDefaultOffAndRestore(screenshots);
         CheckReceiverFailureDoesNotFakeSave();
         CheckTargetSwitchFencesLateLoadAndSave();
@@ -138,6 +139,70 @@ internal static class ReceiverMemoryChecks
             AppLocalization.Current.Apply(language);
             Drain();
         }
+    }
+
+    private static void CheckOriginalReceivers(string? screenshots)
+    {
+        var service = new FakeMemoryService();
+        var f = new MemoryFixture(service, supportsMemorySettings: true, twoTargets: true);
+        var first = f.Snapshot.Members[0];
+        var second = f.Snapshot.Members[1];
+        // A clone encountered first must not occupy its original's Receiver instance.
+        var shared = first with
+        {
+            AgentId = Guid.NewGuid(), MembershipId = Guid.NewGuid(), Name = "分支副本",
+            ScopeBranchId = Guid.NewGuid()
+        };
+        var separate = first with
+        {
+            AgentId = Guid.NewGuid(), MembershipId = Guid.NewGuid(), Name = "独立副本",
+            SourceAgentId = first.AgentId, ParticipationConnectorId = Guid.NewGuid(),
+            Receiver = first.Receiver! with { ReceiverInstanceId = Guid.NewGuid() }
+        };
+        f.Snapshot = f.Snapshot with
+        {
+            Members = [shared, separate, first, first with { MembershipId = Guid.NewGuid() }, second]
+        };
+        service.SetState(f.SecondInstanceId, State(1, false, true, true, true));
+        var vm = f.Main.AllSettings.Memory!;
+        var window = ShowSettings(f);
+        try
+        {
+            f.Main.AllSettings.IsMemoryCategory = true;
+            var view = (ReceiverMemoryView)window.FindName("MemoryPanel");
+            var selector = (ComboBox)view.FindName("ReceiverSelector");
+            var refresh = (Button)view.FindName("RefreshMemoryButton");
+            void Refresh() => ((IInvokeProvider)new ButtonAutomationPeer(refresh)
+                .GetPattern(PatternInterface.Invoke)!).Invoke();
+
+            WaitFor(() => vm.CanEdit && selector.IsEnabled, "original receivers loaded");
+            Assert(selector.Items.Cast<ReceiverMemoryTarget>().Select(target => target.DisplayName)
+                    .SequenceEqual([first.Name, second.Name]) && vm.SelectedTarget?.ReceiverInstanceId == f.InstanceId,
+                "the picker must skip clones before deduplicating Receiver instances");
+            Pause(350);
+            SettingsUsabilityChecks.CheckJoinedPicker(selector, screenshots, "memory-receiver-originals.png");
+
+            selector.SetCurrentValue(ComboBox.SelectedIndexProperty, 1);
+            WaitFor(() => vm.SelectedTarget?.ReceiverInstanceId == f.SecondInstanceId && vm.CanEdit && !vm.IsEnabled,
+                "second original receiver selected");
+            f.Snapshot = f.Snapshot with { Members = [separate, shared, first, second with { Name = first.Name }] };
+            Refresh();
+            WaitFor(() => service.GetCalls == 3 && vm.CanEdit, "original receivers refreshed");
+            Assert(selector.Items.Count == 2 && selector.Items.Cast<ReceiverMemoryTarget>().All(t => t.DisplayName == first.Name)
+                && selector.SelectedItem is ReceiverMemoryTarget selected && selected.ReceiverInstanceId == f.SecondInstanceId
+                && !vm.IsEnabled, "refresh must preserve the selected instance when two originals have the same name");
+            SettingsUsabilityChecks.CheckJoinedPicker(selector, screenshots, "memory-receiver-refreshed.png");
+            selector.SetCurrentValue(ComboBox.SelectedIndexProperty, 0);
+            WaitFor(() => vm.SelectedTarget?.ReceiverInstanceId == f.InstanceId && vm.CanEdit && vm.IsEnabled,
+                "same-name original receiver selected");
+
+            f.Snapshot = f.Snapshot with { Members = [shared, separate] };
+            Refresh();
+            WaitFor(() => vm.IsEmpty && !vm.HasSelection, "only clones remain");
+            Assert(!selector.IsVisible && selector.Items.Count == 0 && service.GetCalls == 4 && service.UpdateCalls == 0,
+                "a clone-only project must not offer a target or read or write its settings");
+        }
+        finally { window.Close(); Drain(); }
     }
 
     private static void CheckDefaultOffAndRestore(string? screenshots)
@@ -521,6 +586,7 @@ internal static class ReceiverMemoryChecks
         public readonly Guid SecondConnectorId = Guid.NewGuid();
         public readonly Guid SecondInstanceId = Guid.NewGuid();
         public MainWindowViewModel Main { get; }
+        public ProjectSnapshotView Snapshot { get; set; }
         public bool HasProject { get; set; } = true;
         public bool DiscoveryFails { get; set; }
 
@@ -587,7 +653,7 @@ internal static class ReceiverMemoryChecks
                     }
                 }
             };
-            var snapshot = new ProjectSnapshotView
+            Snapshot = new ProjectSnapshotView
             {
                 Project = project,
                 Members = twoTargets ? [member, secondMember] : [member],
@@ -610,7 +676,7 @@ internal static class ReceiverMemoryChecks
                 nameof(IQueryService.GetProjectsAsync) when DiscoveryFails =>
                     Task.FromException<ProjectsResult>(new InvalidOperationException("Synthetic discovery failure")),
                 nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = HasProject ? [project] : [] }),
-                nameof(IQueryService.GetSnapshotAsync) => Task.FromResult(snapshot),
+                nameof(IQueryService.GetSnapshotAsync) => Task.FromResult(Snapshot),
                 _ => throw new NotSupportedException(method.Name)
             });
             var commands = ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name));

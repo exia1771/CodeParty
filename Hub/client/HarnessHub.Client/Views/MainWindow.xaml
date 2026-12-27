@@ -128,9 +128,9 @@
         <!-- 设置：齿轮旁弹出的浮窗 -->
         <Grid WindowChrome.IsHitTestVisibleInChrome="True" x:Name="SettingsLayer" Visibility="{Binding IsSettingsOpen, Converter={StaticResource VisibleWhen}}"
               KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
-            <Border Background="Transparent" MouseLeftButtonDown="OnSettingsScrimClick" />
-            <shell:SettingsView x:Name="Settings" AutomationProperties.Name="{loc:T Shell.0109}" Width="384" HorizontalAlignment="Left" VerticalAlignment="Bottom"
-                                Margin="96,18,0,18" behaviors:Motion.PopOnShow="True" />
+            <Border x:Name="SettingsScrim" Background="Transparent" MouseLeftButtonDown="OnSettingsScrimClick" />
+            <shell:SettingsView x:Name="Settings" AutomationProperties.Name="{loc:T Shell.0109}" Width="386" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                IsVisibleChanged="OnQuickSettingsVisibilityChanged" />
         </Grid>
 
         <!-- 窗口按钮：没有独立标题栏，但最小化 / 最大化(还原) / 关闭常驻右上角（2026-11-02 用户：“没有安排位置给……三个最常用的按钮”）。

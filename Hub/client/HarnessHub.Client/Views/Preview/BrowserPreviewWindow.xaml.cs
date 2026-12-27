@@ -119,7 +119,8 @@ public partial class BrowserPreviewWindow : Window
     private sealed record PendingRawFrame(Guid PreviewId, long TransportEpoch, BrowserPreviewFrameHeader Header, byte[] Payload);
     private sealed record PendingDecodedFrame(Guid PreviewId, long TransportEpoch, BrowserPreviewFrameHeader Header, BitmapSource Image);
 
-    private readonly IBrowserPreviewSource source;
+    private IBrowserPreviewSource source;
+    internal event Action? CallerChanged;
     private readonly BrowserPreviewPreferencesStore? preferencesStore;
     private readonly Guid projectId;
     private readonly Guid branchId;
@@ -396,6 +397,13 @@ public partial class BrowserPreviewWindow : Window
         var existing = FindExisting(source, projectId, branchId);
         if (existing is not null)
         {
+            // An explicit reopen can come from another chat window, unlike a passive preview update.
+            if (owner is { IsLoaded: true } && existing.Owner != owner)
+            {
+                existing.source = source;
+                existing.Owner = owner;
+                existing.CallerChanged?.Invoke();
+            }
             existing.ShowActivated = true;
             OwnedWindowFocus.ActivateAndFocus(existing, owner);
             return existing;

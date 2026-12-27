@@ -25,7 +25,7 @@ using HarnessHub.Contracts.Interactions;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 
-internal static class ChatWindowEditChecks
+internal static partial class ChatWindowEditChecks
 {
     public static void Run(string? output)
     {
@@ -43,10 +43,10 @@ internal static class ChatWindowEditChecks
     }
 
     /// <summary>Only the friend-editor window ownership checks; they wait for real window activation, so they can be run alone.</summary>
-    public static void RunFriendEditor(string? output)
+    public static void RunFriendEditor(string? output, bool realMouse)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
-        CheckFriendEditorOpensInTheInvokingPopOutWindow(output);
+        CheckFriendEditorOpensInTheInvokingPopOutWindow(output, realMouse);
         CheckFriendEditorKeepsItsWindowAndSurvivesOwnerClose(output);
         Console.WriteLine("PASS: the friend editor opens in the invoking window, keeps it while open and recovers after its owner closes");
     }
@@ -402,7 +402,7 @@ internal static class ChatWindowEditChecks
         var dataDir = TempDir();
         try
         {
-            var (mainWindow, vm, groupA, groupB) = CreateMainWithTwoGroups(dataDir);
+            var (mainWindow, vm, groupA, groupB) = CreateMainWithTwoGroups(dataDir, activate: true);
             var alice = groupB.Members[0];
             var bob = new MemberViewModel("后端好友", "developer", Colors.SeaGreen, Colors.Teal, Presence.Idle, "", [])
             {
@@ -444,7 +444,6 @@ internal static class ChatWindowEditChecks
 
             try
             {
-                mainWindow.ShowActivated = true;
                 vm.SelectedGroup = groupA;
                 mainWindow.Activate();
                 WaitUntil(() => mainWindow.IsActive);
@@ -675,12 +674,12 @@ internal static class ChatWindowEditChecks
         }
     }
 
-    private static void CheckFriendEditorOpensInTheInvokingPopOutWindow(string? output)
+    private static void CheckFriendEditorOpensInTheInvokingPopOutWindow(string? output, bool realMouse = false)
     {
         var dataDir = TempDir();
         try
         {
-            var (mainWindow, vm, groupA, groupB) = CreateMainWithTwoGroups(dataDir);
+            var (mainWindow, vm, groupA, groupB) = CreateMainWithTwoGroups(dataDir, activate: true);
             var alice = groupB.Members[0];
             var bob = new MemberViewModel("后端好友", "developer", Colors.SeaGreen, Colors.Teal, Presence.Idle, "", [])
             {
@@ -696,7 +695,6 @@ internal static class ChatWindowEditChecks
 
             try
             {
-                mainWindow.ShowActivated = true;
                 vm.SelectedGroup = groupA;
                 mainWindow.Activate();
                 WaitUntil(() => mainWindow.IsActive);
@@ -751,14 +749,80 @@ internal static class ChatWindowEditChecks
 
                 // 1. 成员详情右上角的编辑图标：编辑界面直接在独立会话窗打开。
                 var bobAvatar = FindMessageAvatar(popHistory, bob);
-                InvokeButton(bobAvatar);
+                var tip = (ToolTip)bobAvatar.ToolTip;
+                using var mouse = realMouse ? new CheckMouse() : null;
+                if (mouse is not null)
+                {
+                    var area = SystemParameters.WorkArea;
+                    popWindow.Topmost = true;
+                    popWindow.Left = area.Left + 12;
+                    popWindow.Top = area.Top + 12;
+                    popWindow.Width = Math.Min(1160, area.Width - 24);
+                    popWindow.Height = Math.Min(760, area.Height - 24);
+                    CheckMouse.Pump(350);
+                    mouse.Move(bobAvatar);
+                    WaitUntil(() => tip.IsOpen);
+                    mouse.Click(bobAvatar);
+                    popWindow.Topmost = false;
+                }
+                else
+                {
+                    bobAvatar.Focus();
+                    InvokeButton(bobAvatar);
+                }
                 WaitUntil(() => popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailWindow is { IsVisible: true, IsActive: true });
+                Assert(!tip.IsOpen, "avatar hint stayed open behind member details");
+                // Count openings: testing only IsOpen after the editor appears misses a single-frame flash.
+                var openings = 0;
+                tip.Opened += (_, _) => openings++;
+                if (mouse is not null)
+                {
+                    // The pointer is still on the exact pixel that opened the detail window.
+                    var detail = popWindow.MemberDetailWindow!;
+                    popWindow.Activate();
+                    WaitUntilActive(popWindow, "detail focus away");
+                    CheckMouse.Pump(450);
+                    Assert(openings == 0, "restoring chat focus from member details reopened the avatar hint");
+                    detail.Activate();
+                    WaitUntilActive(detail, "return to member details");
+                }
                 var detailView = Child<HarnessHub.Client.Views.Members.MemberDetailView>(popWindow.MemberDetailWindow!);
-                InvokeButton((Button)detailView.FindName("EditFriendButton"));
+                var editButton = (Button)detailView.FindName("EditFriendButton");
+                if (mouse is null) InvokeButton(editButton);
+                else mouse.Click(editButton);
                 AssertEditorInPopOut(bob, "detail edit icon");
                 Assert(!popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailWindow is null,
                     "detail edit icon: the pop-out member detail should close when the editor opens");
+                Assert(openings == 0, "avatar hint flashed during the handoff to the editor");
+                var friendEditor = mainWindow.FindOpenDialogWindow("edit-friend")!;
+                WaitUntilActive(friendEditor, "detail edit icon");
+                mouse?.Move(bobAvatar);
+                if (mouse is not null) CheckMouse.Pump(450);
+                Assert(openings == 0, "inactive chat showed an avatar hint while editing");
+                popWindow.Activate();
+                WaitUntilActive(popWindow, "return to chat from editor");
+                if (mouse is not null) CheckMouse.Pump(450);
+                Assert(openings == 0, "restoring chat focus reopened the avatar hint");
+                friendEditor.Activate();
+                WaitUntilActive(friendEditor, "resume editing");
                 CancelAndAssertFocus("detail edit icon");
+                Assert(openings == 0, "closing the editor reopened the avatar hint");
+                if (mouse is not null)
+                {
+                    mouse.Move((TextBox)popChat.FindName("Composer"));
+                    mouse.Move(bobAvatar);
+                    WaitUntil(() => tip.IsOpen);
+                    mouse.Move((TextBox)popChat.FindName("Composer"));
+                    WaitUntil(() => !tip.IsOpen);
+                }
+                Assert(bobAvatar.Focus() && bobAvatar.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous)),
+                    "cannot reach the preceding tab stop");
+                var previous = (UIElement)Keyboard.FocusedElement;
+                InputManager.Current.ProcessInput(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(previous),
+                    Environment.TickCount, Key.Tab) { RoutedEvent = Keyboard.PreviewKeyDownEvent, Source = previous });
+                WaitUntil(() => bobAvatar.IsKeyboardFocused && tip.IsOpen);
+                PressEscape(bobAvatar);
+                Assert(!tip.IsOpen && !popWindow.IsClosed, "Escape should dismiss only the avatar hint");
 
                 // 2. 头像右键菜单的「编辑好友」：同一个入口，同样按发起窗口打开。
                 popWindow.Activate();
@@ -816,7 +880,7 @@ internal static class ChatWindowEditChecks
         var dataDir = TempDir();
         try
         {
-            var (mainWindow, vm, groupA, groupB) = CreateMainWithTwoGroups(dataDir);
+            var (mainWindow, vm, groupA, groupB) = CreateMainWithTwoGroups(dataDir, activate: true);
             var alice = groupB.Members[0];
             var bob = new MemberViewModel("后端好友", "developer", Colors.SeaGreen, Colors.Teal, Presence.Idle, "", [])
             {
@@ -832,7 +896,6 @@ internal static class ChatWindowEditChecks
 
             try
             {
-                mainWindow.ShowActivated = true;
                 vm.SelectedGroup = groupA;
                 mainWindow.Activate();
                 WaitUntil(() => mainWindow.IsActive);
@@ -968,10 +1031,9 @@ internal static class ChatWindowEditChecks
         var dataDir = TempDir();
         try
         {
-            var (mainWindow, vm, groupA, groupB) = CreateMainWithTwoGroups(dataDir);
+            var (mainWindow, vm, groupA, groupB) = CreateMainWithTwoGroups(dataDir, activate: true);
             try
             {
-                mainWindow.ShowActivated = true;
                 vm.SelectedGroup = groupA;
                 mainWindow.Activate();
                 WaitUntil(() => mainWindow.IsActive);
@@ -1002,7 +1064,18 @@ internal static class ChatWindowEditChecks
                 // 1. 首次打开：在会话 B 的独立窗里发起，全部设置直接归 B。
                 popB.Activate();
                 WaitUntil(() => popB.IsActive);
-                vm.OpenAllSettingsCommand.Execute(null);
+                var rail = (GroupRail)mainWindow.FindName("Rail");
+                var gear = (ToggleButton)rail.FindName("SettingsAction");
+                var toggle = (IToggleProvider)new ToggleButtonAutomationPeer(gear).GetPattern(PatternInterface.Toggle)!;
+                toggle.Toggle();
+                WaitUntil(() => vm.IsSettingsOpen);
+                PressEscape(popB.Chat);
+                WaitUntil(() => !vm.IsSettingsOpen);
+                Assert(popB.IsActive && popB.IsVisible, "Escape must dismiss quick settings without closing the chat");
+                toggle.Toggle();
+                WaitUntil(() => vm.IsSettingsOpen);
+                var quick = (SettingsView)mainWindow.FindName("Settings");
+                InvokeButton((Button)quick.FindName("AllSettingsAction"));
                 var settings = CurrentSettings();
                 Assert(ReferenceEquals(settings.Owner, popB), "all settings must be owned by the invoking pop-out window");
                 WaitUntilActive(settings, "first open");
@@ -1071,6 +1144,19 @@ internal static class ChatWindowEditChecks
                 WaitUntil(() => popA.IsActive);
                 AssertMainStayedBehind("after closing the usage dashboard");
 
+                // Branch management is also shared for a conversation shown in both windows.
+                groupA.Branches!.ApplyProject(Guid.NewGuid(), 1);
+                var branches = mainWindow.ChatView.OpenBranches()!;
+                WaitUntilActive(branches, "branch management from main");
+                popA.Activate();
+                WaitUntilActive(popA, "pop-out before branch management");
+                mainActivatedCount = 0;
+                Assert(popA.Chat.OpenBranches() == branches && branches.Owner == popA, "branch management kept its first caller");
+                WaitUntilActive(branches, "branch management from pop-out");
+                branches.Close();
+                WaitUntilActive(popA, "return from branch management");
+                AssertMainStayedBehind("branch management reuse");
+
                 popA.Close();
                 Drain();
             }
@@ -1090,10 +1176,9 @@ internal static class ChatWindowEditChecks
         BrowserPreviewWindow? preview = null;
         try
         {
-            var (mainWindow, vm, groupA, groupB) = CreateMainWithTwoGroups(dataDir);
+            var (mainWindow, vm, groupA, groupB) = CreateMainWithTwoGroups(dataDir, activate: true);
             try
             {
-                mainWindow.ShowActivated = true;
                 vm.SelectedGroup = groupA;
                 mainWindow.Activate();
                 WaitUntil(() => mainWindow.IsActive);
@@ -1105,9 +1190,11 @@ internal static class ChatWindowEditChecks
                 popB.Activate();
                 WaitUntil(() => popB.IsActive);
 
+                var source = new WebsiteSettingsPreviewSource(() => vm.OpenAllSettingsCommand.Execute(null));
+                var project = Guid.NewGuid();
+                var branch = Guid.NewGuid();
                 var opened = BrowserPreviewWindow.OpenWithSource(
-                    new WebsiteSettingsPreviewSource(() => vm.OpenAllSettingsCommand.Execute(null)),
-                    Guid.NewGuid(), Guid.NewGuid(), "合成预览", owner: popB, autoPoll: false);
+                    source, project, branch, "合成预览", owner: popB, autoPoll: false);
                 preview = opened;
                 WaitUntil(() => opened.IsLoaded && opened.IsVisible);
                 Assert(ReferenceEquals(opened.Owner, popB), "the preview window must belong to the independent session window");
@@ -1123,8 +1210,21 @@ internal static class ChatWindowEditChecks
                 Drain();
                 Assert(vm.AllSettings.SearchText == "未保存草稿", "the settings draft did not reach the shared preferences");
 
+                var passive = BrowserPreviewWindow.OpenAutoPopupWithSource(
+                    source, project, branch, "合成预览", Guid.NewGuid(), owner: mainWindow, autoPoll: false);
+                Assert(passive == opened && passive.Owner == popB && settings.IsActive,
+                    "a passive update stole the preview or activated it over settings");
+                vm.PopOutCommand.Execute(groupA);
+                WaitUntil(() => mainWindow.FindOpenChatWindow(groupA) is { IsLoaded: true });
+                var popA = mainWindow.FindOpenChatWindow(groupA)!;
+                var reopened = BrowserPreviewWindow.OpenWithSource(
+                    source, project, branch, "合成预览", owner: popA, autoPoll: false);
+                Assert(reopened == opened && reopened.Owner == popA, "explicit preview reuse must follow its new caller");
                 popB.Close();
                 WaitUntil(() => mainWindow.FindOpenChatWindow(groupB) is null);
+                Assert(opened.IsVisible && settings.Owner == opened, "the previous caller retained the settings guard");
+                popA.Close();
+                WaitUntil(() => mainWindow.FindOpenChatWindow(groupA) is null);
                 Drain();
 
                 Assert(!opened.IsVisible, "closing the session window must still close its preview window");
@@ -1254,7 +1354,7 @@ internal static class ChatWindowEditChecks
         ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
     }
 
-    private static (MainWindow Window, MainWindowViewModel ViewModel, GroupViewModel GroupA, GroupViewModel GroupB) CreateMainWithTwoGroups(string dataDir)
+    private static (MainWindow Window, MainWindowViewModel ViewModel, GroupViewModel GroupA, GroupViewModel GroupB) CreateMainWithTwoGroups(string dataDir, bool activate = false, bool browser = false)
     {
         var teamId = Guid.NewGuid();
         var candidate = Guid.NewGuid();
@@ -1263,6 +1363,8 @@ internal static class ChatWindowEditChecks
         var projectB = Guid.NewGuid();
         var admin = SearchChecksProxy.Make<IAdminService>((method, _) =>
         {
+            if (browser && method.Name == nameof(IAdminService.ListBrowserPreviewsAsync))
+                return Task.FromResult<IReadOnlyList<BrowserPreviewView>>([]);
             if (method.Name == nameof(IAdminService.GetTeamsAsync))
                 return Task.FromResult(new TeamsResult { Teams = [new TeamView { TeamId = teamId, Name = "合成团队", CreatedAt = DateTimeOffset.UtcNow }] });
             if (method.Name == nameof(IAdminService.GetTeamAgentsAsync))
@@ -1291,11 +1393,13 @@ internal static class ChatWindowEditChecks
         var commands = SearchChecksProxy.Make<ICommandService>((_, _) => throw new NotSupportedException());
         var events = SearchChecksProxy.Make<IEventStreamService>((_, _) => throw new NotSupportedException());
 
-        var vm = new MainWindowViewModel(new Info(), queries, commands, admin, events, new AvatarStore(dataDir));
+        var vm = new MainWindowViewModel(new Info(), queries, commands, admin, events, new AvatarStore(dataDir),
+            entries: browser ? new MetaEntriesView { Http = true, Mcp = true, A2a = false, EventStream = true,
+                ReceiverBrowserPreviews = true, KeyVault = true, KeyVaultWebsiteAccounts = true } : null);
         var groupA = CreateGroup(teamId, projectA, "群聊 A");
         var groupB = CreateGroup(teamId, projectB, "群聊 B");
 
-        var window = new MainWindow(vm) { ShowActivated = false, ShowInTaskbar = false };
+        var window = new MainWindow(vm) { ShowActivated = activate, ShowInTaskbar = false };
         window.Show();
         Drain();
         vm.Groups.Add(groupA);
@@ -1303,7 +1407,7 @@ internal static class ChatWindowEditChecks
         return (window, vm, groupA, groupB);
     }
 
-    private static GroupViewModel CreateGroup(Guid teamId, Guid projectId, string name)
+    private static GroupViewModel CreateGroup(Guid teamId, Guid? projectId, string name)
     {
         var group = new GroupViewModel(name, "合成会话", [Colors.CadetBlue, Colors.SteelBlue],
             [new MemberViewModel("项目助手", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])

@@ -114,8 +114,7 @@ public partial class WebPreviewWindow : Window
         if (windows.TryGetValue(target.Key, out var existing))
         {
             existing.model.ApplyOpenOptions(resolvedOptions);
-            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
-            existing.Activate();
+            OwnedWindowFocus.Reopen(existing, opener);
             return existing;
         }
 

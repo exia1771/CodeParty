@@ -520,7 +520,8 @@ internal static class WebPreviewChecks
         var artifactAttachment = new MessageAttachmentViewModel("file", "dashboard.hhweb", WebArtifactPackage.MediaType, new FileInfo(hhwebPath).Length, null, null, hhwebPath, null);
         var plainFile = new MessageAttachmentViewModel("file", "notes.txt", "text/plain", 32, null, null, htmlPath, null);
 
-        var mixedMessage = new MessageItemViewModel(friend, "已生成预览，请查看下方独立卡片。", DateTimeOffset.UtcNow)
+        // Separate the author groups so the second message gets its own header.
+        var mixedMessage = new MessageItemViewModel(friend, "已生成预览，请查看下方独立卡片。", DateTimeOffset.UtcNow.AddMinutes(-6))
         {
             Attachments = [plainFile, htmlAttachment]
         };
@@ -573,13 +574,13 @@ internal static class WebPreviewChecks
                 }
             }
 
-            // Mixed message keeps Bubble visible; HTML-only message collapses empty Bubble and shows compact WebCardAuthorHeader.
+            // Mixed message keeps Bubble visible; HTML-only message collapses empty Bubble and shows the shared author header.
             var mixedBubble = bubbles.Single(b => ReferenceEquals(b.DataContext, mixedMessage));
             var htmlOnlyBubble = bubbles.Single(b => ReferenceEquals(b.DataContext, htmlOnlyMessage));
-            var htmlOnlyAuthorHeader = Descendants<StackPanel>(chatView).Single(sp => sp.Name == "WebCardAuthorHeader" && ReferenceEquals(sp.DataContext, htmlOnlyMessage));
+            var htmlOnlyAuthorHeader = Descendants<WrapPanel>(chatView).Single(p => p.Name == "Header" && ReferenceEquals(p.DataContext, htmlOnlyMessage));
             Assert(mixedBubble.IsVisible, "mixed text + HTML message must keep text Bubble visible");
             Assert(!htmlOnlyBubble.IsVisible && htmlOnlyAuthorHeader.IsVisible,
-                "HTML-only message must hide empty Bubble and show compact WebCardAuthorHeader");
+                "HTML-only message must hide empty Bubble and show its author header");
 
             Save(host, screenshots, "chat-standalone-html-cards-light.png");
             SwitchPalette("Dark");
@@ -1113,10 +1114,16 @@ internal static class WebPreviewChecks
             SwitchPalette("Light");
             Drain();
 
-            var same = WebPreviewWindow.Open(new VerifiedDirectoryPreviewTarget("verified-dir-check", parsed.Title, materialized.RootDirectory, parsed.Entry, parsed.Revision),
-                new WebPreviewOpenOptions(WebPreviewTab.Source));
-            Assert(ReferenceEquals(same, window) && WebPreviewWindow.OpenCount == 1 && window.ViewModel.IsSourceTab,
-                "re-opening the same key should activate existing window and apply requested tab");
+            var caller = new Window { Width = 400, Height = 300, ShowActivated = false, ShowInTaskbar = false };
+            caller.Show();
+            try
+            {
+                var same = WebPreviewWindow.Open(new VerifiedDirectoryPreviewTarget("verified-dir-check", parsed.Title, materialized.RootDirectory, parsed.Entry, parsed.Revision),
+                    new WebPreviewOpenOptions(WebPreviewTab.Source), caller);
+                Assert(ReferenceEquals(same, window) && WebPreviewWindow.OpenCount == 1 && window.ViewModel.IsSourceTab
+                    && same.Owner == caller, "re-opening the same key should adopt the new caller and apply the requested tab");
+            }
+            finally { caller.Close(); }
 
             Assert(Directory.GetFileSystemEntries(workspaceDir).Length == 0, "previewing never writes to friend workspace");
         }
