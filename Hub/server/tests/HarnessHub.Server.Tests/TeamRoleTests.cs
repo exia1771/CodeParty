@@ -314,33 +314,82 @@ public sealed class TeamRoleTests : IClassFixture<ServerTestFixture>
     }
 
     [Fact]
-    public async Task Only_unused_roles_can_be_deleted()
+    public async Task Roles_can_be_deleted_directly_while_assigned_friends_keep_their_copied_prompt()
     {
-        var team = await NewTeamAsync();
-        var role = await CreateRoleAsync(team.TeamId, "临时工", string.Empty, PermissionNames.MessagesSend);
-        var holder = await CreateAgentAsync(team.TeamId, role.RoleKey);
-
-        var inUse = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
-            Admin.DeleteTeamRoleAsync(team.TeamId, role.RoleKey, fixture.Options()));
-        Assert.Equal(BusinessErrorCodes.RoleInUse, inUse.Code);
-        Assert.Equal(409, BusinessErrorStatus.GetHttpStatus(inUse.Code));
-        Assert.Equal(1, inUse.Details?["agent_count"]);
-
-        // An archived friend does not hold the role; it keeps the key without a display name.
-        await Admin.UpdateAgentAsync(
-            holder.AgentId,
-            new UpdateAgentCommand { ExpectedVersion = holder.Version, Archived = true },
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var teamId = world.Team.TeamId;
+        var role = await CreateRoleAsync(teamId, "临时工", "先看清单再动手", PermissionNames.MessagesSend, PermissionNames.RunsExecute);
+        var active = (await Admin.CreateAgentAsync(
+            teamId,
+            new CreateAgentCommand { Name = "Active " + Guid.NewGuid().ToString("N")[..6], Role = role.RoleKey, Responsibilities = "补充说明" },
+            fixture.Options())).Data;
+        var archived = await CreateAgentAsync(teamId, role.RoleKey);
+        archived = (await Admin.UpdateAgentAsync(
+            archived.AgentId,
+            new UpdateAgentCommand { ExpectedVersion = archived.Version, Archived = true },
+            fixture.Options())).Data;
+        var connector = (await Admin.CreateConnectorAsync(
+            active.AgentId,
+            new CreateConnectorCommand { EntryType = "http", Capabilities = ["http"], ProjectAllowlist = [], HarnessName = "roles", HarnessVersion = "1.0" },
+            fixture.Options())).Data;
+        var token = (await Admin.IssueAccessTokenAsync(connector.ConnectorId, new IssueAccessTokenCommand(), fixture.Options())).Data.Token!;
+        var invited = await Admin.InviteProjectMembersAsync(
+            world.Project.ProjectId,
+            new InviteProjectMembersCommand
+            {
+                Members = [new InviteMemberSelection { AgentId = active.AgentId, ConnectorId = connector.ConnectorId }]
+            },
             fixture.Options());
-        var deleted = await Admin.DeleteTeamRoleAsync(team.TeamId, role.RoleKey, fixture.Options());
-        Assert.True(deleted.Data.Ok);
+        var membershipId = invited.Data.Members.Single(item => item.AgentId == active.AgentId).MembershipId;
+        using var client = fixture.CreateClient(token);
+        var path = $"/api/v1/projects/{world.Project.ProjectId}/participation/context?membership_id={membershipId}";
 
-        Assert.DoesNotContain((await Admin.GetTeamRolesAsync(team.TeamId)).Roles, item => item.RoleKey == role.RoleKey);
-        var archived = (await Admin.GetTeamAgentsAsync(team.TeamId)).Agents.Single(agent => agent.AgentId == holder.AgentId);
-        Assert.Equal(role.RoleKey, archived.Role);
-        Assert.Null(archived.RoleDisplayName);
+        // Deleting a role succeeds immediately even while active and archived friends hold it.
+        var deleted = await Admin.DeleteTeamRoleAsync(teamId, role.RoleKey, fixture.Options());
+        Assert.True(deleted.Data.Ok);
+        Assert.DoesNotContain((await Admin.GetTeamRolesAsync(teamId)).Roles, item => item.RoleKey == role.RoleKey);
+
+        // Both active and archived friends keep their copied display name and prompt.
+        var agents = (await Admin.GetTeamAgentsAsync(teamId)).Agents.ToDictionary(agent => agent.AgentId);
+        Assert.Equal(role.RoleKey, agents[active.AgentId].Role);
+        Assert.Equal("临时工", agents[active.AgentId].RoleDisplayName);
+        Assert.Equal(role.RoleKey, agents[archived.AgentId].Role);
+        Assert.Equal("临时工", agents[archived.AgentId].RoleDisplayName);
+
+        using (var context = await fixture.GetJsonAsync(client, path))
+        {
+            var roleJson = context.RootElement.GetProperty("data").GetProperty("role");
+            Assert.Equal(role.RoleKey, roleJson.GetProperty("key").GetString());
+            Assert.Equal("临时工", roleJson.GetProperty("display_name").GetString());
+            Assert.Equal("先看清单再动手", roleJson.GetProperty("prompt").GetString());
+            Assert.Equal(1, roleJson.GetProperty("version").GetInt32());
+        }
+
+        // Editing the friend's name after the role template is deleted keeps the copied prompt intact.
+        var renamed = (await Admin.UpdateAgentAsync(
+            active.AgentId,
+            new UpdateAgentCommand { ExpectedVersion = active.Version, Name = "Active Renamed" },
+            fixture.Options())).Data;
+        Assert.Equal("临时工", renamed.RoleDisplayName);
+        using (var context = await fixture.GetJsonAsync(client, path))
+        {
+            Assert.Equal("先看清单再动手", context.RootElement.GetProperty("data").GetProperty("role").GetProperty("prompt").GetString());
+        }
+
+        // Clearing the friend's role clears the copied snapshot.
+        var cleared = (await Admin.UpdateAgentAsync(
+            renamed.AgentId,
+            new UpdateAgentCommand { ExpectedVersion = renamed.Version, Role = string.Empty },
+            fixture.Options())).Data;
+        Assert.Equal(string.Empty, cleared.Role);
+        Assert.Null(cleared.RoleDisplayName);
+        using (var context = await fixture.GetJsonAsync(client, path))
+        {
+            Assert.Equal(System.Text.Json.JsonValueKind.Null, context.RootElement.GetProperty("data").GetProperty("role").ValueKind);
+        }
 
         var again = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
-            Admin.DeleteTeamRoleAsync(team.TeamId, role.RoleKey, fixture.Options()));
+            Admin.DeleteTeamRoleAsync(teamId, role.RoleKey, fixture.Options()));
         Assert.Equal(BusinessErrorCodes.NotFound, again.Code);
     }
 
@@ -419,12 +468,54 @@ public sealed class TeamRoleTests : IClassFixture<ServerTestFixture>
         await Admin.UpdateTeamRoleAsync(
             teamId,
             custom.RoleKey,
-            new UpdateTeamRoleCommand { ExpectedVersion = 1, Prompt = "画出整张地图" },
+            new UpdateTeamRoleCommand { ExpectedVersion = 1, DisplayName = "总测绘师", Prompt = "画出整张地图" },
             fixture.Options());
+
+        // Editing the role does not overwrite the copy captured when the friend was assigned.
+        using (var context = await fixture.GetJsonAsync(client, path))
+        {
+            var role = context.RootElement.GetProperty("data").GetProperty("role");
+            Assert.Equal("测绘师", role.GetProperty("display_name").GetString());
+            Assert.Equal("画出地图", role.GetProperty("prompt").GetString());
+            Assert.Equal(1, role.GetProperty("version").GetInt32());
+        }
+
+        // A friend assigned after the edit copies the updated role prompt, and deleting the role keeps both copies usable.
+        var lateFriend = (await Admin.CreateAgentAsync(
+            teamId,
+            new CreateAgentCommand { Name = "LateMapper " + Guid.NewGuid().ToString("N")[..6], Role = custom.RoleKey, Responsibilities = string.Empty },
+            fixture.Options())).Data;
+        var lateConnector = (await Admin.CreateConnectorAsync(
+            lateFriend.AgentId,
+            new CreateConnectorCommand { EntryType = "http", Capabilities = ["http"], ProjectAllowlist = [], HarnessName = "roles", HarnessVersion = "1.0" },
+            fixture.Options())).Data;
+        var lateToken = (await Admin.IssueAccessTokenAsync(lateConnector.ConnectorId, new IssueAccessTokenCommand(), fixture.Options())).Data.Token!;
+        var lateInvited = await Admin.InviteProjectMembersAsync(
+            world.Project.ProjectId,
+            new InviteProjectMembersCommand
+            {
+                Members = [new InviteMemberSelection { AgentId = lateFriend.AgentId, ConnectorId = lateConnector.ConnectorId }]
+            },
+            fixture.Options());
+        var lateMembershipId = lateInvited.Data.Members.Single(item => item.AgentId == lateFriend.AgentId).MembershipId;
+        using var lateClient = fixture.CreateClient(lateToken);
+        var latePath = $"/api/v1/projects/{world.Project.ProjectId}/participation/context?membership_id={lateMembershipId}";
+
+        var deleted = await Admin.DeleteTeamRoleAsync(teamId, custom.RoleKey, fixture.Options());
+        Assert.True(deleted.Data.Ok);
 
         using (var context = await fixture.GetJsonAsync(client, path))
         {
             var role = context.RootElement.GetProperty("data").GetProperty("role");
+            Assert.Equal("测绘师", role.GetProperty("display_name").GetString());
+            Assert.Equal("画出地图", role.GetProperty("prompt").GetString());
+            Assert.Equal(1, role.GetProperty("version").GetInt32());
+        }
+
+        using (var lateContext = await fixture.GetJsonAsync(lateClient, latePath))
+        {
+            var role = lateContext.RootElement.GetProperty("data").GetProperty("role");
+            Assert.Equal("总测绘师", role.GetProperty("display_name").GetString());
             Assert.Equal("画出整张地图", role.GetProperty("prompt").GetString());
             Assert.Equal(2, role.GetProperty("version").GetInt32());
         }

@@ -7,6 +7,7 @@ using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Security;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -1448,5 +1449,59 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
             .Select(item => item.GetProperty("agent_id").GetGuid())
             .ToArray();
         Assert.DoesNotContain(clone.AgentId, ambientIds);
+    }
+
+    [Fact]
+    public async Task Cloning_a_friend_after_role_edit_and_delete_preserves_the_copied_role_prompt()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var projectId = world.Project.ProjectId;
+        var branchId = world.Project.ActiveBranchId!.Value;
+        var custom = (await Admin.CreateTeamRoleAsync(
+            world.Team.TeamId,
+            new CreateTeamRoleCommand { DisplayName = "审查员", Prompt = "原版审查提示词", Permissions = [PermissionNames.MessagesSend, PermissionNames.RunsExecute] },
+            fixture.Options())).Data;
+        var assigned = (await Admin.UpdateAgentAsync(
+            world.Developer.Agent.AgentId,
+            new UpdateAgentCommand { ExpectedVersion = world.Developer.Agent.Version, Role = custom.RoleKey },
+            fixture.Options())).Data;
+        Assert.Equal("审查员", assigned.RoleDisplayName);
+
+        // Edit then delete the role template.
+        await Admin.UpdateTeamRoleAsync(
+            world.Team.TeamId,
+            custom.RoleKey,
+            new UpdateTeamRoleCommand { ExpectedVersion = 1, DisplayName = "新版审查", Prompt = "修改后的模板提示词" },
+            fixture.Options());
+        var deleted = await Admin.DeleteTeamRoleAsync(world.Team.TeamId, custom.RoleKey, fixture.Options());
+        Assert.True(deleted.Data.Ok);
+
+        var source = (await Queries.GetMembersAsync(projectId)).Members
+            .Single(member => member.AgentId == world.Developer.Agent.AgentId);
+        var preview = await Admin.GetFriendClonePreviewAsync(projectId, new FriendClonePreviewQuery
+        {
+            SourceMembershipId = source.MembershipId,
+            BranchId = branchId,
+            ExpectedBranchRevision = world.Project.BranchRevision
+        });
+        Assert.Equal("审查员", preview.RoleDisplayName);
+        Assert.Equal("原版审查提示词", preview.RolePrompt);
+
+        var clone = (await Admin.CreateFriendCloneAsync(projectId, new CreateFriendCloneCommand
+        {
+            SourceMembershipId = source.MembershipId,
+            BranchId = branchId,
+            ExpectedBranchRevision = world.Project.BranchRevision,
+            Name = "Deleted Role Clone"
+        }, fixture.Options())).Data;
+        var token = (await Admin.IssueAccessTokenAsync(clone.ConnectorId, new IssueAccessTokenCommand(), fixture.Options())).Data.Token!;
+        using var cloneClient = fixture.CreateClient(token);
+        using var context = await fixture.GetJsonAsync(
+            cloneClient,
+            $"/api/v1/projects/{projectId}/participation/context?membership_id={clone.MembershipId}&branch_id={branchId}");
+        var roleJson = context.RootElement.GetProperty("data").GetProperty("role");
+        Assert.Equal(custom.RoleKey, roleJson.GetProperty("key").GetString());
+        Assert.Equal("审查员", roleJson.GetProperty("display_name").GetString());
+        Assert.Equal("原版审查提示词", roleJson.GetProperty("prompt").GetString());
     }
 }

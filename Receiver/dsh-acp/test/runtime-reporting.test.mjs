@@ -282,7 +282,7 @@ test('runtime, response time and thoughts are reported when the Hub offers them'
       text: THOUGHT_A + THOUGHT_B, chunk_count: 2, truncated: false,
     });
 
-    // A second turn after the role prompt changed says so; the first one did not.
+    // Existing session continues untouched when the friend's role changes; only a new session injects a new role copy.
     h.state.context.role = { ...h.state.context.role, prompt: '先写测试。', version: 2 };
     await SLEEP(150);
     h.state.events = 2;
@@ -291,26 +291,24 @@ test('runtime, response time and thoughts are reported when the Hub offers them'
     assert.match(first, /先读代码再动手。/);
     assert.match(first, /回答尽量短。/);
     assert.doesNotMatch(first, /已更新/);
-    assert.match(second, /先写测试。/);
-    assert.match(second, /角色提示词已更新/);
-    assert.doesNotMatch(second, /补充已更新/);
+    assert.doesNotMatch(second, /先读代码再动手。|先写测试。|角色提示词已更新/);
+    assert.match(second, /Hub 补充沿用当前版本/);
+    assert.match(second, /participation_context/);
     assert.equal(h.lastReport().runtime.context.used_tokens.value, 1001);
 
-    // A subsequent source on the same native session carries only the role/profile
-    // version reference; the user's unchanged text is not sent again.
+    // Changing only the friend's supplement updates the existing session without injecting the changed role.
+    h.state.context.agent_preferences = '保留结论。';
     h.state.context.agent_version += 1;
     await SLEEP(150);
     h.state.events = 3;
     assert.ok(await h.until(async () => (await h.prompts()).length === 3 && h.state.thoughts.length === 3 && settled(h)));
     const third = (await h.prompts())[2];
-    assert.match(third, /角色\/补充沿用当前版本/);
-    assert.match(third, /版本 2/);
-    assert.match(third, /participation_context/);
-    assert.doesNotMatch(third, /先读代码再动手。|先写测试。|回答尽量短。/);
+    assert.match(third, /补充已更新/);
+    assert.match(third, /保留结论。/);
+    assert.doesNotMatch(third, /先读代码再动手。|先写测试。|角色提示词/);
     assert.equal(h.lastReport().runtime.context.used_tokens.value, 1002);
 
-    // The clear is an explicit update, not silence that would leave the native
-    // conversation following a deleted role or supplement.
+    // Clearing both emits only the supplement clear on the existing session; role is untouched.
     h.state.context.role = null;
     h.state.context.agent_preferences = null;
     h.state.context.agent_version += 1;
@@ -318,8 +316,8 @@ test('runtime, response time and thoughts are reported when the Hub offers them'
     h.state.events = 4;
     assert.ok(await h.until(async () => (await h.prompts()).length === 4 && h.state.thoughts.length === 4 && settled(h)));
     const fourth = (await h.prompts())[3];
-    assert.match(fourth, /角色.*补充.*为空.*已清除/);
-    assert.doesNotMatch(fourth, /先读代码再动手。|先写测试。|回答尽量短。/);
+    assert.match(fourth, /已清除旧补充提示词/);
+    assert.doesNotMatch(fourth, /先读代码再动手。|先写测试。|回答尽量短。|保留结论。|旧角色提示词/);
     assert.equal(h.lastReport().runtime.context.used_tokens.value, 1003);
   } finally {
     await h.connector.stop();

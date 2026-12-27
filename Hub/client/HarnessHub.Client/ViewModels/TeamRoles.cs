@@ -148,6 +148,7 @@ public sealed class RolePicker : ObservableObject
 
     private readonly TeamRoleCatalog catalog;
     private RoleChoice? selected;
+    private RoleOption? retained;
 
     // The role asked for last; a key that is not listed yet (custom role before the first read) is picked once it appears.
     private string? requestedKey;
@@ -198,10 +199,19 @@ public sealed class RolePicker : ObservableObject
         Selected = Choices.FirstOrDefault(choice => choice.Key == requestedKey);
     }
 
+    /// <summary>Keeps an already-assigned deleted role visible in EditFriendDialog without adding it to the team catalog.</summary>
+    public void SetRetained(RoleOption? option)
+    {
+        retained = option is { IsNoRole: false } ? option : null;
+    }
+
     /// <summary>Follows the catalog in place: renamed roles update, new ones appear, deleted ones go.</summary>
     public void Sync()
     {
-        var options = catalog.Options;
+        var catalogOptions = catalog.Options;
+        IReadOnlyList<RoleOption> options = retained is { } kept && catalogOptions.All(option => option.Key != kept.Key)
+            ? [RoleOption.NoRole, kept, .. catalogOptions.Where(option => !option.IsNoRole)]
+            : catalogOptions;
         var keep = Selected?.Key ?? requestedKey ?? string.Empty;
         for (var index = Choices.Count - 1; index >= 0; index--)
         {

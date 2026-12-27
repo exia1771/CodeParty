@@ -16,9 +16,8 @@ namespace HarnessHub.Client.ViewModels;
 /// <summary>
 /// "全部设置 → 角色管理" (docs/contracts/team-roles.md): the team's roles shown as cards that expand
 /// on their own. Editing and creating happen in a separate window (<see cref="RoleEditorViewModel"/>),
-/// one per role. Every role is custom: it carries an explicit permission list, can be renamed,
-/// re-prompted and re-permissioned, and can be deleted once nobody uses it. Saving permissions
-/// synchronizes the friends who currently hold the role.
+/// one per role. Assigning a role copies its prompt onto the friend for future new sessions, so any
+/// role can be edited or deleted directly without blocking on active friends.
 /// </summary>
 public sealed class RoleManagementViewModel : ObservableObject
 {
@@ -331,11 +330,22 @@ public sealed class RoleManagementViewModel : ObservableObject
         }
     }
 
-    internal async Task DeleteAsync(RoleItem item)
+    internal void BeginConfirmDelete(RoleItem target)
     {
-        if (teamId is not { } team || !item.CanDelete)
+        foreach (var other in Items)
         {
-            return;
+            if (!ReferenceEquals(other, target))
+            {
+                other.CancelDelete();
+            }
+        }
+    }
+
+    internal async Task<bool> DeleteAsync(RoleItem item)
+    {
+        if (teamId is not { } team)
+        {
+            return false;
         }
 
         item.BeginWork();
@@ -357,16 +367,22 @@ public sealed class RoleManagementViewModel : ObservableObject
             {
                 await RolesChanged();
             }
+
+            return true;
         }
         catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.RoleInUse)
         {
+            // Compatibility fallback when connected to an older Hub that still blocks deletion.
             var count = AgentCount(exception);
             item.Fail(count is { } n ? Loc.F("Settings.0093", n) : Loc.T("Settings.0094"));
+            item.CancelDelete();
             await ReloadAfterChangeAsync();
+            return false;
         }
         catch (Exception exception)
         {
             item.Fail(UiError.From(exception).Message);
+            return false;
         }
         finally
         {
@@ -414,7 +430,7 @@ public sealed class RoleItem : ObservableObject
         this.owner = owner;
         this.role = role;
         EditCommand = new RelayCommand(() => owner.OpenEditor(this), () => !IsBusy);
-        DeleteCommand = new RelayCommand(() => _ = DeleteAsync(), () => CanDelete && !IsBusy);
+        DeleteCommand = new RelayCommand(() => _ = DeleteAsync(), () => !IsBusy);
         CancelDeleteCommand = new RelayCommand(CancelDelete, () => !IsBusy);
     }
 
@@ -425,8 +441,6 @@ public sealed class RoleItem : ObservableObject
     public string DisplayName => role.DisplayName;
 
     public int AgentCount => role.AgentCount;
-
-    public string UsageText => AgentCount == 0 ? Loc.T("Settings.0097") : Loc.F("Settings.0098", AgentCount);
 
     /// <summary>A compact permission line for the collapsed and expanded card.</summary>
     public string PermissionSummary => PermissionSets.Summary(role.Permissions);
@@ -449,11 +463,6 @@ public sealed class RoleItem : ObservableObject
         {
             if (SetProperty(ref isExpanded, value))
             {
-                if (!value)
-                {
-                    CancelDelete();
-                }
-
                 OnPropertyChanged(nameof(HeaderAccessibleName));
             }
         }
@@ -462,7 +471,7 @@ public sealed class RoleItem : ObservableObject
     /// <summary>The header toggle's name; says the expanded state in words too.</summary>
     public string HeaderAccessibleName => string.Join("，", new[]
     {
-        DisplayName, PermissionSummary, UsageText, IsExpanded ? Loc.T("Settings.0100") : Loc.T("Settings.0101")
+        DisplayName, IsExpanded ? Loc.T("Settings.0100") : Loc.T("Settings.0101")
     });
 
     public string EditAccessibleName => Loc.F("Settings.0102", DisplayName);
@@ -486,13 +495,10 @@ public sealed class RoleItem : ObservableObject
         private set => SetProperty(ref error, value);
     }
 
-    /// <summary>Every role is deletable when no active friend holds it.</summary>
-    public bool CanDelete => AgentCount == 0;
+    /// <summary>Roles can always be deleted directly; friends keep their copied prompt.</summary>
+    public bool CanDelete => true;
 
     public bool ShowsDelete => true;
-
-    /// <summary>Why 删除 is not offered, in words; null when it is.</summary>
-    public string? DeleteUnavailableText => AgentCount > 0 ? Loc.F("Settings.0103", AgentCount) : null;
 
     public bool IsConfirmingDelete
     {
@@ -531,11 +537,6 @@ public sealed class RoleItem : ObservableObject
         }
 
         role = fresh;
-        if (!CanDelete)
-        {
-            CancelDelete();
-        }
-
         OnPropertyChanged(string.Empty);
         CommandManager.InvalidateRequerySuggested();
     }
@@ -550,7 +551,7 @@ public sealed class RoleItem : ObservableObject
 
     internal void Fail(string message) => Error = message;
 
-    private void CancelDelete()
+    internal void CancelDelete()
     {
         if (!IsBusy)
         {
@@ -562,14 +563,17 @@ public sealed class RoleItem : ObservableObject
     {
         if (!IsConfirmingDelete)
         {
+            owner.BeginConfirmDelete(this);
             Error = null;
             IsConfirmingDelete = true;
             return;
         }
 
-        await owner.DeleteAsync(this);
-        IsConfirmingDelete = false;
-        deleteKey = Guid.NewGuid().ToString("N");
+        if (await owner.DeleteAsync(this))
+        {
+            IsConfirmingDelete = false;
+            deleteKey = Guid.NewGuid().ToString("N");
+        }
     }
 }
 

@@ -1740,7 +1740,7 @@
                                         </StackPanel>
                                     </Border>
 
-                                    <!-- 角色卡片：标题行点一下展开 / 收起（ToggleButton，读屏念出展开状态），右侧“编辑”打开编辑窗口 -->
+                                    <!-- 角色卡片：标题行点一下展开 / 收起（ToggleButton，读屏念出展开状态），右侧“编辑”“删除角色”同行排列 -->
                                     <ItemsControl x:Name="RolesCatalog" ItemsSource="{Binding Items}" Focusable="False" AutomationProperties.Name="{loc:T Settings.0446}"
                                                   Visibility="{Binding HasItems, Converter={StaticResource VisibleWhen}}">
                                         <ItemsControl.ItemTemplate>
@@ -1748,18 +1748,27 @@
                                                 <Border Style="{StaticResource Secondary.FlatRow}" Padding="6,8,12,8">
                                                     <StackPanel>
                                                         <DockPanel>
-                                                            <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" VerticalAlignment="Center" Margin="8,0,0,0"
-                                                                    Command="{Binding EditCommand}" AutomationProperties.Name="{Binding EditAccessibleName}">
-                                                                <StackPanel Orientation="Horizontal">
-                                                                    <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE70F;" FontSize="12" Margin="0,1,6,0" />
-                                                                    <TextBlock Text="{loc:T Common.Edit}" />
-                                                                </StackPanel>
-                                                            </Button>
+                                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                                                <Button x:Name="RoleEditButton" Style="{StaticResource CardSecondaryButton}" VerticalAlignment="Center"
+                                                                        Command="{Binding EditCommand}" AutomationProperties.Name="{Binding EditAccessibleName}">
+                                                                    <StackPanel Orientation="Horizontal">
+                                                                        <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE70F;" FontSize="12" Margin="0,1,6,0" />
+                                                                        <TextBlock Text="{loc:T Common.Edit}" />
+                                                                    </StackPanel>
+                                                                </Button>
+                                                                <Button x:Name="RoleDeleteButton" Style="{StaticResource DangerGhostButton}" VerticalAlignment="Center"
+                                                                        MinHeight="32" Padding="10,6" FontSize="{DynamicResource Size.Menu}" Margin="6,0,0,0"
+                                                                        Command="{Binding DeleteCommand}" AutomationProperties.Name="{Binding DeleteAccessibleName}"
+                                                                        Visibility="{Binding IsConfirmingDelete, Converter={StaticResource CollapsedWhen}}">
+                                                                    <StackPanel Orientation="Horizontal">
+                                                                        <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE74D;" FontSize="12" Margin="0,1,6,0" />
+                                                                        <TextBlock Text="{loc:T Settings.0105}" />
+                                                                    </StackPanel>
+                                                                </Button>
+                                                            </StackPanel>
                                                             <ToggleButton Style="{StaticResource RoleHeaderToggle}" IsChecked="{Binding IsExpanded}"
                                                                           AutomationProperties.Name="{Binding HeaderAccessibleName}">
                                                                 <DockPanel>
-                                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding UsageText}" Visibility="{Binding AgentCount, Converter={StaticResource VisibleWhen}}" Style="{StaticResource Text.Caption}" FontWeight="Normal"
-                                                                               VerticalAlignment="Center" Margin="12,0,0,0" />
                                                                     <TextBlock FontSize="10" Margin="0,1,10,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}">
                                                                         <TextBlock.Style>
                                                                             <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
@@ -1772,21 +1781,29 @@
                                                                             </Style>
                                                                         </TextBlock.Style>
                                                                     </TextBlock>
-                                                                    <StackPanel Orientation="Horizontal">
-                                                                        <TextBlock Text="{Binding DisplayName}" FontSize="{DynamicResource Size.MenuLead}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
-                                                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                                                    </StackPanel>
+                                                                    <TextBlock Text="{Binding DisplayName}" FontSize="{DynamicResource Size.MenuLead}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
+                                                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                                                 </DockPanel>
                                                             </ToggleButton>
                                                         </DockPanel>
 
-                                                        <!-- 展开后只读：能做的事、角色提示词；自定义角色在这里删除（两步确认） -->
+                                                        <Border x:Name="RoleDeleteConfirm" Style="{StaticResource Secondary.CalloutWarning}" Margin="10,6,0,4"
+                                                                Visibility="{Binding IsConfirmingDelete, Converter={StaticResource VisibleWhen}}">
+                                                            <DockPanel>
+                                                                <Button x:Name="RoleConfirmDeleteButton" DockPanel.Dock="Right" Content="{Binding DeleteText}" Command="{Binding DeleteCommand}"
+                                                                        Style="{StaticResource DangerGhostButton}" AutomationProperties.Name="{Binding DeleteAccessibleName}" />
+                                                                <Button x:Name="RoleCancelDeleteButton" DockPanel.Dock="Right" Content="{loc:T Common.Cancel}" Command="{Binding CancelDeleteCommand}"
+                                                                        Style="{StaticResource CardSecondaryButton}" Margin="0,0,6,0" AutomationProperties.Name="{loc:T Settings.0449}" />
+                                                                <TextBlock Text="{loc:T Settings.0450}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,10,0"
+                                                                           behaviors:LiveRegion.IsLive="True" />
+                                                            </DockPanel>
+                                                        </Border>
+                                                        <TextBlock x:Name="RoleItemError" behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}"
+                                                                   Margin="10,4,0,0" Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
+
+                                                        <!-- 展开后只读查看角色提示词 -->
                                                         <StackPanel Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}" Margin="30,4,0,8"
                                                                     behaviors:Motion.RevealOffsetY="-6">
-                                                            <TextBlock Text="{loc:T Settings.0447}" Style="{StaticResource Text.Section}" Visibility="Collapsed" />
-                                                            <TextBlock Text="{Binding PermissionSummary}" FontWeight="Medium" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" FontSize="{DynamicResource Size.MenuBody}" Visibility="Collapsed" />
-                                                            <TextBlock Text="{Binding PermissionSummaryDetail}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" Visibility="Collapsed" />
-
                                                             <TextBlock Text="{loc:T Settings.0448}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,6" />
                                                             <Border Style="{StaticResource Secondary.InsetPanel}">
                                                                 <TextBlock Text="{Binding PromptText}" TextWrapping="Wrap" FontSize="{DynamicResource Size.MenuBody}">
@@ -1803,37 +1820,6 @@
                                                                     </TextBlock.Style>
                                                                 </TextBlock>
                                                             </Border>
-
-                                                            <StackPanel Margin="0,12,0,0" Visibility="{Binding ShowsDelete, Converter={StaticResource VisibleWhen}}">
-                                                                <StackPanel Orientation="Horizontal">
-                                                                    <Button Command="{Binding DeleteCommand}" AutomationProperties.Name="{Binding DeleteAccessibleName}">
-                                                                        <Button.Style>
-                                                                            <Style TargetType="Button" BasedOn="{StaticResource DangerGhostButton}">
-                                                                                <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
-                                                                                <Style.Triggers>
-                                                                                    <DataTrigger Binding="{Binding IsConfirmingDelete}" Value="True">
-                                                                                        <Setter Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
-                                                                                        <Setter Property="Padding" Value="14,6" />
-                                                                                    </DataTrigger>
-                                                                                </Style.Triggers>
-                                                                            </Style>
-                                                                        </Button.Style>
-                                                                        <StackPanel Orientation="Horizontal">
-                                                                            <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE74D;" FontSize="12" Margin="0,1,6,0" />
-                                                                            <TextBlock Text="{Binding DeleteText}" />
-                                                                        </StackPanel>
-                                                                    </Button>
-                                                                    <Button Style="{StaticResource GhostButton}" Content="{loc:T Common.Cancel}" FontSize="{DynamicResource Size.Menu}" Margin="6,0,0,0" Command="{Binding CancelDeleteCommand}"
-                                                                            AutomationProperties.Name="{loc:T Settings.0449}" Visibility="{Binding IsConfirmingDelete, Converter={StaticResource VisibleWhen}}" />
-                                                                </StackPanel>
-                                                                <TextBlock Text="{Binding DeleteUnavailableText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="2,6,0,0"
-                                                                           Visibility="{Binding DeleteUnavailableText, Converter={StaticResource VisibleWhen}}" />
-                                                                <TextBlock Text="{loc:T Settings.0450}" Style="{StaticResource Text.Caption}" Margin="2,6,0,0"
-                                                                           Foreground="{DynamicResource Brush.Warning}" behaviors:LiveRegion.IsLive="True"
-                                                                           Visibility="{Binding IsConfirmingDelete, Converter={StaticResource VisibleWhen}}" />
-                                                                <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}"
-                                                                           Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
-                                                            </StackPanel>
                                                         </StackPanel>
                                                     </StackPanel>
                                                 </Border>

@@ -539,11 +539,14 @@ public sealed partial class AdminService : IAdminService
                     role?.RoleKey ?? string.Empty,
                     responsibilities,
                     avatar,
-                    permissions);
+                    permissions,
+                    role?.DisplayName,
+                    role?.Prompt,
+                    role?.Version ?? 0);
 
                 context.Session.Add(agent);
 
-                return Task.FromResult(ToAdminView(agent, ConnectorPresence.None, role?.DisplayName));
+                return Task.FromResult(ToAdminView(agent, ConnectorPresence.None, agent.RoleDisplayName));
             },
             cancellationToken: cancellationToken);
     }
@@ -600,7 +603,10 @@ public sealed partial class AdminService : IAdminService
                     roleChanged ? newRole?.RoleKey ?? string.Empty : null,
                     responsibilities,
                     avatar,
-                    command.ShowThoughts);
+                    command.ShowThoughts,
+                    roleChanged ? newRole?.DisplayName : null,
+                    roleChanged ? (newRole?.Prompt ?? string.Empty) : null,
+                    roleChanged ? (newRole?.Version ?? 0) : null);
                 if (command.DefaultConnectorId is { } requestedDefault)
                 {
                     if (requestedDefault == Guid.Empty)
@@ -658,7 +664,7 @@ public sealed partial class AdminService : IAdminService
                 return Task.FromResult(ToAdminView(
                     agent,
                     ConnectorPresence.For(context.Session, agent.Id),
-                    newRole?.DisplayName ?? TeamRoleRules.DisplayName(context.Session, agent.TeamId, agent.Role),
+                    agent.RoleDisplayName,
                     AgentLifetimeCosts.One(context.Session, agent.Id),
                     AgentQuotas.One(context.Session, agent.Id, clock.UtcNow)));
             },
@@ -989,7 +995,10 @@ public sealed partial class AdminService : IAdminService
                     role?.RoleKey ?? string.Empty,
                     string.Empty,
                     avatar,
-                    TeamRoleRules.DefaultPermissions(role));
+                    TeamRoleRules.DefaultPermissions(role),
+                    role?.DisplayName,
+                    role?.Prompt,
+                    role?.Version ?? 0);
                 context.Session.Add(agent);
 
                 var connector = Connector.Create(
@@ -1826,16 +1835,7 @@ public sealed partial class AdminService : IAdminService
                 var role = context.Session.Query<TeamRole>().SingleOrDefault(item => item.TeamId == teamId && item.RoleKey == roleKey)
                     ?? throw Fail.NotFound("Role");
 
-                var inUse = CountActiveAgents(context.Session, teamId, role.RoleKey);
-                if (inUse > 0)
-                {
-                    throw new BusinessException(
-                        BusinessErrorCodes.RoleInUse,
-                        "Friends still have this role; give them another role first.",
-                        new Dictionary<string, object?> { ["agent_count"] = inUse });
-                }
-
-                // Archived friends may keep the key; their role display name becomes null.
+                // Roles are copied when assigned to friends; deleting the role leaves assigned copies intact.
                 context.Session.Remove(role);
                 return Task.FromResult(new OkResult { Ok = true });
             },
@@ -1998,7 +1998,6 @@ public sealed partial class AdminService : IAdminService
             .ToList();
 
         var presence = ConnectorPresence.Load(session, agents.Select(agent => agent.Id).ToArray());
-        var roleNames = TeamRoleRules.DisplayNames(session, teamId);
 
         var lifetimeCosts = AgentLifetimeCosts.Load(session, agents.Select(agent => agent.Id).ToArray());
         var quotas = AgentQuotas.Load(session, agents.Select(agent => agent.Id).ToArray(), clock.UtcNow);
@@ -2009,7 +2008,7 @@ public sealed partial class AdminService : IAdminService
                 .Select(agent => ToAdminView(
                     agent,
                     presence.GetValueOrDefault(agent.Id, ConnectorPresence.None),
-                    roleNames.GetValueOrDefault(agent.Role), lifetimeCosts.GetValueOrDefault(agent.Id), quotas.GetValueOrDefault(agent.Id)))
+                    agent.RoleDisplayName, lifetimeCosts.GetValueOrDefault(agent.Id), quotas.GetValueOrDefault(agent.Id)))
                 .ToArray()
         };
     }
@@ -2284,11 +2283,6 @@ public sealed partial class AdminService : IAdminService
             .Where(clone => clone.TeamId == teamId)
             .Select(clone => clone.AgentId);
         return session.Query<Agent>().Count(agent => agent.TeamId == teamId && !branchCloneIds.Contains(agent.Id));
-    }
-
-    private static int CountActiveAgents(IDataSession session, Guid teamId, string roleKey)
-    {
-        return session.Query<Agent>().Count(agent => agent.TeamId == teamId && agent.Role == roleKey && !agent.Archived);
     }
 
     private static int CountOrdinaryActiveAgents(IDataSession session, Guid teamId, string roleKey)

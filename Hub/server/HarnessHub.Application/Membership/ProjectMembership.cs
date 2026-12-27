@@ -130,7 +130,6 @@ internal static class ProjectMembership
             .ToDictionary(item => item.AgentId, item => item.Count);
 
         var presence = ConnectorPresence.Load(session, agents.Keys);
-        var roleNames = TeamRoleRules.DisplayNames(session, project.TeamId);
 
         return new MembersResult
         {
@@ -152,7 +151,7 @@ internal static class ProjectMembership
                         receipts.GetValueOrDefault(member.AgentId)?.UpdatedAt,
                         connection.ActiveCount,
                         connection.LastSeenAt,
-                        roleNames.GetValueOrDefault(agent.Role));
+                        agent.RoleDisplayName);
                 })
                 .OrderBy(member => member.Name, StringComparer.Ordinal)
                 .ToArray()

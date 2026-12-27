@@ -372,6 +372,9 @@ internal sealed class AgentConfiguration : IEntityTypeConfiguration<Agent>
         builder.Property(x => x.TeamId).HasColumnName("team_id").IsRequired();
         builder.Property(x => x.Name).HasColumnName("name").HasMaxLength(80).IsRequired();
         builder.Property(x => x.Role).HasColumnName("role").HasMaxLength(40).IsRequired();
+        builder.Property(x => x.RoleDisplayName).HasColumnName("role_display_name").HasMaxLength(TeamRole.MaxDisplayNameLength);
+        builder.Property(x => x.RolePrompt).HasColumnName("role_prompt").HasDefaultValue(string.Empty).IsRequired();
+        builder.Property(x => x.RoleVersion).HasColumnName("role_version").HasDefaultValue(0).IsRequired();
         builder.Property(x => x.Responsibilities).HasColumnName("responsibilities").IsRequired();
         builder.Property(x => x.AvatarRef).HasColumnName("avatar_ref").HasMaxLength(500);
         builder.Property(x => x.Permissions).HasColumnName("permissions_json").IsRequired().HasJsonList();

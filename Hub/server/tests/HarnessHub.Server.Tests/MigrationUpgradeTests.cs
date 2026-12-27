@@ -457,6 +457,8 @@ public sealed class MigrationUpgradeTests : IDisposable
 
         var agent = await context.Agents.AsNoTracking().SingleAsync(item => item.Id == agentId);
         Assert.Equal(kept.RoleKey, agent.Role);
+        Assert.Equal("旧评审", agent.RoleDisplayName);
+        Assert.Equal("保留这段提示词", agent.RolePrompt);
         Assert.Equal(new[] { "messages.send", "reviews.submit" }, agent.Permissions);
         Assert.Equal(3, agent.Version);
 
@@ -495,8 +497,65 @@ public sealed class MigrationUpgradeTests : IDisposable
 
         var agent = await context.Agents.AsNoTracking().SingleAsync(item => item.Id == agentId);
         Assert.Equal(string.Empty, agent.Role);
+        Assert.Null(agent.RoleDisplayName);
+        Assert.Equal(string.Empty, agent.RolePrompt);
+        Assert.Equal(0, agent.RoleVersion);
         Assert.Equal(new[] { "messages.send", "runs.execute" }, agent.Permissions);
         Assert.Equal(2, agent.Version);
+    }
+
+    [Fact]
+    public async Task Upgrading_backfills_copied_role_prompt_snapshot_and_model_has_no_pending_changes()
+    {
+        await using var connection = new SqliteConnection($"Data Source={Path.Combine(directory, "role-snapshot.db")};Pooling=False");
+        await connection.OpenAsync();
+        await using var context = new HarnessHubDbContext(
+            new DbContextOptionsBuilder<HarnessHubDbContext>().UseSqlite(connection).Options);
+
+        await context.GetService<IMigrator>().MigrateAsync("20261224062917_AddMemberTurnSnapshots");
+
+        var teamId = Guid.NewGuid();
+        var activeWithRole = Guid.NewGuid();
+        var activeNoRole = Guid.NewGuid();
+        var archivedOrphanRole = Guid.NewGuid();
+        await using (var seed = connection.CreateCommand())
+        {
+            seed.CommandText = """
+                INSERT INTO teams (id, name, created_at) VALUES ($team, 'SnapshotTeam', '2026-12-24T08:00:00.000Z');
+                INSERT INTO team_roles (team_id, role_key, display_name, prompt, permissions, version, created_at, updated_at)
+                    VALUES ($team, 'custom-aabbccdd', '测试审查', '老库里的提示词', '["messages.send","runs.execute"]', 3, '2026-12-24T08:00:00.000Z', '2026-12-24T08:00:00.000Z');
+                INSERT INTO agents (id, team_id, name, role, responsibilities, avatar_ref, permissions_json, archived, show_thoughts, version)
+                    VALUES
+                        ($withRole, $team, 'Assigned', 'custom-aabbccdd', 'extra', NULL, '["messages.send","runs.execute"]', 0, 1, 2),
+                        ($noRole, $team, 'Plain', '', '', NULL, '["messages.send","runs.execute"]', 0, 1, 1),
+                        ($orphan, $team, 'Archived', 'custom-deadbeef', '', NULL, '["messages.send"]', 1, 1, 4);
+                """;
+            seed.Parameters.AddWithValue("$team", teamId.ToString());
+            seed.Parameters.AddWithValue("$withRole", activeWithRole.ToString());
+            seed.Parameters.AddWithValue("$noRole", activeNoRole.ToString());
+            seed.Parameters.AddWithValue("$orphan", archivedOrphanRole.ToString());
+            await seed.ExecuteNonQueryAsync();
+        }
+
+        await context.Database.MigrateAsync();
+        Assert.Empty(await context.Database.GetPendingMigrationsAsync());
+        Assert.False(context.Database.HasPendingModelChanges());
+
+        var agents = await context.Agents.AsNoTracking().ToDictionaryAsync(item => item.Id);
+        Assert.Equal("测试审查", agents[activeWithRole].RoleDisplayName);
+        Assert.Equal("老库里的提示词", agents[activeWithRole].RolePrompt);
+        Assert.Equal(3, agents[activeWithRole].RoleVersion);
+        Assert.True(agents[activeWithRole].HasRoleSnapshot);
+
+        Assert.Null(agents[activeNoRole].RoleDisplayName);
+        Assert.Equal(string.Empty, agents[activeNoRole].RolePrompt);
+        Assert.Equal(0, agents[activeNoRole].RoleVersion);
+        Assert.False(agents[activeNoRole].HasRoleSnapshot);
+
+        Assert.Null(agents[archivedOrphanRole].RoleDisplayName);
+        Assert.Equal(string.Empty, agents[archivedOrphanRole].RolePrompt);
+        Assert.Equal(0, agents[archivedOrphanRole].RoleVersion);
+        Assert.False(agents[archivedOrphanRole].HasRoleSnapshot);
     }
 
     [Fact]

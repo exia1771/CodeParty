@@ -164,8 +164,6 @@ public sealed partial class QueryService : IQueryService
             truncated = messages.Count > limit;
         }
         var self = session.QueryNoTracking<Agent>().Single(agent => agent.Id == principal.AgentId.Value);
-        var role = session.QueryNoTracking<TeamRole>()
-            .SingleOrDefault(item => item.TeamId == self.TeamId && item.RoleKey == self.Role);
         var eventCursor = session.QueryNoTracking<EventRecord>()
             .Where(record => record.ProjectId == projectId)
             .Select(record => (long?)record.Seq)
@@ -179,14 +177,14 @@ public sealed partial class QueryService : IQueryService
             AgentId = principal.AgentId.Value,
             ConnectorId = principal.ConnectorId.Value,
             AgentName = self.Name,
-            Role = role is null
+            Role = !self.HasRoleSnapshot
                 ? null
                 : new ParticipationRoleView
                 {
-                    Key = role.RoleKey,
-                    DisplayName = role.DisplayName,
-                    Prompt = role.Prompt,
-                    Version = role.Version
+                    Key = self.Role,
+                    DisplayName = self.RoleDisplayName ?? string.Empty,
+                    Prompt = self.RolePrompt,
+                    Version = self.RoleVersion > 0 ? self.RoleVersion : 1
                 },
             AgentPreferences = self.Responsibilities,
             AgentVersion = self.Version,

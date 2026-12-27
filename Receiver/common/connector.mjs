@@ -234,6 +234,7 @@ export class Connector {
     this.routes = new Map();
     this.interactionRoutes = new Map();
     this.personaSeen = new Map();
+    this.personaRoleSubmitted = new Map();
     this.workspaceSnapshotChain = Promise.resolve();
     this.discoveryChain = Promise.resolve();
     // projectId → event seq the Hub last accepted an inbox.ack through.
@@ -484,6 +485,7 @@ export class Connector {
       const wasReady = this.nativeReady;
       this.nativeReady = false;
       this.personaSeen.clear();
+      this.personaRoleSubmitted.clear();
       for (const route of this.routes.values()) {
         this.invalidatePromptContext(route);
         route.liveActivity?.finish('unknown');
@@ -2853,7 +2855,20 @@ export class Connector {
       const workspace = route.pendingWorkspaceIntent;
       route.pendingWorkspaceIntent = null;
       if (!newerWorkspaceIntent(workspace, route.binding.workspace)) continue;
+      const previousGeneration = route.binding.workspace?.generation;
       route.binding = { ...route.binding, workspace };
+      if (!this.branchSessionsOn() && workspace.generation > (previousGeneration ?? -1) && this.hub?.get) {
+        try {
+          const context = await this.hub.get(`/api/v1/projects/${route.binding.project.project_id}/participation/context`,
+            { membership_id: route.binding.membershipId, ...(workspace.branch_id ? { branch_id: workspace.branch_id } : {}) });
+          if (!this.current(route)) return;
+          if (context?.membership_id === route.binding.membershipId && context?.connector_id === route.binding.connectorId
+            && context?.agent_id === route.binding.agentId) {
+            route.binding = { ...route.binding, contextVersion: context.context_version ?? route.binding.contextVersion,
+              showThoughts: context.show_thoughts === true, persona: this.personaOfContext(context) };
+          }
+        } catch { /* best-effort persona refresh before opening a new workspace generation */ }
+      }
       this.confirmedHistory(route);
       route.signature = null;
       await this.applyWorkspace(route);
@@ -3156,7 +3171,10 @@ export class Connector {
     if (!previous) route.modelFirstInputPending = true;
     route.error = null;
     const hasHistory = this.runtime.hasThreadHistory?.(threadId) === true;
-    if (threadId !== previous) route.insights = this.harness.createInsights({ freshSession: !hasHistory, source: this.harness.insightsSource });
+    if (threadId !== previous) {
+      route.threadResumed = hasHistory ? threadId : null;
+      route.insights = this.harness.createInsights({ freshSession: !hasHistory, source: this.harness.insightsSource });
+    }
     route.insights.setMetadata(this.runtime.getMetadata?.(threadId));
     await this.ensureCostSession(route, threadId !== previous && !hasHistory);
     await this.store.setBinding(this.routeKey(route), { ...this.store.binding(this.routeKey(route)), membershipId: route.binding.membershipId,
@@ -4597,14 +4615,15 @@ export class Connector {
       return;
     } finally { route.programOpening = false; await this.observeProgramInstance(); }
     if (!this.current(route)) { await this.runtime.close(threadId); return; }
+    const resumed = Boolean(savedThreadId && threadId === savedThreadId) && (this.runtime.wasResumed?.(threadId) ?? true);
     route.threadId = threadId;
-    route.threadResumed = savedThreadId ? threadId : null;
+    route.threadResumed = resumed ? threadId : null;
     route.modelFirstInputPending = true;
-    if (!savedThreadId && !this.modelSettings.managed(this.modelIdentity(route)))
+    if (!resumed && !this.modelSettings.managed(this.modelIdentity(route)))
       this.observeNativeModelDefault(this.runtime.getMetadata?.(threadId));
-    route.insights = this.harness.createInsights({ freshSession: !savedThreadId, source: this.harness.insightsSource });
+    route.insights = this.harness.createInsights({ freshSession: !resumed, source: this.harness.insightsSource });
     route.insights.setMetadata(this.runtime.getMetadata?.(threadId));
-    await this.ensureCostSession(route, !savedThreadId);
+    await this.ensureCostSession(route, !resumed);
     await this.store.setBinding(this.routeKey(route), { ...this.store.binding(this.routeKey(route)),
       membershipId: route.binding.membershipId, agentId: route.binding.agentId,
       connectorId: route.binding.connectorId, contextVersion: route.binding.contextVersion, sessionId: threadId,
@@ -4620,9 +4639,13 @@ export class Connector {
   }
 
   invalidatePromptContext(route, threadId = route.threadId) {
-    const seen = threadId ? this.personaSeen.get(threadId) : null;
-    // Keep only the old hashes, so clearing a role after compaction can still
-    // explicitly supersede it. The receipt is no longer valid for dedup.
+    let seen = threadId ? this.personaSeen.get(threadId) : null;
+    const pending = threadId && route.personaInFlight?.threadId === threadId ? route.personaInFlight : null;
+    if (pending && (!seen || pending.sequence > seen.sequence)) {
+      seen = { ...pending.snapshot, sequence: pending.sequence };
+    }
+    // Keep only the latest hashes, so clearing a supplement after compaction can still
+    // explicitly supersede it and an already-started session never re-injects a role.
     if (seen) this.personaSeen.set(threadId, { ...seen, invalidated: true });
     route.personaEpoch = (route.personaEpoch ?? 0) + 1;
     route.personaInFlight = null;
@@ -4778,26 +4801,43 @@ export class Connector {
     const pending = considerPending ? route.personaInFlight : null;
     if (pending?.threadId === threadId && pending.epoch === (route.personaEpoch ?? 0) &&
       (!seen || pending.sequence > seen.sequence)) seen = { ...pending.snapshot, sequence: pending.sequence };
-    const roleUpdated = seen !== undefined && seen.role !== snapshot.role;
+    const resumed = Boolean(threadId && route.threadResumed === threadId);
+    const sameContextSeen = seen !== undefined && seen.context === snapshot.context;
+    const roleSubmitted = this.hasPersonaRoleSubmitted(threadId, snapshot.context);
+    // Role prompts are copied at friend assignment time and injected only once when creating a new session.
+    // Existing sessions (subsequent turns, resumed threads, submitted-then-interrupted turns, steers,
+    // compaction, recovery) continue untouched.
+    const includeRole = !resumed && !sameContextSeen && !roleSubmitted && Boolean(snapshot.role);
+
     const preferencesUpdated = seen !== undefined && seen.preferences !== snapshot.preferences;
-    const hasText = Boolean(snapshot.role || snapshot.preferences);
-    const refresh = force || !seen || seen.invalidated || seen.context !== snapshot.context;
-    // On a resumed thread the Receiver may have no receipt for a role which
-    // the user has since cleared. A known empty setting is authoritative too.
-    if (!hasText) {
-      return roleUpdated || preferencesUpdated || (refresh && route.binding.persona != null)
-        ? { ...persona, roleUpdated, preferencesUpdated, cleared: true } : null;
+    const preferencesRefresh = force || !sameContextSeen || seen.invalidated;
+    const clearPreferences = !snapshot.preferences && (preferencesUpdated
+      || (preferencesRefresh && route.binding.persona != null));
+    const includePreferences = Boolean(snapshot.preferences) && (preferencesRefresh || preferencesUpdated);
+    const referencePreferences = Boolean(snapshot.preferences) && !includePreferences && reference;
+
+    if (!includeRole && !includePreferences && !clearPreferences && !referencePreferences) return null;
+    if (!includeRole && !includePreferences && !clearPreferences && referencePreferences) {
+      return { role: null, preferences: persona.preferences, agentVersion: persona.agentVersion, referenceOnly: true };
     }
-    if (!refresh && !roleUpdated && !preferencesUpdated) {
-      return reference ? { ...persona, referenceOnly: true } : null;
-    }
-    return { ...persona, roleUpdated, preferencesUpdated,
-      // A resumed or compacted context can still contain the former value of
-      // an absent component even when the other component is nonempty. The
-      // current snapshot must explicitly supersede both on a full refresh.
-      ...(refresh && route.binding.persona != null ? { cleared: {
-        role: !snapshot.role, preferences: !snapshot.preferences,
-      } } : {}) };
+    return {
+      role: includeRole ? persona.role : null,
+      preferences: includePreferences ? persona.preferences : null,
+      agentVersion: persona.agentVersion,
+      roleUpdated: false,
+      preferencesUpdated,
+      ...(clearPreferences ? { cleared: { role: false, preferences: true } } : {}),
+    };
+  }
+
+  hasPersonaRoleSubmitted(threadId, context) {
+    return Boolean(threadId && context && this.personaRoleSubmitted?.get(threadId) === context);
+  }
+
+  recordPersonaRoleSubmitted(route, receipt) {
+    if (!receipt?.threadId || !this.current(route) || route.threadId !== receipt.threadId ||
+      this.personaSnapshot(route).context !== receipt.snapshot.context) return;
+    (this.personaRoleSubmitted ??= new Map()).set(receipt.threadId, receipt.snapshot.context);
   }
 
   preparePersonaInput(route, text, { threadId = route.threadId, reference = true, force = false, considerPending = false } = {}) {
@@ -4813,8 +4853,9 @@ export class Connector {
   recordPersonaSeen(route, receipt) {
     if (!receipt?.threadId || !this.current(route) || route.threadId !== receipt.threadId ||
       (route.personaEpoch ?? 0) !== receipt.epoch || this.personaSnapshot(route).context !== receipt.snapshot.context) return;
+    (this.personaRoleSubmitted ??= new Map()).set(receipt.threadId, receipt.snapshot.context);
     const previous = this.personaSeen.get(receipt.threadId);
-    // A later accepted steer can carry a newer role. The original turn's
+    // A later accepted steer can carry a newer supplement. The original turn's
     // eventual completion must not overwrite that receipt with an old value.
     if (previous?.context === receipt.snapshot.context && previous.sequence > receipt.sequence) return;
     this.personaSeen.set(receipt.threadId, { ...receipt.snapshot, sequence: receipt.sequence });
@@ -5142,6 +5183,8 @@ export class Connector {
       let outcome = 'unknown';
       let steering;
       let retainExecution = false;
+      let personaInput = null;
+      let hadRoleSubmitted = false;
       const timingFields = tracePrompt ? { ...promptLogFields, turnAttempt: ++turnAttempt } : null;
       try {
         // Both checks run before this attempt submits anything to the native session. A changed
@@ -5171,6 +5214,7 @@ export class Connector {
             throw Object.assign(fault('PARTICIPATION_STALE'), { nativeInputNotSubmitted: true });
           execution.nativeStarted = true;
           noteInputSubmitted(threadId);
+          if (personaInput) this.recordPersonaRoleSubmitted(route, personaInput.receipt);
           this.log.info('prompt-start', timingFields ? {
             ...timingFields, session, sessionOpenMs, sincePreparingMs: Math.round(performance.now() - preparingTick),
           } : { eventId: item.eventId });
@@ -5208,8 +5252,9 @@ export class Connector {
         // Render the current role at the real submission boundary, not when
         // fetching the source message. This avoids marking a newer setting as
         // delivered if it changes while the native thread is opening/running.
-        const personaInput = this.preparePersonaInput(route, promptText, { threadId,
+        personaInput = this.preparePersonaInput(route, promptText, { threadId,
           reference: !nativeInputSubmitted && !followup && !recovery, force: Boolean(recovery) });
+        hadRoleSubmitted = this.hasPersonaRoleSubmitted(threadId, personaInput.receipt.snapshot.context);
         route.personaInFlight = personaInput.receipt;
         route.pendingTurnMessage = this.usageSync.memberTurnSnapshots && !nativeInputSubmitted && !followup &&
           item.type === 'message.created' ? item.eventId : null;
@@ -5222,6 +5267,8 @@ export class Connector {
             },
             ...(images.length ? { images } : {}), route: this.nativeRoute(route) });
           if (result.status === 'completed') this.recordPersonaSeen(route, personaInput.receipt);
+          else if (this.runtime.inputSubmissionNotifications !== true)
+            this.recordPersonaRoleSubmitted(route, personaInput.receipt);
         } finally {
           if (route.personaInFlight === personaInput.receipt) route.personaInFlight = null;
           route.pendingTurnMessage = null;
@@ -5250,8 +5297,18 @@ export class Connector {
       } catch (error) {
         outcome = 'error';
         if (answeredInteractionId) await this.delivery(id, answeredInteractionId, 'unknown').catch(() => {});
+        const roleNotSubmitted = error?.nativeInputNotSubmitted === true
+          || (error?.requestRejected === true && error?.nativeTurnStarted !== true);
+        if (roleNotSubmitted && !hadRoleSubmitted && personaInput
+          && this.personaRoleSubmitted?.get(threadId) === personaInput.receipt.snapshot.context) {
+          this.personaRoleSubmitted.delete(threadId);
+        }
         if (error.nativeInputNotSubmitted === true && !nativeInputSubmitted) execution.nativeStarted = false;
-        else noteInputSubmitted(threadId);
+        else {
+          noteInputSubmitted(threadId);
+          if (!roleNotSubmitted && personaInput && this.runtime.inputSubmissionNotifications !== true)
+            this.recordPersonaRoleSubmitted(route, personaInput.receipt);
+        }
         if (/^EXTENSIONS_/.test(error?.code ?? '')) await this.failExtensions(route, error);
         throw error;
       }
@@ -5404,16 +5461,17 @@ export class Connector {
           await this.runtime.close(threadId);
           throw fault('PERMISSION_MODE_UNCONFIRMED');
         }
+        const resumed = Boolean(savedThreadId && threadId === savedThreadId) && (this.runtime.wasResumed?.(threadId) ?? true);
         route.threadId = threadId;
-        route.threadResumed = savedThreadId ? threadId : null;
+        route.threadResumed = resumed ? threadId : null;
         route.modelFirstInputPending = true;
-        if (!savedThreadId && !this.modelSettings.managed(this.modelIdentity(route)))
+        if (!resumed && !this.modelSettings.managed(this.modelIdentity(route)))
           this.observeNativeModelDefault(this.runtime.getMetadata?.(threadId));
           // The open response can emit metadata before this route has its thread ID.
         // Read the adapter's safe snapshot after binding; no raw frame is retained.
-        route.insights = this.harness.createInsights({ freshSession: !savedThreadId, source: this.harness.insightsSource });
+        route.insights = this.harness.createInsights({ freshSession: !resumed, source: this.harness.insightsSource });
         route.insights.setMetadata(this.runtime.getMetadata?.(threadId));
-        await this.ensureCostSession(route, !savedThreadId);
+        await this.ensureCostSession(route, !resumed);
         await this.store.setBinding(this.routeKey(route), { membershipId: route.binding.membershipId, agentId: route.binding.agentId,
           connectorId: route.binding.connectorId, contextVersion: route.binding.contextVersion, sessionId: threadId,
           ...(permissionMode ? workspaceFields(intent, route.workspace.receipt) : {}) });

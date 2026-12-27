@@ -1334,11 +1334,37 @@ test('authentication errors have a stable code without exposing server text', as
   await assert.rejects(runtime.open(), error => error.code === 'CODEX_AUTH_REQUIRED' && !error.message.includes('synthetic-secret'));
 });
 
-test('rejected turn/start leaves an idle closable thread', async t => {
+test('rejected turn/start leaves an idle closable thread and marks the input unsubmitted before turn creation', async t => {
   const { runtime } = await setup(t, 'turn-error');
   await runtime.start();
   const id = await runtime.open();
-  await assert.rejects(runtime.prompt(id, 'synthetic failed request'), { code: 'CODEX_REQUEST_FAILED' });
+  await assert.rejects(runtime.prompt(id, 'synthetic failed request'), error => {
+    assert.equal(error.code, 'CODEX_REQUEST_FAILED');
+    assert.equal(error.requestRejected, true);
+    assert.equal(error.nativeInputNotSubmitted, true);
+    assert.notEqual(error.nativeTurnStarted, true);
+    return true;
+  });
+  await runtime.close(id);
+});
+
+test('timed-out turn/start keeps delivery uncertain without marking nativeInputNotSubmitted', async t => {
+  const { runtime } = await setup(t);
+  await runtime.start();
+  const id = await runtime.open();
+  const originalRequest = runtime._request.bind(runtime);
+  runtime._request = (method, params, timeoutMs) => method === 'turn/start'
+    ? Promise.reject(Object.assign(new Error('synthetic turn/start timeout'), { code: 'TIMEOUT' }))
+    : originalRequest(method, params, timeoutMs);
+  await assert.rejects(runtime.prompt(id, 'synthetic timed-out start'), error => {
+    assert.equal(error.code, 'TIMEOUT');
+    assert.notEqual(error.requestRejected, true);
+    assert.notEqual(error.nativeInputNotSubmitted, true);
+    return true;
+  });
+  assert.ok(runtime.threads.get(id)?.active, 'timed-out turn/start keeps the thread busy as an uncertain orphan turn');
+  runtime._notification('turn/started', { threadId: id, turn: { id: 'synthetic-late-timeout', status: 'inProgress' } });
+  runtime._notification('turn/completed', { threadId: id, turn: { id: 'synthetic-late-timeout', status: 'completed' } });
   await runtime.close(id);
 });
 

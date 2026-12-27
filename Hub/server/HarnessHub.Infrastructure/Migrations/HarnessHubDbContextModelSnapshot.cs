@@ -94,6 +94,24 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("role");
 
+                    b.Property<string>("RoleDisplayName")
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("role_display_name");
+
+                    b.Property<string>("RolePrompt")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("")
+                        .HasColumnName("role_prompt");
+
+                    b.Property<int>("RoleVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(0)
+                        .HasColumnName("role_version");
+
                     b.Property<bool>("ShowThoughts")
                         .HasColumnType("INTEGER")
                         .HasColumnName("show_thoughts");
