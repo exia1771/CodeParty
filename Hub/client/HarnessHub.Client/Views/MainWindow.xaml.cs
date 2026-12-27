@@ -1318,12 +1318,11 @@ public partial class MainWindow : Window
     private void OnQuickSettingsVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
     {
         if (args.NewValue is not true) return;
-        // The gear scales around its centre on hover/press. Use its resting fill bounds.
+        // Anchor the card's lower left above the icon, independent of hover/press scaling.
         var gear = Rail.SettingsAction;
-        var half = new Vector(gear.ActualWidth / 2, gear.ActualHeight / 2);
-        var origin = gear.TranslatePoint((Point)half, Root) - half;
-        var inset = gear.BorderThickness;
-        Settings.Margin = new Thickness(origin.X + inset.Left, 16, 0, Root.ActualHeight - origin.Y - inset.Top);
+        var center = gear.TranslatePoint(new Point(gear.ActualWidth / 2, gear.ActualHeight / 2), Root);
+        var top = center.Y - gear.ActualHeight / 2 + gear.BorderThickness.Top;
+        Settings.Margin = new Thickness(center.X, 16, 0, Root.ActualHeight - top + 4);
         Motion.Pop(Settings);
         Settings.RenderTransformOrigin = new Point(0, 1);
     }

@@ -33,10 +33,14 @@ internal static class UiStateChecks
             store.SetDraft(b, "很快被清空");
             store.SetDraft(b, "");
             store.FlushDraft(b, "关闭前最后一句");
+            var main = new UiStateStore.ChatWindowState(a, branch, UiStateStore.ChatWindowKind.Main);
+            var popOut = new UiStateStore.ChatWindowState(b, branchC, UiStateStore.ChatWindowKind.Branch);
+            store.SetLastWindow(popOut, main);
             Wait(store.DisposeAsync().AsTask());
 
             var reopened = new UiStateStore(directory);
             var saved = Wait(reopened.LoadAsync());
+            Assert(saved.MainWindow == main && saved.LastWindow == popOut, "the two window selections did not survive restart");
             Assert(saved.ReadThrough.GetValueOrDefault(a) == 40, "the read position only moves forward and survives a restart");
             Assert(saved.ViewedBranches.GetValueOrDefault(a) == branch, "the chosen branch survives a restart");
             Assert(saved.Drafts.GetValueOrDefault(b) == "关闭前最后一句", "a flushed draft is written even when closing before the debounce");
@@ -54,7 +58,11 @@ internal static class UiStateChecks
             Wait(reopened.DisposeAsync().AsTask());
             var checking = new UiStateStore(directory);
             var cleared = Wait(checking.LoadAsync());
+            Assert(cleared.MainWindow == main && cleared.LastWindow is null, "forgetting the pop-out project lost the main selection");
+            checking.SetLastWindow(main);
             Wait(checking.DisposeAsync().AsTask());
+            var mainOnly = Wait(checking.LoadAsync());
+            Assert(mainOnly.MainWindow is null && mainOnly.LastWindow == main, "saving only the main chat retained a companion selection");
             Assert(!cleared.ViewedBranches.ContainsKey(a) && !cleared.Drafts.ContainsKey(b) && cleared.ReadThrough.ContainsKey(a),
                 "forgetting a branch / a conversation removes only that state");
             Assert(!cleared.BranchDrafts.ContainsKey((a, branchA)) && cleared.BranchDrafts.ContainsKey((a, branchB))

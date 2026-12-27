@@ -18,7 +18,7 @@ namespace HarnessHub.Client.Data.Local;
 public sealed class UiStateStore : IAsyncDisposable
 {
     public const string FileName = "ui-state.db";
-    private const int SchemaVersion = 4;
+    private const int SchemaVersion = 5;
     private static readonly TimeSpan DraftDelay = TimeSpan.FromMilliseconds(600);
 
     private readonly string connectionString;
@@ -58,6 +58,7 @@ public sealed class UiStateStore : IAsyncDisposable
         public IReadOnlyDictionary<(Guid ProjectId, Guid BranchId), string> BranchDrafts { get; init; } = new Dictionary<(Guid, Guid), string>();
         public IReadOnlyDictionary<(Guid ProjectId, Guid BranchId), long> BranchReadThrough { get; init; } = new Dictionary<(Guid, Guid), long>();
         public ChatWindowState? LastWindow { get; init; }
+        public ChatWindowState? MainWindow { get; init; }
     }
 
     public Task<Snapshot> LoadAsync() => Task.Run(() =>
@@ -132,7 +133,21 @@ public sealed class UiStateStore : IAsyncDisposable
                         lastWindow = new ChatWindowState(project, branch, kind);
                 }
             }
-            return new Snapshot(drafts, read, branches) { BranchDrafts = branchDrafts, BranchReadThrough = branchRead, LastWindow = lastWindow };
+            ChatWindowState? mainWindow = null;
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT project_id, branch_id FROM main_chat_window WHERE id = 1";
+                using var reader = command.ExecuteReader();
+                if (reader.Read() && Guid.TryParse(reader.GetString(0), out var project))
+                {
+                    var branch = !reader.IsDBNull(1) && Guid.TryParse(reader.GetString(1), out var id) ? id : (Guid?)null;
+                    mainWindow = new ChatWindowState(project, branch, ChatWindowKind.Main);
+                }
+            }
+            return new Snapshot(drafts, read, branches)
+            {
+                BranchDrafts = branchDrafts, BranchReadThrough = branchRead, LastWindow = lastWindow, MainWindow = mainWindow
+            };
         }
         catch (Exception exception) when (exception is SqliteException or IOException or UnauthorizedAccessException)
         {
@@ -183,8 +198,8 @@ public sealed class UiStateStore : IAsyncDisposable
     public void SetViewedBranch(Guid projectId, Guid? branchId) =>
         changes.Writer.TryWrite(new Change(ChangeKind.ViewedBranch, projectId, null, 0, branchId));
 
-    public void SetLastWindow(ChatWindowState window) =>
-        changes.Writer.TryWrite(new Change(ChangeKind.LastWindow, window.ProjectId, null, 0, window.BranchId, window.Kind));
+    public void SetLastWindow(ChatWindowState window, ChatWindowState? mainWindow = null) =>
+        changes.Writer.TryWrite(new Change(ChangeKind.LastWindow, window.ProjectId, null, 0, window.BranchId, window.Kind, mainWindow));
 
     /// <summary>A deleted branch's window draft must not reappear if a branch with the same id is ever restored.</summary>
     public void ForgetBranchDraft(Guid projectId, Guid branchId)
@@ -211,7 +226,8 @@ public sealed class UiStateStore : IAsyncDisposable
 
     private enum ChangeKind { Draft, BranchDraft, ReadThrough, BranchReadThrough, ForgetBranchReadThrough, ForgetBranchDraft, ViewedBranch, LastWindow, Forget }
 
-    private sealed record Change(ChangeKind Kind, Guid ProjectId, string? Text, long Seq, Guid? BranchId, ChatWindowKind WindowKind = ChatWindowKind.Main);
+    private sealed record Change(ChangeKind Kind, Guid ProjectId, string? Text, long Seq, Guid? BranchId,
+        ChatWindowKind WindowKind = ChatWindowKind.Main, ChatWindowState? MainWindow = null);
 
     private async Task WriteLoopAsync()
     {
@@ -274,15 +290,21 @@ public sealed class UiStateStore : IAsyncDisposable
                         command.Parameters.AddWithValue("$branch", change.BranchId.Value.ToString("D"));
                         break;
                     case ChangeKind.LastWindow:
-                        command.CommandText = "INSERT INTO last_chat_window(id, project_id, branch_id, kind) VALUES(1, $id, $branch, $kind) " +
-                            "ON CONFLICT(id) DO UPDATE SET project_id = excluded.project_id, branch_id = excluded.branch_id, kind = excluded.kind";
+                        // Keep the legacy last-window row and its companion main selection in the same transaction.
+                        command.CommandText = "BEGIN; INSERT INTO last_chat_window(id, project_id, branch_id, kind) VALUES(1, $id, $branch, $kind) " +
+                            "ON CONFLICT(id) DO UPDATE SET project_id = excluded.project_id, branch_id = excluded.branch_id, kind = excluded.kind; " +
+                            "DELETE FROM main_chat_window; " +
+                            "INSERT INTO main_chat_window(id, project_id, branch_id) SELECT 1, $main, $mainBranch WHERE $main IS NOT NULL; COMMIT;";
+                        command.Parameters.AddWithValue("$main", (object?)change.MainWindow?.ProjectId.ToString("D") ?? DBNull.Value);
+                        command.Parameters.AddWithValue("$mainBranch", (object?)change.MainWindow?.BranchId?.ToString("D") ?? DBNull.Value);
                         command.Parameters.AddWithValue("$branch", (object?)change.BranchId?.ToString("D") ?? DBNull.Value);
                         command.Parameters.AddWithValue("$kind", (int)change.WindowKind);
                         break;
                     case ChangeKind.Forget:
                         command.CommandText =
                             "DELETE FROM drafts WHERE project_id = $id; DELETE FROM branch_drafts WHERE project_id = $id; DELETE FROM read_state WHERE project_id = $id; DELETE FROM viewed_branch WHERE project_id = $id; " +
-                            "DELETE FROM branch_read_state WHERE project_id = $id; DELETE FROM last_chat_window WHERE project_id = $id";
+                            "DELETE FROM branch_read_state WHERE project_id = $id; DELETE FROM last_chat_window WHERE project_id = $id; " +
+                            "DELETE FROM main_chat_window WHERE project_id = $id";
                         break;
                 }
 
@@ -310,6 +332,7 @@ public sealed class UiStateStore : IAsyncDisposable
             "CREATE TABLE IF NOT EXISTS branch_read_state(project_id TEXT NOT NULL, branch_id TEXT NOT NULL, read_through_seq INTEGER NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(project_id, branch_id));" +
             "CREATE TABLE IF NOT EXISTS viewed_branch(project_id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, updated_at TEXT NOT NULL);" +
             "CREATE TABLE IF NOT EXISTS last_chat_window(id INTEGER PRIMARY KEY CHECK(id = 1), project_id TEXT NOT NULL, branch_id TEXT, kind INTEGER NOT NULL);" +
+            "CREATE TABLE IF NOT EXISTS main_chat_window(id INTEGER PRIMARY KEY CHECK(id = 1), project_id TEXT NOT NULL, branch_id TEXT);" +
             $"INSERT INTO schema_info(version) SELECT {SchemaVersion} WHERE NOT EXISTS (SELECT 1 FROM schema_info);" +
             $"UPDATE schema_info SET version = {SchemaVersion} WHERE version < {SchemaVersion};";
         setup.ExecuteNonQuery();

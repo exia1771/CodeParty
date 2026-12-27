@@ -763,7 +763,7 @@ internal static partial class Program
         public List<UpdateProjectCommand> ProjectUpdates { get; } = [];
         public ProjectConnection? Connection => (ProjectConnection?)Field(Shell, "connection");
         public ServiceGateway Gateway => (ServiceGateway)Field(Shell, "gateway")!;
-        public Fixture(bool direct = false, UiStateStore? uiState = null)
+        public Fixture(bool direct = false, UiStateStore? uiState = null, IReadOnlyList<ProjectData>? existingData = null)
         {
             var query = ServiceProxy.Make<IQueryService>((method, args) => Query(method.Name, args));
             var commands = ServiceProxy.Make<ICommandService>((method, args) =>
@@ -819,12 +819,13 @@ internal static partial class Program
             var groups = (IList)Field(Shell, "serviceGroups")!;
             for (var index = 0; index < 6; index++)
             {
-                var data = new ProjectData(index);
+                var data = existingData?[index] ?? new ProjectData(index);
                 if (direct && index == 0) data.Project = data.Project with { ConversationKind = ConversationKinds.Direct, DirectAgentId = data.Member.AgentId };
                 Data.Add(data); Streams.Data[data.Project.ProjectId] = data;
                 var group = (GroupViewModel)Invoke(Shell, "CreateServiceGroup", data.Project)!;
                 groups.Add(group); Groups.Add(group);
-                for (var message = 0; message < 3; message++) AddMessage(index);
+                if (existingData is null)
+                    for (var message = 0; message < 3; message++) AddMessage(index);
             }
         }
         private async Task<CommandResult<ProjectView>> UpdateProjectAsync(Guid projectId, UpdateProjectCommand command)

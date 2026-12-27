@@ -1470,7 +1470,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             uiSnapshot = await uiState.LoadAsync();
             if (isShuttingDown) return;
             RestoreBranchDrafts();
-            startupWindow = uiSnapshot.LastWindow;
+            startupWindows = uiSnapshot;
         }
 
         StartDayClock();
@@ -1561,7 +1561,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         CloseScopedDialogs();
         if (serverChanged)
         {
-            startupWindow = null;
+            startupWindows = null;
             ResetForAnotherServer();
         }
     }
@@ -2673,15 +2673,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
             ServiceError = null;
             LinkDirectPeers();
-            var saved = startupWindow;
-            startupWindow = null;
-            var restored = saved is not null && (select is null || select == saved.ProjectId)
-                ? serviceGroups.FirstOrDefault(group => group.ProjectId == saved.ProjectId) : null;
-            if (restored is not null && saved is { Kind: not UiStateStore.ChatWindowKind.Branch, BranchId: { } branchId })
-                restored.PreferredBranchId = branchId;
-            SelectedGroup = restored ?? serviceGroups.FirstOrDefault(group => group.ProjectId == select)
+            var saved = startupWindows;
+            startupWindows = null;
+            // Older clients stored only the last window. Use its conversation as the main fallback.
+            var main = saved?.MainWindow ?? saved?.LastWindow;
+            var selected = serviceGroups.FirstOrDefault(group => group.ProjectId == (select ?? main?.ProjectId));
+            var restore = main is not null && (select is null || select == main.ProjectId);
+            if (restore && selected is not null && main is { Kind: not UiStateStore.ChatWindowKind.Branch, BranchId: { } branchId })
+                selected.PreferredBranchId = branchId;
+            SelectedGroup = selected
                 ?? (SelectedGroup is { } current && serviceGroups.Contains(current) ? current : serviceGroups.FirstOrDefault());
-            if (restored is not null && saved is not null) await RestorePopOutAsync(saved, restored, generation);
+            if (restore && saved?.LastWindow is { Kind: not UiStateStore.ChatWindowKind.Main } popOut &&
+                serviceGroups.FirstOrDefault(group => group.ProjectId == popOut.ProjectId) is { } source)
+                await RestorePopOutAsync(popOut, source, generation);
         }
         catch (Exception exception)
         {

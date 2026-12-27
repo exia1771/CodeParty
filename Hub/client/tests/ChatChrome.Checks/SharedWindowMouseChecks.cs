@@ -63,11 +63,11 @@ internal static partial class ChatWindowEditChecks
                     var origin = card.TranslatePoint(default, main);
                     var gearOrigin = gear.TranslatePoint(default, main);
                     var offset = card.TranslatePoint(new Point(0, card.ActualHeight), main)
-                        - new Point(gearOrigin.X + gear.BorderThickness.Left, gearOrigin.Y + gear.BorderThickness.Top);
+                        - new Point(gearOrigin.X + gear.ActualWidth / 2, gearOrigin.Y + gear.BorderThickness.Top - 4);
                     var bottom = main.ActualHeight - origin.Y - card.ActualHeight;
                     Assert(Math.Abs(offset.X) <= 0.5 && Math.Abs(offset.Y) <= 0.5
                         && settings.RenderTransformOrigin == new Point(0, 1),
-                        $"quick settings must open at the upper left of the gear at {width}, offset={offset}");
+                        $"quick settings lower left must align above the gear centre at {width}, offset={offset}");
                     Assert(fill.CornerRadius.TopLeft >= 10 && fill.BorderThickness == new Thickness(1) && fill.BorderBrush != null,
                         $"quick settings frame missing at {width}");
                     Assert(shadow.IsVisible && shadow.Effect is DropShadowEffect effect && effect.Opacity > 0
