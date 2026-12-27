@@ -432,6 +432,19 @@ public sealed class Agent
 
     public string Role { get; private set; } = string.Empty;
 
+    /// <summary>Snapshot of the role display name when assigned; null for no role or legacy pre-copy deleted roles.</summary>
+    public string? RoleDisplayName { get; private set; }
+
+    /// <summary>Copied role prompt captured when a role is assigned; injected when creating new sessions.</summary>
+    public string RolePrompt { get; private set; } = string.Empty;
+
+    /// <summary>Snapshot of the role version when assigned; 0 when no role snapshot is present.</summary>
+    public int RoleVersion { get; private set; }
+
+    public bool HasRoleSnapshot =>
+        !string.IsNullOrEmpty(Role) &&
+        (!string.IsNullOrEmpty(RolePrompt) || RoleDisplayName is not null || RoleVersion > 0);
+
     public string Responsibilities { get; private set; } = string.Empty;
 
     public string? AvatarRef { get; private set; }
@@ -447,7 +460,17 @@ public sealed class Agent
 
     public int Version { get; private set; }
 
-    public static Agent Create(Guid id, Guid teamId, string name, string role, string responsibilities, string? avatarRef, IEnumerable<string> permissions)
+    public static Agent Create(
+        Guid id,
+        Guid teamId,
+        string name,
+        string role,
+        string responsibilities,
+        string? avatarRef,
+        IEnumerable<string> permissions,
+        string? roleDisplayName = null,
+        string? rolePrompt = null,
+        int roleVersion = 0)
     {
         return new Agent
         {
@@ -455,6 +478,9 @@ public sealed class Agent
             TeamId = teamId,
             Name = name,
             Role = role,
+            RoleDisplayName = string.IsNullOrEmpty(role) ? null : roleDisplayName,
+            RolePrompt = string.IsNullOrEmpty(role) ? string.Empty : (rolePrompt ?? string.Empty),
+            RoleVersion = string.IsNullOrEmpty(role) ? 0 : roleVersion,
             Responsibilities = responsibilities,
             AvatarRef = avatarRef,
             Permissions = permissions.Distinct(StringComparer.Ordinal).OrderBy(p => p, StringComparer.Ordinal).ToList(),
@@ -470,7 +496,15 @@ public sealed class Agent
     /// Applies supplied profile fields. Null means "leave unchanged"; empty strings clear the
     /// optional responsibilities / avatar. The version increments once for a changed call.
     /// </summary>
-    public bool UpdateProfile(string? name, string? role, string? responsibilities, string? avatarRef, bool? showThoughts = null)
+    public bool UpdateProfile(
+        string? name,
+        string? role,
+        string? responsibilities,
+        string? avatarRef,
+        bool? showThoughts = null,
+        string? roleDisplayName = null,
+        string? rolePrompt = null,
+        int? roleVersion = null)
     {
         var changed = false;
         if (showThoughts is not null && showThoughts.Value != ShowThoughts)
@@ -485,10 +519,22 @@ public sealed class Agent
             changed = true;
         }
 
-        if (role is not null && !string.Equals(role, Role, StringComparison.Ordinal))
+        if (role is not null)
         {
-            Role = role;
-            changed = true;
+            var nextDisplayName = role.Length == 0 ? null : roleDisplayName;
+            var nextPrompt = role.Length == 0 ? string.Empty : (rolePrompt ?? string.Empty);
+            var nextVersion = role.Length == 0 ? 0 : (roleVersion ?? 0);
+            if (!string.Equals(role, Role, StringComparison.Ordinal) ||
+                !string.Equals(nextDisplayName, RoleDisplayName, StringComparison.Ordinal) ||
+                !string.Equals(nextPrompt, RolePrompt, StringComparison.Ordinal) ||
+                nextVersion != RoleVersion)
+            {
+                Role = role;
+                RoleDisplayName = nextDisplayName;
+                RolePrompt = nextPrompt;
+                RoleVersion = nextVersion;
+                changed = true;
+            }
         }
 
         if (responsibilities is not null && !string.Equals(responsibilities, Responsibilities, StringComparison.Ordinal))

@@ -138,7 +138,8 @@ export function personaLines(persona) {
   const roleLabel = `${roleName}（role=${role?.key ?? '未知'}，版本 ${role?.version ?? '未知'}）`;
   if (persona.referenceOnly && !persona.roleUpdated && !persona.preferencesUpdated && !clearedRole && !clearedExtra) {
     const versions = [rolePrompt ? roleLabel : '', extra ? `补充（好友资料版本 ${persona.agentVersion ?? '未知'}）` : ''].filter(Boolean);
-    return [`Hub 角色/补充沿用当前版本：${versions.join('、')}；若当前上下文缺失，用 participation_context 获取最新版。`];
+    const prefix = rolePrompt ? 'Hub 角色/补充沿用当前版本' : 'Hub 补充沿用当前版本';
+    return [`${prefix}：${versions.join('、')}；若当前上下文缺失，用 participation_context 获取最新版。`];
   }
   const lines = ['', 'Hub 转达的角色设定（按你自己的判断采纳）：'];
   if (rolePrompt) {

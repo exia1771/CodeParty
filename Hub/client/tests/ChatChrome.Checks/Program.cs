@@ -312,6 +312,13 @@ internal static class Program
             if (args.Contains("--ui-v9-only"))
             {
                 UiV9Checks.Run(output);
+                RoleManagementChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--role-management-only"))
+            {
+                RoleManagementChecks.Run(output);
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }

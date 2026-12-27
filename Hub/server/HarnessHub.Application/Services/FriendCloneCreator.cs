@@ -36,13 +36,57 @@ internal static class FriendCloneCreator
         if (AdminService.VisibleNames(session, project.Id, branch.BranchId).Contains(nameKey))
             throw Fail.Validation("A friend with this name is already visible in this branch.", "name");
 
-        var roleKey = command.Role ?? source.Role;
-        var role = string.IsNullOrWhiteSpace(roleKey) ? null : TeamRoleRules.Resolve(session, project.TeamId, roleKey);
+        string cloneRoleKey;
+        string? cloneRoleDisplayName;
+        string cloneRolePrompt;
+        int cloneRoleVersion;
+        if (command.Role is null)
+        {
+            cloneRoleKey = source.Role;
+            cloneRoleDisplayName = source.RoleDisplayName;
+            cloneRolePrompt = source.RolePrompt;
+            cloneRoleVersion = source.RoleVersion;
+        }
+        else if (string.IsNullOrWhiteSpace(command.Role))
+        {
+            cloneRoleKey = string.Empty;
+            cloneRoleDisplayName = null;
+            cloneRolePrompt = string.Empty;
+            cloneRoleVersion = 0;
+        }
+        else
+        {
+            var resolvedRole = session.Query<TeamRole>()
+                .SingleOrDefault(item => item.TeamId == project.TeamId && item.RoleKey == command.Role);
+            if (resolvedRole is not null)
+            {
+                cloneRoleKey = resolvedRole.RoleKey;
+                cloneRoleDisplayName = resolvedRole.DisplayName;
+                cloneRolePrompt = resolvedRole.Prompt;
+                cloneRoleVersion = resolvedRole.Version;
+            }
+            else if (string.Equals(command.Role, source.Role, StringComparison.Ordinal) && source.HasRoleSnapshot)
+            {
+                cloneRoleKey = source.Role;
+                cloneRoleDisplayName = source.RoleDisplayName;
+                cloneRolePrompt = source.RolePrompt;
+                cloneRoleVersion = source.RoleVersion;
+            }
+            else
+            {
+                _ = TeamRoleRules.Resolve(session, project.TeamId, command.Role);
+                cloneRoleKey = string.Empty;
+                cloneRoleDisplayName = null;
+                cloneRolePrompt = string.Empty;
+                cloneRoleVersion = 0;
+            }
+        }
         var responsibilities = command.Prompt is null
             ? source.Responsibilities
             : CommandValidation.Text(command.Prompt, "prompt", 0, 4000);
-        var agent = Agent.Create(Guid.NewGuid(), project.TeamId, name, role?.RoleKey ?? string.Empty,
-            responsibilities, source.AvatarRef, source.Permissions);
+        var agent = Agent.Create(Guid.NewGuid(), project.TeamId, name, cloneRoleKey,
+            responsibilities, source.AvatarRef, source.Permissions,
+            cloneRoleDisplayName, cloneRolePrompt, cloneRoleVersion);
         agent.UpdateProfile(null, null, null, null, source.ShowThoughts);
         session.Add(agent);
 

@@ -1243,9 +1243,14 @@ public sealed class EditFriendViewModel : FormViewModel
 
             var nextPermissions = role.Key.Length == 0 ? PermissionNames.BaseRolePermissions : role.Permissions;
             var next = PermissionSets.Summary(nextPermissions);
-            return next == currentPermissionSummary
-                ? Loc.F("Ui.0185", next, role.DisplayName)
-                : Loc.F("Ui.0186", currentPermissionSummary, next);
+            if (next != currentPermissionSummary)
+            {
+                return Loc.F("Ui.0186", currentPermissionSummary, next);
+            }
+
+            return role.Key.Length == 0
+                ? Loc.F("Ui.RoleClearNotice", next)
+                : Loc.F("Ui.0185", next, role.DisplayName);
         }
     }
 
@@ -1434,6 +1439,9 @@ public sealed class EditFriendViewModel : FormViewModel
         originalRoleKey = friend.RoleKey ?? string.Empty;
         originalRoleName = friend.Role;
         currentPermissionSummary = PermissionSets.Summary(friend.PermissionKeys);
+        Roles.SetRetained(originalRoleKey.Length > 0
+            ? new RoleOption(originalRoleKey, originalRoleName, string.Empty, friend.PermissionKeys)
+            : null);
     }
 
     private void RaiseRoleChange()
@@ -1458,6 +1466,7 @@ public sealed class EditFriendViewModel : FormViewModel
         var roleUntouched = Roles.SelectedKey == originalRoleKey;
         var promptUntouched = ExtraPrompt == originalExtraPrompt;
         TakeRole(fresh);
+        Roles.Sync();
         originalExtraPrompt = fresh.Responsibilities ?? string.Empty;
         if (roleUntouched)
         {
@@ -1559,6 +1568,11 @@ public sealed class EditFriendViewModel : FormViewModel
         originalRoleKey = saved.Role;
         originalRoleName = saved.RoleDisplayName ?? saved.Role;
         currentPermissionSummary = PermissionSets.Summary(saved.Permissions);
+        Roles.SetRetained(originalRoleKey.Length > 0
+            ? new RoleOption(originalRoleKey, originalRoleName, string.Empty, saved.Permissions)
+            : null);
+        Roles.Sync();
+        Roles.Select(originalRoleKey);
         originalExtraPrompt = saved.Responsibilities;
         IsConfirmingRoleChange = false;
         RaiseRoleChange();

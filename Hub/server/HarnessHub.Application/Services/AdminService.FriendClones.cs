@@ -98,11 +98,10 @@ public sealed partial class AdminService
             throw Fail.NotFound("Member");
         var source = session.QueryNoTracking<Agent>().SingleOrDefault(item => item.Id == member.AgentId && !item.Archived)
             ?? throw Fail.NotFound("Member");
-        var role = string.IsNullOrWhiteSpace(source.Role) ? null
-            : session.QueryNoTracking<TeamRole>().SingleOrDefault(item => item.TeamId == project.TeamId && item.RoleKey == source.Role);
+        var hasRoleSnapshot = source.HasRoleSnapshot;
         var model = RouteModelSettingsRules.View(session, member, branch.BranchId, DateTimeOffset.UtcNow).Effective;
         var defaultName = NextName(session, projectId, branch.BranchId, source.Name);
-        var rolePrompt = role?.Prompt;
+        var rolePrompt = hasRoleSnapshot ? source.RolePrompt : null;
         var effective = string.IsNullOrWhiteSpace(rolePrompt) ? source.Responsibilities
             : string.IsNullOrWhiteSpace(source.Responsibilities) ? rolePrompt
             : rolePrompt + "\n\n" + source.Responsibilities;
@@ -112,7 +111,7 @@ public sealed partial class AdminService
             SourceName = source.Name,
             DefaultName = defaultName,
             Role = source.Role,
-            RoleDisplayName = role?.DisplayName,
+            RoleDisplayName = hasRoleSnapshot ? source.RoleDisplayName : null,
             RolePrompt = rolePrompt,
             AgentPreferences = source.Responsibilities,
             EffectivePrompt = effective,

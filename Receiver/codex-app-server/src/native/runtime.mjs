@@ -1594,7 +1594,10 @@ export class NativeRuntime extends EventEmitter {
         else if (terminalStatuses.has(response.turn.status)) this._complete(threadId, response.turn);
         turn.early.clear();
       }).catch(error => {
-        if (error.requestRejected && !turn.id && thread.active === turn) thread.active = null;
+        if (error.requestRejected && !turn.id) {
+          error.nativeInputNotSubmitted = true;
+          if (thread.active === turn) thread.active = null;
+        }
         // The start may still have reached Codex: keep the thread busy until that turn reports
         // completion, or free it if no such turn appears soon (never left busy for good).
         else if (error.code === 'TIMEOUT' && !turn.id && thread.active === turn) {
@@ -1602,6 +1605,7 @@ export class NativeRuntime extends EventEmitter {
           const timer = setTimeout(() => { if (thread.active === turn && !turn.id && !turn.terminal) thread.active = null; }, ORPHAN_TURN_MS);
           timer.unref?.();
         }
+        if (turn.id) error.nativeTurnStarted = true;
         turn.started.reject(error); turn.done.reject(error); throw error;
       });
     // Only start/control RPCs have deadlines. Thinking and execution have no

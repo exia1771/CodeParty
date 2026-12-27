@@ -104,7 +104,10 @@ async function backgroundBoundaryFixture(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-background-boundary-'));
   const state = { events: [{ event_id: eventId, event_seq: 1, event_type: 'message.created', entity_id: messageId,
     payload: JSON.stringify({ message_id: messageId }), acknowledged_at: null }], reports: [], commands: [], acked: 0 };
-  state.context = { role: { key: 'developer', display_name: 'Developer', version: 1, prompt: 'Synthetic boundary role.' } };
+  state.context = {
+    role: { key: 'developer', display_name: 'Developer', version: 1, prompt: 'Synthetic boundary role.' },
+    agent_preferences: 'Synthetic boundary supplement.', agent_version: 2,
+  };
   const workspace = { generation: 0, request_id: null, requested_path: dir, history_after_event_seq: 0, state: 'pending' };
   const hub = fakeHub(workspace, state);
   const outputs = Promise.withResolvers();
@@ -218,9 +221,10 @@ test('a background task completed inside its originating native turn does not ad
   assert.equal(f.runtime.prompts.length, 1, 'work already observed in its native turn must not cause a redundant wake');
 });
 
-test('a reported native compaction makes the next same-action background wake reassert the role', async t => {
+test('a reported native compaction makes the next same-action background wake reassert the supplement without re-injecting role', async t => {
   const f = await backgroundBoundaryFixture(t);
   assert.match(f.runtime.prompts[0].text, /Synthetic boundary role\./);
+  assert.match(f.runtime.prompts[0].text, /Synthetic boundary supplement\./);
   f.task('compacted-job', 'running');
   f.runtime.emit('metric-item', { threadId: f.route.threadId, turnId: 'synthetic-turn', itemId: 'compaction',
     phase: 'completed', status: 'completed', compaction: true, receivedAt: new Date().toISOString(), receivedTick: performance.now() });
@@ -229,7 +233,8 @@ test('a reported native compaction makes the next same-action background wake re
   await until(() => !f.route.executing, 'compacted source finished');
   f.task('compacted-job', 'completed', { afterTurn: true });
   await until(() => f.runtime.prompts.length === 2, 'background wake after compaction');
-  assert.match(f.runtime.prompts[1].text, /Synthetic boundary role\./);
+  assert.doesNotMatch(f.runtime.prompts[1].text, /Synthetic boundary role\./);
+  assert.match(f.runtime.prompts[1].text, /Synthetic boundary supplement\./);
   f.runtime.release();
 });
 
