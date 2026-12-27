@@ -4021,6 +4021,8 @@
   "Shell.0239": "Click or press Enter to switch to this branch",
   "Shell.0240": "Refresh failed; showing cached branches",
   "Settings.0538": "Close Settings",
+  "Settings.RestorePopOuts": "Restore pop-out chats",
+  "Settings.RestorePopOutsHint": "Reopen chats that closed with the main window when restarting or returning from the system tray.",
   "Settings.0540": "When closing window",
   "Settings.0541": "Minimize to tray",
   "Settings.0542": "Minimizes the window to the tray when closed; connected services keep running",

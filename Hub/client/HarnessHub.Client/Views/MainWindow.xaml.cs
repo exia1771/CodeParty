@@ -158,7 +158,7 @@ public partial class MainWindow : Window
         };
         Closing += (_, _) =>
         {
-            viewModel.SaveLastChatWindow();
+            viewModel.SaveChatWindows();
             viewModel.TileLayoutStore.Flush();
         };
         Closed += (_, _) =>
@@ -340,7 +340,7 @@ public partial class MainWindow : Window
             }
             chatWindows.Remove(group);
             viewModel.DetachPopOut(context);
-            if (!closingRelatedWindows && !isClosed) viewModel.NotePopOutClosed(group);
+            if (!closingRelatedWindows && !isClosed) viewModel.SaveChatWindows();
         };
         chatWindows[group] = window;
         ChatWindowOpened?.Invoke(window);
@@ -366,7 +366,7 @@ public partial class MainWindow : Window
             && p == projectId
             && b == branchId);
 
-    public Task RestoreLastChatWindowAsync() => viewModel.ReopenLastPopOutAsync();
+    public Task RestoreLastChatWindowAsync() => viewModel.ReopenPopOutsAsync();
 
     private void BringToFront()
     {
@@ -428,7 +428,7 @@ public partial class MainWindow : Window
 
         var window = create();
         OwnedWindowFocus.SetReturnTarget(window, caller);
-        WindowMonitor.CenterOn(window, caller);
+        WindowMonitor.PlaceIndependentWindow(window, caller);
         window.SourceInitialized += (_, _) => appearance.ApplyTitleBar(window);
         window.Closed += (_, _) =>
         {
@@ -1066,6 +1066,7 @@ public partial class MainWindow : Window
 
         if (!confirmed || isClosed) return;
         // These windows close with the main window, including when the host hides it to the tray.
+        viewModel.CaptureClosingPopOuts();
         closingRelatedWindows = true;
         try
         {

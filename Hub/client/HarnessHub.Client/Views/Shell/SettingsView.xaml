@@ -21,7 +21,11 @@
                 <settings:ThemeSelector Margin="0,0,0,10" />
 
                 <CheckBox Style="{StaticResource ToggleSwitch}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" Content="{loc:T Settings.0437}" IsChecked="{Binding EnterSends}" />
-                <TextBlock Text="{Binding SendHint}" Style="{StaticResource Text.Caption}" Margin="0,-2,0,12" />
+                <TextBlock Text="{Binding SendHint}" Style="{StaticResource Text.Caption}" Margin="0,-2,0,6" />
+                <CheckBox x:Name="RestorePopOutsToggle" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12"
+                          FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}"
+                          Content="{loc:T Settings.RestorePopOuts}" IsChecked="{Binding RestorePopOuts}"
+                          ToolTip="{loc:T Settings.RestorePopOutsHint}" AutomationProperties.HelpText="{loc:T Settings.RestorePopOutsHint}" />
 
                 <TextBlock Text="{loc:T Settings.0540}" Style="{StaticResource Text.Section}" />
                 <Border Style="{StaticResource SettingsSegmentGroup}">

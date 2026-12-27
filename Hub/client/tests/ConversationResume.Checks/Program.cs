@@ -53,7 +53,7 @@ internal static partial class Program
             if (args.Contains("--last-chat-window-only"))
             {
                 Pump(CheckLastChatWindowAsync());
-                Console.WriteLine("PASS: the last main, pop-out, or pinned branch chat window is restored on startup");
+                Console.WriteLine("PASS: main, independent chats and pinned branches survive restart and tray restore, excluding manually closed windows");
                 return 0;
             }
             if (args.Contains("--history-loading-only"))

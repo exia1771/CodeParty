@@ -17,6 +17,7 @@ internal static partial class Program
         await CheckLastChatWindowAsync(UiStateStore.ChatWindowKind.Branch, branchExists: false);
         await CheckIndependentWindowsAsync(sameProject: false);
         await CheckIndependentWindowsAsync(sameProject: true);
+        await CheckRestoreDisabledAsync();
     }
 
     private static async Task CheckIndependentWindowsAsync(bool sameProject)
@@ -24,6 +25,8 @@ internal static partial class Program
         var directory = Path.Combine(Path.GetTempPath(), "HarnessHub-window-pair-" + Guid.NewGuid().ToString("N"));
         var primary = Guid.NewGuid();
         var other = Guid.NewGuid();
+        var third = Guid.NewGuid();
+        var removed = Guid.NewGuid();
         List<ProjectData>? projects = null;
         try
         {
@@ -41,7 +44,8 @@ internal static partial class Program
                 var branches = new ConversationBranchesView
                 {
                     ProjectId = id, ActiveBranchId = primary, BranchRevision = 1,
-                    Branches = new[] { primary, other }.Select((branch, index) => new ConversationBranchView
+                    Branches = new[] { primary, other, third, removed }.Where(branch => start == 0 || branch != removed)
+                        .Select((branch, index) => new ConversationBranchView
                     {
                         BranchId = branch, ProjectId = id, Ordinal = index + 1, Title = $"Fixed branch {index}",
                         IsActive = branch == primary, MessageCount = 0, CreatedAt = data.Project.CreatedAt,
@@ -56,6 +60,7 @@ internal static partial class Program
                     _ => null
                 };
                 var main = new MainWindow(shell) { ShowActivated = false, ShowInTaskbar = false };
+                var extra = fixture.Groups[3];
                 main.Show();
                 try
                 {
@@ -69,11 +74,12 @@ internal static partial class Program
                         if (sameProject)
                         {
                             shell.OpenBranchWindow(target, primary);
-                            // Closing the newest pop-out must leave the pinned window eligible for restore.
-                            var extra = fixture.Groups[2];
-                            shell.PopOutCommand.Execute(extra);
-                            Application.Current.Windows.OfType<ChatWindow>().Single(w => w.ViewModel.SelectedGroup == extra).Close();
+                            shell.OpenBranchWindow(target, removed);
+                            shell.OpenBranchWindow(target, third);
                         }
+                        shell.PopOutCommand.Execute(extra);
+                        shell.PopOutCommand.Execute(fixture.Groups[4]);
+                        Application.Current.Windows.OfType<ChatWindow>().Single(w => w.ViewModel.SelectedGroup == fixture.Groups[4]).Close();
                     }
                     Assert(shell.SelectedGroup == source, "restoring the pop-out replaced the main conversation");
                     await Until(() => source.Branches?.IsListLoaded == true);
@@ -84,14 +90,26 @@ internal static partial class Program
                             "restarting reopened a manually closed chat window");
                         continue;
                     }
-                    var pop = Application.Current.Windows.OfType<ChatWindow>().Single();
-                    Assert(pop.ViewModel.SelectedGroup.ProjectId == target.ProjectId &&
-                        pop.ViewModel.SelectedGroup.PinnedBranchId == (sameProject ? primary : null),
-                        "the pop-out lost its own conversation or branch");
+                    ChatWindow[] Windows() => Application.Current.Windows.OfType<ChatWindow>().ToArray();
+                    Assert(Windows().Length == (sameProject ? (start == 0 ? 4 : 3) : 2),
+                        "restart lost a window or reopened a deleted branch");
+                    var extraWindow = Windows().Single(w => w.ViewModel.SelectedGroup == extra);
+                    if (start == 1)
+                    {
+                        extraWindow.Close();
+                        await ReturnFromTrayAsync(main);
+                        Assert(Windows().Length == (sameProject ? 2 : 1) && Windows().All(w => w.ViewModel.SelectedGroup != extra),
+                            "tray restore lost a window or reopened the manually closed one");
+                    }
+                    var pop = Windows().Single(w => w.ViewModel.SelectedGroup.ProjectId == target.ProjectId &&
+                        w.ViewModel.SelectedGroup.PinnedBranchId == (sameProject ? primary : null));
                     if (sameProject)
                     {
+                        var sibling = Windows().Single(w => w.ViewModel.SelectedGroup.ProjectId == target.ProjectId &&
+                            w.ViewModel.SelectedGroup.PinnedBranchId == third);
                         await Until(() => pop.ViewModel.SelectedGroup.Branches?.IsListLoaded == true);
                         Assert(pop.ViewModel.SelectedGroup.HeaderTitle != source.HeaderTitle, "both windows show the same branch");
+                        if (start == 1) sibling.Close();
                     }
                     if (start == 1) pop.Close();
                     ClickMainClose(main);
@@ -100,6 +118,59 @@ internal static partial class Program
             }
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static async Task CheckRestoreDisabledAsync()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "HarnessHub-no-restore-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await using var state = new UiStateStore(directory);
+            using var fixture = new Fixture(uiState: state);
+            var shell = fixture.Shell;
+            var selected = fixture.Groups[1];
+            var extra = fixture.Groups[2];
+            var savedMain = new UiStateStore.ChatWindowState(selected.ProjectId!.Value, null, UiStateStore.ChatWindowKind.Main);
+            await using (var seed = new UiStateStore(directory))
+                seed.SetChatWindows(savedMain, [new(extra.ProjectId!.Value, null, UiStateStore.ChatWindowKind.PopOut)]);
+            shell.Settings.RestorePopOuts = false;
+            var main = new MainWindow(shell) { ShowActivated = false, ShowInTaskbar = false };
+            main.Show();
+            try
+            {
+                await Until(() => !shell.IsLoading && shell.SelectedGroup is not null);
+                Assert(shell.SelectedGroup == selected && !Application.Current.Windows.OfType<ChatWindow>().Any(),
+                    "disabled restore must retain the main selection only");
+                shell.PopOutCommand.Execute(extra);
+                Assert(Application.Current.Windows.OfType<ChatWindow>().Single().ViewModel.SelectedGroup == extra,
+                    "disabled restore blocked manually opening a window");
+                await ReturnFromTrayAsync(main);
+                Assert(shell.SelectedGroup == selected && !Application.Current.Windows.OfType<ChatWindow>().Any(),
+                    "tray ignored the disabled restore preference");
+                shell.PopOutCommand.Execute(extra);
+                ClickMainClose(main);
+            }
+            finally { if (main.IsLoaded) main.Close(); }
+            await state.DisposeAsync();
+            var next = await state.LoadAsync();
+            Assert(next.LastWindow == savedMain && next.PopOuts.Count == 0, "disabled restore left stale pop-outs on disk");
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static async Task ReturnFromTrayAsync(MainWindow main)
+    {
+        void HideToTray(object? sender, System.ComponentModel.CancelEventArgs args)
+        {
+            args.Cancel = true;
+            main.Hide();
+        }
+        main.Closing += HideToTray;
+        try { ClickMainClose(main); }
+        finally { main.Closing -= HideToTray; }
+        Assert(!main.IsVisible, "main window did not hide to tray");
+        main.Show();
+        await main.RestoreLastChatWindowAsync();
     }
 
     private static void ClickMainClose(MainWindow main)
@@ -134,7 +205,11 @@ internal static partial class Program
             }) : null;
         var saved = new UiStateStore.ChatWindowState(project.ProjectId,
             kind == UiStateStore.ChatWindowKind.Branch ? branchId : null, kind);
-        await using (var seed = new UiStateStore(directory)) { seed.SetLastWindow(saved); }
+        await using (var seed = new UiStateStore(directory))
+        {
+            if (kind == UiStateStore.ChatWindowKind.Main) seed.SetChatWindows(saved, []);
+            else seed.SetChatWindows(null, [saved]);
+        }
         var main = new MainWindow(fixture.Shell) { ShowActivated = false, ShowInTaskbar = false };
         var expectedPopOut = kind != UiStateStore.ChatWindowKind.Main && branchExists;
         main.Show();
@@ -147,25 +222,12 @@ internal static partial class Program
             {
                 Assert(popOut.ViewModel.SelectedGroup.ProjectId == project.ProjectId, "startup pop-out opened another conversation");
                 Assert(popOut.ViewModel.SelectedGroup.PinnedBranchId == saved.BranchId, "startup pop-out opened another branch");
-                void HideToTray(object? sender, System.ComponentModel.CancelEventArgs args)
-                {
-                    args.Cancel = true;
-                    main.Hide();
-                }
-                main.Closing += HideToTray;
-                ClickMainClose(main);
-                Assert(!main.IsVisible, "main window did not hide to tray");
-                main.Show();
-                await main.RestoreLastChatWindowAsync();
+                await ReturnFromTrayAsync(main);
                 var reopened = Application.Current.Windows.OfType<ChatWindow>().Single();
                 Assert(reopened.ViewModel.SelectedGroup.PinnedBranchId == saved.BranchId,
                     "return from the tray did not reopen the same chat window");
                 reopened.Close();
-                ClickMainClose(main);
-                main.Closing -= HideToTray;
-                Assert(!main.IsVisible, "main window did not hide after the pop-out was closed");
-                main.Show();
-                await main.RestoreLastChatWindowAsync();
+                await ReturnFromTrayAsync(main);
                 Assert(!Application.Current.Windows.OfType<ChatWindow>().Any(),
                     "return from the tray reopened a manually closed chat window");
             }

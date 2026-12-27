@@ -199,16 +199,15 @@ public partial class BrowserPreviewWindow : Window
         UpdatePauseButtonAvailability();
         UpdateFooterVisibility();
 
+        WindowMonitor.PlaceIndependentWindow(this, owner, 28 * (cascadeIndex % 6));
         if (owner is { IsLoaded: true })
         {
             FollowCaller(owner);
-            WindowMonitor.CenterOn(this, owner, 28 * (cascadeIndex % 6));
             ShowActivated = activateOnShow && owner.ShowActivated;
         }
         else
         {
             ShowActivated = activateOnShow;
-            WindowStartupLocation = WindowStartupLocation.CenterScreen;
         }
 
         timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };

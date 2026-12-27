@@ -1,19 +1,21 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using HarnessHub.Client.Data;
 
 namespace HarnessHub.Client.Views;
 
 /// <summary>Monitor bounds in physical screen coordinates, including monitors left of or above the primary display.</summary>
 internal readonly record struct WindowMonitor(Rect Screen, Rect WorkArea)
 {
-    /// <summary>Place an independent window over its caller without linking their z-order.</summary>
-    public static void CenterOn(Window window, Window caller, double offset = 0)
+    /// <summary>Restore the window's own size, then center it over its caller without linking their z-order.</summary>
+    public static void PlaceIndependentWindow(Window window, Window? caller, double offset = 0)
     {
-        if (!caller.IsVisible || caller.WindowState == WindowState.Minimized ||
+        if (caller is not { IsVisible: true } || caller.WindowState == WindowState.Minimized ||
             PresentationSource.FromVisual(caller) is not HwndSource { CompositionTarget: { } target } source ||
             FromHandle(source.Handle) is not { } monitor)
         {
+            RememberSize(window, SystemParameters.WorkArea);
             window.WindowStartupLocation = WindowStartupLocation.CenterScreen;
             return;
         }
@@ -21,9 +23,31 @@ internal readonly record struct WindowMonitor(Rect Screen, Rect WorkArea)
         var transform = target.TransformFromDevice;
         var center = transform.Transform(caller.PointToScreen(new Point(caller.ActualWidth / 2, caller.ActualHeight / 2)));
         var work = Rect.Transform(monitor.WorkArea, transform);
+        RememberSize(window, work);
         window.WindowStartupLocation = WindowStartupLocation.Manual;
         window.Left = Math.Clamp(center.X - window.Width / 2 + offset, work.Left, Math.Max(work.Left, work.Right - window.Width));
         window.Top = Math.Clamp(center.Y - window.Height / 2 + offset, work.Top, Math.Max(work.Top, work.Bottom - window.Height));
+    }
+
+    private static void RememberSize(Window window, Rect work)
+    {
+        if (ShellLayoutStore.Shared is not { } store) return;
+        var key = window.GetType().Name;
+        if (store.Current.WindowSizes?.GetValueOrDefault(key) is { Width: > 0, Height: > 0 } size)
+        {
+            window.Width = Math.Max(window.MinWidth, Math.Min(size.Width, work.Width));
+            window.Height = Math.Max(window.MinHeight, Math.Min(size.Height, work.Height));
+        }
+
+        // An untouched second Browser Use window should not overwrite a resize in another one.
+        var initial = new Size(window.Width, window.Height);
+        window.Closing += (_, args) =>
+        {
+            if (args.Cancel || !window.IsLoaded) return;
+            var normal = window.WindowState == WindowState.Normal ? new Size(window.ActualWidth, window.ActualHeight) : window.RestoreBounds.Size;
+            if (normal.Width > 0 && normal.Height > 0 && normal != initial)
+                _ = store.SaveWindowSizeAsync(key, normal.Width, normal.Height);
+        };
     }
 
     public static WindowMonitor? FromHandle(IntPtr handle)

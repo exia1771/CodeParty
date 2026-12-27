@@ -22,87 +22,93 @@ public sealed partial class MainWindowViewModel
     private bool foregroundRunning;
     private bool foregroundAgain;
     private UiStateStore.Snapshot? startupWindows;
-    private GroupViewModel? lastOpenedPopOut;
-    private Guid? lastPopOutBranch;
+    private List<UiStateStore.ChatWindowState>? closingPopOuts;
     private long chatWindowRevision;
 
     internal void NoteMainChatOpened()
     {
         chatWindowRevision++;
-        // Changing the main selection does not close an independent window.
-        if (lastOpenedPopOut is null || popOutWindows.Any(window => ReferenceEquals(window.SelectedGroup, lastOpenedPopOut))) return;
-        lastOpenedPopOut = null;
-        lastPopOutBranch = null;
+        closingPopOuts = null;
     }
 
     internal void NotePopOutOpened(GroupViewModel group)
     {
         chatWindowRevision++;
-        lastOpenedPopOut = group;
-        lastPopOutBranch = group.PinnedBranchId ?? group.Branches?.ViewedBranchId ?? group.PreferredBranchId;
+        // Replay in activation order so the last active conversation opens last.
+        var index = popOutWindows.FindIndex(window => ReferenceEquals(window.SelectedGroup, group));
+        if (index < 0 || index == popOutWindows.Count - 1) return;
+        var active = popOutWindows[index];
+        popOutWindows.RemoveAt(index);
+        popOutWindows.Add(active);
     }
 
-    internal void NotePopOutClosed(GroupViewModel group)
+    private List<UiStateStore.ChatWindowState> CapturePopOuts()
     {
-        if (ReferenceEquals(lastOpenedPopOut, group))
+        var windows = new List<UiStateStore.ChatWindowState>();
+        if (!Settings.RestorePopOuts) return windows;
+        foreach (var window in popOutWindows)
         {
-            lastOpenedPopOut = popOutWindows.LastOrDefault()?.SelectedGroup;
-            lastPopOutBranch = null;
+            var group = window.SelectedGroup;
+            if (group.ProjectId is not { } project || !serviceGroups.Contains(group.BranchViewSource ?? group)) continue;
+            windows.Add(new UiStateStore.ChatWindowState(project,
+                group.PinnedBranchId ?? group.Branches?.ViewedBranchId ?? group.PreferredBranchId,
+                group.IsBranchView ? UiStateStore.ChatWindowKind.Branch : UiStateStore.ChatWindowKind.PopOut));
         }
-        SaveLastChatWindow();
+        return windows;
     }
 
-    internal void SaveLastChatWindow()
+    // RequestClose closes the related windows before the host decides whether to exit or hide to tray.
+    internal void CaptureClosingPopOuts() => closingPopOuts = CapturePopOuts();
+
+    internal void SaveChatWindows()
     {
         chatWindowRevision++;
         if (UiState is not { } store || isShuttingDown) return;
-        var popOut = lastOpenedPopOut is { } window && serviceGroups.Contains(window.BranchViewSource ?? window) ? window : null;
         var main = SelectedGroup is { ProjectId: { } mainProject } selected
             ? new UiStateStore.ChatWindowState(mainProject, selected.Branches?.ViewedBranchId ?? selected.PreferredBranchId, UiStateStore.ChatWindowKind.Main)
             : null;
-        if (popOut?.ProjectId is not { } project)
-        {
-            if (main is not null) store.SetLastWindow(main);
-            return;
-        }
-        var kind = popOut.IsBranchView ? UiStateStore.ChatWindowKind.Branch : UiStateStore.ChatWindowKind.PopOut;
-        lastPopOutBranch = popOut.PinnedBranchId ?? popOut.Branches?.ViewedBranchId ?? popOut.PreferredBranchId ?? lastPopOutBranch;
-        store.SetLastWindow(new UiStateStore.ChatWindowState(project, lastPopOutBranch, kind), main);
+        store.SetChatWindows(main, closingPopOuts ?? CapturePopOuts());
     }
 
-    internal Task ReopenLastPopOutAsync()
+    internal Task ReopenPopOutsAsync()
     {
-        if (lastOpenedPopOut is not { ProjectId: { } project } window) return Task.CompletedTask;
-        var source = window.BranchViewSource ?? window;
-        if (!serviceGroups.Contains(source)) return Task.CompletedTask;
-        var kind = window.IsBranchView ? UiStateStore.ChatWindowKind.Branch : UiStateStore.ChatWindowKind.PopOut;
-        return RestorePopOutAsync(new UiStateStore.ChatWindowState(project, window.PinnedBranchId ?? lastPopOutBranch, kind), source, gateway.Generation);
+        var saved = closingPopOuts;
+        closingPopOuts = null;
+        return saved is null ? Task.CompletedTask : RestorePopOutsAsync(saved, gateway.Generation);
     }
 
-    private async Task RestorePopOutAsync(UiStateStore.ChatWindowState saved, GroupViewModel group, long generation)
+    private async Task RestorePopOutsAsync(IReadOnlyList<UiStateStore.ChatWindowState> windows, long generation)
     {
-        if (isShuttingDown) return;
-        if (saved.Kind == UiStateStore.ChatWindowKind.PopOut)
+        var availableBranches = new Dictionary<Guid, HashSet<Guid>>();
+        foreach (var saved in windows)
         {
-            if (saved.BranchId is { } preferred) group.PreferredBranchId = preferred;
-            PopOutRequested?.Invoke(group);
-            return;
-        }
-        if (saved.Kind != UiStateStore.ChatWindowKind.Branch || saved.BranchId is not { } branchId) return;
-
-        var revision = chatWindowRevision;
-        try
-        {
-            var branches = await gateway.QueryAsync((queries, token) => queries.GetConversationBranchesAsync(saved.ProjectId, token), CancellationToken.None);
-            if (!isShuttingDown && generation == gateway.Generation && revision == chatWindowRevision && serviceGroups.Contains(group) &&
-                branches.Branches.Any(branch => branch.BranchId == branchId && branch.ProjectId == saved.ProjectId))
+            if (!Settings.RestorePopOuts || isShuttingDown || generation != gateway.Generation) return;
+            var group = serviceGroups.FirstOrDefault(item => item.ProjectId == saved.ProjectId);
+            if (group is null) continue;
+            if (saved.Kind == UiStateStore.ChatWindowKind.PopOut)
             {
-                OpenBranchWindow(group, branchId);
+                if (saved.BranchId is { } preferred) group.PreferredBranchId = preferred;
+                PopOutRequested?.Invoke(group);
+                continue;
             }
-        }
-        catch (Exception)
-        {
-            // Keep the main selection intact if the branch window cannot be reopened.
+            if (saved.BranchId is not { } branchId) continue;
+            if (!availableBranches.TryGetValue(saved.ProjectId, out var ids))
+            {
+                var revision = chatWindowRevision;
+                try
+                {
+                    var branches = await gateway.QueryAsync((queries, token) => queries.GetConversationBranchesAsync(saved.ProjectId, token), CancellationToken.None);
+                    ids = branches.Branches.Where(row => row.ProjectId == saved.ProjectId).Select(row => row.BranchId).ToHashSet();
+                }
+                catch (Exception)
+                {
+                    // A failed branch lookup must not prevent restoring other conversations.
+                    ids = [];
+                }
+                if (!Settings.RestorePopOuts || isShuttingDown || generation != gateway.Generation || revision != chatWindowRevision) return;
+                availableBranches[saved.ProjectId] = ids;
+            }
+            if (ids.Contains(branchId) && serviceGroups.Contains(group)) OpenBranchWindow(group, branchId);
         }
     }
 
@@ -194,18 +200,14 @@ public sealed partial class MainWindowViewModel
             branchDrafts.Remove((project, branchId));
             UiState?.ForgetBranchDraft(project, branchId);
         }
-        if (lastOpenedPopOut is { } last && last.ProjectId == projectId && last.PinnedBranchId == branchId)
-        {
-            chatWindowRevision++;
-            lastOpenedPopOut = null;
-            lastPopOutBranch = null;
-        }
+        closingPopOuts?.RemoveAll(window => window.ProjectId == projectId && window.Kind == UiStateStore.ChatWindowKind.Branch && window.BranchId == branchId);
         if (projectId is { } projectForView && branchViews.TryGetValue((projectForView, branchId), out var view)) ConversationRemoved?.Invoke(view);
     }
 
     /// <summary>The conversation left the list (deleted, archived): its branch windows close with it.</summary>
     private void CloseBranchViews(GroupViewModel source)
     {
+        closingPopOuts?.RemoveAll(window => window.ProjectId == source.ProjectId);
         foreach (var view in branchViews.Values.Where(view => ReferenceEquals(view.BranchViewSource, source)).ToList())
             ConversationRemoved?.Invoke(view);
     }

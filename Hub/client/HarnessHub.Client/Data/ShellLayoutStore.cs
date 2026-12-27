@@ -28,7 +28,12 @@ public sealed class ShellLayoutStore(string dataDirectory)
         [property: JsonPropertyName("model_picker_height")] double? ModelPickerHeight = null,
         [property: JsonPropertyName("model_picker_left_width")] double? ModelPickerLeftWidth = null,
         [property: JsonPropertyName("trace_shade_width")] double? TraceShadeWidth = null,
-        [property: JsonPropertyName("trace_shade_height")] double? TraceShadeHeight = null);
+        [property: JsonPropertyName("trace_shade_height")] double? TraceShadeHeight = null,
+        [property: JsonPropertyName("window_sizes")] IReadOnlyDictionary<string, WindowSize>? WindowSizes = null);
+
+    public sealed record WindowSize(
+        [property: JsonPropertyName("width")] double Width,
+        [property: JsonPropertyName("height")] double Height);
 
     /// <summary>A window's normal (restored) bounds in device-independent pixels, and whether it was maximized.</summary>
     public sealed record WindowBounds(
@@ -67,6 +72,15 @@ public sealed class ShellLayoutStore(string dataDirectory)
 
     public WindowBounds? ActivityWindow(Guid agentId) =>
         Current.ActivityWindows?.GetValueOrDefault(agentId.ToString("N"));
+
+    internal Task SaveWindowSizeAsync(string key, double width, double height) => UpdateAsync(preferences =>
+    {
+        var sizes = new Dictionary<string, WindowSize>(preferences.WindowSizes ?? new Dictionary<string, WindowSize>())
+        {
+            [key] = new WindowSize(width, height)
+        };
+        return preferences with { WindowSizes = sizes };
+    });
 
     /// <summary>The in-place activity flyout's user-resized width/height, shared by its next opening.</summary>
     public (double Width, double Height)? ActivityFlyoutSize =>

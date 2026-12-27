@@ -474,6 +474,12 @@ internal static class FontAppearanceChecks
             File.WriteAllText(prefsPath, """{"close_to_tray":true,"chat_font":"Georgia","chat_font_size":18}""");
             var legacySettings = new SettingsViewModel();
             followMethod.Invoke(null, [legacySettings, tempDir]);
+            Assert(legacySettings.RestorePopOuts, "legacy preferences must keep independent window restore enabled");
+            legacySettings.RestorePopOuts = false;
+            var disabled = new SettingsViewModel();
+            followMethod.Invoke(null, [disabled, tempDir]);
+            Assert(!disabled.RestorePopOuts && disabled.CloseToTray, "restore preference was lost or changed the tray preference");
+            legacySettings.RestorePopOuts = true;
             Assert(!legacySettings.UseChatFontForComposer && legacySettings.ChatFont.Size == 18,
                 "legacy preferences did not default UseChatFontForComposer to false");
 
@@ -487,7 +493,7 @@ internal static class FontAppearanceChecks
             var reopened = new SettingsViewModel();
             followMethod.Invoke(null, [reopened, tempDir]);
             FontAppearance.Apply(reopened);
-            Assert(reopened.UseChatFontForComposer && reopened.ChatFont.Size == 18
+            Assert(reopened.RestorePopOuts && reopened.UseChatFontForComposer && reopened.ChatFont.Size == 18
                 && ReferenceEquals(Application.Current.FindResource("Font.Composer"), Application.Current.FindResource("Font.ChatBody"))
                 && DoubleRes("Size.Composer") == 18.0,
                 "reopened session did not restore UseChatFontForComposer=true into Font.Composer/Size.Composer");
@@ -518,6 +524,9 @@ internal static class FontAppearanceChecks
         {
             var hubDir = Path.Combine(dir.FullName, "app", "HarnessHub.Host", "bin");
             if (!Directory.Exists(hubDir)) continue;
+            var checksBin = Path.Combine(dir.FullName, "client", "tests", "ChatChrome.Checks", "bin");
+            var matching = Path.Combine(hubDir, Path.GetRelativePath(checksBin, AppContext.BaseDirectory), "HarnessHub.Host.dll");
+            if (File.Exists(matching)) return matching;
             var release = Path.Combine(hubDir, "Release", "net10.0-windows", "HarnessHub.Host.dll");
             if (File.Exists(release)) return release;
             var debug = Path.Combine(hubDir, "Debug", "net10.0-windows", "HarnessHub.Host.dll");

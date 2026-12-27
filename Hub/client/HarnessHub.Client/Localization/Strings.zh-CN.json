@@ -4021,6 +4021,8 @@
   "Shell.0239": "点击或按 Enter 切换到这个分支",
   "Shell.0240": "刷新失败，暂显示上次结果",
   "Settings.0538": "关闭设置",
+  "Settings.RestorePopOuts": "恢复独立会话窗口",
+  "Settings.RestorePopOutsHint": "重新启动或从托盘返回时，恢复随主窗口一起关闭的会话窗口。",
   "Settings.0540": "点关闭按钮时",
   "Settings.0541": "收进托盘",
   "Settings.0542": "点关闭按钮时把窗口收进托盘，接入服务继续运行",

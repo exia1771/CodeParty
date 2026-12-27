@@ -96,7 +96,33 @@ internal static partial class ChatWindowEditChecks
             if (mouse is not null) mouse.Click(close);
             else InvokeButton(close);
             WaitUntil(() => !vm.IsSettingsOpen && !settings.IsVisible);
-            Console.WriteLine("PASS: quick settings gear, frame, theme controls, outside click, Escape and close");
+            Open();
+            var quickRestore = (CheckBox)settings.FindName("RestorePopOutsToggle");
+            Assert(quickRestore.IsVisible && quickRestore.IsChecked == true, "restore pop-outs must default to on");
+            var trayAction = Descendants<RadioButton>(settings).First(item => item.GroupName == "CloseAction");
+            Assert(quickRestore.TranslatePoint(default, settings).Y < trayAction.TranslatePoint(default, settings).Y,
+                "restore switch must precede the tray options");
+            ((IToggleProvider)new CheckBoxAutomationPeer(quickRestore).GetPattern(PatternInterface.Toggle)!).Toggle();
+            WaitUntil(() => !vm.Settings.RestorePopOuts);
+            vm.AllSettings.IsAppearance = true;
+            InvokeButton((Button)settings.FindName("AllSettingsAction"));
+            var full = CurrentSettings();
+            vm.AllSettings.SearchText = "恢复独立会话窗口";
+            Drain();
+            var fullRestore = (CheckBox)full.FindName("RestorePopOutsToggle");
+            Assert(vm.AllSettings.Nav["Appearance"] && fullRestore.IsVisible && fullRestore.IsChecked == false,
+                "the appearance search or the shared restore switch lost the quick setting");
+            var restoreRow = (Border)((FrameworkElement)fullRestore.Parent).Parent;
+            var switches = (StackPanel)restoreRow.Parent;
+            Assert(switches.IsAncestorOf((CheckBox)full.FindName("AmbientMotionToggle")),
+                "restore switch must be grouped with the appearance switches");
+            restoreRow.BringIntoView();
+            Drain();
+            FlatShellChecks.Save(full, output, "restore-pop-outs.png");
+            ((IToggleProvider)new CheckBoxAutomationPeer(fullRestore).GetPattern(PatternInterface.Toggle)!).Toggle();
+            WaitUntil(() => vm.Settings.RestorePopOuts && quickRestore.IsChecked == true);
+            full.Close();
+            Console.WriteLine("PASS: quick settings gear, frame, theme controls, outside click, Escape, close and shared restore switch");
         }
         finally { main.Close(); Drain(); CleanupDir(data); }
     }

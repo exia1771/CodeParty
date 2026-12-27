@@ -139,6 +139,7 @@ public partial class App : System.Windows.Application
         if (WindowPreferencesStore.Load(directory) is { } saved)
         {
             settings.CloseToTray = saved.CloseToTray;
+            settings.RestorePopOuts = saved.RestorePopOuts ?? true;
             settings.AttachLongPastes = saved.AttachLongPastes ?? true;
             settings.PasteCharacterLimit = saved.PasteCharacterLimit ?? 1000;
             settings.PasteLineLimit = saved.PasteLineLimit ?? 50;
@@ -151,7 +152,7 @@ public partial class App : System.Windows.Application
 
         settings.PropertyChanged += (_, changed) =>
         {
-            if (changed.PropertyName is nameof(SettingsViewModel.CloseToTray)
+            if (changed.PropertyName is nameof(SettingsViewModel.CloseToTray) or nameof(SettingsViewModel.RestorePopOuts)
                 or nameof(SettingsViewModel.TextFonts) or nameof(SettingsViewModel.UseChatFontForComposer)
                 or nameof(SettingsViewModel.TimelineRenderCount)
                 or nameof(SettingsViewModel.AttachLongPastes) or nameof(SettingsViewModel.PasteCharacterLimit) or nameof(SettingsViewModel.PasteLineLimit))
@@ -162,7 +163,7 @@ public partial class App : System.Windows.Application
                         settings.MenuFont.Family, settings.MenuFont.Size, settings.ChatFont.Family, settings.ChatFont.Size,
                         settings.TimelineFont.Family, settings.TimelineFont.Size,
                         settings.MenuFont.ChineseFamily, settings.ChatFont.ChineseFamily, settings.TimelineFont.ChineseFamily,
-                        settings.TimelineRenderCount, settings.UseChatFontForComposer));
+                        settings.TimelineRenderCount, settings.UseChatFontForComposer, settings.RestorePopOuts));
             }
         };
     }
@@ -351,7 +352,9 @@ public partial class App : System.Windows.Application
             if (uiState is not null)
             {
                 // Drafts / read positions queued by the window's shutdown are written before exit.
-                await Task.WhenAny(uiState.DisposeAsync().AsTask(), Task.Delay(TimeSpan.FromSeconds(3)));
+                var preferences = sender is MainWindow { DataContext: MainWindowViewModel model }
+                    ? model.WaitForPreferenceSavesAsync() : Task.CompletedTask;
+                await Task.WhenAny(Task.WhenAll(uiState.DisposeAsync().AsTask(), preferences), Task.Delay(TimeSpan.FromSeconds(3)));
                 uiState = null;
             }
         }

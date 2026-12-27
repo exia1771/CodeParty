@@ -14,6 +14,7 @@ public sealed class SettingsViewModel : ObservableObject
     private bool isReducedMotion;
     private bool isAmbientMotion;
     private bool closeToTray = true;
+    private bool restorePopOuts = true;
     private bool enterSends = true;
     private bool useChatFontForComposer;
     private bool attachLongPastes = true;
@@ -180,6 +181,12 @@ public sealed class SettingsViewModel : ObservableObject
     {
         get => isReducedMotion;
         set => SetProperty(ref isReducedMotion, value);
+    }
+
+    public bool RestorePopOuts
+    {
+        get => restorePopOuts;
+        set => SetProperty(ref restorePopOuts, value);
     }
 
     /// <summary>Closing the window hides it to the tray; the local service keeps running.</summary>

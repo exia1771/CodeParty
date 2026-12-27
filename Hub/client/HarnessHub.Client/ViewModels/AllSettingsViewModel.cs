@@ -510,7 +510,7 @@ public sealed class SettingsNavFilter : ObservableObject
     private static readonly Entry[] Entries =
     [
         new(SettingsCategory.Profile, "我", "Me", null, ["称呼", "名字", "昵称", "个人资料", "profile", "name", "display name"]),
-        new(SettingsCategory.Appearance, "外观", "Appearance", null, ["字体", "字号", "中文字体", "英文字体", "Chinese font", "English font", "菜单字体", "会话正文字体", "轨迹正文字体", "同时用于输入框", "输入框", "composer", "message input", "font", "font size", "主题", "浅色", "深色", "玻璃", "透视", "动态效果", "柔光", "好友状态", "语言", "中文", "英文", "简体中文", "English", "theme", "light", "dark", "language", "locale", "glass", "motion", "activity"]),
+        new(SettingsCategory.Appearance, "外观", "Appearance", null, ["字体", "字号", "中文字体", "英文字体", "Chinese font", "English font", "菜单字体", "会话正文字体", "轨迹正文字体", "同时用于输入框", "输入框", "composer", "message input", "font", "font size", "主题", "浅色", "深色", "玻璃", "透视", "动态效果", "柔光", "好友状态", "语言", "中文", "英文", "简体中文", "English", "theme", "light", "dark", "language", "locale", "glass", "motion", "activity", "恢复独立会话窗口", "托盘", "Restore pop-out chats", "tray"]),
         new(SettingsCategory.Input, "聊天输入", "Chat Input", null, ["Enter", "发送", "会话分支", "快速列表", "长文本", "粘贴", "附件", "字符", "行数", "send", "input", "branch", "quick list", "paste", "attachment", "characters", "lines"]),
         new(SettingsCategory.Roles, "角色管理", "Roles", null, ["角色", "提示词", "role", "prompt"]),
         new(SettingsCategory.Extensions, "MCP", "MCP", ExtensionsGroup, ["共享 MCP", "服务器", "server", "shared mcp", "extension"]),

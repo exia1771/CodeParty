@@ -128,8 +128,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     internal ServiceGateway Gateway => gateway;
     internal ServiceGateway GatewayForTest => gateway;
 
-    internal Task WaitForPreferenceSavesAsync() =>
-        Task.WhenAll(labStore.WaitForPendingSavesAsync(), languageStore.WaitForPendingSavesAsync());
+    public Task WaitForPreferenceSavesAsync() =>
+        Task.WhenAll(labStore.WaitForPendingSavesAsync(), languageStore.WaitForPendingSavesAsync(), layoutStore.WaitForPendingSavesAsync());
 
     private MainWindowViewModel(
         string productName,
@@ -2564,7 +2564,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     /// <summary>Stops following the open group; called when the window closes.</summary>
     public void Shutdown()
     {
-        SaveLastChatWindow();
+        SaveChatWindows();
         isShuttingDown = true;
         mentionReader?.Dispose();
         if (UiState is { } uiState)
@@ -2683,9 +2683,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                 selected.PreferredBranchId = branchId;
             SelectedGroup = selected
                 ?? (SelectedGroup is { } current && serviceGroups.Contains(current) ? current : serviceGroups.FirstOrDefault());
-            if (restore && saved?.LastWindow is { Kind: not UiStateStore.ChatWindowKind.Main } popOut &&
-                serviceGroups.FirstOrDefault(group => group.ProjectId == popOut.ProjectId) is { } source)
-                await RestorePopOutAsync(popOut, source, generation);
+            if (saved is not null && (select is null || restore))
+                await RestorePopOutsAsync(saved.PopOuts, generation);
         }
         catch (Exception exception)
         {

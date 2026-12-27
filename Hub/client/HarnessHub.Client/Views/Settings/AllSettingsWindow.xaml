@@ -1594,6 +1594,14 @@
                                             <TextBlock x:Name="AmbientMotionHint" Text="{loc:T Settings.Appearance.AmbientMotionHint}" Style="{StaticResource RowSub}" Margin="0,4,54,0" />
                                         </StackPanel>
                                     </Border>
+                                    <Border Style="{StaticResource CardRow}">
+                                        <StackPanel>
+                                            <CheckBox x:Name="RestorePopOutsToggle" Style="{StaticResource SettingSwitch}"
+                                                      Content="{loc:T Settings.RestorePopOuts}" IsChecked="{Binding RestorePopOuts}"
+                                                      AutomationProperties.HelpText="{loc:T Settings.RestorePopOutsHint}" />
+                                            <TextBlock Text="{loc:T Settings.RestorePopOutsHint}" Style="{StaticResource RowSub}" Margin="0,4,54,0" />
+                                        </StackPanel>
+                                    </Border>
                                 </StackPanel>
                             </Border>
                         </StackPanel>

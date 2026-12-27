@@ -26,7 +26,8 @@ internal static class WindowPreferencesStore
         [property: JsonPropertyName("chat_chinese_font")] string? ChatChineseFont = null,
         [property: JsonPropertyName("timeline_chinese_font")] string? TimelineChineseFont = null,
         [property: JsonPropertyName("timeline_render_count")] int? TimelineRenderCount = null,
-        [property: JsonPropertyName("use_chat_font_for_composer")] bool? UseChatFontForComposer = null);
+        [property: JsonPropertyName("use_chat_font_for_composer")] bool? UseChatFontForComposer = null,
+        [property: JsonPropertyName("restore_pop_outs")] bool? RestorePopOuts = null);
 
     /// <summary>Null when nothing was saved yet or the file cannot be read; the app keeps its default.</summary>
     internal static Preferences? Load(string dataDirectory)

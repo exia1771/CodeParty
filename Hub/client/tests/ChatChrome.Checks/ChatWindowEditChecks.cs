@@ -38,6 +38,7 @@ internal static partial class ChatWindowEditChecks
         CheckFriendEditorKeepsItsWindowAndSurvivesOwnerClose(output);
         CheckSharedWindowsOpenInTheInvokingPopOutWindow();
         CheckSettingsFromPreviewSurvivesSessionClose();
+        CheckSharedWindowSizes();
         CheckDialogHostIgnoresMinimizedOwner();
         Console.WriteLine("PASS: conversation list opens group settings, pop-out and branch settings commands preserve ownership and focus; the friend editor opens in the invoking window, keeps it while open and recovers after its owner closes; settings and usage are independent windows with caller focus return");
     }
@@ -72,9 +73,57 @@ internal static partial class ChatWindowEditChecks
     public static void RunSharedWindows()
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckSharedWindowSizes();
         CheckSharedWindowsOpenInTheInvokingPopOutWindow();
         CheckSettingsFromPreviewSurvivesSessionClose();
         Console.WriteLine("PASS: settings, usage and Browser Use activate independently, return focus to their caller and respect session lifetime");
+    }
+
+    private static void CheckSharedWindowSizes()
+    {
+        var directory = TempDir();
+        try
+        {
+            for (var start = 0; start < 2; start++)
+            {
+                var (main, vm, _, _) = CreateMainWithTwoGroups(directory);
+                try
+                {
+                    vm.OpenAllSettingsCommand.Execute(null);
+                    Check(CurrentSettings(), 728, 528, WindowState.Normal);
+                    vm.OpenUsageDashboardCommand.Execute(null);
+                    Check(CurrentUsage(), 784, 560, WindowState.Maximized);
+                    var preview = BrowserPreviewWindow.OpenWithSource(new WebsiteSettingsPreviewSource(() => { }),
+                        Guid.NewGuid(), Guid.NewGuid(), "合成预览", main, autoPoll: false);
+                    Check(preview, 680, 504, WindowState.Minimized);
+                }
+                finally
+                {
+                    main.Close();
+                    Drain();
+                    vm.WaitForPreferenceSavesAsync().GetAwaiter().GetResult();
+                }
+
+                void Check(Window window, double width, double height, WindowState closeState)
+                {
+                    if (start == 0)
+                    {
+                        window.Width = width;
+                        window.Height = height;
+                    }
+                    Drain();
+                    Assert(window.WindowState == WindowState.Normal && Math.Abs(window.ActualWidth - width) <= 1
+                        && Math.Abs(window.ActualHeight - height) <= 1,
+                        $"{window.GetType().Name} size on start {start}: expected {width}x{height}, got {window.ActualWidth}x{window.ActualHeight}");
+                    if (start == 0) window.WindowState = closeState;
+                    Drain();
+                    window.Close();
+                    Drain();
+                }
+            }
+            Console.WriteLine("PASS: settings, usage and Browser Use restore distinct normal sizes after restart");
+        }
+        finally { CleanupDir(directory); }
     }
 
     private static T Child<T>(DependencyObject parent) where T : DependencyObject =>
