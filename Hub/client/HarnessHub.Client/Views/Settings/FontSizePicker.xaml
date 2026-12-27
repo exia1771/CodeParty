@@ -118,7 +118,8 @@
                     <DockPanel>
                         <TextBlock Text="8" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" Margin="5,0,8,0" />
                         <TextBlock Text="72" DockPanel.Dock="Right" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" Margin="8,0,5,0" />
-                        <Slider x:Name="SizeSlider" Minimum="8" Maximum="72" TickFrequency="0.5" SmallChange="0.5"
+                        <Slider x:Name="SizeSlider" Minimum="8" Maximum="72" SmallChange="1"
+                                Ticks="8,10,11,12,13,14,15,16,17,18,20,22,24,28,32,36,40,48,56,64,72"
                                 LargeChange="2" IsSnapToTickEnabled="True" IsMoveToPointEnabled="True" Height="34"
                                 Value="{Binding Size, Mode=TwoWay, UpdateSourceTrigger=Explicit}"
                                 AutoToolTipPlacement="TopLeft" AutoToolTipPrecision="1"
@@ -126,6 +127,10 @@
                             <Slider.Template>
                                 <ControlTemplate TargetType="Slider">
                                     <Grid Background="Transparent">
+                                        <TickBar Placement="Bottom" Height="4" VerticalAlignment="Bottom" Margin="0,0,0,4"
+                                                 Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}"
+                                                 Ticks="{TemplateBinding Ticks}" ReservedSpace="17" Fill="{DynamicResource Brush.BorderStrong}"
+                                                 IsHitTestVisible="False" />
                                         <Track x:Name="PART_Track">
                                             <Track.DecreaseRepeatButton>
                                                 <RepeatButton Style="{StaticResource Rail}" Background="{DynamicResource Brush.AccentStrong}" Command="Slider.DecreaseLarge" />
@@ -148,7 +153,7 @@
                             </Slider.Template>
                         </Slider>
                     </DockPanel>
-                    <UniformGrid Columns="7" x:Name="Presets" Button.Click="OnPreset" />
+                    <UniformGrid Columns="7" x:Name="Presets" Margin="0,3,0,0" Button.Click="OnPreset" />
                 </StackPanel>
             </Border>
         </Popup>

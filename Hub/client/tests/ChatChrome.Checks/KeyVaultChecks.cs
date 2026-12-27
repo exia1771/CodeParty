@@ -1204,7 +1204,7 @@ internal static class KeyVaultChecks
             var panel = (KeyVaultView)window.FindName("KeyVaultPanel");
             var navKeyVaultWebsite = (RadioButton)window.FindName("KeyVaultWebsiteCategory");
             var navKeyVaultCredentials = (RadioButton)window.FindName("KeyVaultCredentialsCategory");
-            var navKeyVaultGroup = (StackPanel)window.FindName("KeyVaultSubItems");
+            var navKeyVaultGroup = (FrameworkElement)window.FindName("KeyVaultSubItems");
             var navProfile = (RadioButton)window.FindName("ProfileCategory");
             var navAppearance = (RadioButton)window.FindName("FirstCategory");
             Assert(panel.Visibility == Visibility.Collapsed && !panel.IsVisible && navProfile.IsChecked == true,

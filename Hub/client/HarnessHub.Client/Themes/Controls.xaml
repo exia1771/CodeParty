@@ -1159,25 +1159,26 @@
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
         <Setter Property="FontSize" Value="{DynamicResource Size.MenuMedium}" />
         <Setter Property="FontWeight" Value="Normal" />
-        <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Padding" Value="0,4" />
+        <Setter Property="behaviors:ToggleSwitchInput.CancelReleaseOutsidePill" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="CheckBox">
-                    <Grid Background="Transparent" Margin="{TemplateBinding Padding}">
+                    <Grid Margin="{TemplateBinding Padding}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <ContentPresenter VerticalAlignment="Center" Margin="0,0,14,0">
+                        <ContentPresenter x:Name="SwitchLabel" VerticalAlignment="Center" Margin="0,0,14,0"
+                                          IsHitTestVisible="False">
                             <ContentPresenter.Resources>
                                 <Style TargetType="TextBlock">
                                     <Setter Property="TextWrapping" Value="Wrap" />
                                 </Style>
                             </ContentPresenter.Resources>
                         </ContentPresenter>
-                        <Grid Grid.Column="1" Width="40" Height="22" VerticalAlignment="Center">
+                        <Grid x:Name="SwitchPill" Grid.Column="1" Width="40" Height="22" VerticalAlignment="Center" Cursor="Hand">
                             <Border x:Name="Track" CornerRadius="11" Background="{DynamicResource Brush.Meter.Track}"
                                     BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}" />
                             <Border x:Name="TrackOn" CornerRadius="11" Background="{DynamicResource Brush.AccentStrong}" Opacity="0" />

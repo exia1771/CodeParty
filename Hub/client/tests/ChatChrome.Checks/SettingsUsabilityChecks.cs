@@ -150,6 +150,11 @@ internal static class SettingsUsabilityChecks
         Toggle();
         Assert(popup.IsOpen && slider.IsVisible && slider.Minimum == 8 && slider.Maximum == 72
             && slider.Value == original && original == 14.5, "font slider lost the fractional default or configured range");
+        var ticks = slider.Ticks.ToArray();
+        Assert(ticks.Take(10).SequenceEqual(new double[] { 8, 10, 11, 12, 13, 14, 15, 16, 17, 18 })
+            && ticks[^1] == 72 && ticks.Skip(9).Zip(ticks.Skip(10), (a, b) => b - a).All(step => step > 1)
+            && presets.Children.OfType<Button>().Select(button => (double)(int)button.Content).SequenceEqual(ticks),
+            "font slider and presets should share the endpoints, common sizes, and larger steps");
         var range = (IRangeValueProvider)new SliderAutomationPeer(slider).GetPattern(PatternInterface.RangeValue)!;
         var track = (Track)slider.Template.FindName("PART_Track", slider);
         var thumb = track.Thumb;
@@ -180,6 +185,80 @@ internal static class SettingsUsabilityChecks
         input.SelectedText = "14.5";
         Drain();
         Assert(font.Size == original && slider.Value == original, "typing must keep fractional sizes and re-sync the slider");
+    }
+
+    private static void CheckFontFilter(ItemsControl fonts)
+    {
+        foreach (var picker in Descendants<ComboBox>(fonts).Take(2))
+        {
+            var dropdown = (IExpandCollapseProvider)new ComboBoxAutomationPeer(picker).GetPattern(PatternInterface.ExpandCollapse)!;
+            var closedHeight = picker.ActualHeight;
+            var closedOrigin = picker.PointToScreen(new Point());
+            Assert(Descendants<TextBlock>(picker).Any(text => text.Name == "FontPickerIcon" && text.IsVisible),
+                "font picker needs a visible leading font icon");
+            dropdown.Expand();
+            Drain();
+            var popup = (Popup)picker.Template.FindName("PART_Popup", picker);
+            var search = Descendants<TextBox>(picker).Single(box => box.Name == "FontSearchBox");
+            var popupFrame = (Border)popup.Child;
+            var popupTop = popupFrame.PointToScreen(new Point());
+            var pickerBottom = picker.PointToScreen(new Point(0, picker.ActualHeight));
+            var popupBottom = popupFrame.PointToScreen(new Point(0, popupFrame.ActualHeight));
+            var popupIsAbove = popupTop.Y < closedOrigin.Y;
+            Assert(ReferenceEquals(PresentationSource.FromVisual(search), PresentationSource.FromVisual(picker))
+                && !Descendants<TextBox>(popupFrame).Any()
+                && Math.Abs(picker.ActualHeight - closedHeight) <= 1
+                && (picker.PointToScreen(new Point()) - closedOrigin).Length <= 1
+                && Math.Abs(popupFrame.ActualWidth - picker.ActualWidth) <= 1
+                && Math.Abs(popupTop.X - closedOrigin.X) <= 1,
+                "font search must keep the original field bounds and the results popup must align to its width");
+            Assert(popupIsAbove
+                    ? Math.Abs(popupBottom.Y - closedOrigin.Y) <= 1 && popupFrame.BorderThickness.Bottom == 0
+                    : Math.Abs(popupTop.Y - pickerBottom.Y) <= 1 && popupFrame.BorderThickness.Top == 0,
+                "font selector and result popup should share a single edge without a gap");
+            var original = picker.SelectedItem;
+            var entries = Descendants<ComboBoxItem>(popup.Child).ToArray();
+            var system = entries.Single(row => Equals(row.Content, string.Empty));
+            var option = entries.First(row => row.Content is string { Length: > 0 });
+            Assert(picker.Cursor == Cursors.Arrow && search.Cursor == Cursors.IBeam && option.Cursor == Cursors.Hand,
+                "font dropdown cursor should distinguish the panel, search input and rows");
+            Assert(search.IsVisible && system.IsVisible
+                && ((FrameworkElement)system.Template.FindName("SelectedCheck", system)).IsVisible,
+                "font dropdown lost the inline search, default option or selected check");
+
+            search.Text = ((string)option.Content).ToUpperInvariant();
+            Drain();
+            Assert(option.IsVisible && !system.IsVisible && Equals(picker.SelectedItem, original),
+                "live font search should filter rows without clearing selection");
+            search.Text = "no_font_matches_012345";
+            Drain();
+            Assert(search.IsVisible && !entries.Any(row => row.IsVisible) && Equals(picker.SelectedItem, original),
+                "font search with no matches should leave the search box and current selection intact");
+            dropdown.Collapse();
+            Drain();
+            dropdown.Expand();
+            Drain();
+            Assert(search.Text.Length == 0 && system.IsVisible && Equals(picker.SelectedItem, original),
+                "reopening the font dropdown must restore its unfiltered list");
+            dropdown.Collapse();
+            Drain();
+        }
+    }
+
+    private static void CheckSwitchHitTargets(CheckBox toggle)
+    {
+        var label = (ContentPresenter)toggle.Template.FindName("SwitchLabel", toggle);
+        var pill = (Grid)toggle.Template.FindName("SwitchPill", toggle);
+        var labelPoint = label.TranslatePoint(new Point(3, label.ActualHeight / 2), toggle);
+        var pillPoint = pill.TranslatePoint(new Point(pill.ActualWidth / 2, pill.ActualHeight / 2), toggle);
+        var rowGap = new Point((labelPoint.X + pillPoint.X) / 2, pillPoint.Y);
+
+        Assert(toggle.InputHitTest(labelPoint) is null && toggle.InputHitTest(rowGap) is null,
+            $"{toggle.Name} should leave the caption and surrounding row inert");
+        Assert(toggle.InputHitTest(pillPoint) is DependencyObject hit && (hit == pill || pill.IsAncestorOf(hit)),
+            $"{toggle.Name} should receive mouse input on its visible switch");
+        Assert(pill.Cursor == Cursors.Hand && toggle.Cursor != Cursors.Hand,
+            $"{toggle.Name} should only show the hand cursor over its visible switch");
     }
 
     private static void CheckNavGap(AllSettingsWindow window, string? screenshots, string name)
@@ -258,6 +337,9 @@ internal static class SettingsUsabilityChecks
                     $"LanguageSectionTitle hierarchy too weak (size={langTitle.FontSize}, weight={langTitle.FontWeight})");
 
                 var fontOptions = (ItemsControl)window.FindName("FontOptions");
+                Assert(themeTitle.TranslatePoint(new Point(), window).Y < langTitle.TranslatePoint(new Point(), window).Y
+                    && langTitle.TranslatePoint(new Point(), window).Y < fontOptions.TranslatePoint(new Point(), window).Y,
+                    "appearance sections must read theme, language, fonts from top to bottom");
                 var areaLabels = Descendants<TextBlock>(fontOptions).Where(t => t.Name == "AreaLabel" && t.IsVisible).ToArray();
                 var cnLabels = Descendants<TextBlock>(fontOptions).Where(t => t.Name == "ChineseFontLabel" && t.IsVisible).ToArray();
                 var enLabels = Descendants<TextBlock>(fontOptions).Where(t => t.Name == "EnglishFontLabel" && t.IsVisible).ToArray();
@@ -275,6 +357,16 @@ internal static class SettingsUsabilityChecks
                 }
 
                 CheckSizePicker(window, model, fontOptions, screenshots);
+                CheckFontFilter(fontOptions);
+                var composerToggle = Descendants<CheckBox>(fontOptions).Single(
+                    toggle => toggle.Name == "ChatFontComposerToggle" && toggle.IsVisible);
+                var fontRow = (Grid)VisualTreeHelper.GetParent(composerToggle);
+                var sizeField = fontRow.Children.OfType<FrameworkElement>().Single(field => field.Name == "SizeField");
+                var switchGap = composerToggle.TranslatePoint(new Point(), fontRow).Y
+                    - sizeField.TranslatePoint(new Point(0, sizeField.ActualHeight), fontRow).Y;
+                Assert(switchGap >= 16, $"composer font switch needs space above the row (got {switchGap:F1} DIP)");
+                CheckSwitchHitTargets(composerToggle);
+                CheckSwitchHitTargets((CheckBox)window.FindName("ReducedMotionToggle"));
                 CheckInputLayout(window, model, screenshots, narrow: false);
                 CheckNavGap(window, screenshots, "settings-light-hover.png");
                 model.Settings.Theme = ThemeChoice.Dark;
@@ -286,9 +378,16 @@ internal static class SettingsUsabilityChecks
                 // 2. Left navigation 1st-level vs 2nd-level hierarchy (size, weight, foreground, and MenuFont sync).
                 var navFirst = (RadioButton)window.FindName("FirstCategory");
                 var navServer = (RadioButton)window.FindName("ServerCategory");
-                var extGroup = (StackPanel)window.FindName("ExtensionsSubItems");
-                var extHeader = (StackPanel)extGroup.Children[0];
+                var extGroup = (SettingsNavGroup)window.FindName("ExtensionsSubItems");
+                var extHeader = (StackPanel)extGroup.Header;
                 var extHeaderLabel = extHeader.Children.OfType<TextBlock>().Last();
+                var headerSite = (ToggleButton)extGroup.Template.FindName("HeaderSite", extGroup);
+                var chevron = (TextBlock)headerSite.Template.FindName("Chevron", headerSite);
+                Assert(!extGroup.Focusable && extGroup.FocusVisualStyle is null && headerSite.FocusVisualStyle is null,
+                    "navigation group expansion must not produce a focus border around the header or its children");
+                var rightGap = extGroup.ActualWidth - chevron.TranslatePoint(new Point(chevron.ActualWidth, 0), extGroup).X;
+                Assert(rightGap is >= 8 and <= 12 && Math.Abs(extGroup.ActualWidth - navFirst.ActualWidth) <= 1,
+                    $"group arrow should align with the navigation row's right inset (got {rightGap:F1} DIP)");
                 var navMcp = (RadioButton)window.FindName("McpCategory");
                 var navSkill = (RadioButton)window.FindName("SkillCategory");
 

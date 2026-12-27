@@ -25,11 +25,11 @@ public partial class FontSizePicker : UserControl
             new CustomPopupPlacement(new Point(target.Width - popup.Width, target.Height), PopupPrimaryAxis.Vertical),
             new CustomPopupPlacement(new Point(target.Width - popup.Width, -popup.Height), PopupPrimaryAxis.Vertical)
         ];
-        for (int px = 12; px <= 18; px++)
+        foreach (var size in SizeSlider.Ticks)
         {
             Presets.Children.Add(new Button
             {
-                Content = px,
+                Content = (int)size,
                 Style = (Style)FindResource("Preset"),
                 FontSize = 13
             });
