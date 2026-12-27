@@ -2258,7 +2258,7 @@
                             <Style.Triggers>
                                 <MultiDataTrigger>
                                     <MultiDataTrigger.Conditions>
-                                        <Condition Binding="{Binding SelectedGroup.WorkspaceSessions.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Collapsed" />
+                                        <Condition Binding="{Binding Visibility, ElementName=BarSessionError}" Value="Collapsed" />
                                         <Condition Binding="{Binding Visibility, ElementName=BarSessionFeedback}" Value="Collapsed" />
                                         <Condition Binding="{Binding Visibility, ElementName=ChatLocateFeedback}" Value="Collapsed" />
                                         <Condition Binding="{Binding SelectedGroup.ModelChangeNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Collapsed" />
@@ -2293,7 +2293,7 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <DockPanel Margin="0,0,0,2" Visibility="{Binding SelectedGroup.WorkspaceSessions.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                    <DockPanel x:Name="BarSessionError" Margin="0,0,0,2" Visibility="Collapsed">
                         <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" Style="{StaticResource Text.Icon}" Foreground="{DynamicResource Brush.Warning}"
                                    VerticalAlignment="Center" Margin="0,0,6,0" />
                         <TextBlock Text="{Binding SelectedGroup.WorkspaceSessions.Error}" FontSize="11.5" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"

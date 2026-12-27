@@ -362,6 +362,12 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     /// <summary>True while this card is displaying the in-card 「后台任务」 page.</summary>
     public bool IsShowingBackgroundTasks => isShowingBackgroundTasks;
 
+    /// <summary>True while this card's 「全部成员」 page (and its WorkspaceErrorRow) is actively shown.</summary>
+    internal bool IsMembersPageVisible => IsVisible && !isShowingBackgroundTasks;
+
+    /// <summary>Raised when <see cref="IsMembersPageVisible"/> may have changed (card visibility or in-card page switch).</summary>
+    internal event EventHandler? MembersPageVisibilityChanged;
+
     /// <summary>The in-place detail popup host for background commands and subagents.</summary>
     public BackgroundTaskDetailPopupHost TaskDetailPopup => taskDetailHost;
 
@@ -416,6 +422,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
         isShowingBackgroundTasks = true;
         TransitionPages(toBackground: true, animate: animate);
+        MembersPageVisibilityChanged?.Invoke(this, EventArgs.Empty);
         if (IsVisible)
         {
             background.SetOpen(this, true);
@@ -440,6 +447,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         isShowingBackgroundTasks = false;
         BackgroundTasksView.FilterByFriend(null);
         TransitionPages(toBackground: false, animate: animate);
+        MembersPageVisibilityChanged?.Invoke(this, EventArgs.Empty);
         backgroundClock.Stop();
         observedBackground?.SetOpen(this, false);
         if (restoreFocus && IsShown)
@@ -677,6 +685,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
                 backgroundClock.Start();
                 background.TryResolveReveal();
             }
+            MembersPageVisibilityChanged?.Invoke(this, EventArgs.Empty);
             return;
         }
 
@@ -687,6 +696,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             backgroundClock.Stop();
             observedBackground?.SetOpen(this, false);
         }
+        MembersPageVisibilityChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private Window? HostWindow() => Window.GetWindow(this) ?? FallbackHostWindow;
