@@ -10,7 +10,7 @@ using HarnessHub.Client.Views.Decisions;
 namespace HarnessHub.Client.Views.Settings;
 
 /// <summary>
-/// The separate "全部设置" window, owned by the main window. It shares the main view model, so a
+/// The independent "全部设置" window shares the main view model, so a
 /// change here applies at once; Esc closes it (or first clears the navigation search); Ctrl+F focuses the search.
 /// 角色管理、扩展与 Decision API open their edit windows from here.
 /// </summary>
@@ -50,7 +50,6 @@ public partial class AllSettingsWindow : Window
     private static WeakReference<Window>? pendingReturnFocus;
     private readonly Action<Window> applyTitleBar;
     private readonly MainWindowViewModel viewModel;
-    private WeakReference<Window>? returnFocusTarget;
     private readonly Dictionary<RoleEditorViewModel, RoleEditWindow> roleWindows = [];
     private readonly Dictionary<DecisionProviderEditorViewModel, DecisionProviderEditWindow> decisionProviderWindows = [];
     private readonly Dictionary<DecisionRuleSetEditorViewModel, DecisionRuleSetEditWindow> decisionPresetWindows = [];
@@ -68,16 +67,6 @@ public partial class AllSettingsWindow : Window
             ? target
             : null;
     }
-
-    internal void SetReturnFocusTarget(Window? target)
-    {
-        returnFocusTarget = target is null || ReferenceEquals(target, this)
-            ? null
-            : new WeakReference<Window>(target);
-    }
-
-    private Window? ResolveReturnFocusTarget() =>
-        returnFocusTarget is not null && returnFocusTarget.TryGetTarget(out var target) ? target : Owner;
 
     /// <param name="applyTitleBar">Themes a window's title bar (dark or light) once it has a handle.</param>
     public AllSettingsWindow(MainWindowViewModel viewModel, Action<Window> applyTitleBar)
@@ -318,7 +307,7 @@ public partial class AllSettingsWindow : Window
         if (!e.Cancel)
         {
             _ = viewModel.AllSettings.Profile.CommitPendingAsync();
-            OwnedWindowFocus.ReturnToTarget(this, ResolveReturnFocusTarget());
+            OwnedWindowFocus.ReturnToOwner(this);
         }
     }
 

@@ -262,8 +262,8 @@ internal static partial class UsageDashboardChecks
         using var fixture = Phase1MainWindowFixture.Open();
         var entry = Descendants<Button>(fixture.Window).Single(b => b.Name == "UsageDashboardAction" && b.IsVisible);
         ((IInvokeProvider)new ButtonAutomationPeer(entry).GetPattern(PatternInterface.Invoke)!).Invoke();
-        WaitFor(() => fixture.Window.OwnedWindows.OfType<UsageDashboardWindow>().Any(), "dashboard entry from group rail");
-        var window = fixture.Window.OwnedWindows.OfType<UsageDashboardWindow>().Single();
+        WaitFor(() => Application.Current.Windows.OfType<UsageDashboardWindow>().Any(), "dashboard entry from group rail");
+        var window = Application.Current.Windows.OfType<UsageDashboardWindow>().Single();
         var tab = (RadioButton)window.FindName("QuotasTabButton");
         ((ISelectionItemProvider)new RadioButtonAutomationPeer(tab).GetPattern(PatternInterface.SelectionItem)!).Select();
         Drain();

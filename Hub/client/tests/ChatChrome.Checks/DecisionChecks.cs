@@ -166,7 +166,7 @@ internal static class DecisionChecks
             group.ApplyDetails(shortTitle, null, null, 2);
             Drain();
             Invoke(browser);
-            var preview = window.OwnedWindows.OfType<BrowserPreviewWindow>().Single();
+            var preview = Application.Current.Windows.OfType<BrowserPreviewWindow>().Single();
             Assert(preview.IsVisible, "browser preview did not open in the pop-out");
             preview.Close();
             AppLocalization.Current.Apply(LanguageChoice.EnUs);

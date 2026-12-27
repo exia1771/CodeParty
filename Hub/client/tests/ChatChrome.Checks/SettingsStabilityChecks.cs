@@ -171,13 +171,13 @@ internal static class SettingsStabilityChecks
 
                 settings.Close();
                 Drain();
-                Assert(!model.IsAllSettingsOpen && !owner.OwnedWindows.OfType<AllSettingsWindow>().Any(),
+                Assert(!model.IsAllSettingsOpen && !SettingsWindows(owner).Any(),
                     "closing settings left a stale window or open flag");
             }
         }
         finally
         {
-            foreach (var window in owner.OwnedWindows.OfType<AllSettingsWindow>().ToArray()) window.Close();
+            foreach (var window in SettingsWindows(owner).ToArray()) window.Close();
             model.Settings.Theme = originalTheme;
             model.Settings.IsReducedMotion = originalMotion;
             model.Settings.CloseToTray = originalCloseToTray;
@@ -216,10 +216,13 @@ internal static class SettingsStabilityChecks
                 "theme selectors lost independent, synchronized single selection");
     }
 
+    private static IEnumerable<AllSettingsWindow> SettingsWindows(MainWindow owner) =>
+        Application.Current.Windows.OfType<AllSettingsWindow>().Where(w => w.DataContext == owner.DataContext);
+
     private static AllSettingsWindow Current(MainWindow owner)
     {
-        var windows = owner.OwnedWindows.OfType<AllSettingsWindow>().ToArray();
-        Assert(windows.Length == 1, "all settings must have exactly one owned instance");
+        var windows = SettingsWindows(owner).ToArray();
+        Assert(windows.Length == 1, "all settings must have exactly one independent instance");
         return windows[0];
     }
 

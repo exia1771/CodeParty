@@ -39,7 +39,7 @@ internal static partial class ChatWindowEditChecks
         CheckSharedWindowsOpenInTheInvokingPopOutWindow();
         CheckSettingsFromPreviewSurvivesSessionClose();
         CheckDialogHostIgnoresMinimizedOwner();
-        Console.WriteLine("PASS: conversation list opens group settings, pop-out and branch settings commands preserve ownership and focus; the friend editor opens in the invoking window, keeps it while open and recovers after its owner closes; all settings and the usage dashboard belong to the window that asked for them");
+        Console.WriteLine("PASS: conversation list opens group settings, pop-out and branch settings commands preserve ownership and focus; the friend editor opens in the invoking window, keeps it while open and recovers after its owner closes; settings and usage are independent windows with caller focus return");
     }
 
     /// <summary>Only the friend-editor window ownership checks; they wait for real window activation, so they can be run alone.</summary>
@@ -51,13 +51,30 @@ internal static partial class ChatWindowEditChecks
         Console.WriteLine("PASS: the friend editor opens in the invoking window, keeps it while open and recovers after its owner closes");
     }
 
-    /// <summary>Only the shared-window (全部设置 / 用量) ownership checks; they wait for real window activation, so they can be run alone.</summary>
+    private static bool IsIndependent(Window window, Window caller) =>
+        window.Owner is null && window.ShowInTaskbar && OwnedWindowFocus.GetReturnTarget(window) == caller;
+
+    private static void CheckIndependentMinimize(Window window, Window caller)
+    {
+        caller.WindowState = WindowState.Minimized;
+        Drain();
+        Assert(window.IsVisible && window.WindowState != WindowState.Minimized,
+            $"{window.GetType().Name} was minimized with its caller");
+        caller.WindowState = WindowState.Normal;
+        caller.Activate();
+        WaitUntilActive(caller, "return to conversation");
+        window.Activate();
+        WaitUntilActive(window, "reactivate independent window");
+        Assert(!caller.IsActive && window.Owner is null, "reactivating the window selected its caller");
+    }
+
+    /// <summary>Check activation and independent lifetime on the Windows desktop.</summary>
     public static void RunSharedWindows()
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckSharedWindowsOpenInTheInvokingPopOutWindow();
         CheckSettingsFromPreviewSurvivesSessionClose();
-        Console.WriteLine("PASS: all settings and the usage dashboard open in the window that asked for them, without bringing the main window to the front, and survive the close of the window chain that opened them");
+        Console.WriteLine("PASS: settings, usage and Browser Use activate independently, return focus to their caller and respect session lifetime");
     }
 
     private static T Child<T>(DependencyObject parent) where T : DependencyObject =>
@@ -1024,7 +1041,7 @@ internal static partial class ChatWindowEditChecks
     /// <summary>
     /// 全部设置 and 用量 are shared windows: they must open in the window that asked for them (first open, a second
     /// request from another conversation window, an explicit caller), return focus there on close, survive that
-    /// window's close, and still belong to the main window when the main window asks.
+    /// window's close, and keep independent native stacking and minimization.
     /// </summary>
     private static void CheckSharedWindowsOpenInTheInvokingPopOutWindow()
     {
@@ -1077,7 +1094,7 @@ internal static partial class ChatWindowEditChecks
                 var quick = (SettingsView)mainWindow.FindName("Settings");
                 InvokeButton((Button)quick.FindName("AllSettingsAction"));
                 var settings = CurrentSettings();
-                Assert(ReferenceEquals(settings.Owner, popB), "all settings must be owned by the invoking pop-out window");
+                Assert(IsIndependent(settings, popB), "settings must retain the caller without native ownership");
                 WaitUntilActive(settings, "first open");
                 AssertMainStayedBehind("first open");
 
@@ -1087,7 +1104,7 @@ internal static partial class ChatWindowEditChecks
                 vm.OpenAllSettingsCommand.Execute(null);
                 Drain();
                 Assert(ReferenceEquals(CurrentSettings(), settings), "a second request must reuse the open settings window");
-                Assert(ReferenceEquals(settings.Owner, popA), "re-invoking from another pop-out window must re-own the settings window");
+                Assert(IsIndependent(settings, popA), "settings must follow the latest caller without native ownership");
                 WaitUntilActive(settings, "second request");
                 AssertMainStayedBehind("second request");
 
@@ -1103,27 +1120,28 @@ internal static partial class ChatWindowEditChecks
                 AllSettingsWindow.SetPendingReturnFocusWindow(popB);
                 vm.OpenAllSettingsCommand.Execute(null);
                 settings = CurrentSettings();
-                Assert(ReferenceEquals(settings.Owner, popB) && settings.IsVisible, "an explicit caller must own the settings window");
-                // The explicit caller is not the active window here, so only ownership is asserted: activation
+                Assert(IsIndependent(settings, popB) && settings.IsVisible, "settings did not track the explicit caller");
+                // The explicit caller is not the active window here, so only the return target is asserted: activation
                 // follows the active window, and the caller a user clicks in is the one they are working in.
                 AssertMainStayedBehind("explicit caller");
 
-                // 5. 调用窗口关闭时设置窗留在主窗口下，不随独立窗一起关掉。
+                // 5. 调用窗口关闭后设置窗继续独立显示。
                 popB.Close();
                 WaitUntil(() => mainWindow.FindOpenChatWindow(groupB) is null);
                 Drain();
-                Assert(settings.IsVisible && ReferenceEquals(settings.Owner, mainWindow),
+                Assert(settings.IsVisible && settings.Owner is null,
                     "closing the invoking pop-out window must not close the shared settings window");
                 settings.Close();
                 WaitUntil(() => !vm.IsAllSettingsOpen && !settings.IsVisible);
 
-                // 6. 主窗自己的入口仍然归主窗口。
+                // 6. 从主窗口启动也保持独立。
                 mainWindow.Activate();
                 WaitUntil(() => mainWindow.IsActive);
                 mainActivatedCount = 0;
                 vm.OpenAllSettingsCommand.Execute(null);
                 settings = CurrentSettings();
-                Assert(ReferenceEquals(settings.Owner, mainWindow), "the main window's own entry must stay owned by the main window");
+                Assert(IsIndependent(settings, mainWindow), "settings opened from main must stay independent");
+                CheckIndependentMinimize(settings, mainWindow);
                 settings.Close();
                 WaitUntil(() => !vm.IsAllSettingsOpen && !settings.IsVisible);
 
@@ -1136,8 +1154,9 @@ internal static partial class ChatWindowEditChecks
                 mainActivatedCount = 0;
                 vm.OpenUsageDashboardCommand.Execute(null);
                 var usage = CurrentUsage();
-                Assert(ReferenceEquals(usage.Owner, popA), "the usage dashboard must be owned by the invoking pop-out window");
+                Assert(IsIndependent(usage, popA), "usage must stay independent of the caller");
                 WaitUntilActive(usage, "usage dashboard");
+                CheckIndependentMinimize(usage, popA);
                 AssertMainStayedBehind("usage dashboard");
                 usage.Close();
                 WaitUntil(() => !vm.IsUsageDashboardOpen && !usage.IsVisible);
@@ -1166,9 +1185,8 @@ internal static partial class ChatWindowEditChecks
     }
 
     /// <summary>
-    /// 全部设置 opened from the preview window's 「网站账号」 belongs to the preview. Closing the independent
-    /// session window takes the preview down without its own Closing; the settings window and the draft typed
-    /// into it must stay.
+    /// Closing the independent session window closes its preview. Settings opened from
+    /// 「网站账号」 and the draft typed into it must stay.
     /// </summary>
     private static void CheckSettingsFromPreviewSurvivesSessionClose()
     {
@@ -1197,12 +1215,13 @@ internal static partial class ChatWindowEditChecks
                     source, project, branch, "合成预览", owner: popB, autoPoll: false);
                 preview = opened;
                 WaitUntil(() => opened.IsLoaded && opened.IsVisible);
-                Assert(ReferenceEquals(opened.Owner, popB), "the preview window must belong to the independent session window");
+                Assert(IsIndependent(opened, popB), "the preview must be independent of its chat");
+                CheckIndependentMinimize(opened, popB);
 
                 // The real 「网站账号」 handler names the preview as the caller and asks for all settings.
                 opened.OpenWebsiteAccountsForTest();
                 var settings = CurrentSettings();
-                Assert(ReferenceEquals(settings.Owner, opened), "all settings opened from the preview must belong to the preview window");
+                Assert(IsIndependent(settings, opened), "settings must be independent of the preview");
                 WaitUntilActive(settings, "settings from the preview");
 
                 var search = (TextBox)settings.FindName("SettingsSearchBox");
@@ -1212,23 +1231,23 @@ internal static partial class ChatWindowEditChecks
 
                 var passive = BrowserPreviewWindow.OpenAutoPopupWithSource(
                     source, project, branch, "合成预览", Guid.NewGuid(), owner: mainWindow, autoPoll: false);
-                Assert(passive == opened && passive.Owner == popB && settings.IsActive,
+                Assert(passive == opened && IsIndependent(passive, popB) && settings.IsActive,
                     "a passive update stole the preview or activated it over settings");
                 vm.PopOutCommand.Execute(groupA);
                 WaitUntil(() => mainWindow.FindOpenChatWindow(groupA) is { IsLoaded: true });
                 var popA = mainWindow.FindOpenChatWindow(groupA)!;
                 var reopened = BrowserPreviewWindow.OpenWithSource(
                     source, project, branch, "合成预览", owner: popA, autoPoll: false);
-                Assert(reopened == opened && reopened.Owner == popA, "explicit preview reuse must follow its new caller");
+                Assert(reopened == opened && IsIndependent(reopened, popA), "explicit preview reuse must follow its new caller");
                 popB.Close();
                 WaitUntil(() => mainWindow.FindOpenChatWindow(groupB) is null);
-                Assert(opened.IsVisible && settings.Owner == opened, "the previous caller retained the settings guard");
+                Assert(opened.IsVisible && IsIndependent(settings, opened), "the previous caller affected settings or preview");
                 popA.Close();
                 WaitUntil(() => mainWindow.FindOpenChatWindow(groupA) is null);
                 Drain();
 
                 Assert(!opened.IsVisible, "closing the session window must still close its preview window");
-                Assert(settings.IsVisible && vm.IsAllSettingsOpen && ReferenceEquals(settings.Owner, mainWindow),
+                Assert(settings.IsVisible && vm.IsAllSettingsOpen && settings.Owner is null,
                     "closing the session window must not close the settings window opened from the preview");
                 Assert(search.Text == "未保存草稿" && vm.AllSettings.SearchText == "未保存草稿",
                     "the draft typed into all settings was lost with the preview window");

@@ -7,6 +7,17 @@ namespace HarnessHub.Client.Views;
 
 internal static class OwnedWindowFocus
 {
+    // Independent windows can outlive their caller. A weak target carries no native ownership.
+    private static readonly DependencyProperty ReturnTargetProperty = DependencyProperty.RegisterAttached(
+        "ReturnTarget", typeof(WeakReference<Window>), typeof(OwnedWindowFocus));
+
+    public static void SetReturnTarget(Window window, Window caller) =>
+        window.SetValue(ReturnTargetProperty, new WeakReference<Window>(caller));
+
+    public static Window? GetReturnTarget(Window window) =>
+        window.GetValue(ReturnTargetProperty) is WeakReference<Window> reference && reference.TryGetTarget(out var target)
+            ? target : window.Owner;
+
     /// <summary>An explicitly reopened conversation window follows its latest caller.</summary>
     public static void Reopen(Window window, Window? caller)
     {
@@ -18,28 +29,20 @@ internal static class OwnedWindowFocus
         ActivateAndFocus(window, caller);
     }
 
-    public static void ReturnToOwner(Window child) =>
-        ReturnToTarget(child, child.Owner);
-
-    public static void ReturnToTarget(Window child, Window? target)
+    public static void ReturnToOwner(Window child)
     {
         if (!child.IsActive || child.Dispatcher.HasShutdownStarted)
             return;
 
-        var resolved = IsFocusableReturnTarget(target, child)
-            ? target
-            : (IsFocusableReturnTarget(child.Owner, child) ? child.Owner : null);
-        if (resolved is null) return;
+        var resolved = GetReturnTarget(child);
+        if (resolved is not { IsLoaded: true, IsVisible: true, IsEnabled: true, WindowState: not WindowState.Minimized }
+            || ReferenceEquals(resolved, child)) return;
 
         // Switch within this UI thread before Windows destroys the active child.
         // SetActiveWindow leaves another application's foreground alone.
         var handle = new WindowInteropHelper(resolved).Handle;
         if (handle != IntPtr.Zero) _ = SetActiveWindow(handle);
     }
-
-    private static bool IsFocusableReturnTarget(Window? candidate, Window child) =>
-        candidate is { IsLoaded: true, IsVisible: true, IsEnabled: true, WindowState: not WindowState.Minimized }
-        && !ReferenceEquals(candidate, child);
 
     /// <summary>
     /// Restores, activates and focuses a child window cleanly across direct clicks, keyboard invocation,

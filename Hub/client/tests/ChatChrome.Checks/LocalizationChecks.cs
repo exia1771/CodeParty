@@ -763,7 +763,7 @@ internal static class LocalizationChecks
                 model.AllSettings.IsAppearance = true;
                 model.OpenAllSettingsCommand.Execute(null);
                 Drain();
-                var allSettings = window.OwnedWindows.OfType<AllSettingsWindow>().Single();
+                var allSettings = Application.Current.Windows.OfType<AllSettingsWindow>().Single(w => w.DataContext == model);
                 Assert(allSettings.Title == "全部设置", $"expected zh AllSettings title, got '{allSettings.Title}'");
                 Save((FrameworkElement)allSettings.Content, screenshots, "hub-all-settings-zh-light.png");
 
@@ -871,7 +871,7 @@ internal static class LocalizationChecks
                     model.Settings.Language = round % 2 == 0 ? LanguageChoice.EnUs : LanguageChoice.ZhCn;
                     model.OpenAllSettingsCommand.Execute(null);
                     Drain();
-                    var reopened = window.OwnedWindows.OfType<AllSettingsWindow>().Single();
+                    var reopened = Application.Current.Windows.OfType<AllSettingsWindow>().Single(w => w.DataContext == model);
                     var expectedTitle = round % 2 == 0 ? "All Settings" : "全部设置";
                     Assert(reopened.Title == expectedTitle, $"reopened AllSettings title mismatch: got '{reopened.Title}', expected '{expectedTitle}'");
                     reopened.Close();

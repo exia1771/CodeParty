@@ -143,8 +143,8 @@ internal static partial class ChatWindowEditChecks
         }
         void Inspect(Window child, Window caller)
         {
-            Console.WriteLine($"owner={child.Owner?.GetType().Name} expected={caller.GetType().Name}");
-            Check(child.Owner == caller, "wrong owner");
+            Console.WriteLine($"caller={OwnedWindowFocus.GetReturnTarget(child)?.GetType().Name} expected={caller.GetType().Name}");
+            Check(IsIndependent(child, caller), "unexpected owner or wrong return target");
             Check(child.IsActive, "child inactive");
         }
         void Close(Window child, Window caller)
@@ -158,7 +158,6 @@ internal static partial class ChatWindowEditChecks
         {
             var work = SystemParameters.WorkArea;
             Console.WriteLine($"client={typeof(MainWindow).Assembly.GetName().Version}, desktop={work.Width}x{work.Height}");
-            main.Topmost = true;
             main.Activate();
             WaitUntilActive(main, "position main");
             Position(main, 8, 10, 1050, 820);
@@ -169,7 +168,6 @@ internal static partial class ChatWindowEditChecks
             vm.PopOutCommand.Execute(group);
             WaitUntil(() => main.FindOpenChatWindow(group) is { IsLoaded: true });
             var chat = main.FindOpenChatWindow(group)!;
-            chat.Topmost = true;
             Position(chat, work.Width - 920, 12, 900, 780);
             var rail = (GroupRail)main.FindName("Rail");
             var gear = (ToggleButton)rail.FindName("SettingsAction");
@@ -249,11 +247,29 @@ internal static partial class ChatWindowEditChecks
             Check(activations.Count == 0, $"main activated at {string.Join(", ", activations)}");
 
             stage = "main preview setup";
+            // The chat overlaps the main window on the right. Clicking the tool on the left
+            // must keep that overlap visible, even if the main window never receives Activated.
+            Position(chat, 740, 12, 560, 620);
+            void Reactivate(Window tool, string element)
+            {
+                Position(tool, 20, 36, 680, 600);
+                chat.Activate();
+                Start(chat);
+                activations.Clear();
+                stage = "reactivate " + tool.GetType().Name;
+                mouse.Click((FrameworkElement)tool.FindName(element));
+                WaitUntilActive(tool, stage);
+                Inspect(tool, main);
+                Check(activations.Count == 0, "main activated on a direct click");
+                mouse.Move(chat.PointToScreen(new Point(40, 180)), chat);
+            }
+
             main.Activate();
             WaitUntilActive(main, stage);
             Click((Button)main.ChatView.FindName("BrowserPreviewButton"), "main preview");
             preview = Application.Current.Windows.OfType<BrowserPreviewWindow>().Single();
             Inspect(preview, main);
+            Reactivate(preview, "EmptyState");
             Start(chat);
             activations.Clear();
             Click(browser, "reuse main preview from pop-out");
@@ -270,10 +286,12 @@ internal static partial class ChatWindowEditChecks
             OpenSettings();
             settings = CurrentSettings();
             Inspect(settings, main);
+            Reactivate(settings, "SettingsSearchBox");
             Close(settings, main);
             Click(usageButton, "main usage");
             usage = CurrentUsage();
             Inspect(usage, main);
+            Reactivate(usage, "DetailsTabButton");
             Close(usage, main);
             Assert(failures.Count == 0, string.Join(" | ", failures));
             Console.WriteLine("PASS: shared window real mouse paths");

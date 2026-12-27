@@ -120,7 +120,6 @@ public partial class BrowserPreviewWindow : Window
     private sealed record PendingDecodedFrame(Guid PreviewId, long TransportEpoch, BrowserPreviewFrameHeader Header, BitmapSource Image);
 
     private IBrowserPreviewSource source;
-    internal event Action? CallerChanged;
     private readonly BrowserPreviewPreferencesStore? preferencesStore;
     private readonly Guid projectId;
     private readonly Guid branchId;
@@ -202,22 +201,14 @@ public partial class BrowserPreviewWindow : Window
 
         if (owner is { IsLoaded: true })
         {
-            Owner = owner;
+            FollowCaller(owner);
+            WindowMonitor.CenterOn(this, owner, 28 * (cascadeIndex % 6));
             ShowActivated = activateOnShow && owner.ShowActivated;
-            ShowInTaskbar = true;
         }
         else
         {
             ShowActivated = activateOnShow;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        }
-
-        if (cascadeIndex > 0 && Owner is { IsLoaded: true } resolvedOwner)
-        {
-            var step = 28 * (cascadeIndex % 6);
-            WindowStartupLocation = WindowStartupLocation.Manual;
-            Left = Math.Max(SystemParameters.VirtualScreenLeft + 16, resolvedOwner.Left + (resolvedOwner.ActualWidth - Width) / 2 + step);
-            Top = Math.Max(SystemParameters.VirtualScreenTop + 16, resolvedOwner.Top + (resolvedOwner.ActualHeight - Height) / 2 + step);
         }
 
         timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
@@ -398,11 +389,10 @@ public partial class BrowserPreviewWindow : Window
         if (existing is not null)
         {
             // An explicit reopen can come from another chat window, unlike a passive preview update.
-            if (owner is { IsLoaded: true } && existing.Owner != owner)
+            if (owner is { IsLoaded: true } && OwnedWindowFocus.GetReturnTarget(existing) != owner)
             {
                 existing.source = source;
-                existing.Owner = owner;
-                existing.CallerChanged?.Invoke();
+                existing.FollowCaller(owner);
             }
             existing.ShowActivated = true;
             OwnedWindowFocus.ActivateAndFocus(existing, owner);
@@ -424,6 +414,16 @@ public partial class BrowserPreviewWindow : Window
         OwnedWindowFocus.ActivateAndFocus(window, owner);
         return window;
     }
+
+    // The preview still ends with its chat, but activating either window must not raise the other.
+    private void FollowCaller(Window caller)
+    {
+        if (OwnedWindowFocus.GetReturnTarget(this) is { } previous) previous.Closed -= OnCallerClosed;
+        OwnedWindowFocus.SetReturnTarget(this, caller);
+        caller.Closed += OnCallerClosed;
+    }
+
+    private void OnCallerClosed(object? sender, EventArgs e) => Close();
 
     private static BrowserPreviewWindow? FindExisting(IBrowserPreviewSource source, Guid projectId, Guid branchId) =>
         OpenWindows.FirstOrDefault(window =>
@@ -2094,6 +2094,7 @@ public partial class BrowserPreviewWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         closed = true;
+        if (OwnedWindowFocus.GetReturnTarget(this) is { } caller) caller.Closed -= OnCallerClosed;
         SettingsPopup.IsOpen = false;
         DisposeControlHost();
         StopActiveStream();

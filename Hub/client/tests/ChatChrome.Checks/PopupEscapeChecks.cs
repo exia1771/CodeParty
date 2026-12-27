@@ -14,7 +14,7 @@ internal static class PopupEscapeChecks
 
         fixture.Shell.OpenUsageDashboardCommand.Execute(null);
         Phase1MainWindowFixture.Drain();
-        var dashboard = main.OwnedWindows.OfType<UsageDashboardWindow>().Single();
+        var dashboard = Application.Current.Windows.OfType<UsageDashboardWindow>().Single();
         var dashboardTab = (UIElement)dashboard.FindName("DetailsTabButton");
         KeyEventHandler consumeEscape = (_, args) => args.Handled = args.Key == Key.Escape;
         dashboardTab.KeyDown += consumeEscape;

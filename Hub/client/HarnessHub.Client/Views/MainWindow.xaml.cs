@@ -160,7 +160,12 @@ public partial class MainWindow : Window
             viewModel.SaveLastChatWindow();
             viewModel.TileLayoutStore.Flush();
         };
-        Closed += (_, _) => viewModel.Shutdown();
+        Closed += (_, _) =>
+        {
+            allSettingsWindow?.Close();
+            usageDashboardWindow?.Close();
+            viewModel.Shutdown();
+        };
         Closed += (_, _) =>
         {
             pendingDialogs.Clear();
@@ -376,17 +381,12 @@ public partial class MainWindow : Window
     }
 
     /// <summary>One "全部设置" window at a time; asking again brings it back to the front.</summary>
-    private void ShowAllSettings()
-    {
-        var caller = ResolveSingletonCaller(allSettingsWindow, explicitCaller: true);
+    private void ShowAllSettings() =>
         ShowSingletonWindow(
             ref allSettingsWindow,
             () => new AllSettingsWindow(viewModel, appearance.ApplyTitleBar),
             () => viewModel.IsAllSettingsOpen = false,
-            caller);
-
-        allSettingsWindow?.SetReturnFocusTarget(caller);
-    }
+            ResolveSingletonCaller(allSettingsWindow, explicitCaller: true));
 
     /// <summary>One global usage dashboard window at a time; asking again brings it back to the front.</summary>
     private void ShowUsageDashboard() =>
@@ -407,80 +407,34 @@ public partial class MainWindow : Window
             .OfType<Window>()
             .FirstOrDefault(window => window.IsLoaded && window.IsVisible && window.IsActive);
         if (active is null) return this;
-        return ReferenceEquals(active, open) ? open?.Owner ?? this : active;
+        return ReferenceEquals(active, open) ? OwnedWindowFocus.GetReturnTarget(active) ?? this : active;
     }
 
     private void ShowSingletonWindow<TWindow>(ref TWindow? slot, Func<TWindow> create, Action onClosed, Window caller)
         where TWindow : Window
     {
-        // The asking window owns it, so opening it never drags the main window to the front.
-        var owner = IsUsableDialogOwner(caller) ? caller : this;
+        // Native ownership couples z-order and minimization. Only remember where to return on close.
+        if (!IsUsableDialogOwner(caller)) caller = this;
         if (slot is not null)
         {
-            AdoptSingletonOwner(slot, owner);
-            OwnedWindowFocus.ActivateAndFocus(slot, owner);
+            OwnedWindowFocus.SetReturnTarget(slot, caller);
+            OwnedWindowFocus.ActivateAndFocus(slot, caller);
             return;
         }
 
         var window = create();
-        AdoptSingletonOwner(window, owner);
+        OwnedWindowFocus.SetReturnTarget(window, caller);
+        WindowMonitor.CenterOn(window, caller);
         window.SourceInitialized += (_, _) => appearance.ApplyTitleBar(window);
         window.Closed += (_, _) =>
         {
-            ReleaseSingletonOwner(window);
             if (ReferenceEquals(allSettingsWindow, window)) allSettingsWindow = null;
             if (ReferenceEquals(usageDashboardWindow, window)) usageDashboardWindow = null;
             onClosed();
         };
         slot = window;
         window.Show();
-        OwnedWindowFocus.ActivateAndFocus(window, owner);
-    }
-
-    private readonly Dictionary<Window, List<Action>> singletonOwnerGuards = [];
-
-    /// <summary>
-    /// A shared window belongs to the window that asked for it, and the main window adopts it again before that
-    /// window — or any window above it, which takes its owned windows down without their own Closing — closes,
-    /// so the shared window and its unsaved input survive the caller's close.
-    /// </summary>
-    private void AdoptSingletonOwner(Window shared, Window owner)
-    {
-        ReleaseSingletonOwner(shared);
-        if (shared.Owner != owner) shared.Owner = owner;
-        if (ReferenceEquals(owner, this)) return;
-
-        var guards = new List<Action>();
-        var seen = new HashSet<Window>();
-        for (var window = owner; window is not null && !ReferenceEquals(window, this) && seen.Add(window); window = window.Owner)
-        {
-            var closing = window;
-            void OnClosing(object? sender, CancelEventArgs args)
-            {
-                if (ReferenceEquals(shared.Owner, this)) return;
-                ReleaseSingletonOwner(shared);
-                if (shared.IsLoaded && !isClosed) shared.Owner = this;
-            }
-
-            closing.Closing += OnClosing;
-            guards.Add(() => closing.Closing -= OnClosing);
-
-            // Reopening a preview from another chat changes the ancestors of its open settings.
-            if (closing is Preview.BrowserPreviewWindow preview)
-            {
-                void FollowCaller() => AdoptSingletonOwner(shared, owner);
-                preview.CallerChanged += FollowCaller;
-                guards.Add(() => preview.CallerChanged -= FollowCaller);
-            }
-        }
-
-        singletonOwnerGuards[shared] = guards;
-    }
-
-    private void ReleaseSingletonOwner(Window shared)
-    {
-        if (!singletonOwnerGuards.Remove(shared, out var guards)) return;
-        foreach (var unsubscribe in guards) unsubscribe();
+        OwnedWindowFocus.ActivateAndFocus(window, caller);
     }
 
     private string DescribeMaterial()
