@@ -367,18 +367,14 @@ public partial class MainWindow : Window
     /// <summary>One "全部设置" window at a time; asking again brings it back to the front.</summary>
     private void ShowAllSettings()
     {
-        var explicitCaller = AllSettingsWindow.ConsumePendingReturnFocusWindow();
-        var activeWindow = Application.Current?.Windows
-            .OfType<Window>()
-            .FirstOrDefault(window => window.IsLoaded && window.IsVisible && window.IsActive && !ReferenceEquals(window, allSettingsWindow));
-        var returnTarget = explicitCaller ?? activeWindow ?? this;
-
+        var caller = ResolveSingletonCaller(allSettingsWindow, explicitCaller: true);
         ShowSingletonWindow(
             ref allSettingsWindow,
             () => new AllSettingsWindow(viewModel, appearance.ApplyTitleBar),
-            () => viewModel.IsAllSettingsOpen = false);
+            () => viewModel.IsAllSettingsOpen = false,
+            caller);
 
-        allSettingsWindow?.SetReturnFocusTarget(returnTarget);
+        allSettingsWindow?.SetReturnFocusTarget(caller);
     }
 
     /// <summary>One global usage dashboard window at a time; asking again brings it back to the front.</summary>
@@ -386,29 +382,86 @@ public partial class MainWindow : Window
         ShowSingletonWindow(
             ref usageDashboardWindow,
             () => new Shell.UsageDashboardWindow(viewModel.UsageDashboard, appearance.ApplyTitleBar),
-            () => viewModel.IsUsageDashboardOpen = false);
+            () => viewModel.IsUsageDashboardOpen = false,
+            ResolveSingletonCaller(usageDashboardWindow, explicitCaller: false));
 
-    private void ShowSingletonWindow<TWindow>(ref TWindow? slot, Func<TWindow> create, Action onClosed)
+    /// <summary>
+    /// The window the user asked from: an explicit caller, else the window they are working in (so two
+    /// conversation windows stay apart). Asking from inside the open window itself keeps the caller it has.
+    /// </summary>
+    private Window ResolveSingletonCaller(Window? open, bool explicitCaller)
+    {
+        if (explicitCaller && AllSettingsWindow.ConsumePendingReturnFocusWindow() is { } pending) return pending;
+        var active = Application.Current?.Windows
+            .OfType<Window>()
+            .FirstOrDefault(window => window.IsLoaded && window.IsVisible && window.IsActive);
+        if (active is null) return this;
+        return ReferenceEquals(active, open) ? open?.Owner ?? this : active;
+    }
+
+    private void ShowSingletonWindow<TWindow>(ref TWindow? slot, Func<TWindow> create, Action onClosed, Window caller)
         where TWindow : Window
     {
+        // The asking window owns it, so opening it never drags the main window to the front.
+        var owner = IsUsableDialogOwner(caller) ? caller : this;
         if (slot is not null)
         {
-            OwnedWindowFocus.ActivateAndFocus(slot, this);
+            AdoptSingletonOwner(slot, owner);
+            OwnedWindowFocus.ActivateAndFocus(slot, owner);
             return;
         }
 
         var window = create();
-        window.Owner = this;
+        AdoptSingletonOwner(window, owner);
         window.SourceInitialized += (_, _) => appearance.ApplyTitleBar(window);
         window.Closed += (_, _) =>
         {
+            ReleaseSingletonOwner(window);
             if (ReferenceEquals(allSettingsWindow, window)) allSettingsWindow = null;
             if (ReferenceEquals(usageDashboardWindow, window)) usageDashboardWindow = null;
             onClosed();
         };
         slot = window;
         window.Show();
-        OwnedWindowFocus.ActivateAndFocus(window, this);
+        OwnedWindowFocus.ActivateAndFocus(window, owner);
+    }
+
+    private readonly Dictionary<Window, List<(Window Window, CancelEventHandler Handler)>> singletonOwnerGuards = [];
+
+    /// <summary>
+    /// A shared window belongs to the window that asked for it, and the main window adopts it again before that
+    /// window — or any window above it, which takes its owned windows down without their own Closing — closes,
+    /// so the shared window and its unsaved input survive the caller's close.
+    /// </summary>
+    private void AdoptSingletonOwner(Window shared, Window owner)
+    {
+        ReleaseSingletonOwner(shared);
+        shared.Owner = owner;
+        if (ReferenceEquals(owner, this)) return;
+
+        var guards = new List<(Window, CancelEventHandler)>();
+        var seen = new HashSet<Window>();
+        for (var window = owner; window is not null && !ReferenceEquals(window, this) && seen.Add(window); window = window.Owner)
+        {
+            var closing = window;
+            void OnClosing(object? sender, CancelEventArgs args)
+            {
+                if (ReferenceEquals(shared.Owner, this)) return;
+                ReleaseSingletonOwner(shared);
+                if (shared.IsLoaded && !isClosed) shared.Owner = this;
+            }
+
+            closing.Closing += OnClosing;
+            guards.Add((closing, OnClosing));
+        }
+
+        singletonOwnerGuards[shared] = guards;
+    }
+
+    private void ReleaseSingletonOwner(Window shared)
+    {
+        if (!singletonOwnerGuards.Remove(shared, out var guards)) return;
+        foreach (var (window, handler) in guards) window.Closing -= handler;
     }
 
     private string DescribeMaterial()
