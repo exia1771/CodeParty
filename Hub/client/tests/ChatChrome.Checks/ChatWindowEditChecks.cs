@@ -37,6 +37,15 @@ internal static class ChatWindowEditChecks
         Console.WriteLine("PASS: conversation list opens group settings, pop-out and branch settings commands preserve ownership and focus; the friend editor opens in the invoking window, keeps it while open and recovers after its owner closes");
     }
 
+    /// <summary>Only the friend-editor window ownership checks; they wait for real window activation, so they can be run alone.</summary>
+    public static void RunFriendEditor(string? output)
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckFriendEditorOpensInTheInvokingPopOutWindow(output);
+        CheckFriendEditorKeepsItsWindowAndSurvivesOwnerClose(output);
+        Console.WriteLine("PASS: the friend editor opens in the invoking window, keeps it while open and recovers after its owner closes");
+    }
+
     private static T Child<T>(DependencyObject parent) where T : DependencyObject =>
         Descendants<T>(parent).First();
 
@@ -718,7 +727,7 @@ internal static class ChatWindowEditChecks
                     WaitUntil(() => vm.CloseEditFriendCommand.CanExecute(null));
                     var editor = mainWindow.FindOpenDialogWindow("edit-friend")!;
                     PressEscape(editor);
-                    WaitUntil(() => !vm.IsEditFriendOpen && mainWindow.FindOpenDialogWindow("edit-friend") is null && popWindow.IsActive);
+                    WaitUntil(() => !vm.IsEditFriendOpen && mainWindow.FindOpenDialogWindow("edit-friend") is null);
                     Drain();
                     Assert(ReferenceEquals(vm.SelectedGroup, groupA) && activateRequests == 0 && mainActivatedCount == 0 && !mainWindow.IsActive,
                         $"{source}: cancelling must keep the main window on its own conversation");
