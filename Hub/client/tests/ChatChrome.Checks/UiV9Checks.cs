@@ -396,7 +396,7 @@ internal static class UiV9Checks
             var fontCards = Descendants<Border>(options).Where(b => b.Name == "FontCard" && b.IsVisible).ToArray();
             var pickers = Descendants<ComboBox>(options).Where(c => c.Name == "FamilyPicker" && c.IsVisible).ToArray();
             var chinese = Descendants<ComboBox>(options).Where(c => c.Name == "ChineseFamilyPicker" && c.IsVisible).ToArray();
-            var inputs = Descendants<TextBox>(options).Where(c => c.Name == "FontPixels" && c.IsVisible).ToArray();
+            var inputs = Descendants<TextBlock>(options).Where(c => c.Name == "FontPixels" && c.IsVisible).ToArray();
             Assert(fontCards.Length == 3 && pickers.Length == 3 && chinese.Length == 3 && inputs.Length == 3,
                 $"Expected 3 independent FontCard rows with 3 pickers/inputs each (cards={fontCards.Length}, en={pickers.Length}, zh={chinese.Length}, px={inputs.Length})");
             for (var i = 0; i < fontCards.Length; i++)

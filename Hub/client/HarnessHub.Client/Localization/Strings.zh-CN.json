@@ -15,7 +15,7 @@
   "Settings.FontSearchEmpty": "未找到匹配的字体",
   "Settings.FontSizeCaption": "字号",
   "Settings.FontSample": "示例文字 Aa 123",
-  "Settings.FontSize": "{0}大小，8–72 px",
+  "Settings.FontSize": "{0}大小，最大 {1} px",
   "Settings.FontReset": "恢复{0}默认字号",
   "Settings.ChatFontUseInComposer": "同时用于输入框",
   "Settings.AttachLongPastes": "长文本粘贴为附件",

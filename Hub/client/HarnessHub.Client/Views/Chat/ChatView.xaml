@@ -2804,7 +2804,7 @@
                         </Grid.RowDefinitions>
                         <Border Grid.Row="0" CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}"
                                 Effect="{DynamicResource Effect.Floating}" IsHitTestVisible="False" />
-                        <Border x:Name="WorkingPopupCard" Grid.Row="0" CornerRadius="12"
+                        <Border x:Name="WorkingPopupCard" TextElement.FontFamily="{DynamicResource Font.Menu}" Grid.Row="0" CornerRadius="12"
                                 Background="{DynamicResource Brush.Surface.Card}"
                                 BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1"
                                 MinWidth="240" MaxWidth="380" Padding="14,4">
@@ -2831,12 +2831,12 @@
                                                                      EndColor="{Binding Member.EndColor}"
                                                                      ImageSource="{Binding Member.AvatarImage}" />
                                                     <TextBlock x:Name="WorkingMemberName" Grid.Column="1" Text="{Binding Name}" MaxWidth="84"
-                                                               FontSize="13" FontWeight="SemiBold"
+                                                               FontSize="{DynamicResource Size.Menu}" FontWeight="SemiBold"
                                                                Foreground="{DynamicResource Brush.Text}"
                                                                TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
                                                                VerticalAlignment="Center" Margin="0,0,8,0" />
                                                     <TextBlock x:Name="RunningStepBadgeText" Grid.Column="2" Text="{Binding RunningStepBadge}"
-                                                               FontSize="13" FontWeight="SemiBold"
+                                                               FontSize="{DynamicResource Size.Menu}" FontWeight="SemiBold"
                                                                Foreground="{DynamicResource Brush.AccentStrong}"
                                                                TextWrapping="NoWrap" VerticalAlignment="Center"
                                                                Visibility="{Binding HasRunningStepBadge, Converter={StaticResource VisibleWhen}}" />
@@ -2845,7 +2845,7 @@
                                                                           ToolTipService.ShowsToolTipOnKeyboardFocus="True"
                                                                           Visibility="{Binding HasRunningStepText, Converter={StaticResource VisibleWhen}}">
                                                         <TextBlock x:Name="RunningStepDetailText" Text="{Binding RunningStepText}"
-                                                                   FontSize="13" FontWeight="Normal"
+                                                                   FontSize="{DynamicResource Size.Menu}" FontWeight="Normal"
                                                                    Foreground="{DynamicResource Brush.AccentStrong}"
                                                                    TextWrapping="NoWrap" VerticalAlignment="Center" />
                                                     </controls:MarqueeText>

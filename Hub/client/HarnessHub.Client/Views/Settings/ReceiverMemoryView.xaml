@@ -19,7 +19,7 @@
                             </StackPanel>
                         </Button>
                         <StackPanel VerticalAlignment="Center">
-                            <ComboBox x:Name="ReceiverSelector" Style="{StaticResource Secondary.ComboBox}"
+                            <ComboBox x:Name="ReceiverSelector" Style="{StaticResource Settings.ComboBox}"
                                       ItemsSource="{Binding Targets}" SelectedItem="{Binding SelectedTarget, Mode=TwoWay}"
                                       DisplayMemberPath="DisplayName" MinWidth="180" MaxWidth="300" HorizontalAlignment="Left"
                                       IsEnabled="{Binding CanChangeTarget}" Margin="0,0,0,5"

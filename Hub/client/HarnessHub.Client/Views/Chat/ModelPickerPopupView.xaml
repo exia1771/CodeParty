@@ -6,7 +6,7 @@
              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              x:Name="Root"
-             FontFamily="{StaticResource Font.Ui}"
+             FontFamily="{DynamicResource Font.Menu}"
              Focusable="False"
              KeyboardNavigation.TabNavigation="Cycle"
              KeyboardNavigation.ControlTabNavigation="Cycle"
@@ -60,7 +60,7 @@
                             <DockPanel>
                                 <controls:HubIcon x:Name="SelectionCheck" DockPanel.Dock="Right" Kind="Check" Width="16" Height="16" Margin="8,0,0,0"
                                                   Foreground="{DynamicResource Brush.AccentStrong}" Visibility="Collapsed" />
-                                <TextBlock Text="{Binding ModelId}" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding ModelId}" FontSize="{DynamicResource Size.Menu}" TextWrapping="Wrap" VerticalAlignment="Center" />
                             </DockPanel>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -87,7 +87,7 @@
         <Style x:Key="EffortStepButton" TargetType="Button">
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.MenuSub}" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
             <Setter Property="Margin" Value="1" />
             <Setter Property="MinHeight" Value="28" />
@@ -138,7 +138,7 @@
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
             <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.MenuSub}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -208,7 +208,7 @@
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
             <Setter Property="CaretBrush" Value="{DynamicResource Brush.AccentStrong}" />
             <Setter Property="SelectionBrush" Value="{DynamicResource Brush.Accent}" />
-            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Template">
@@ -303,7 +303,7 @@
                                         </controls:Avatar>
                                         <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center"
                                                     Visibility="{Binding IsCompactLeftRail, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource CollapsedWhen}}">
-                                            <TextBlock Text="{Binding Name}" FontSize="13" TextTrimming="CharacterEllipsis">
+                                            <TextBlock Text="{Binding Name}" FontSize="{DynamicResource Size.Menu}" TextTrimming="CharacterEllipsis">
                                                 <TextBlock.Style>
                                                     <Style TargetType="TextBlock">
                                                         <Setter Property="FontWeight" Value="SemiBold" />
@@ -334,7 +334,7 @@
                                                             </Style.Triggers>
                                                         </Style>
                                                     </controls:MarqueeText.Style>
-                                                    <TextBlock Text="{Binding Subtitle}" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                                    <TextBlock Text="{Binding Subtitle}" FontSize="{DynamicResource Size.MenuCompact}" Foreground="{DynamicResource Brush.TextSubtle}" />
                                                 </controls:MarqueeText>
                                             </DockPanel>
                                         </StackPanel>
@@ -439,7 +439,7 @@
                     <ScrollViewer x:Name="CatalogScroll" Grid.Row="1" Style="{StaticResource DialogScrollViewer}"
                                   Padding="8,0,8,6" Focusable="False">
                         <StackPanel>
-                            <TextBlock x:Name="CatalogRefreshErrorText" Text="{Binding CatalogRefreshError}" FontSize="11.5"
+                            <TextBlock x:Name="CatalogRefreshErrorText" Text="{Binding CatalogRefreshError}" FontSize="{DynamicResource Size.MenuCompact}"
                                        Margin="6,0,6,6" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}"
                                        behaviors:LiveRegion.IsLive="True"
                                        Visibility="{Binding HasCatalogRefreshError, Converter={StaticResource VisibleWhen}}" />
@@ -448,7 +448,7 @@
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <StackPanel Margin="0,2,0,6">
-                                            <TextBlock Text="{Binding Header}" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}"
+                                            <TextBlock Text="{Binding Header}" FontSize="{DynamicResource Size.MenuCompact}" Foreground="{DynamicResource Brush.TextSubtle}"
                                                        Margin="10,6,10,3" Visibility="{Binding HasHeader, Converter={StaticResource VisibleWhen}}" />
                                             <ItemsControl ItemsSource="{Binding Models}" Focusable="False">
                                                 <ItemsControl.ItemTemplate>
@@ -469,7 +469,7 @@
                     </ScrollViewer>
 
                     <StackPanel Grid.Row="2">
-                        <TextBlock x:Name="OperationErrorText" Text="{Binding OperationErrorText}" FontSize="12" TextWrapping="Wrap"
+                        <TextBlock x:Name="OperationErrorText" Text="{Binding OperationErrorText}" FontSize="{DynamicResource Size.MenuSub}" TextWrapping="Wrap"
                                    Foreground="{DynamicResource Brush.Danger}" Margin="14,4,14,8" behaviors:LiveRegion.IsLive="True"
                                    Visibility="{Binding HasOperationError, Converter={StaticResource VisibleWhen}}" />
                         <Border Padding="14,10,14,12" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Brush.BorderHairline}">
@@ -488,7 +488,7 @@
                             </Border.Style>
                             <StackPanel>
                                 <Grid x:Name="EffortHeaderRow">
-                                    <TextBlock x:Name="EffortHeaderTitleText" Text="{loc:T Chat.0728}" FontSize="12"
+                                    <TextBlock x:Name="EffortHeaderTitleText" Text="{loc:T Chat.0728}" FontSize="{DynamicResource Size.MenuSub}"
                                                VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}"
                                                Visibility="{Binding HasEfforts, Converter={StaticResource VisibleWhen}}" />
                                     <Button x:Name="ModelSpeedButton" Style="{StaticResource SpeedToggle}" HorizontalAlignment="Right"

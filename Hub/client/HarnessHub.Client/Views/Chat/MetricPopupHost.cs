@@ -282,9 +282,10 @@ internal sealed class MetricPopupHost
         Grid.SetColumn(titleIcon, 0);
         var titleText = new TextBlock
         {
-            Text = title, FontSize = 12.5, FontWeight = FontWeights.SemiBold,
+            Text = title, FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(6, 0, 0, 6), VerticalAlignment = VerticalAlignment.Center
         };
+        titleText.SetResourceReference(TextBlock.FontSizeProperty, "Size.MenuCaption");
         Grid.SetColumn(titleText, 1);
         Grid.SetColumnSpan(titleText, 2);
         grid.Children.Add(titleIcon);
@@ -298,11 +299,11 @@ internal sealed class MetricPopupHost
             var glyph = new HubIcon { Kind = rowIcon, Width = 13, Height = 13, Margin = new Thickness(0, 2, 0, 0), VerticalAlignment = VerticalAlignment.Top };
             Grid.SetRow(glyph, row);
             Grid.SetColumn(glyph, 0);
-            var name = new TextBlock { Text = label, FontSize = 12, Margin = new Thickness(6, 1, 12, 0), VerticalAlignment = VerticalAlignment.Top };
+            var name = new TextBlock { Text = label, Margin = new Thickness(6, 1, 12, 0), VerticalAlignment = VerticalAlignment.Top };
             name.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
             Grid.SetRow(name, row);
             Grid.SetColumn(name, 1);
-            var text = new TextBlock { Text = value, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0), VerticalAlignment = VerticalAlignment.Top };
+            var text = new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0), VerticalAlignment = VerticalAlignment.Top };
             text.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Text");
             Grid.SetRow(text, row);
             Grid.SetColumn(text, 2);
@@ -313,6 +314,8 @@ internal sealed class MetricPopupHost
         }
 
         var card = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 10, 12, 10), BorderThickness = new Thickness(1), Child = grid };
+        card.SetResourceReference(TextBlock.FontFamilyProperty, "Font.Menu");
+        card.SetResourceReference(TextBlock.FontSizeProperty, "Size.MenuSub");
         card.SetResourceReference(Border.BackgroundProperty, "Brush.Surface.Card");
         card.SetResourceReference(Border.BorderBrushProperty, "Brush.Border");
         card.SetResourceReference(UIElement.EffectProperty, "Effect.Floating");

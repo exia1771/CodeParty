@@ -482,13 +482,13 @@
                                         <MultiDataTrigger>
                                             <MultiDataTrigger.Conditions>
                                                 <Condition Binding="{Binding IsChecked, RelativeSource={RelativeSource Self}}" Value="True" />
-                                                <Condition Binding="{Binding Path=(controls:ComboBoxFilter.IsFilterEnabled), RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="True" />
+                                                <Condition Binding="{Binding Path=(controls:PickerDropDown.IsJoined), RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="True" />
                                             </MultiDataTrigger.Conditions>
                                             <Setter TargetName="DropChevron" Property="Text" Value="&#xE70E;" />
                                             <Setter TargetName="Frame" Property="CornerRadius" Value="8,8,0,0" />
                                             <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
                                         </MultiDataTrigger>
-                                        <DataTrigger Binding="{Binding Path=(controls:ComboBoxFilter.IsDropDownAbove), RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="True">
+                                        <DataTrigger Binding="{Binding Path=(controls:PickerDropDown.IsAbove), RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="True">
                                             <Setter TargetName="Frame" Property="CornerRadius" Value="0,0,8,8" />
                                         </DataTrigger>
                                     </ControlTemplate.Triggers>
@@ -517,8 +517,8 @@
                                     CornerRadius="10" Background="{DynamicResource Brush.Surface.Card}"
                                     BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1" Padding="2">
                                 <Grid Cursor="{TemplateBinding Cursor}">
-                                    <ScrollViewer SnapsToDevicePixels="True" VerticalScrollBarVisibility="Auto">
-                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
+                                    <ScrollViewer x:Name="DropScroll" SnapsToDevicePixels="True" VerticalScrollBarVisibility="Auto">
+                                        <ItemsPresenter x:Name="ItemsPresenter" KeyboardNavigation.DirectionalNavigation="Contained" />
                                     </ScrollViewer>
                                     <TextBlock x:Name="FilterNoMatches" Visibility="Collapsed" Text="{loc:T Settings.FontSearchEmpty}"
                                                Margin="8,6" TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextMuted}" />
@@ -528,12 +528,9 @@
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="controls:ComboBoxFilter.IsFilterEnabled" Value="True">
+                            <Setter TargetName="DropScroll" Property="CanContentScroll" Value="True" />
+                            <Setter TargetName="DropScroll" Property="HorizontalScrollBarVisibility" Value="Disabled" />
                             <Setter TargetName="FontPickerIcon" Property="Visibility" Value="Visible" />
-                            <Setter TargetName="DropDownFrame" Property="Width" Value="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" />
-                            <Setter TargetName="DropDownFrame" Property="Margin" Value="0" />
-                            <Setter TargetName="DropDownFrame" Property="CornerRadius" Value="0,0,8,8" />
-                            <Setter TargetName="DropDownFrame" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-                            <Setter TargetName="DropDownFrame" Property="BorderThickness" Value="1,0,1,1" />
                             <Setter TargetName="InlineFilter" Property="Content" Value="{Binding RelativeSource={RelativeSource TemplatedParent}}" />
                             <Setter TargetName="InlineFilter" Property="ContentTemplate">
                                 <Setter.Value>
@@ -541,7 +538,14 @@
                                 </Setter.Value>
                             </Setter>
                         </Trigger>
-                        <Trigger Property="controls:ComboBoxFilter.IsDropDownAbove" Value="True">
+                        <Trigger Property="controls:PickerDropDown.IsJoined" Value="True">
+                            <Setter TargetName="DropDownFrame" Property="Width" Value="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" />
+                            <Setter TargetName="DropDownFrame" Property="Margin" Value="0" />
+                            <Setter TargetName="DropDownFrame" Property="CornerRadius" Value="0,0,8,8" />
+                            <Setter TargetName="DropDownFrame" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                            <Setter TargetName="DropDownFrame" Property="BorderThickness" Value="1,0,1,1" />
+                        </Trigger>
+                        <Trigger Property="controls:PickerDropDown.IsAbove" Value="True">
                             <Setter TargetName="DropDownFrame" Property="CornerRadius" Value="8,8,0,0" />
                             <Setter TargetName="DropDownFrame" Property="BorderThickness" Value="1,1,1,0" />
                         </Trigger>
@@ -572,13 +576,21 @@
         </Setter>
     </Style>
 
+    <Style x:Key="Settings.ComboBox" TargetType="ComboBox" BasedOn="{StaticResource Secondary.ComboBox}">
+        <Setter Property="controls:PickerDropDown.IsJoined" Value="True" />
+        <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuBody}" />
+    </Style>
+
     <!-- 主题感知可编辑下拉建议框：允许自由输入文本，下拉候选仅作建议，无弹出动画，浅/深色光标与聚焦描边与 FormTextBox 对齐 -->
     <Style x:Key="Secondary.EditableComboBox" TargetType="ComboBox">
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
         <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
         <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="FontSize" Value="14" />
+        <Setter Property="controls:PickerDropDown.IsJoined" Value="True" />
+        <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.MenuMedium}" />
         <Setter Property="Padding" Value="6,2" />
         <Setter Property="MinHeight" Value="32" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -591,22 +603,25 @@
             <Setter.Value>
                 <ControlTemplate TargetType="ComboBox">
                     <Grid MinHeight="{TemplateBinding MinHeight}">
-                        <!-- Use exactly the normal single-line input template, not nested padded chrome.
-                             The editable part owns the border and focus state so its text host has a full line. -->
-                        <TextBox x:Name="PART_EditableTextBox" Style="{DynamicResource FormTextBox}"
-                                 Background="{TemplateBinding Background}"
-                                 Foreground="{TemplateBinding Foreground}"
-                                 FontFamily="{TemplateBinding FontFamily}"
-                                 FontSize="{TemplateBinding FontSize}"
-                                 Padding="{TemplateBinding Padding}" MinHeight="{TemplateBinding MinHeight}"
-                                 Height="32" VerticalAlignment="Center" VerticalContentAlignment="Center"
-                                 HorizontalContentAlignment="Left" IsReadOnly="{TemplateBinding IsReadOnly}"
-                                 Focusable="True" MaxLength="100" />
+                        <Border x:Name="EditFrame" Background="{TemplateBinding Background}" CornerRadius="5"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Padding="{TemplateBinding Padding}">
+                            <TextBox x:Name="PART_EditableTextBox" MinHeight="0" Padding="0" BorderThickness="0"
+                                     Foreground="{TemplateBinding Foreground}"
+                                     FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}"
+                                     CaretBrush="{DynamicResource Brush.AccentStrong}" SelectionBrush="{DynamicResource Brush.Accent}"
+                                     VerticalContentAlignment="Center" IsReadOnly="{TemplateBinding IsReadOnly}" MaxLength="100">
+                                <TextBox.Template>
+                                    <ControlTemplate TargetType="TextBox">
+                                        <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="Center" />
+                                    </ControlTemplate>
+                                </TextBox.Template>
+                            </TextBox>
+                        </Border>
                         <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
                                AllowsTransparency="True" Focusable="False" PopupAnimation="None">
-                            <Border Margin="0,4,0,0" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
-                                    CornerRadius="7" Background="{DynamicResource Brush.Surface.Card}"
-                                    BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1" Padding="2">
+                            <Border x:Name="DropDownFrame" Width="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                    CornerRadius="0,0,5,5" Background="{DynamicResource Brush.Surface.Card}"
+                                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1,0,1,1" Padding="2">
                                 <ScrollViewer SnapsToDevicePixels="True" VerticalScrollBarVisibility="Auto">
                                     <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
                                 </ScrollViewer>
@@ -614,6 +629,18 @@
                         </Popup>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                        </Trigger>
+                        <Trigger Property="IsDropDownOpen" Value="True">
+                            <Setter TargetName="EditFrame" Property="CornerRadius" Value="5,5,0,0" />
+                            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                        </Trigger>
+                        <Trigger Property="controls:PickerDropDown.IsAbove" Value="True">
+                            <Setter TargetName="EditFrame" Property="CornerRadius" Value="0,0,5,5" />
+                            <Setter TargetName="DropDownFrame" Property="CornerRadius" Value="5,5,0,0" />
+                            <Setter TargetName="DropDownFrame" Property="BorderThickness" Value="1,1,1,0" />
+                        </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.55" />
                         </Trigger>

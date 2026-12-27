@@ -3124,7 +3124,7 @@ internal static class ChatRedesignPhase1Checks
         var body = Descendants<SelectableMessage>(fixture.ChatView).First(item => item.Name == "BodyText" && item.IsVisible);
         shell.AllSettings.Category = SettingsCategory.Appearance;
         var window = new HarnessHub.Client.Views.Settings.AllSettingsWindow(shell, _ => { })
-            { ShowActivated = false, ShowInTaskbar = false };
+            { ShowActivated = true, ShowInTaskbar = false };
         window.Show();
         try
         {
@@ -3140,18 +3140,23 @@ internal static class ChatRedesignPhase1Checks
                 "a legacy font selection did not migrate");
             legacy.Restore("Arial", 16, string.Empty);
             Assert(legacy.ChineseFamily == "" && legacy.Family == "Arial", "explicit Chinese system choice was overwritten");
-            var inputs = Descendants<TextBox>(options).Where(c => c.Name == "FontPixels").ToArray();
+            var inputs = Descendants<ToggleButton>(options).Where(c => c.Name == "SizeToggle").ToArray();
             Assert(pickers.Length == 3 && chinese.Length == 3 && inputs.Length == 3 && pickers.Concat(chinese).All(c => c.SelectedIndex == 0),
                 "font settings did not start on the system choice");
             Phase1MainWindowFixture.SaveElement(window, output, "fonts-default.png");
-            void Input(int index, string text)
+            void SelectSize(int index, double size)
             {
-                inputs[index].SelectAll();
-                inputs[index].SelectedText = text;
+                var field = Descendants<HarnessHub.Client.Views.Settings.FontSizePicker>(options).ElementAt(index);
+                var popup = (Popup)field.FindName("SizePopup");
+                var toggle = (IToggleProvider)new ToggleButtonAutomationPeer(inputs[index]).GetPattern(PatternInterface.Toggle)!;
+                SettingsUsabilityChecks.OpenPicker(inputs[index], popup, toggle.Toggle, $"font settings {index} size {size}");
+                var presets = (UniformGrid)field.FindName("Presets");
+                var choice = presets.Children.OfType<Button>().Single(button => Equals(button.Content, size));
+                ((IInvokeProvider)new ButtonAutomationPeer(choice).GetPattern(PatternInterface.Invoke)!).Invoke();
                 Drain();
             }
             var code = (FontFamily)window.FindResource("Font.Code");
-            Input(0, "15");
+            SelectSize(0, 15);
             pickers[0].SelectedItem = "Consolas";
             Drain();
             Assert(nav.FontSize == 15 && nav.FontFamily.FamilyMaps[0].Target == ((FontFamily)window.FindResource("Font.Ui")).Source
@@ -3161,9 +3166,9 @@ internal static class ChatRedesignPhase1Checks
             chinese[2].SelectedItem = han;
             Drain();
             CheckMixedFont(nav.FontFamily, han, "Consolas");
-            Input(1, "16");
+            SelectSize(1, 16);
             pickers[1].SelectedItem = "Arial";
-            Input(2, "14");
+            SelectSize(2, 14);
             pickers[2].SelectedItem = "Consolas";
             Drain();
             CheckMixedFont(body.Document.FontFamily, han, "Arial");
@@ -3172,6 +3177,9 @@ internal static class ChatRedesignPhase1Checks
                 && settings.TimelineFont.Size == 14 && nav.FontSize == 15, "font choices were coupled or stale");
             Assert(Equals(code, window.FindResource("Font.Code")), "a font switch replaced the code font");
             Phase1MainWindowFixture.SaveElement(window, output, "fonts-independent.png");
+            SelectSize(1, 14.5);
+            Assert(body.FontSize == 14.5 && settings.ChatFont.Size == 14.5 && nav.FontSize == 15
+                && settings.TimelineFont.Size == 14, "restoring the chat default must update only the message body");
             window.Width = 560;
             Drain();
             Assert(pickers.Concat(chinese).All(picker => picker.ActualWidth >= 110), "font selection collapsed at minimum settings width");

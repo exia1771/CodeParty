@@ -242,7 +242,8 @@ public partial class ChatView : UserControl
             FontWeight = item.IsViewed ? FontWeights.SemiBold : FontWeights.Normal
         };
         var detail = " · " + item.SessionText + (item.IsActive && primaryMatters ? Loc.T("Chat.0708") : string.Empty) + (item.HasUnread ? " · " + item.UnreadText : string.Empty);
-        var status = new TextBlock { Text = detail, FontSize = 12, Margin = new Thickness(2, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        var status = new TextBlock { Text = detail, Margin = new Thickness(2, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        status.SetResourceReference(TextBlock.FontSizeProperty, "Size.MenuSub");
         status.SetResourceReference(TextBlock.ForegroundProperty, item.HasUnread ? "Brush.AccentStrong" : "Brush.TextMuted");
         panel.Children.Add(title);
         panel.Children.Add(status);

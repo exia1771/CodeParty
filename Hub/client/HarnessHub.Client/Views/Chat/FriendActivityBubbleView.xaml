@@ -1,4 +1,5 @@
-<UserControl x:Class="HarnessHub.Client.Views.Chat.FriendActivityBubbleView"
+<UserControl FontFamily="{DynamicResource Font.Menu}"
+             x:Class="HarnessHub.Client.Views.Chat.FriendActivityBubbleView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
@@ -116,7 +117,7 @@
                         Visibility="{Binding HasCompactionCount, Converter={StaticResource VisibleWhen}}">
                 <controls:HubIcon Kind="Layers" Width="13" Height="13" Margin="0,0,3,0"
                                   Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
-                <TextBlock Text="{Binding CompactionCount}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"
+                <TextBlock Text="{Binding CompactionCount}" FontSize="{DynamicResource Size.MenuSub}" Foreground="{DynamicResource Brush.TextMuted}"
                            Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"
                            AutomationProperties.Name="{Binding CompactionToolTip}" />
             </StackPanel>
@@ -181,7 +182,7 @@
             <!-- 待生效模型切换提醒 -->
             <Button x:Name="PendingModelSwitchBadge" Style="{StaticResource InlineMetricBtn}"
                     Background="{DynamicResource Brush.Timeline.SkillSoft}" Foreground="{DynamicResource Brush.Timeline.Skill}"
-                    Padding="6,1" FontSize="11" FontWeight="SemiBold"
+                    Padding="6,1" FontSize="{DynamicResource Size.MenuSmall}" FontWeight="SemiBold"
                     ToolTip="{loc:T Chat.Activity.ModelSwitchLabel}" AutomationProperties.Name="{loc:T Chat.Activity.ModelSwitchLabel}"
                     Click="OnPendingModelSwitchClick"
                     Visibility="{Binding HasPendingModelSwitch, Converter={StaticResource VisibleWhen}}">
@@ -205,15 +206,15 @@
                             <DockPanel LastChildFill="True">
                                 <Ellipse x:Name="SubagentSpinner" DockPanel.Dock="Right" Width="11" Height="11" Margin="1.5,0"
                                          Stroke="{DynamicResource Brush.Presence.Working}" StrokeThickness="2" VerticalAlignment="Center" />
-                                <TextBlock x:Name="SubagentMetaText" DockPanel.Dock="Right" Text="{Binding InlineMetaText}" FontSize="11.5"
+                                <TextBlock x:Name="SubagentMetaText" DockPanel.Dock="Right" Text="{Binding InlineMetaText}" FontSize="{DynamicResource Size.MenuCompact}"
                                            Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
                                            TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="168"
                                            Margin="6,0,7,0" VerticalAlignment="Center"
                                            Visibility="{Binding HasInlineMeta, Converter={StaticResource VisibleWhen}}" />
                                 <ContentPresenter DockPanel.Dock="Left" Content="{Binding Title}" ContentTemplate="{StaticResource ChatSubagentName}"
-                                                  TextElement.FontSize="12" MaxWidth="149" MaxHeight="19" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                                  TextElement.FontSize="{DynamicResource Size.MenuSub}" MaxWidth="149" MaxHeight="{DynamicResource Line.MenuCaption}" Margin="0,0,6,0" VerticalAlignment="Center" />
                                 <TextBlock x:Name="SubagentActivityText" Text="{Binding InlineStatusLine}"
-                                           FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}"
+                                           FontSize="{DynamicResource Size.MenuCompact}" Foreground="{DynamicResource Brush.TextSubtle}"
                                            TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center">
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">

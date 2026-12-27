@@ -1,13 +1,42 @@
+using System.Collections;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Controls;
 
-/// <summary>Filters generated drop-down rows while keeping the selected value and shared font list intact.</summary>
+// A CollectionView shared by two pickers would filter both and invalidate the other selection.
+public sealed class FontListViewConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        new ListCollectionView((IList)value);
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
+// A symbol face (for example Bookshelf Symbol 7) replaces the letters of its own name with pictograms.
+public sealed class FontPreviewConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        if (value is not string { Length: > 0 } name) return Application.Current.FindResource("Font.Ui");
+        var face = new Typeface(name);
+        return face.TryGetGlyphTypeface(out var glyphs) && glyphs.Symbol
+            ? Application.Current.FindResource("Font.Ui") : face.FontFamily;
+    }
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
+/// <summary>Filters the font list independently of the currently realized rows.</summary>
 public partial class ComboBoxFilter : UserControl
 {
     public static readonly DependencyProperty IsFilterEnabledProperty = DependencyProperty.RegisterAttached(
@@ -28,17 +57,14 @@ public partial class ComboBoxFilter : UserControl
     public static readonly DependencyProperty HasNoMatchesProperty = HasNoMatchesPropertyKey.DependencyProperty;
     public static bool GetHasNoMatches(DependencyObject element) => (bool)element.GetValue(HasNoMatchesProperty);
 
-    private static readonly DependencyPropertyKey IsDropDownAbovePropertyKey = DependencyProperty.RegisterAttachedReadOnly(
-        "IsDropDownAbove", typeof(bool), typeof(ComboBoxFilter), new PropertyMetadata(false));
+    public static readonly DependencyProperty HideSelectionProperty = DependencyProperty.RegisterAttached(
+        "HideSelection", typeof(bool), typeof(ComboBoxFilter), new PropertyMetadata(false));
 
-    public static readonly DependencyProperty IsDropDownAboveProperty = IsDropDownAbovePropertyKey.DependencyProperty;
-    public static bool GetIsDropDownAbove(DependencyObject element) => (bool)element.GetValue(IsDropDownAboveProperty);
+    public static bool GetHideSelection(DependencyObject element) => (bool)element.GetValue(HideSelectionProperty);
 
-    private readonly List<ComboBoxItem> matches = [];
-    private readonly HashSet<ComboBoxItem> hidden = [];
+    private int candidateIndex = -1;
     private ComboBox owner = null!;
     private ComboBoxItem? candidate;
-    private FrameworkElement? dropDownFrame;
     private bool composing;
 
     public ComboBoxFilter() => InitializeComponent();
@@ -61,14 +87,8 @@ public partial class ComboBoxFilter : UserControl
     private void OnOpened(object? sender, EventArgs args)
     {
         composing = false;
-        if (dropDownFrame is null
-            && owner.Template.FindName("PART_Popup", owner) is Popup { Child: FrameworkElement frame })
-        {
-            dropDownFrame = frame;
-            frame.LayoutUpdated += OnPopupLayoutUpdated;
-        }
-        OnPopupLayoutUpdated(sender, args);
-        Filter();
+        if (FontSearchBox.Text.Length > 0) FontSearchBox.Clear();
+        else Filter();
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
             if (IsLoaded && owner.IsDropDownOpen) FontSearchBox.Focus();
@@ -77,23 +97,8 @@ public partial class ComboBoxFilter : UserControl
 
     private void OnClosed(object? sender, EventArgs args)
     {
-        if (dropDownFrame is { } frame)
-        {
-            frame.LayoutUpdated -= OnPopupLayoutUpdated;
-            dropDownFrame = null;
-            owner.SetValue(IsDropDownAbovePropertyKey, false);
-        }
         ResetFilter();
         FontSearchBox.Clear();
-    }
-
-    private void OnPopupLayoutUpdated(object? sender, EventArgs args)
-    {
-        if (dropDownFrame is not { } frame || PresentationSource.FromVisual(frame) is null
-            || PresentationSource.FromVisual(owner) is null) return;
-
-        var isAbove = frame.PointToScreen(new Point()).Y < owner.PointToScreen(new Point()).Y;
-        if (GetIsDropDownAbove(owner) != isAbove) owner.SetValue(IsDropDownAbovePropertyKey, isAbove);
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs args)
@@ -113,10 +118,9 @@ public partial class ComboBoxFilter : UserControl
     private void ResetFilter()
     {
         composing = false;
-        SetCandidate(null);
-        foreach (var item in hidden) item.ClearValue(VisibilityProperty);
-        hidden.Clear();
-        matches.Clear();
+        SetCandidate(-1);
+        if (owner.Items.Filter is not null) owner.Items.Filter = null;
+        owner.ClearValue(HideSelectionProperty);
         owner.SetValue(HasNoMatchesPropertyKey, false);
     }
 
@@ -127,7 +131,7 @@ public partial class ComboBoxFilter : UserControl
 
     private void OnContainersChanged(object? sender, EventArgs args)
     {
-        if (owner.ItemContainerGenerator.Status == GeneratorStatus.ContainersGenerated) Filter();
+        if (owner.ItemContainerGenerator.Status == GeneratorStatus.ContainersGenerated) UpdateCandidateRow();
     }
 
     private void OnComposition(object sender, TextCompositionEventArgs args) =>
@@ -150,35 +154,49 @@ public partial class ComboBoxFilter : UserControl
         if (!owner.IsDropDownOpen) return;
         var query = FontSearchBox.Text.Trim();
         var systemLabel = Loc.T("Settings.FontSystemDefault");
-        matches.Clear();
-        for (var i = 0; i < owner.Items.Count; i++)
-        {
-            if (owner.ItemContainerGenerator.ContainerFromIndex(i) is not ComboBoxItem { Content: string name } row)
-                continue;
+        bool Matches(string name) => (name.Length == 0 ? systemLabel : name)
+            .Contains(query, StringComparison.CurrentCultureIgnoreCase);
 
-            var label = name.Length == 0 ? systemLabel : name;
-            if (!label.Contains(query, StringComparison.CurrentCultureIgnoreCase))
-            {
-                if (hidden.Add(row)) row.Visibility = Visibility.Collapsed;
-                continue;
-            }
+        // Keep the saved selection in the view even when it does not match. Only hide its row,
+        // otherwise ComboBox clears SelectedItem and writes back through the two-way binding.
+        var selected = owner.SelectedItem as string;
+        var hide = selected is not null && !Matches(selected);
+        owner.SetValue(HideSelectionProperty, hide);
+        if (query.Length > 0)
+            owner.Items.Filter = item => Equals(item, selected) || Matches((string)item);
+        else if (owner.Items.Filter is not null)
+            owner.Items.Filter = null;
 
-            if (hidden.Remove(row)) row.ClearValue(VisibilityProperty);
-            matches.Add(row);
-        }
-
-        owner.SetValue(HasNoMatchesPropertyKey, matches.Count == 0);
-        SetCandidate(query.Length == 0 ? matches.Find(row => row.IsSelected) : null);
-        if (candidate is null) matches.FirstOrDefault()?.BringIntoView();
+        owner.SetValue(HasNoMatchesPropertyKey, owner.Items.Count == (hide ? 1 : 0));
+        SetCandidate(query.Length == 0 ? owner.SelectedIndex : -1);
+        if (candidateIndex < 0 && owner.Template.FindName("DropScroll", owner) is ScrollViewer scroll)
+            scroll.ScrollToTop();
     }
 
-    private void SetCandidate(ComboBoxItem? next)
+    private void SetCandidate(int index)
     {
+        candidateIndex = index;
+        if (index >= 0 && owner.Template.FindName("ItemsPresenter", owner) is ItemsPresenter presenter
+            && VisualTreeHelper.GetChildrenCount(presenter) > 0
+            && VisualTreeHelper.GetChild(presenter, 0) is VirtualizingPanel panel)
+            panel.BringIndexIntoViewPublic(index);
+        UpdateCandidateRow();
+    }
+
+    private void UpdateCandidateRow()
+    {
+        var next = candidateIndex < 0 ? null : owner.ItemContainerGenerator.ContainerFromIndex(candidateIndex) as ComboBoxItem;
+        if (candidate == next) return;
         candidate?.ClearValue(IsCandidateProperty);
         candidate = next;
-        if (next is null) return;
-        SetIsCandidate(next, true);
-        next.BringIntoView();
+        if (next is not null) SetIsCandidate(next, true);
+    }
+
+    private int NextIndex(int step)
+    {
+        var index = candidateIndex < 0 && step < 0 ? owner.Items.Count - 1 : candidateIndex + step;
+        if (GetHideSelection(owner) && index == owner.SelectedIndex) index += step;
+        return index >= 0 && index < owner.Items.Count ? index : candidateIndex;
     }
 
     private void OnInput(object sender, PreProcessInputEventArgs args)
@@ -193,15 +211,13 @@ public partial class ComboBoxFilter : UserControl
             case Key.Down:
             case Key.Up:
                 key.Handled = true;
-                if (matches.Count == 0) return;
-                var step = key.Key == Key.Down ? 1 : -1;
-                var index = candidate is null ? (step > 0 ? -1 : matches.Count) : matches.IndexOf(candidate);
-                SetCandidate(matches[Math.Clamp(index + step, 0, matches.Count - 1)]);
+                SetCandidate(NextIndex(key.Key == Key.Down ? 1 : -1));
                 return;
             case Key.Enter:
                 key.Handled = true;
-                if ((candidate ?? matches.FirstOrDefault()) is not { } choice) return;
-                owner.SetCurrentValue(Selector.SelectedIndexProperty, owner.ItemContainerGenerator.IndexFromContainer(choice));
+                var index = candidateIndex < 0 ? NextIndex(1) : candidateIndex;
+                if (index < 0) return;
+                owner.SetCurrentValue(Selector.SelectedIndexProperty, index);
                 break;
             case Key.Escape:
                 key.Handled = true;

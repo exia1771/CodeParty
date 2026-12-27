@@ -457,6 +457,7 @@ internal static class DecisionChecks
             });
             Drain();
             Assert(firstFriendBox.IsDropDownOpen, "clicking the arrowless friend field must offer suggestions");
+            SettingsUsabilityChecks.CheckOpenPicker(firstFriendBox, screenshots, "decision-suggestion-drop.png");
             // Focused real text rendering: both text and caret must fit a full line,
             // including while the suggestion popup is open.
             editable.SelectAll();
@@ -869,14 +870,47 @@ internal static class DecisionChecks
         Assert(provider.IsVisible && !presets.IsVisible, "Decision child search did not filter individual subpages");
         Invoke(clear);
 
+        void CheckStableWidth(string variant)
+        {
+            var nav = (ScrollViewer)window.FindName("NavScroll");
+            var panel = (FrameworkElement)window.FindName("ContentHost");
+            var theme = (TextBlock)window.FindName("ThemeSectionTitle");
+            var api = (IExpandCollapseProvider)new ExpanderAutomationPeer(decision).GetPattern(PatternInterface.ExpandCollapse)!;
+            double[] Measure() => [nav.ActualWidth, appearance.ActualWidth, extensions.ActualWidth, decision.ActualWidth,
+                panel.TranslatePoint(new Point(), window).X, theme.TranslatePoint(new Point(), window).X];
+            var expanded = Measure();
+            var title = ((DockPanel)decision.Header).Children.OfType<TextBlock>().Last();
+            Assert(title.ActualHeight <= 24 && title.TranslatePoint(new Point(title.ActualWidth, 0), decision).X <= decision.ActualWidth - 20,
+                $"Decision API label did not fit the {variant} navigation");
+            var overflow = nav.ScrollableHeight;
+            Save(window, screenshots, $"settings-nav-{variant}-open.png");
+            foreach (var toggle in new Action[] { expansion.Collapse, api.Collapse, expansion.Expand, api.Expand })
+            {
+                toggle();
+                Drain();
+                Assert(Measure().SequenceEqual(expanded), $"group expansion shifted the {variant} navigation or content");
+                if (!extensions.IsExpanded && !decision.IsExpanded)
+                {
+                    Save(window, screenshots, $"settings-nav-{variant}-closed.png");
+                    if (variant == "scrollbar") Assert(overflow > 0 && nav.ScrollableHeight == 0, "navigation must cross scrollbar threshold");
+                    Console.WriteLine($"nav {variant}: rail={expanded[0]} row={expanded[1]} content={expanded[4]} overflow={overflow}->{nav.ScrollableHeight}");
+                }
+            }
+        }
+
         var width = window.Width;
         var height = window.Height;
+        CheckStableWidth("normal");
+        window.Height = 590;
+        Drain();
+        CheckStableWidth("scrollbar");
         window.Width = window.MinWidth;
         window.Height = window.MinHeight;
         Drain();
         window.UpdateLayout();
         Assert(search.IsVisible && extensions.IsVisible && decision.IsVisible && search.ActualWidth > 0,
             "minimum-size settings navigation or search disappeared");
+        CheckStableWidth("narrow");
         Save(window, screenshots, "settings-nav-narrow.png");
         window.Width = width;
         window.Height = height;

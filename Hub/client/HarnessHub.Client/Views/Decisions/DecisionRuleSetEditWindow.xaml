@@ -9,7 +9,7 @@
         Title="{Binding Title}" Width="680" Height="640" MinWidth="520" MinHeight="420"
         behaviors:HubWindowChrome.TitleIcon="List"
         WindowStartupLocation="CenterOwner" behaviors:HubWindowChrome.UseBackdrop="False"
-        FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
+        FontFamily="{DynamicResource Font.Menu}" Foreground="{DynamicResource Brush.Text}"
         Background="{DynamicResource Brush.Surface.ReadingSolid}" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Ideal" AutomationProperties.Name="{Binding Title}">
     <Window.Resources>

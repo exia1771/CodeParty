@@ -77,7 +77,7 @@ internal static class KeyVaultChecks
             "the entry projection exposes a secret value property");
 
         var view = new KeyVaultView { DataContext = model, Width = 584 };
-        var window = new Window { Content = view, Width = 680, Height = 760, ShowActivated = false, ShowInTaskbar = false };
+        var window = new Window { Content = new ScrollViewer { Content = view }, Width = 680, Height = 760, ShowActivated = false, ShowInTaskbar = false };
         window.Show();
         try
         {
@@ -117,6 +117,19 @@ internal static class KeyVaultChecks
             SettingsUsabilityChecks.CheckHint(view, "GrantPurposeHelp", "KeyVault.PurposeLengthHint");
             Drain();
             Save(view, screenshots, "key-vault-grant-editor.png");
+            var choices = Descendants<ComboBox>((FrameworkElement)view.FindName("GrantEditorPanel")).ToArray();
+            Assert(choices.Length == 2, "grant editor must show friend and scope lists");
+            SettingsUsabilityChecks.CheckJoinedPicker(choices[0], screenshots, "grant-friend-drop.png");
+            SettingsUsabilityChecks.CheckJoinedPicker(choices[1], screenshots, "grant-scope-drop.png");
+            var calendar = Descendants<DatePicker>(view).Single();
+            calendar.BringIntoView();
+            Drain();
+            calendar.IsDropDownOpen = true;
+            Drain();
+            Assert(calendar.IsDropDownOpen, "grant expiration calendar failed to open");
+            ((ScrollViewer)window.Content).ScrollToTop();
+            Drain();
+            Assert(!calendar.IsDropDownOpen && calendar.SelectedDate is null, "page scroll left a detached calendar or changed the date");
             var grantEditor = model.GrantEditor!;
             grantEditor.Friend = friend;
             grantEditor.ScopeKind = KeyVaultGrantScopes.Project;
@@ -1374,6 +1387,10 @@ internal static class KeyVaultChecks
             WaitStable(credentialDialog);
             SettingsUsabilityChecks.CheckHint(credentialDialog, "PurposeHelp", "KeyVault.PurposeLengthHint");
             Save(credentialDialog, screenshots, "key-vault-token-create.png");
+            var kind = Descendants<ComboBox>(credentialDialog).Single();
+            Assert(Math.Abs(kind.ActualHeight - ((TextBox)credentialDialog.FindName("DisplayNameBox")).ActualHeight) <= 1,
+                "credential name and kind must have matching field heights");
+            SettingsUsabilityChecks.CheckJoinedPicker(kind, screenshots, "credential-kind-drop.png");
             var credentialEditor = keyVault.Editor!;
             credentialEditor.Token = "retained-token-secret";
             keyVault.NewEntryCommand.Execute(null);
