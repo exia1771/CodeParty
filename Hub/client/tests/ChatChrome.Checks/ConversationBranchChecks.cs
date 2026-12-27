@@ -93,9 +93,7 @@ internal static partial class ConversationBranchChecks
         CheckDeleteOnlyBranch();
         CheckLiveBranchActivity();
         CheckPinned(screenshots);
-        CheckMemberRestartTargetsViewedBranch();
-        CheckMemberRestartOnBaseBranch();
-        CheckRetryResumeInUniversalMemberMenu();
+        RunMemberSessions();
         CheckBranches(screenshots);
         CheckLivePermissionMenu(screenshots);
         CheckConfirmWindow(screenshots);
@@ -103,6 +101,15 @@ internal static partial class ConversationBranchChecks
         CheckHeaderTitleFallback();
         CheckModelPicker(screenshots);
         Console.WriteLine("PASS: conversation branches (local viewing without switch, branch_id sends, branch title header + fallback, session status in branch list, 新窗口 in the right button group, per-branch 运行中/后台剩余/未开启, send hint, send-to-activate progress, member rows idle/pending/failed + base retry, unsupported friends + 设为主分支 gates, unread marks, pinned branch windows + ShownBranchChanged + deleted branch, per-branch history, late reads dropped, BRANCH_CONFLICT keeps draft, @branch chips + payload + limit, create/rename/delete, work filter) and the model picker");
+    }
+
+    public static void RunMemberSessions()
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckMemberRestartTargetsViewedBranch();
+        CheckMemberRestartOnBaseBranch();
+        CheckRetryResumeInUniversalMemberMenu();
+        Console.WriteLine("PASS: member session restart and resume in the viewed branch");
     }
 
     private static void CheckDeleteOnlyBranch()
@@ -999,7 +1006,14 @@ internal static partial class ConversationBranchChecks
         var row = branches.Members.Single(item => item.MembershipId == hub.Membership("小岚"));
         var (generation, request) = (row.Generation, row.RequestId);
         var baseGeneration = hub.BaseWorkspace("小岚").Generation;
-        Assert(open.CanRestart && open.Restart(), "an idle branch session could not be reset from the avatar");
+        const string backgroundBusy = "请等待该分支的后台工作完成后再重试会话。";
+        hub.SessionFailure = new HarnessHubBusinessException(BusinessErrorCodes.ResourceBusy, backgroundBusy);
+        Assert(open.CanRestart && open.Restart(), "an idle branch did not attempt a reset from the avatar");
+        WaitFor(() => !workspace.IsBusy && workspace.Error is not null, "background work refusal");
+        Assert(workspace.Error == backgroundBusy && row.Error == backgroundBusy && hub.SessionRequests.Count == 0,
+            "the branch's background work refusal was replaced with generic idle advice");
+        hub.SessionFailure = null;
+        Assert(MemberSessionAction.For(group, Friend("小岚")).Restart(), "an idle branch session could not be reset from the avatar");
         WaitFor(() => !workspace.IsBusy && hub.SessionRequests.Count == 1, "branch reset request");
         var sent = hub.SessionRequests[0];
         Assert(sent.MembershipId == hub.Membership("小岚") && sent.BranchId == hub.B3 && sent.ExpectedGeneration == generation

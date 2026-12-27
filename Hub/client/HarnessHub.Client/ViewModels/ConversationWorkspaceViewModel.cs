@@ -644,9 +644,13 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
         catch (Exception exception)
         {
             if (exception is HarnessHubBusinessException { Code: not BusinessErrorCodes.StorageBusy }) attempt = null;
-            var message = exception is HarnessHubBusinessException { Code: BusinessErrorCodes.ParticipationStale }
-                ? Loc.T("Work.0023")
-                : UiError.From(exception).Message;
+            var message = exception switch
+            {
+                HarnessHubBusinessException { Code: BusinessErrorCodes.ParticipationStale } => Loc.T("Work.0023"),
+                // The localized session refusal distinguishes background work from a busy turn or pending card.
+                HarnessHubBusinessException { Code: BusinessErrorCodes.ResourceBusy, Message.Length: > 0 } busy => busy.Message,
+                _ => UiError.From(exception).Message
+            };
             if (SelectedMember == member)
             {
                 Error = message;

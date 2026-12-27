@@ -435,6 +435,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--member-sessions-only"))
+            {
+                ConversationBranchChecks.RunMemberSessions();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--branches-only"))
             {
                 ConversationBranchChecks.Run(output);

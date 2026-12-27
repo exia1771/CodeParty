@@ -338,8 +338,14 @@ export class AntigravityBackground {
         if (step.type === 'PLANNER_RESPONSE') { planner = step; continue; }
         if (!step.taskId || !planner || step.source !== 'MODEL' || step.type !== 'GENERIC') continue;
         if (this.tasks.has(step.taskId)) continue;
-        const inputs = new Set(planner.toolCalls.filter(call => call.name === 'run_command').map(call => call.inputDigest));
-        const matches = [...this.calls.values()].filter(owner => owner.name === 'run_command' && !owner.taskId && inputs.has(owner.digest)
+        // ACP updates can lag the transcript. Resolve the step against the whole
+        // batch first, or the first observed sibling can steal another task's ID.
+        const commands = planner.toolCalls.filter(call => call.name === 'run_command');
+        const candidates = commands.length === 1 ? commands : commands.filter(call =>
+          step.taskDescriptionLine && typeof call.rawInput?.CommandLine === 'string' &&
+          call.rawInput.CommandLine.split(/\r?\n/, 1)[0] === step.taskDescriptionLine);
+        if (candidates.length !== 1) continue;
+        const matches = [...this.calls.values()].filter(owner => owner.name === 'run_command' && !owner.taskId && owner.digest === candidates[0].inputDigest
           && step.stepIndex > owner.afterStep
           && !['failed', 'cancelled'].includes(owner.call.status));
         // Repeated identical requests are ambiguous until a completion supplies the exact call ID.

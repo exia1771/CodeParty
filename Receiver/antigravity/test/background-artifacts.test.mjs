@@ -193,6 +193,37 @@ test('agy exit receipts with elapsed time complete an already observed backgroun
   }
 });
 
+test('a cancelled parallel command cannot be claimed by its already observed foreground sibling', async t => {
+  const f = await fixture(t);
+  const receipt = commandMessage({ content:
+    `Task id "${parent}/task-2" was canceled with result:\nTool execution was canceled\nLog: file:///synthetic.log` });
+  const second = JSON.parse(receipt.sourceMetadata.tool.toolCall.argumentsJson);
+  const first = { ...second, CommandLine: 'synthetic' };
+  await f.transcript([
+    { step_index: 0, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: at,
+      tool_calls: [first, second].map(args => ({ name: 'run_command', args })) },
+    { step_index: 1, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: at },
+    { step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'RUNNING', created_at: at,
+      content: `Created At: ${at}\nTool is running as a background task with task id: ${parent}/task-2\nTask Description: ${second.CommandLine}\nMore metadata` },
+  ]);
+  const events = [];
+  const observer = new AntigravityBackground({ home: f.home, threadId: parent, isCurrent: () => true,
+    emit: event => events.push(event) });
+  t.after(() => observer.close());
+  observer.configure(true);
+  const turn = { id: 'synthetic-turn', active: true };
+  observer.observe(turn, { id: 'first', kind: 'execute', rawInput: first, terminal: true, status: 'completed' });
+  await observer.refresh();
+  assert.equal(events.length, 0, 'a partial set of ACP calls cannot identify the owner');
+  observer.observe(turn, { id: 'synthetic-call-2', kind: 'execute', rawInput: second, terminal: true, status: 'completed' });
+  await observer.refresh();
+  assert.equal(events[0]?.task.detail, second.CommandLine);
+  await f.json('messages', messageId, receipt);
+  await observer.refresh();
+  await observer.refresh();
+  assert.deepEqual(events.map(event => event.task.status), ['running', 'cancelled']);
+});
+
 test('native previews of long background output preserve the exit status', async t => {
   const f = await fixture(t);
   await f.transcript([]);

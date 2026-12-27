@@ -99,7 +99,7 @@ Antigravity CLI 1.5.13 注册 MCP 工具时，用 `mcp_<ServerName>_<ToolName>` 
 
 - 仅在 `receiver_work && receiver_background_tasks` 开启时观察；父会话自身实际收到的原生 `run_command` / `invoke_subagent` 调用保存原生 ID、输入摘要散列和源回合，输入前记录历史 Step 边界，避免旧 RUNNING 记录误归新请求。
 - agy 1.5.9 的 ACP 开始/完成帧不提供完整后台结果。适配器只读当前父会话 `brain/<sessionId>/.system_generated/logs/transcript_full.jsonl`、`subagents/<child>.json` 和 `messages/<uuid>.json`；为确认已命名子会话的出生关系，只读该子会话初始消息的 `sourceMetadata.tool`。不扫描全部会话，不读取 task 输出日志，不引入数据库依赖。
-- 命令启动需原生后台 task ID 与已观察调用唯一匹配；重复相同输入有歧义时等待结束消息的精确 `toolCall.id`。命令结束消息必须匹配父会话、sender、stepIndex、toolCall ID 和参数散列，并使用原生固定成功/失败/取消包络。
+- 命令启动需原生后台 task ID 与已观察调用唯一匹配。同批有多条 `run_command` 时，先用原生 `Task Description` 首行在整批命令中定位唯一候选，再核对 ACP 调用的完整参数散列。描述缺失、首行重复或调用有歧义时，等待结束消息的精确 `toolCall.id`。命令结束消息必须匹配父会话、sender、stepIndex、toolCall ID 和参数散列，并使用原生固定成功/失败/取消包络。
 - 长命令输出的完成通知可能先带截断预览说明。适配器识别原生说明后继续验证退出码和完成包络，只使用回执中已有的预览文本，并保留截断标记。后台命令结果和状态无需模型轮询。
 - 恢复同一原生会话并载入工作记录后，接收端用匹配该会话和原生任务 ID 的明确终态回执补记已保存的未知命令状态。历史回执只更新工作记录，当前回合的后台唤醒继续使用原有回合来源。
 - 子代理初始消息的来源调用必须匹配当前父会话和已观察的调用。来源 `stepIndex` 与描述中的 `spawnStepIndex` 不同时，要求父会话在来源步骤有精确指向该子代理的成功创建回执。来源步骤没有保留时，只接受原有的同索引关联。

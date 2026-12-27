@@ -141,6 +141,22 @@ test('identical commands wait for exact native call identity instead of borrowin
   assert.equal(f.events[1].afterTurn, true);
 });
 
+test('parallel commands sharing the description line wait for the exact call receipt', async t => {
+  const f = fixture(t);
+  const steps = commandSteps();
+  const sibling = { ...input, CommandLine: input.CommandLine + '\nsecond line' };
+  steps[0].toolCalls[0].rawInput = input;
+  steps[0].toolCalls.push({ name: 'run_command', rawInput: sibling, inputDigest: backgroundInputDigest(sibling) });
+  steps[1].taskDescriptionLine = input.CommandLine;
+  f.observer.observe({ id: 'turn', active: true }, commandCall());
+  f.set({ ...state(), steps });
+  await f.observer.refresh();
+  assert.equal(f.events.length, 0);
+  f.set({ ...state(), steps, messages: [done()] });
+  await f.observer.refresh();
+  assert.deepEqual(f.events.map(event => event.task.status), ['running', 'completed']);
+});
+
 test('persisted RUNNING history cannot capture an identical command from a new turn', async t => {
   const f = fixture(t);
   f.set({ ...state(), steps: commandSteps() });

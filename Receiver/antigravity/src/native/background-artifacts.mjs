@@ -135,7 +135,13 @@ export async function readBackgroundArtifacts({ home, sessionId, afterStep = -1,
     if (row.type === 'GENERIC' && typeof row.content === 'string') {
       const content = row.content.replace(/^(?:(?:Created At|Completed At): [^\n]+\n)+/, '');
       const expected = `${sessionId}/task-${row.step_index}`;
-      if (row.status === 'RUNNING' && row.content.includes(`\nTool is running as a background task with task id: ${expected}\n`)) step.taskId = expected;
+      const marker = `\nTool is running as a background task with task id: ${expected}\n`;
+      const start = row.status === 'RUNNING' ? row.content.indexOf(marker) : -1;
+      if (start >= 0) {
+        step.taskId = expected;
+        const description = row.content.slice(start + marker.length);
+        step.taskDescriptionLine = /^Task Description: ([^\r\n]+)/.exec(description)?.[1];
+      }
       const prefix = 'Created the following subagent:\n';
       if (row.status === 'DONE' && content.startsWith(prefix)) {
         try {
