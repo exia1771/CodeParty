@@ -4,6 +4,7 @@
 // metadata only (reason + byte length): raw stdout lines could contain prompts,
 // chat messages or tokens and must never be logged.
 import { EventEmitter } from 'node:events';
+import { isHistoryFrame, readAcpLines } from '../../../common/acp-lines.mjs';
 
 const MAX_LINE_BYTES = 16 * 1024 * 1024;
 const MAX_TOMBSTONES = 200;
@@ -66,28 +67,11 @@ export class AcpPeer extends EventEmitter {
   }
 
   #wire() {
-    let buffer = '';
-    this.#input.setEncoding?.('utf8');
-    this.#input.on('data', chunk => {
-      buffer += chunk;
-      let newline;
-      while ((newline = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, newline);
-        buffer = buffer.slice(newline + 1);
-        this.#receive(line);
-      }
-      if (buffer.length > MAX_LINE_BYTES) {
-        const length = Buffer.byteLength(buffer, 'utf8');
-        buffer = '';
-        this.#note('line-too-long', length);
-      }
-    });
-    this.#input.on('end', () => {
-      if (buffer.trim().length > 0) {
-        this.#note('truncated-frame', Buffer.byteLength(buffer, 'utf8'));
-      }
-      this.#shutdown('PROCESS_EXIT');
-    });
+    readAcpLines(this.#input, MAX_LINE_BYTES, this.#pending,
+      (line, bytes) => this.#receive(line, bytes),
+      bytes => this.#note('line-too-long', bytes),
+      bytes => this.#note('truncated-frame', bytes));
+    this.#input.on('end', () => this.#shutdown('PROCESS_EXIT'));
     this.#input.on('error', () => this.#shutdown('PROCESS_IO_FAILED'));
     this.#output.on('error', () => this.#shutdown('PROCESS_IO_FAILED'));
     this.#output.on('close', () => this.#shutdown('PROCESS_IO_FAILED'));
@@ -108,13 +92,10 @@ export class AcpPeer extends EventEmitter {
     this.#incoming.clear();
   }
 
-  #receive(line) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0) return;
-    const byteLength = Buffer.byteLength(line, 'utf8');
+  #receive(line, byteLength) {
     let frame;
     try {
-      frame = JSON.parse(trimmed);
+      frame = JSON.parse(line);
     } catch {
       this.#note('invalid-json', byteLength);
       return;
@@ -124,7 +105,10 @@ export class AcpPeer extends EventEmitter {
       return;
     }
 
-    // Incoming request or notification from the ACP server
+    if (byteLength > MAX_LINE_BYTES && !isHistoryFrame(frame, this.#pending)) {
+      this.#note('line-too-long', byteLength);
+      return;
+    }
     if (typeof frame.method === 'string') {
       if (frame.id === undefined) {
         this.emit('notification', frame);
@@ -261,7 +245,7 @@ export class AcpPeer extends EventEmitter {
           reject(new AcpProtocolError(`Request timed out: ${method}`, 'TIMEOUT'));
         }, timeoutMs)
         : null;
-      this.#pending.set(id, { method, resolve, reject, timer, prompt });
+      this.#pending.set(id, { method, sessionId: params?.sessionId, resolve, reject, timer, prompt });
       if (this.#write({ jsonrpc: '2.0', id, method, params }) === false) {
         this.#pending.delete(id);
         if (prompt) this.#endPrompt(prompt, 'PEER_CLOSED');

@@ -52,6 +52,15 @@ test('AcpPeer records timeout tombstones so late responses emit protocol-noise c
   assert.ok(noise.some(n => n.reason === 'late_response_after_timeout'));
 });
 
+test('AcpPeer accepts large history only for the pending resume', async t => {
+  const peer = new AcpPeer({ executable: fixture, args: [], cwd: path.dirname(fixture) });
+  t.after(() => peer.shutdown());
+  const result = await peer.request('session/resume', { sessionId: 'old' }, { timeoutMs: 10000 });
+  assert.equal(result.sessionId, 'old');
+  assert.equal(result.history.length, 17 * 1024 * 1024);
+  assert.equal((await peer.request('echo/stderr', { value: 'ok' })).echoed, 'ok');
+});
+
 test('AcpPeer survives >16 MiB oversized stdout line without losing subsequent RPC frames', async t => {
   const peer = new AcpPeer({ executable: fixture, args: [], cwd: path.dirname(fixture) });
   t.after(() => peer.shutdown());

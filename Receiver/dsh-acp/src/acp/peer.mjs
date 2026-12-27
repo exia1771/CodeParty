@@ -4,6 +4,7 @@
 // (reason + length): the raw line could contain chat text, a token or a prompt and
 // must never reach a log.
 import { EventEmitter } from 'node:events';
+import { isHistoryFrame, readAcpLines } from '../../../common/acp-lines.mjs';
 
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
 const MAX_TOMBSTONES = 200;
@@ -58,25 +59,11 @@ export class AcpPeer extends EventEmitter {
   }
 
   #wire() {
-    let buffer = '';
-    this.#input.setEncoding?.('utf8');
-    this.#input.on('data', chunk => {
-      buffer += chunk;
-      let newline;
-      while ((newline = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, newline);
-        buffer = buffer.slice(newline + 1);
-        this.#receive(line);
-      }
-      if (buffer.length > MAX_LINE_BYTES) {
-        this.#note('line-too-long', buffer.length);
-        buffer = '';
-      }
-    });
-    this.#input.on('end', () => {
-      if (buffer.trim().length > 0) this.#note('truncated-frame', buffer.length);
-      this.#shutdown('PROCESS_EXIT');
-    });
+    readAcpLines(this.#input, MAX_LINE_BYTES, this.#pending,
+      (line, bytes) => this.#receive(line, bytes),
+      bytes => this.#note('line-too-long', bytes),
+      bytes => this.#note('truncated-frame', bytes));
+    this.#input.on('end', () => this.#shutdown('PROCESS_EXIT'));
     this.#input.on('error', () => this.#shutdown('PROCESS_IO_FAILED'));
     // A launcher can exit before the initialize frame reaches its stdin.
     this.#output.on('error', () => this.#shutdown('PROCESS_IO_FAILED'));
@@ -87,17 +74,20 @@ export class AcpPeer extends EventEmitter {
     this.emit('noise', { reason, length });
   }
 
-  #receive(line) {
-    if (line.trim().length === 0) return;
+  #receive(line, byteLength) {
     let frame;
     try {
       frame = JSON.parse(line);
     } catch {
-      this.#note('invalid-json', line.length);
+      this.#note('invalid-json', byteLength);
       return;
     }
     if (frame === null || typeof frame !== 'object' || Array.isArray(frame) || frame.jsonrpc !== '2.0') {
-      this.#note('invalid-frame', line.length);
+      this.#note('invalid-frame', byteLength);
+      return;
+    }
+    if (byteLength > MAX_LINE_BYTES && !isHistoryFrame(frame, this.#pending)) {
+      this.#note('line-too-long', byteLength);
       return;
     }
     if (typeof frame.method === 'string') {
@@ -106,7 +96,7 @@ export class AcpPeer extends EventEmitter {
         return;
       }
       if (this.#incoming.has(frame.id) || this.#incomingDone.has(frame.id)) {
-        this.#note('duplicate-request-id', line.length);
+        this.#note('duplicate-request-id', byteLength);
         return;
       }
       const sessionId = frame.params?.sessionId;
@@ -131,18 +121,18 @@ export class AcpPeer extends EventEmitter {
       return;
     }
     if (frame.id === undefined) {
-      this.#note('unroutable-frame', line.length);
+      this.#note('unroutable-frame', byteLength);
       return;
     }
     const hasResult = Object.hasOwn(frame, 'result');
     const hasError = Object.hasOwn(frame, 'error');
     if (hasResult === hasError) {
-      this.#note('invalid-response-frame', line.length);
+      this.#note('invalid-response-frame', byteLength);
       return;
     }
     const waiter = this.#pending.get(frame.id);
     if (!waiter) {
-      if (!this.#tombstones.has(frame.id)) this.#note('unknown-response-id', line.length);
+      if (!this.#tombstones.has(frame.id)) this.#note('unknown-response-id', byteLength);
       return;
     }
     this.#pending.delete(frame.id);

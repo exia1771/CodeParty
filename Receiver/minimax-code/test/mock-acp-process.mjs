@@ -40,6 +40,11 @@ rl.on('line', async line => {
     return;
   }
 
+  if (msg.method === 'session/resume') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params.sessionId, history: 'x'.repeat(17 * 1024 * 1024) } });
+    return;
+  }
+
   if (msg.method === 'test/oversized') {
     const big = 'x'.repeat(msg.params?.bytes ?? 17 * 1024 * 1024);
     process.stdout.write(`{"jsonrpc":"2.0","padding":"${big}"}\n`);

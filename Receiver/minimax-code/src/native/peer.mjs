@@ -3,6 +3,7 @@
 // bounded stderr ring buffer, and single-response guarantees without logging secrets.
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { isHistoryFrame, readAcpLines } from '../../../common/acp-lines.mjs';
 import path from 'node:path';
 
 export const MAX_LINE_BYTES = 16 * 1024 * 1024;
@@ -41,9 +42,6 @@ export class AcpPeer extends EventEmitter {
   #tombstones = new Map();
   #closed = false;
   #stopping = null;
-  #stdoutChunks = [];
-  #stdoutBytes = 0;
-  #discardOversizedLine = false;
   #stderrLines = [];
   #stderrBuffer = '';
   #stderrTail = '';
@@ -78,7 +76,9 @@ export class AcpPeer extends EventEmitter {
       detached,
     });
     this.#child.stdin?.on('error', () => {});
-    this.#child.stdout?.on('data', chunk => this.#onStdoutData(chunk));
+    readAcpLines(this.#child.stdout, MAX_LINE_BYTES, this.#pending,
+      (line, bytes) => this.#handleLine(line, bytes),
+      bytes => this.emit('protocol-noise', { reason: 'oversized_line', bytes }));
     this.#child.stderr?.on('data', chunk => this.#onStderrData(chunk));
     this.#child.on('error', error => {
       const err = Object.assign(new Error(`ACP process error: ${error.code ?? error.message}`), {
@@ -122,53 +122,6 @@ export class AcpPeer extends EventEmitter {
     while (this.#stderrLines.length > MAX_STDERR_LINES) this.#stderrLines.shift();
   }
 
-  #onStdoutData(chunk) {
-    let offset = 0;
-    while (offset < chunk.length) {
-      const nl = chunk.indexOf(0x0a, offset);
-      if (nl === -1) {
-        const tail = chunk.subarray(offset);
-        if (this.#discardOversizedLine) {
-          this.#stdoutBytes += tail.length;
-        } else if (this.#stdoutBytes + tail.length > MAX_LINE_BYTES) {
-          this.#stdoutBytes += tail.length;
-          this.#stdoutChunks = [];
-          this.#discardOversizedLine = true;
-        } else {
-          this.#stdoutChunks.push(tail);
-          this.#stdoutBytes += tail.length;
-        }
-        break;
-      }
-
-      const slice = chunk.subarray(offset, nl);
-      offset = nl + 1;
-
-      if (this.#discardOversizedLine) {
-        const totalBytes = this.#stdoutBytes + slice.length;
-        this.#discardOversizedLine = false;
-        this.#stdoutBytes = 0;
-        this.#stdoutChunks = [];
-        this.emit('protocol-noise', { reason: 'oversized_line', bytes: totalBytes });
-        continue;
-      }
-
-      const lineBytes = this.#stdoutBytes + slice.length;
-      if (lineBytes > MAX_LINE_BYTES) {
-        this.#stdoutChunks = [];
-        this.#stdoutBytes = 0;
-        this.emit('protocol-noise', { reason: 'oversized_line', bytes: lineBytes });
-        continue;
-      }
-
-      const full = this.#stdoutChunks.length ? Buffer.concat([...this.#stdoutChunks, slice], lineBytes) : slice;
-      this.#stdoutChunks = [];
-      this.#stdoutBytes = 0;
-      const line = full.toString('utf8').trim();
-      if (line) this.#handleLine(line, lineBytes);
-    }
-  }
-
   #handleLine(line, bytes) {
     let msg;
     try {
@@ -182,6 +135,10 @@ export class AcpPeer extends EventEmitter {
       return;
     }
 
+    if (bytes > MAX_LINE_BYTES && !isHistoryFrame(msg, this.#pending)) {
+      this.emit('protocol-noise', { reason: 'oversized_line', bytes });
+      return;
+    }
     if (typeof msg.method === 'string' && msg.id !== undefined && msg.id !== null) {
       void this.#handleIncomingRequest(msg);
       return;
@@ -271,7 +228,7 @@ export class AcpPeer extends EventEmitter {
     const id = this.#nextId++;
     const key = String(id);
     return new Promise((resolve, reject) => {
-      const entry = { resolve, reject, timer: null, signal, onAbort: null };
+      const entry = { method, sessionId: params?.sessionId, resolve, reject, timer: null, signal, onAbort: null };
       if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
         entry.timer = setTimeout(() => {
           this.#pending.delete(key);

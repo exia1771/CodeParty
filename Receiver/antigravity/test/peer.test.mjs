@@ -39,6 +39,25 @@ function backpressuredHarness(t) {
   return { peer, inbound, outbound, lines, callbacks, flush };
 }
 
+test('large session/load history survives split UTF-8 and the next RPC in the same chunk', async () => {
+  const { peer, inbound, lines } = harness();
+  const restoring = peer.request('session/load', { sessionId: 'old' }, 10000);
+  const other = peer.request('session/new', {}, 10000);
+  const prefix = Buffer.from(`{"jsonrpc":"2.0","id":${lines[0].id},"result":{"history":"`);
+  inbound.write(prefix);
+  const block = Buffer.from('长' + 'x'.repeat(1024 * 1024 - 3));
+  for (let i = 0; i < 18; i++) {
+    inbound.write(block.subarray(0, 1));
+    inbound.write(block.subarray(1));
+  }
+  inbound.write('"}}\n' + frame({ jsonrpc: '2.0', id: lines[1].id, result: { ok: true } }));
+  const { history } = await restoring;
+  assert.equal(history.length, 18 * (1024 * 1024 - 2));
+  assert.equal(history[0], '长');
+  assert.equal((await other).ok, true);
+  assert.equal(peer.noiseCount, 0);
+});
+
 test('AcpPeer keeps a backpressured prompt pending through permission and result frames', async t => {
   const { peer, inbound, outbound, lines, flush } = backpressuredHarness(t);
   const prompt = peer.request('session/prompt', {

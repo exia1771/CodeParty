@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { AcpPeer } from '../src/acp/peer.mjs';
+import { ACP_HISTORY_BYTES } from '../../common/acp-lines.mjs';
 
 function harness() {
   const inbound = new PassThrough();
@@ -21,6 +22,60 @@ function harness() {
 }
 
 const frame = value => `${JSON.stringify(value)}\n`;
+
+test('large session/resume history survives split UTF-8 and the next RPC in the same chunk', async () => {
+  const { peer, inbound, lines } = harness();
+  const restoring = peer.request('session/resume', { sessionId: 'old' }, 10000);
+  const other = peer.request('session/new', {}, 10000);
+  const prefix = Buffer.from(`{"jsonrpc":"2.0","id":${lines[0].id},"result":{"history":"`);
+  inbound.write(prefix);
+  const block = Buffer.from('长' + 'x'.repeat(1024 * 1024 - 3));
+  for (let i = 0; i < 9; i++) {
+    inbound.write(block.subarray(0, 1));
+    inbound.write(block.subarray(1));
+  }
+  inbound.write('"}}\n' + frame({ jsonrpc: '2.0', id: lines[1].id, result: { ok: true } }));
+  const { history } = await restoring;
+  assert.equal(history.length, 9 * (1024 * 1024 - 2));
+  assert.equal(history[0], '长');
+  assert.equal((await other).ok, true);
+  assert.equal(peer.noiseCount, 0);
+});
+
+test('only the restoring session can replay large updates, and only until its response', async () => {
+  const { peer, inbound, lines } = harness();
+  const updates = [];
+  peer.on('notification', msg => updates.push(msg.params.sessionId));
+  const restoring = peer.request('session/resume', { sessionId: 'old' }, 10000);
+  const block = Buffer.from('长'.repeat(3 * 1024 * 1024));
+  function update(session) {
+    inbound.write(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"${session}","update":{"text":"`);
+    inbound.write(block);
+    inbound.write('"}}}\n');
+  }
+  update('other');
+  update('old');
+  inbound.write(frame({ jsonrpc: '2.0', id: lines[0].id, result: {} }));
+  update('old');
+  await restoring;
+  assert.deepEqual(updates, ['old']);
+  assert.equal(peer.noiseCount, 2);
+});
+
+test('an oversized line cannot inject a response from its tail or corrupt the next line', async () => {
+  const { peer, inbound, lines } = harness();
+  const noise = [];
+  peer.on('noise', event => noise.push(event));
+  const resume = peer.request('session/resume', { sessionId: 'old' }, 10000);
+  const block = Buffer.alloc(1024 * 1024, 120);
+  for (let i = 0; i < ACP_HISTORY_BYTES / block.length; i++) inbound.write(block);
+  inbound.write('x');
+  const response = ok => frame({ jsonrpc: '2.0', id: lines[0].id, result: { ok } });
+  inbound.write(response(false) + response(true));
+  assert.equal((await resume).ok, true);
+  assert.deepEqual(noise, [{ reason: 'line-too-long', length: ACP_HISTORY_BYTES + response(false).length }]);
+  assert.equal(peer.closed, false);
+});
 
 test('resolves a request by id', async () => {
   const { peer, inbound, lines } = harness();
