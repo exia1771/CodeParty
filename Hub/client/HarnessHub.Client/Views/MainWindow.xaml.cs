@@ -426,11 +426,12 @@ public partial class MainWindow : Window
         OwnedWindowFocus.ActivateAndFocus(window, owner);
     }
 
-    private readonly Dictionary<Window, (Window Owner, CancelEventHandler Handler)> singletonOwnerGuards = [];
+    private readonly Dictionary<Window, List<(Window Window, CancelEventHandler Handler)>> singletonOwnerGuards = [];
 
     /// <summary>
-    /// A shared window belongs to the window that asked for it, and the main window adopts it again before
-    /// that window closes, so the shared window and its unsaved input survive the caller's close.
+    /// A shared window belongs to the window that asked for it, and the main window adopts it again before that
+    /// window — or any window above it, which takes its owned windows down without their own Closing — closes,
+    /// so the shared window and its unsaved input survive the caller's close.
     /// </summary>
     private void AdoptSingletonOwner(Window shared, Window owner)
     {
@@ -438,20 +439,29 @@ public partial class MainWindow : Window
         shared.Owner = owner;
         if (ReferenceEquals(owner, this)) return;
 
-        void OnOwnerClosing(object? sender, CancelEventArgs args)
+        var guards = new List<(Window, CancelEventHandler)>();
+        var seen = new HashSet<Window>();
+        for (var window = owner; window is not null && !ReferenceEquals(window, this) && seen.Add(window); window = window.Owner)
         {
-            if (!singletonOwnerGuards.TryGetValue(shared, out var current) || !ReferenceEquals(current.Owner, owner)) return;
-            ReleaseSingletonOwner(shared);
-            if (shared.IsLoaded && !isClosed) shared.Owner = this;
+            var closing = window;
+            void OnClosing(object? sender, CancelEventArgs args)
+            {
+                if (ReferenceEquals(shared.Owner, this)) return;
+                ReleaseSingletonOwner(shared);
+                if (shared.IsLoaded && !isClosed) shared.Owner = this;
+            }
+
+            closing.Closing += OnClosing;
+            guards.Add((closing, OnClosing));
         }
 
-        singletonOwnerGuards[shared] = (owner, OnOwnerClosing);
-        owner.Closing += OnOwnerClosing;
+        singletonOwnerGuards[shared] = guards;
     }
 
     private void ReleaseSingletonOwner(Window shared)
     {
-        if (singletonOwnerGuards.Remove(shared, out var guard)) guard.Owner.Closing -= guard.Handler;
+        if (!singletonOwnerGuards.Remove(shared, out var guards)) return;
+        foreach (var (window, handler) in guards) window.Closing -= handler;
     }
 
     private string DescribeMaterial()

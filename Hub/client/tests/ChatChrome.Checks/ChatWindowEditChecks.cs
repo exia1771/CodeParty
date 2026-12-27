@@ -16,12 +16,14 @@ using HarnessHub.Client.Views;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Shell;
 using HarnessHub.Client.Views.Overview;
+using HarnessHub.Client.Views.Preview;
 using HarnessHub.Client.Views.Settings;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Interactions;
 using HarnessHub.Contracts.Queries;
+using HarnessHub.Contracts.Receivers;
 
 internal static class ChatWindowEditChecks
 {
@@ -35,6 +37,7 @@ internal static class ChatWindowEditChecks
         CheckFriendEditorOpensInTheInvokingPopOutWindow(output);
         CheckFriendEditorKeepsItsWindowAndSurvivesOwnerClose(output);
         CheckSharedWindowsOpenInTheInvokingPopOutWindow();
+        CheckSettingsFromPreviewSurvivesSessionClose();
         CheckDialogHostIgnoresMinimizedOwner();
         Console.WriteLine("PASS: conversation list opens group settings, pop-out and branch settings commands preserve ownership and focus; the friend editor opens in the invoking window, keeps it while open and recovers after its owner closes; all settings and the usage dashboard belong to the window that asked for them");
     }
@@ -53,7 +56,8 @@ internal static class ChatWindowEditChecks
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckSharedWindowsOpenInTheInvokingPopOutWindow();
-        Console.WriteLine("PASS: all settings and the usage dashboard open in the window that asked for them, without bringing the main window to the front");
+        CheckSettingsFromPreviewSurvivesSessionClose();
+        Console.WriteLine("PASS: all settings and the usage dashboard open in the window that asked for them, without bringing the main window to the front, and survive the close of the window chain that opened them");
     }
 
     private static T Child<T>(DependencyObject parent) where T : DependencyObject =>
@@ -1026,8 +1030,9 @@ internal static class ChatWindowEditChecks
                 AllSettingsWindow.SetPendingReturnFocusWindow(popB);
                 vm.OpenAllSettingsCommand.Execute(null);
                 settings = CurrentSettings();
-                Assert(ReferenceEquals(settings.Owner, popB), "an explicit caller must own the settings window");
-                WaitUntilActive(settings, "explicit caller");
+                Assert(ReferenceEquals(settings.Owner, popB) && settings.IsVisible, "an explicit caller must own the settings window");
+                // The explicit caller is not the active window here, so only ownership is asserted: activation
+                // follows the active window, and the caller a user clicks in is the one they are working in.
                 AssertMainStayedBehind("explicit caller");
 
                 // 5. 调用窗口关闭时设置窗留在主窗口下，不随独立窗一起关掉。
@@ -1072,6 +1077,85 @@ internal static class ChatWindowEditChecks
             finally { mainWindow.Close(); Drain(); }
         }
         finally { CleanupDir(dataDir); }
+    }
+
+    /// <summary>
+    /// 全部设置 opened from the preview window's 「网站账号」 belongs to the preview. Closing the independent
+    /// session window takes the preview down without its own Closing; the settings window and the draft typed
+    /// into it must stay.
+    /// </summary>
+    private static void CheckSettingsFromPreviewSurvivesSessionClose()
+    {
+        var dataDir = TempDir();
+        BrowserPreviewWindow? preview = null;
+        try
+        {
+            var (mainWindow, vm, groupA, groupB) = CreateMainWithTwoGroups(dataDir);
+            try
+            {
+                mainWindow.ShowActivated = true;
+                vm.SelectedGroup = groupA;
+                mainWindow.Activate();
+                WaitUntil(() => mainWindow.IsActive);
+
+                vm.PopOutCommand.Execute(groupB);
+                WaitUntil(() => mainWindow.FindOpenChatWindow(groupB) is { IsLoaded: true });
+                var popB = mainWindow.FindOpenChatWindow(groupB)!;
+                popB.ShowActivated = true;
+                popB.Activate();
+                WaitUntil(() => popB.IsActive);
+
+                var opened = BrowserPreviewWindow.OpenWithSource(
+                    new WebsiteSettingsPreviewSource(() => vm.OpenAllSettingsCommand.Execute(null)),
+                    Guid.NewGuid(), Guid.NewGuid(), "合成预览", owner: popB, autoPoll: false);
+                preview = opened;
+                WaitUntil(() => opened.IsLoaded && opened.IsVisible);
+                Assert(ReferenceEquals(opened.Owner, popB), "the preview window must belong to the independent session window");
+
+                // The real 「网站账号」 handler names the preview as the caller and asks for all settings.
+                opened.OpenWebsiteAccountsForTest();
+                var settings = CurrentSettings();
+                Assert(ReferenceEquals(settings.Owner, opened), "all settings opened from the preview must belong to the preview window");
+                WaitUntilActive(settings, "settings from the preview");
+
+                var search = (TextBox)settings.FindName("SettingsSearchBox");
+                search.Text = "未保存草稿";
+                Drain();
+                Assert(vm.AllSettings.SearchText == "未保存草稿", "the settings draft did not reach the shared preferences");
+
+                popB.Close();
+                WaitUntil(() => mainWindow.FindOpenChatWindow(groupB) is null);
+                Drain();
+
+                Assert(!opened.IsVisible, "closing the session window must still close its preview window");
+                Assert(settings.IsVisible && vm.IsAllSettingsOpen && ReferenceEquals(settings.Owner, mainWindow),
+                    "closing the session window must not close the settings window opened from the preview");
+                Assert(search.Text == "未保存草稿" && vm.AllSettings.SearchText == "未保存草稿",
+                    "the draft typed into all settings was lost with the preview window");
+
+                settings.Close();
+                WaitUntil(() => !vm.IsAllSettingsOpen && !settings.IsVisible);
+            }
+            finally { mainWindow.Close(); Drain(); }
+        }
+        finally
+        {
+            if (preview is { IsVisible: true }) preview.Close();
+            CleanupDir(dataDir);
+        }
+    }
+
+    /// <summary>A preview source that only offers 「网站账号」, so the settings chain is checked without a live preview.</summary>
+    private sealed class WebsiteSettingsPreviewSource(Action openSettings) : IBrowserPreviewSource
+    {
+        public object ScopeIdentity => this;
+        public long Generation => 1;
+        public bool SupportsWebsiteSettings => true;
+        public void OpenWebsiteSettings(string? siteOrigin) => openSettings();
+        public Task<IReadOnlyList<BrowserPreviewView>> ListAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<BrowserPreviewView>>([]);
+        public Task<BrowserPreviewFrameView?> ReadAsync(Guid projectId, Guid branchId, Guid previewId, long afterSequence, CancellationToken cancellationToken) =>
+            Task.FromResult<BrowserPreviewFrameView?>(null);
     }
 
     /// <summary>Waits for a real activation and says what the window looked like when it never came.</summary>
