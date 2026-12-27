@@ -369,7 +369,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         }, () => SelectedFriend is not null);
         OpenAccessCommand = new RelayCommand(() => _ = OpenAccessAsync(), CanOpenAccess);
         CloseAccessCommand = new RelayCommand(CloseAccess, () => !Access.IsBusy);
-        OpenEditFriendCommand = new RelayCommand(OpenEditFriend, CanEditFriend);
+        OpenEditFriendCommand = new RelayCommand(OpenEditFriend, CanOpenEditFriend);
         OpenContextFriendEditorCommand = new RelayCommand(OpenContextFriendEditor,
             parameter => !EditFriend.IsBusy && !FriendReceivers.IsSubmitting && ResolveContextFriend(parameter) is not null);
         CloseEditFriendCommand = new RelayCommand(() => IsEditFriendOpen = false,
@@ -702,6 +702,29 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             ?? member;
         ConfirmDeleteFriend(target);
     }
+
+    public bool CanEditFriend(MemberViewModel? member) =>
+        !EditFriend.IsBusy && !FriendReceivers.IsSubmitting && ResolveContextFriend(member) is not null;
+
+    public void RequestEditFriend(MemberViewModel member) => OpenContextFriendEditor(member);
+
+    /// <summary>
+    /// A pop-out window's friend editor: the dialog opens in that window, and the main window keeps its own
+    /// conversation and branch. The clicked member is edited even when the main list holds another team's friends.
+    /// </summary>
+    public bool CanOpenFriendEditorFor(MemberViewModel? member) =>
+        member is not null && !EditFriend.IsBusy && !FriendReceivers.IsSubmitting && ResolveWindowFriend(member) is not null;
+
+    public void OpenFriendEditorFor(MemberViewModel member, Guid? teamId)
+    {
+        if (!CanOpenFriendEditorFor(member) || ResolveWindowFriend(member) is not { } friend) return;
+        OpenFriendEditor(friend, teamId ?? SelectedGroup?.TeamId ?? serviceGroups.FirstOrDefault()?.TeamId);
+    }
+
+    /// <summary>The team's friend instance when a loaded list has it, else the clicked member itself (it carries its own version).</summary>
+    private MemberViewModel? ResolveWindowFriend(MemberViewModel member) =>
+        ResolveContextFriend(member)
+        ?? (member.AgentId is { } agentId && agentId != Guid.Empty && member.Version is > 0 ? member : null);
 
     public MemberViewModel? DetailMember
     {
@@ -1933,7 +1956,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         Access.Reset();
     }
 
-    private bool CanEditFriend() =>
+    private bool CanOpenEditFriend() =>
         IsEditFriendOpen || SelectedFriend is { AgentId: not null, Version: > 0 };
 
     private void OpenEditFriend()
@@ -1943,7 +1966,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             OnPropertyChanged(nameof(IsEditFriendOpen));
             return;
         }
-        if (SelectedFriend is not { } friend || !CanEditFriend())
+        if (SelectedFriend is not { } friend || !CanOpenEditFriend())
         {
             return;
         }

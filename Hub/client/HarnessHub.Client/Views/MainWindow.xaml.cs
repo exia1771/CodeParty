@@ -300,13 +300,20 @@ public partial class MainWindow : Window
         window.Activated += (_, _) => viewModel.NotePopOutOpened(group);
         window.Closing += (_, _) => viewModel.SaveLastChatWindow();
         void OnGroupSettingsRequested() => preferredDialogOwners["group-settings"] = window;
+        void OnFriendEditorRequested() => preferredDialogOwners["edit-friend"] = window;
         context.GroupSettingsRequested += OnGroupSettingsRequested;
+        context.FriendEditorRequested += OnFriendEditorRequested;
         window.Closed += (_, _) =>
         {
             context.GroupSettingsRequested -= OnGroupSettingsRequested;
+            context.FriendEditorRequested -= OnFriendEditorRequested;
             if (preferredDialogOwners.TryGetValue("group-settings", out var preferred) && ReferenceEquals(preferred, window))
             {
                 preferredDialogOwners.Remove("group-settings");
+            }
+            if (preferredDialogOwners.TryGetValue("edit-friend", out var preferredEditor) && ReferenceEquals(preferredEditor, window))
+            {
+                preferredDialogOwners.Remove("edit-friend");
             }
             chatWindows.Remove(group);
             viewModel.DetachPopOut(context);

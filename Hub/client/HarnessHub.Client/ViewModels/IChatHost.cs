@@ -42,6 +42,12 @@ public interface IChatHost
     /// <summary>Starts the existing global friend delete confirmation flow for <paramref name="member"/>.</summary>
     void RequestDeleteFriend(Members.MemberViewModel member) { }
 
+    /// <summary>True when the host can open the global friend editor for <paramref name="member"/>.</summary>
+    bool CanEditFriend(Members.MemberViewModel? member) => false;
+
+    /// <summary>Opens the existing friend editor for <paramref name="member"/> in the window that asked for it.</summary>
+    void RequestEditFriend(Members.MemberViewModel member) { }
+
     /// <summary>Hide all when any tile is visible; otherwise show all, without changing chat width.</summary>
     void ToggleTiles() { }
 }

@@ -85,6 +85,24 @@ public static class MemberMenu
         menu.Items.Add(restart);
 
         var resolvedHost = host ?? ResolveChatHost(menu.PlacementTarget);
+        // 编辑好友：与成员卡片右上角的铅笔是同一个入口，由发起菜单的窗口打开（独立会话窗不会切走主窗口）。
+        if (resolved.AgentId is not null && resolvedHost?.CanEditFriend(resolved) == true)
+        {
+            var editItem = new MenuItem
+            {
+                Header = Loc.T("Member.0525"),
+                Icon = new HubIcon { Kind = "Edit", Width = 14, Height = 14 },
+                ToolTip = Loc.T("Member.0524")
+            };
+            AutomationProperties.SetName(editItem, Loc.T("Member.0525"));
+            AutomationProperties.SetHelpText(editItem, Loc.T("Member.0524"));
+            editItem.Click += (_, _) =>
+            {
+                if (resolvedHost!.CanEditFriend(resolved)) resolvedHost.RequestEditFriend(resolved);
+            };
+            menu.Items.Add(editItem);
+        }
+
         var canRemoveFromGroup = group is not null && group.CanRemoveMember(resolved);
         var isLiveParticipant = group is not null
             && (currentMember is not null
