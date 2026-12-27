@@ -2,7 +2,8 @@
      工作中/已暂停/空闲成员共用同一套卡片模板与常驻底部状态栏，切换工作与空闲时就地更新并复用控件：
      空闲时收起任务进度、当前活动与内联子代理行，整行悬停（姓名/状态/留白）展示成员摘要且保持普通箭头，
      仅头像打开成员详情，行内按钮各自独立。 -->
-<UserControl x:Class="HarnessHub.Client.Views.Chat.ActivityOverflowView"
+<UserControl FontFamily="{DynamicResource Font.Menu}"
+             x:Class="HarnessHub.Client.Views.Chat.ActivityOverflowView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -237,8 +238,8 @@
         <!-- 分组标题（工作中 N / 空闲 N / 异常 N） -->
         <DataTemplate x:Key="SectionHeaderTemplate" DataType="{x:Type local:MemberSectionHeader}">
             <StackPanel Orientation="Horizontal" Margin="{Binding TopMargin}">
-                <TextBlock x:Name="SectionHeaderTitle" Text="{Binding Title}" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                <TextBlock x:Name="SectionHeaderCount" Text="{Binding Count}" FontSize="11.5" Typography.NumeralAlignment="Tabular"
+                <TextBlock x:Name="SectionHeaderTitle" Text="{Binding Title}" FontSize="{DynamicResource Size.MenuCompact}" Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                <TextBlock x:Name="SectionHeaderCount" Text="{Binding Count}" FontSize="{DynamicResource Size.MenuCompact}" Typography.NumeralAlignment="Tabular"
                            Foreground="{DynamicResource Brush.TextFaint}" Margin="6,0,0,0" VerticalAlignment="Center" />
             </StackPanel>
         </DataTemplate>
@@ -312,7 +313,7 @@
                         <!-- 第一行：名字、模型速度图标、工作中步骤/状态或空闲在线状态、右侧总耗时 -->
                         <DockPanel LastChildFill="True">
                             <TextBlock x:Name="OverflowElapsed" DockPanel.Dock="Right" Text="{Binding ElapsedText}"
-                                       FontSize="12" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
+                                       FontSize="{DynamicResource Size.MenuSub}" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
                                        Margin="6,0,0,0" VerticalAlignment="Center"
                                        Visibility="{Binding ShowsElapsedRow, Converter={StaticResource VisibleWhen}}" />
                             <TextBlock x:Name="ResumePendingText" DockPanel.Dock="Right" Text="{loc:T Members.Turn.Resuming}"
@@ -320,7 +321,7 @@
                                        Visibility="Collapsed" />
 
                             <DockPanel LastChildFill="True" VerticalAlignment="Center">
-                                <TextBlock x:Name="OverflowName" DockPanel.Dock="Left" Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
+                                <TextBlock x:Name="OverflowName" DockPanel.Dock="Left" Text="{Binding Name}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold"
                                            Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
                                            MaxWidth="136" VerticalAlignment="Center" />
                                 <controls:HubIcon x:Name="OverflowModelSpeed" DockPanel.Dock="Left" Kind="{Binding ModelSpeedIcon}"
@@ -336,23 +337,23 @@
                                         Visibility="{Binding ShowsStepRow, Converter={StaticResource VisibleWhen}}">
                                     <DockPanel LastChildFill="True">
                                         <TextBlock x:Name="StepNumberText" DockPanel.Dock="Left" Text="{Binding StepFraction}"
-                                                   FontSize="12" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"
+                                                   FontSize="{DynamicResource Size.MenuSub}" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"
                                                    Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,0,6,0" VerticalAlignment="Center"
                                                    Visibility="{Binding HasStepFraction, Converter={StaticResource VisibleWhen}}" />
-                                        <TextBlock x:Name="StepNameText" Text="{Binding StepText}" FontSize="12.5"
+                                        <TextBlock x:Name="StepNameText" Text="{Binding StepText}" FontSize="{DynamicResource Size.MenuCaption}"
                                                    Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
                                                    TextWrapping="NoWrap" VerticalAlignment="Center" />
                                     </DockPanel>
                                 </Button>
 
                                 <!-- 工作中且无步骤时：显示简洁状态（工作中 / 已暂停等） -->
-                                <TextBlock x:Name="OverflowStateFallback" Text="{Binding StateText}" FontSize="12" Margin="8,0,0,0"
+                                <TextBlock x:Name="OverflowStateFallback" Text="{Binding StateText}" FontSize="{DynamicResource Size.MenuSub}" Margin="8,0,0,0"
                                            Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
                                            TextWrapping="NoWrap" VerticalAlignment="Center"
                                            Visibility="{Binding ShowsStateFallback, Converter={StaticResource VisibleWhen}}" />
 
                                 <!-- 空闲时：显示在线/空闲状态 -->
-                                <TextBlock x:Name="IdleStatus" Text="{Binding IdleStatusText}" FontSize="12" Margin="8,0,0,0"
+                                <TextBlock x:Name="IdleStatus" Text="{Binding IdleStatusText}" FontSize="{DynamicResource Size.MenuSub}" Margin="8,0,0,0"
                                            Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
                                            TextWrapping="NoWrap" VerticalAlignment="Center"
                                            Visibility="{Binding IsIdleSection, Converter={StaticResource VisibleWhen}}" />
@@ -367,14 +368,14 @@
                                     AutomationProperties.Name="{Binding ActivityAccessibleName}"
                                     IsEnabled="{Binding CanLocateActivity}">
                                 <DockPanel LastChildFill="True">
-                                    <TextBlock DockPanel.Dock="Right" Text="{Binding ActivityElapsedText}" FontSize="11.5"
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding ActivityElapsedText}" FontSize="{DynamicResource Size.MenuCompact}"
                                                Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
                                                Margin="8,0,0,0" VerticalAlignment="Center"
                                                Visibility="{Binding HasActivityElapsed, Converter={StaticResource VisibleWhen}}" />
                                     <controls:HubIcon x:Name="OverflowActivityIcon" DockPanel.Dock="Left" Kind="{Binding InlineIcon}"
                                                       Width="13" Height="13" Margin="0,0,7,0" VerticalAlignment="Center"
                                                       Foreground="{DynamicResource Brush.Timeline.Background}" />
-                                    <TextBlock x:Name="OverflowActivityText" Text="{Binding ActivityText}" FontSize="11.5"
+                                    <TextBlock x:Name="OverflowActivityText" Text="{Binding ActivityText}" FontSize="{DynamicResource Size.MenuCompact}"
                                                Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis"
                                                TextWrapping="NoWrap" VerticalAlignment="Center" />
                                 </DockPanel>
@@ -382,7 +383,7 @@
                         </Grid>
 
                         <!-- 工作区阻塞提示行 -->
-                        <TextBlock x:Name="WorkspaceWarningLine" Text="{Binding InlineText}" FontSize="12" FontWeight="SemiBold"
+                        <TextBlock x:Name="WorkspaceWarningLine" Text="{Binding InlineText}" FontSize="{DynamicResource Size.MenuSub}" FontWeight="SemiBold"
                                    Foreground="{DynamicResource Brush.Danger}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"
                                    Visibility="{Binding HasWorkspaceWarning, Converter={StaticResource VisibleWhen}}" />
 
@@ -454,7 +455,7 @@
                                              Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
                         </Button>
                         <DockPanel x:Name="AbnormalTextGroup" VerticalAlignment="Center" LastChildFill="True">
-                            <TextBlock x:Name="OverflowName" DockPanel.Dock="Left" Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
+                            <TextBlock x:Name="OverflowName" DockPanel.Dock="Left" Text="{Binding Name}" FontSize="{DynamicResource Size.Menu}" FontWeight="SemiBold"
                                        Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
                                        MaxWidth="148" VerticalAlignment="Center" />
                             <controls:HubIcon x:Name="OverflowModelSpeed" DockPanel.Dock="Left" Kind="{Binding ModelSpeedIcon}"
@@ -462,11 +463,11 @@
                                               Foreground="{DynamicResource Brush.AccentStrong}"
                                               ToolTip="{Binding ModelSpeedName}" AutomationProperties.Name="{Binding ModelSpeedName}"
                                               Visibility="{Binding HasModelSpeed, Converter={StaticResource VisibleWhen}}" />
-                            <TextBlock x:Name="WorkspaceWarningLine" Text="{Binding WorkspaceFailureText}" FontSize="12" FontWeight="SemiBold" Margin="8,0,0,0"
+                            <TextBlock x:Name="WorkspaceWarningLine" Text="{Binding WorkspaceFailureText}" FontSize="{DynamicResource Size.MenuSub}" FontWeight="SemiBold" Margin="8,0,0,0"
                                        Foreground="{DynamicResource Brush.Danger}" TextTrimming="CharacterEllipsis"
                                        TextWrapping="NoWrap" VerticalAlignment="Center"
                                        Visibility="{Binding HasWorkspaceFailure, Converter={StaticResource VisibleWhen}}" />
-                            <TextBlock x:Name="AbnormalStatus" Text="{Binding IdleStatusText}" FontSize="12" Margin="8,0,0,0"
+                            <TextBlock x:Name="AbnormalStatus" Text="{Binding IdleStatusText}" FontSize="{DynamicResource Size.MenuSub}" Margin="8,0,0,0"
                                        Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
                                        TextWrapping="NoWrap" VerticalAlignment="Center"
                                        Visibility="{Binding HasWorkspaceFailure, Converter={StaticResource CollapsedWhen}}" />
@@ -528,7 +529,7 @@
                             </Button>
                         </StackPanel>
                         <StackPanel VerticalAlignment="Center">
-                            <TextBlock x:Name="OverflowHeading" FontSize="13.5" FontWeight="SemiBold" FontFamily="{StaticResource Font.Display}"
+                            <TextBlock x:Name="OverflowHeading" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold" FontFamily="{DynamicResource Font.MenuDisplay}"
                                        Foreground="{DynamicResource Brush.Text}" Text="{loc:Fallback Value={Binding HeadingText, ElementName=Root}, FallbackKey=Chat.0522}" />
                         </StackPanel>
                     </DockPanel>
@@ -540,13 +541,13 @@
                                    Visibility="{Binding EffectiveGroup.WorkspaceSessions.Error, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                             <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" Style="{StaticResource Text.Icon}" VerticalAlignment="Center" Margin="0,0,6,0"
                                        Foreground="{DynamicResource Brush.Warning}" />
-                            <TextBlock Text="{Binding EffectiveGroup.WorkspaceSessions.Error, ElementName=Root}" FontSize="11.5"
+                            <TextBlock Text="{Binding EffectiveGroup.WorkspaceSessions.Error, ElementName=Root}" FontSize="{DynamicResource Size.MenuCompact}"
                                        Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"
                                        AutomationProperties.Name="{Binding EffectiveGroup.WorkspaceSessions.Error, ElementName=Root}"
                                        behaviors:LiveRegion.IsLive="True" />
                         </DockPanel>
                         <TextBlock x:Name="SessionFeedback" Text="{Binding EffectiveGroup.WorkspaceSessions.ActionableFeedbackText, ElementName=Root}"
-                                   TextWrapping="Wrap" FontSize="11.5" Margin="0,0,0,4"
+                                   TextWrapping="Wrap" FontSize="{DynamicResource Size.MenuCompact}" Margin="0,0,0,4"
                                    ToolTip="{Binding EffectiveGroup.WorkspaceSessions.ActionableFeedbackText, ElementName=Root}"
                                    AutomationProperties.Name="{Binding EffectiveGroup.WorkspaceSessions.ActionableFeedbackText, ElementName=Root}"
                                    Foreground="{DynamicResource Brush.TextMuted}" Visibility="Collapsed" behaviors:LiveRegion.IsLive="True" />
@@ -562,7 +563,7 @@
                                     <controls:HubIcon Kind="Close" Width="10" Height="10" />
                                 </Button>
                                 <Button x:Name="TurnUndoResumeButton" DockPanel.Dock="Right" Style="{StaticResource OverflowInlineLinkButton}"
-                                        Padding="8,2" Margin="6,0,0,0" FontSize="11.5" FontWeight="SemiBold"
+                                        Padding="8,2" Margin="6,0,0,0" FontSize="{DynamicResource Size.MenuCompact}" FontWeight="SemiBold"
                                         Foreground="{DynamicResource Brush.AccentStrong}" Click="OnUndoResumeClick"
                                         Content="{loc:T Members.Turn.ResumeAction}"
                                         Visibility="{Binding CanUndoPause, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
@@ -571,7 +572,7 @@
                                                       Foreground="{DynamicResource Brush.Warning}" VerticalAlignment="Center"
                                                       Visibility="{Binding IsTurnFeedbackError, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
                                     <TextBlock x:Name="TurnFeedbackTextBlock" Text="{Binding TurnFeedbackText, ElementName=Root}"
-                                               FontSize="11.5" Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap"
+                                               FontSize="{DynamicResource Size.MenuCompact}" Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap"
                                                VerticalAlignment="Center" behaviors:LiveRegion.IsLive="True" />
                                 </StackPanel>
                             </DockPanel>

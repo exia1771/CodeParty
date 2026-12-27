@@ -290,7 +290,7 @@
 
                         <TextBlock Text="{loc:T KeyVault.GrantEditor.Friend}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
                         <ComboBox ItemsSource="{Binding Friends}" DisplayMemberPath="DisplayName" SelectedItem="{Binding Friend}"
-                                  Style="{StaticResource Secondary.ComboBox}" />
+                                  Style="{StaticResource Settings.ComboBox}" />
                         <TextBlock Text="{loc:T KeyVault.GrantEditor.NoFriends}" Margin="0,4,0,0">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
@@ -305,7 +305,7 @@
                         </TextBlock>
 
                         <TextBlock Text="{loc:T KeyVault.GrantEditor.Scope}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
-                        <ComboBox SelectedValuePath="Tag" SelectedValue="{Binding ScopeKind}" Style="{StaticResource Secondary.ComboBox}">
+                        <ComboBox SelectedValuePath="Tag" SelectedValue="{Binding ScopeKind}" Style="{StaticResource Settings.ComboBox}">
                             <ComboBoxItem Content="{loc:T KeyVault.Scope.AnySession}" Tag="any_authorized_session" />
                             <ComboBoxItem Content="{loc:T KeyVault.Scope.ProjectUnknown}" Tag="project" />
                             <ComboBoxItem Content="{loc:T KeyVault.Scope.Branch}" Tag="branch" />
@@ -339,7 +339,9 @@
                             </StackPanel>
                             <StackPanel Grid.Column="1" Margin="6,0,0,0">
                                 <TextBlock Text="{loc:T KeyVault.GrantEditor.Expires}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
-                                <DatePicker SelectedDate="{Binding ExpiresDate}" />
+                                <DatePicker SelectedDate="{Binding ExpiresDate}" MinHeight="32" VerticalContentAlignment="Center"
+                                            FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}"
+                                            CalendarOpened="OnCalendarOpened" />
                             </StackPanel>
                         </Grid>
                         <TextBlock Text="{loc:T KeyVault.GrantEditor.NoteLabel}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />

@@ -36,7 +36,7 @@ public partial class DecisionProviderEditWindow : Window
         };
         PreviewKeyDown += (_, args) =>
         {
-            if (args.Key == Key.Escape)
+            if (args.Key == Key.Escape && args.OriginalSource is not ComboBox { IsDropDownOpen: true })
             {
                 args.Handled = true;
                 Close();

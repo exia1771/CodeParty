@@ -12,6 +12,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Appearance;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Data.Connection;
 using HarnessHub.Client.Localization;
@@ -64,9 +65,142 @@ internal static class SettingsUsabilityChecks
             : second.X >= first.X + chars.ActualWidth && Math.Abs(second.Y - first.Y) <= 1,
             "paste controls overlap or have different baselines");
         SaveElement(window, screenshots, narrow ? "settings-input-narrow.png" : "settings-input.png");
+        model.Settings.AttachLongPastes = true;
+        Drain();
+        foreach (var box in new[] { chars, lines, branch })
+            CheckJoinedPicker(box, box == chars ? screenshots : null, narrow ? "input-drop-narrow.png" : "input-drop.png");
         CheckLabHints(window, model, screenshots, narrow);
         ((ISelectionItemProvider)new RadioButtonAutomationPeer(appearance).GetPattern(PatternInterface.SelectionItem)!).Select();
         Drain();
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr handle, out uint processId);
+
+    // Report only ownership. Do not log HWNDs, process names or external window titles.
+    private static string ForegroundOwner()
+    {
+        var handle = GetForegroundWindow();
+        if (handle == IntPtr.Zero || GetWindowThreadProcessId(handle, out var pid) == 0) return "none";
+        if (pid != Environment.ProcessId) return "external";
+        return System.Windows.Interop.HwndSource.FromHwnd(handle)?.RootVisual?.GetType().Name ?? "same process";
+    }
+
+    private static void ActivateWindow(Window target, string stage)
+    {
+        var accepted = target.IsActive || target.Activate();
+        Drain();
+        WaitUntil(() => target.IsActive, () =>
+            $"{stage}: {target.GetType().Name} did not activate (accepted={accepted}, visible={target.IsVisible}, foreground={ForegroundOwner()})");
+    }
+
+    private static void FocusField(FrameworkElement field, string stage)
+    {
+        field.BringIntoView();
+        Drain();
+        field.Focus();
+        Drain();
+        WaitUntil(() => field.IsKeyboardFocusWithin, () =>
+            $"{stage}: field did not receive focus (active={Window.GetWindow(field)?.IsActive}, visible={field.IsVisible})");
+    }
+
+    private static string PopupState(Popup popup) =>
+        $"open={popup.IsOpen}, attached={PresentationSource.FromVisual(popup.Child) != null}, " +
+        $"visible={popup.Child.IsVisible}, focus={Keyboard.FocusedElement?.GetType().Name}, foreground={ForegroundOwner()}";
+
+    private static void WaitForPanel(Popup popup, string stage)
+    {
+        var panel = (FrameworkElement)popup.Child;
+        WaitUntil(() => !popup.IsOpen || PresentationSource.FromVisual(panel) is not null,
+            () => $"{stage}: native popup did not attach ({PopupState(popup)})");
+        WaitUntil(() => !popup.IsOpen || panel.IsVisible && panel.IsArrangeValid && panel.ActualWidth > 0 && panel.ActualHeight > 0,
+            () => $"{stage}: popup layout did not complete ({PopupState(popup)})");
+        Assert(popup.IsOpen, $"{stage}: popup closed before the panel was ready ({PopupState(popup)})");
+    }
+
+    internal static void OpenPicker(FrameworkElement field, Popup popup, Action open, string stage)
+    {
+        var window = Window.GetWindow(field)!;
+        if (!window.IsActive) ActivateWindow(window, stage);
+        FocusField(field, stage);
+        Assert(window.IsActive, $"{stage}: settings window deactivated before the open request");
+        var opened = false;
+        string? deactivated = null;
+        void OnOpened(object? sender, EventArgs args) => opened = true;
+        void OnDeactivated(object? sender, EventArgs args) =>
+            deactivated = $"opened={opened}, foreground={ForegroundOwner()}";
+        popup.Opened += OnOpened;
+        window.Deactivated += OnDeactivated;
+        try
+        {
+            open();
+            Drain();
+            WaitUntil(() => opened || popup.IsOpen, () =>
+                $"{stage}: open request did not open the popup (active={window.IsActive}, {PopupState(popup)})");
+            Assert(deactivated is null, $"{stage}: settings deactivated during open ({deactivated}, {PopupState(popup)})");
+            Assert(popup.IsOpen, $"{stage}: popup opened then closed (active={window.IsActive}, {PopupState(popup)})");
+            WaitForPanel(popup, stage);
+        }
+        finally
+        {
+            popup.Opened -= OnOpened;
+            window.Deactivated -= OnDeactivated;
+        }
+    }
+
+    private static void WaitForDismissal(Popup popup, string stage)
+    {
+        WaitUntil(() => !popup.IsOpen, () => $"{stage}: popup stayed open ({PopupState(popup)})");
+        WaitUntil(() => PresentationSource.FromVisual(popup.Child) is null,
+            () => $"{stage}: native popup stayed attached after closing ({PopupState(popup)})");
+        Assert(!popup.IsOpen, $"{stage}: popup reopened unexpectedly");
+    }
+
+    private static void CheckDeactivation(Window settings, Window main, Popup popup, string stage)
+    {
+        Assert(settings.IsActive && !main.IsActive, $"{stage}: settings must be active before switching windows");
+        Assert(popup.IsOpen, $"{stage}: popup closed before switching windows");
+        ActivateWindow(main, stage);
+        Assert(!settings.IsActive, $"{stage}: settings window did not deactivate");
+        WaitForDismissal(popup, $"{stage}: after main window activation");
+        ActivateWindow(settings, $"{stage}: returning to settings");
+    }
+
+    internal static void CheckJoinedPicker(ComboBox box, string? screenshots, string name)
+    {
+        var window = Window.GetWindow(box)!;
+        var original = box.SelectedItem;
+        box.BringIntoView();
+        Drain();
+        box.Focus();
+        var dropdown = (IExpandCollapseProvider)new ComboBoxAutomationPeer(box).GetPattern(PatternInterface.ExpandCollapse)!;
+        dropdown.Expand();
+        Drain();
+        CheckOpenPicker(box, screenshots, name);
+        dropdown.Collapse();
+        Drain();
+        Assert(!box.IsDropDownOpen && Equals(original, box.SelectedItem) && window.IsVisible, "opening the list changed its value");
+    }
+
+    internal static void CheckOpenPicker(ComboBox box, string? screenshots, string name)
+    {
+        var popup = (Popup)box.Template.FindName("PART_Popup", box);
+        Assert(box.IsVisible && box.IsDropDownOpen, $"missing open dropdown for {name}");
+        WaitForPanel(popup, name);
+        var panel = (Border)popup.Child;
+        var top = panel.PointToScreen(new Point());
+        var origin = box.PointToScreen(new Point());
+        var above = top.Y < origin.Y;
+        var gap = above ? origin.Y - panel.PointToScreen(new Point(0, panel.ActualHeight)).Y
+            : top.Y - box.PointToScreen(new Point(0, box.ActualHeight)).Y;
+        Assert(Math.Abs(gap) <= 1 && Math.Abs(top.X - origin.X) <= 1 && Math.Abs(box.ActualWidth - panel.ActualWidth) <= 1
+            && (above ? panel.CornerRadius.BottomLeft == 0 && panel.BorderThickness.Bottom == 0
+                : panel.CornerRadius.TopLeft == 0 && panel.BorderThickness.Top == 0),
+            $"disconnected dropdown for {name}: gap={gap}, width={panel.ActualWidth}/{box.ActualWidth}");
+        SaveElement(Window.GetWindow(box)!, screenshots, name, popup);
     }
 
     internal static SettingsHint CheckHint(FrameworkElement host, string name, string key)
@@ -125,82 +259,183 @@ internal static class SettingsUsabilityChecks
         }
     }
 
-    private static void CheckSizePicker(AllSettingsWindow window, MainWindowViewModel model, ItemsControl fonts, string? screenshots)
+    private static void CheckSizePicker(AllSettingsWindow window, Window main, MainWindowViewModel model, ItemsControl fonts, string? screenshots)
     {
         var picker = Descendants<FontSizePicker>(fonts).ElementAt(1);
         var trigger = (ToggleButton)picker.FindName("SizeToggle");
-        var input = (TextBox)picker.FindName("FontPixels");
+        var value = (TextBlock)trigger.Template.FindName("FontPixels", trigger);
         var popup = (Popup)picker.FindName("SizePopup");
-        var slider = (Slider)picker.FindName("SizeSlider");
         var presets = (UniformGrid)picker.FindName("Presets");
         var font = model.Settings.ChatFont;
         var original = font.Size;
-        void Press(Key key)
+        var arrow = (TextBlock)trigger.Template.FindName("Arrow", trigger);
+        var family = Descendants<ComboBox>(fonts).First();
+        var chevron = Descendants<TextBlock>(family).Single(t => t.Name == "DropChevron");
+        var inset = family.ActualWidth - chevron.TranslatePoint(new Point(chevron.ActualWidth / 2, 0), family).X;
+        void CheckArrow(double px)
         {
-            var source = PresentationSource.FromVisual(slider) ?? throw new InvalidOperationException("size popup has no HWND");
-            slider.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, key)
-                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
-            Drain();
+            var right = picker.ActualWidth - arrow.TranslatePoint(new Point(arrow.ActualWidth / 2, 0), picker).X;
+            Assert(font.Size == px && Math.Abs(right - inset) <= 1 && Math.Abs(right - 14) <= 1,
+                $"size arrow at {px} must match the family picker inset, got {right:F1} vs {inset:F1}");
         }
+        void Choose(double px)
+        {
+            var button = presets.Children.OfType<Button>().Single(b => Equals(b.Content, px));
+            ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            WaitForDismissal(popup, $"size {px} selected");
+            Assert(font.Size == px && Equals(window.FindResource("Size.ChatBody"), px)
+                && model.Settings.MenuFont.Size == 13 && model.Settings.TimelineFont.Size == 13,
+                $"choosing {px} must close the list and update only the chat body");
+        }
+        var scroll = (ScrollViewer)window.FindName("ContentScroll");
+        var outside = (TextBox)window.FindName("SettingsSearchBox");
+        var toggle = (IToggleProvider)new ToggleButtonAutomationPeer(trigger).GetPattern(PatternInterface.Toggle)!;
+        var opening = 0;
         void Toggle()
         {
-            ((IToggleProvider)new ToggleButtonAutomationPeer(trigger).GetPattern(PatternInterface.Toggle)!).Toggle();
-            Drain();
+            var stage = $"size open #{++opening}";
+            OpenPicker(trigger, popup, toggle.Toggle, stage);
+            WaitUntil(() => !popup.IsOpen || presets.IsKeyboardFocusWithin,
+                () => $"{stage}: focus did not enter presets ({PopupState(popup)})");
+            Assert(popup.IsOpen, $"{stage}: popup closed while transferring focus");
         }
+        var center = value.TranslatePoint(new Point(value.ActualWidth / 2, value.ActualHeight / 2), picker);
+        Assert(!Descendants<TextBox>(picker).Any() && picker.InputHitTest(center) is DependencyObject hit
+            && (trigger == hit || trigger.IsAncestorOf(hit)) && original == 14.5 && value.Text == "14.5",
+            "the current fractional size must be a clickable non-editable part of the toggle");
+        CheckArrow(original);
         Toggle();
-        Assert(popup.IsOpen && slider.IsVisible && slider.Minimum == 8 && slider.Maximum == 72
-            && slider.Value == original && original == 14.5, "font slider lost the fractional default or configured range");
-        var ticks = slider.Ticks.ToArray();
-        Assert(ticks.Take(10).SequenceEqual(new double[] { 8, 10, 11, 12, 13, 14, 15, 16, 17, 18 })
-            && ticks[^1] == 72 && ticks.Skip(9).Zip(ticks.Skip(10), (a, b) => b - a).All(step => step > 1)
-            && presets.Children.OfType<Button>().Select(button => (double)(int)button.Content).SequenceEqual(ticks),
-            "font slider and presets should share the endpoints, common sizes, and larger steps");
-        var range = (IRangeValueProvider)new SliderAutomationPeer(slider).GetPattern(PatternInterface.RangeValue)!;
-        var track = (Track)slider.Template.FindName("PART_Track", slider);
-        var thumb = track.Thumb;
-        var sample = Descendants<TextBlock>(fonts).Where(t => t.Name == "Sample").ElementAt(1);
-        thumb.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
-        range.SetValue(15);
-        range.SetValue(16.5);
+        var buttons = presets.Children.OfType<Button>().ToArray();
+        Assert(presets.Columns == 1 && buttons.Select(b => (double)b.Content).SequenceEqual(new[] { 12, 13, 14, 14.5, 16, 18, 24 })
+            && buttons.All(b => b.IsVisible && b.TranslatePoint(new Point(), presets).X == 0),
+            "size presets must be one column of seven choices through 24");
+        var frame = (Border)picker.FindName("Frame");
+        var panel = (Border)popup.Child;
+        var top = panel.PointToScreen(new Point());
+        var above = top.Y < frame.PointToScreen(new Point()).Y;
+        Assert(Math.Abs(panel.ActualWidth - frame.ActualWidth) <= 1 && Math.Abs(top.X - frame.PointToScreen(new Point()).X) <= 1
+            && (above ? frame.CornerRadius.TopRight == 0 && panel.CornerRadius.BottomRight == 0
+                && Math.Abs(panel.PointToScreen(new Point(0, panel.ActualHeight)).Y - frame.PointToScreen(new Point()).Y) <= 1
+                : frame.CornerRadius.BottomRight == 0 && panel.CornerRadius.TopRight == 0
+                && Math.Abs(top.Y - frame.PointToScreen(new Point(0, frame.ActualHeight)).Y) <= 1),
+            "size panel must match the field width and share a single edge");
+        var choice = buttons.Single(b => Equals(b.Content, 16d));
+        choice.Focus();
         Drain();
-        Assert(sample.FontSize == 16.5 && font.Size == original,
-            "drag preview must not reflow the entire app or persist intermediate values");
-        thumb.RaiseEvent(new DragCompletedEventArgs(0, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
+        Assert(popup.IsOpen, "moving focus among presets closed the list");
+        Assert(choice.IsKeyboardFocused, "the requested preset did not take focus");
+        SaveElement(window, screenshots, "settings-size-vertical.png", popup);
+        var source = PresentationSource.FromVisual(choice)!;
+        choice.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, Key.Escape)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent });
         Drain();
-        Assert(font.Size == 16.5 && input.Text == "16.5" && Equals(window.FindResource("Size.ChatBody"), 16.5)
-            && model.Settings.MenuFont.Size == 13 && model.Settings.TimelineFont.Size == 13,
-            "slider must update only the selected area and its text box");
-        var preset = presets.Children.OfType<Button>().Single(b => Equals(b.Content, 16));
-        preset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Drain();
-        Assert(font.Size == 16 && slider.Value == 16, "font presets are disconnected from the actual size");
-        SaveElement((FrameworkElement)popup.Child, screenshots, "settings-slider.png");
-        Press(Key.Escape);
-        Assert(!popup.IsOpen && window.IsVisible && font.Size == original, "Esc must cancel the open slider only");
+        WaitForDismissal(popup, "size Esc");
+        Assert(window.IsVisible && font.Size == original, "Esc must leave the original size unchanged");
         Toggle();
-        range.SetValue(15.5);
-        Press(Key.Enter);
-        Assert(!popup.IsOpen && font.Size == 15.5 && input.Text == "15.5", "Enter must retain the slider value");
-        input.SelectAll();
-        input.SelectedText = "14.5";
-        Drain();
-        Assert(font.Size == original && slider.Value == original, "typing must keep fractional sizes and re-sync the slider");
+        FocusField(outside, "leaving size picker");
+        WaitForDismissal(popup, "size field lost focus");
+        Assert(font.Size == original, "leaving the size picker changed the value");
+        Toggle();
+        ScrollPage(scroll, popup, "size");
+        Toggle();
+        WheelOverField(trigger, popup, scroll);
+        Toggle();
+        CheckDeactivation(window, main, popup, "size");
+        Toggle();
+        Choose(16);
+        Assert(value.Text == "16", "the field did not show 16 after selection");
+        Toggle();
+        Assert(((FrameworkElement)choice.Template.FindName("SelectedCheck", choice)).IsVisible,
+            "the selected size must be checked on reopening");
+        SaveElement(window, screenshots, "settings-size-selected.png", popup);
+        Choose(14.5);
+        Assert(value.Text == "14.5", "the field did not restore the fractional default");
+        Toggle();
+        var restored = buttons.Single(b => Equals(b.Content, 14.5));
+        Assert(restored.IsKeyboardFocused && ((FrameworkElement)restored.Template.FindName("SelectedCheck", restored)).IsVisible,
+            "14.5 must be checked and focused after restoring it from the list");
+        SaveElement(window, screenshots, "settings-size-restored.png", popup);
+        foreach (var px in new[] { 13, 24, original })
+        {
+            Choose(px);
+            CheckArrow(px);
+            if (px != original) Toggle();
+        }
     }
 
-    private static void CheckFontFilter(ItemsControl fonts)
+    private static void ScrollPage(ScrollViewer scroll, Popup popup, string stage)
     {
+        var before = scroll.VerticalOffset;
+        scroll.ScrollToVerticalOffset(before + 24);
+        Drain();
+        WaitUntil(() => scroll.VerticalOffset > before, () => $"{stage}: outer page failed to scroll from {before}");
+        WaitForDismissal(popup, $"{stage}: outer page scrolled");
+    }
+
+    private static void WheelOverField(UIElement field, Popup popup, ScrollViewer scroll)
+    {
+        var before = scroll.VerticalOffset;
+        field.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, 120)
+            { RoutedEvent = UIElement.PreviewMouseWheelEvent });
+        Drain();
+        WaitUntil(() => scroll.VerticalOffset < before, () => $"wheel on field did not scroll page from {before}");
+        WaitForDismissal(popup, "wheel over field");
+    }
+
+    private static void CheckFontFilter(AllSettingsWindow window, Window main, ItemsControl fonts, string? screenshots)
+    {
+        var outside = (TextBox)window.FindName("SettingsSearchBox");
+        var scroll = (ScrollViewer)window.FindName("ContentScroll");
         foreach (var picker in Descendants<ComboBox>(fonts).Take(2))
         {
             var dropdown = (IExpandCollapseProvider)new ComboBoxAutomationPeer(picker).GetPattern(PatternInterface.ExpandCollapse)!;
-            var closedHeight = picker.ActualHeight;
-            var closedOrigin = picker.PointToScreen(new Point());
+            var popup = (Popup)picker.Template.FindName("PART_Popup", picker);
+            var original = picker.SelectedItem;
+            var total = picker.Items.Count;
+            var clock = new System.Diagnostics.Stopwatch();
+            var closedHeight = 0d;
+            var closedOrigin = new Point();
+            void Open()
+            {
+                closedHeight = picker.ActualHeight;
+                closedOrigin = picker.PointToScreen(new Point());
+                clock.Restart();
+                dropdown.Expand();
+            }
+
             Assert(Descendants<TextBlock>(picker).Any(text => text.Name == "FontPickerIcon" && text.IsVisible),
                 "font picker needs a visible leading font icon");
-            dropdown.Expand();
-            Drain();
-            var popup = (Popup)picker.Template.FindName("PART_Popup", picker);
+            OpenPicker(picker, popup, Open, $"{picker.Name} first open");
+            // The inline search template is created on first expansion.
             var search = Descendants<TextBox>(picker).Single(box => box.Name == "FontSearchBox");
             var popupFrame = (Border)popup.Child;
+            var results = (ScrollViewer)picker.Template.FindName("DropScroll", picker);
+            bool Visible(string name) => Descendants<ComboBoxItem>(popupFrame).Any(r => r.IsVisible && Equals(r.Content, name));
+            string State() => $"active={window.IsActive}, {PopupState(popup)}, rows={picker.Items.Count}/{total}, " +
+                $"searchLength={search.Text.Length}, selected={picker.SelectedIndex}, scroll={results.VerticalOffset}/{results.ScrollableHeight}";
+
+            void WaitForList(string stage)
+            {
+                WaitUntil(() => !popup.IsOpen || search.IsKeyboardFocused,
+                    () => $"{picker.Name} {stage}: search did not receive focus ({State()})");
+                Assert(popup.IsOpen, $"{picker.Name} {stage}: dismissed before search focus ({State()})");
+                WaitUntil(() => !popup.IsOpen || picker.Items.Count == total && Visible(""),
+                    () => $"{picker.Name} {stage}: unfiltered list did not render ({State()})");
+                Assert(popup.IsOpen, $"{picker.Name} {stage}: dismissed before list rendering ({State()})");
+                Assert(search.Text.Length == 0 && Equals(picker.SelectedItem, original),
+                    $"{picker.Name} {stage}: search or selection was not restored ({State()})");
+            }
+
+            double Expand(string stage)
+            {
+                OpenPicker(picker, popup, Open, $"{picker.Name} {stage}");
+                WaitForList(stage);
+                return clock.Elapsed.TotalMilliseconds;
+            }
+
+            WaitForList("first open");
+            var first = clock.Elapsed.TotalMilliseconds;
             var popupTop = popupFrame.PointToScreen(new Point());
             var pickerBottom = picker.PointToScreen(new Point(0, picker.ActualHeight));
             var popupBottom = popupFrame.PointToScreen(new Point(0, popupFrame.ActualHeight));
@@ -216,7 +451,6 @@ internal static class SettingsUsabilityChecks
                     ? Math.Abs(popupBottom.Y - closedOrigin.Y) <= 1 && popupFrame.BorderThickness.Bottom == 0
                     : Math.Abs(popupTop.Y - pickerBottom.Y) <= 1 && popupFrame.BorderThickness.Top == 0,
                 "font selector and result popup should share a single edge without a gap");
-            var original = picker.SelectedItem;
             var entries = Descendants<ComboBoxItem>(popup.Child).ToArray();
             var system = entries.Single(row => Equals(row.Content, string.Empty));
             var option = entries.First(row => row.Content is string { Length: > 0 });
@@ -226,22 +460,138 @@ internal static class SettingsUsabilityChecks
                 && ((FrameworkElement)system.Template.FindName("SelectedCheck", system)).IsVisible,
                 "font dropdown lost the inline search, default option or selected check");
 
-            search.Text = ((string)option.Content).ToUpperInvariant();
+            Assert(search.IsKeyboardFocused, "font search failed to take keyboard focus");
+            SaveElement(window, screenshots, $"settings-{picker.Name}.png", popup);
+            var placeholder = Descendants<TextBlock>(picker).Single(t => t.Name == "Placeholder");
+            var caretX = search.TranslatePoint(search.GetRectFromCharacterIndex(0).TopLeft, picker).X;
+            Assert(Math.Abs(caretX - placeholder.TranslatePoint(new Point(), picker).X) <= 0.5,
+                $"search caret did not line up with placeholder for {picker.Name}");
+            var optionName = (string)option.Content;
+            var names = Descendants<TextBlock>(popupFrame).Where(t => t.Name == "FamilyName" && t.Text.Length > 0);
+            Assert(names.Any(t => t.Text == optionName) && names.Where(t => t.Text != Loc.T("Settings.FontSystemDefault"))
+                .All(t => t.FontFamily.Source == t.Text ||
+                    new Typeface(t.Text).TryGetGlyphTypeface(out var glyphs) && glyphs.Symbol && t.FontFamily == t.FindResource("Font.Ui")) && !Descendants<TextBlock>(popupFrame).Any(t => t.Text == "Aa 123"),
+                "font names must render their own family without a separate sample column");
+            Assert(entries.Length < picker.Items.Count || picker.Items.Count < 20, "dropdown realized every installed font");
+            var last = (string)picker.Items[^1];
+            search.Text = optionName.ToUpperInvariant();
             Drain();
-            Assert(option.IsVisible && !system.IsVisible && Equals(picker.SelectedItem, original),
-                "live font search should filter rows without clearing selection");
+            Assert(popup.IsOpen, $"{picker.Name}: dismissed during search ({State()})");
+            Assert(Equals(picker.SelectedItem, original), $"{picker.Name}: search cleared selection ({State()})");
+            WaitUntil(() => !popup.IsOpen || Visible(optionName) && !Visible(""),
+                () => $"{picker.Name}: live filter rows did not update ({State()})");
+            Assert(popup.IsOpen, $"{picker.Name}: dismissed during filter layout ({State()})");
+            search.Text = last;
+            Drain();
+            WaitUntil(() => !popup.IsOpen || Visible(last) && !Visible(""),
+                () => $"{picker.Name}: filter did not realize the last font ({State()})");
+            Assert(popup.IsOpen, $"{picker.Name}: dismissed while finding the last font ({State()})");
+            Assert(Equals(picker.SelectedItem, original), "filtering changed the original selection");
             search.Text = "no_font_matches_012345";
             Drain();
-            Assert(search.IsVisible && !entries.Any(row => row.IsVisible) && Equals(picker.SelectedItem, original),
+            WaitUntil(() => !popup.IsOpen || !Descendants<ComboBoxItem>(popupFrame).Any(row => row.IsVisible),
+                () => $"{picker.Name}: unmatched query left visible rows ({State()})");
+            Assert(popup.IsOpen, $"{picker.Name}: dismissed on empty results ({State()})");
+            Assert(search.IsVisible && Equals(picker.SelectedItem, original),
                 "font search with no matches should leave the search box and current selection intact");
             dropdown.Collapse();
             Drain();
+            WaitForDismissal(popup, $"{picker.Name} no matches");
+            var repeat = Expand("reopen after no matches");
+            Console.WriteLine($"{picker.Name}: first={first:F1}ms repeat={repeat:F1}ms rows={entries.Length}/{total}, caret={search.GetRectFromCharacterIndex(0).X:F2}");
+            FocusField(outside, $"{picker.Name} leaving search");
+            WaitForDismissal(popup, $"{picker.Name} lost focus");
+            Expand("reopen after focus loss");
+
+            // ScrollToBottom posts a command. Distinguish dismissal, scrolling and virtualized row realization.
+            WaitUntil(() => !popup.IsOpen || total <= entries.Length || results.ScrollableHeight > 0,
+                () => $"{picker.Name}: virtualized list has no scroll extent ({State()})");
+            Assert(popup.IsOpen, $"{picker.Name}: closed before scrolling ({State()})");
+            var before = results.VerticalOffset;
+            results.ScrollToBottom();
+            Drain();
+            WaitUntil(() => !popup.IsOpen || results.VerticalOffset >= results.ScrollableHeight,
+                () => $"{picker.Name}: did not reach the bottom ({State()})");
+            Assert(popup.IsOpen, $"{picker.Name}: popup closed during list scroll ({State()})");
+            Assert(total <= entries.Length || results.VerticalOffset > before,
+                $"{picker.Name}: list did not move ({State()})");
+            bool LastRowInView()
+            {
+                if (picker.ItemContainerGenerator.ContainerFromIndex(total - 1) is not ComboBoxItem { IsVisible: true } row
+                    || !Equals(row.Content, last)) return false;
+                var y = row.TranslatePoint(new Point(), results).Y;
+                return y < results.ActualHeight && y + row.ActualHeight > 0;
+            }
+            WaitUntil(() => !popup.IsOpen || LastRowInView(), () => $"{picker.Name}: last row outside viewport ({State()})");
+            Assert(popup.IsOpen, $"{picker.Name}: popup closed before last row rendered ({State()})");
+            Assert(LastRowInView(), $"{picker.Name}: last font not visible at bottom ({State()})");
+            ScrollPage(scroll, popup, picker.Name);
+
+            Expand("before wheel");
+            WheelOverField(picker, popup, scroll);
+            Expand("before keyboard selection");
+            CheckFontKeyboardSelection(picker, popup, search, optionName);
+            picker.SetCurrentValue(Selector.SelectedItemProperty, original);
+            Drain();
+            Expand("before rapid reopen");
+            search.Text = "no_font_matches_012345";
+            dropdown.Collapse();
             dropdown.Expand();
             Drain();
-            Assert(search.Text.Length == 0 && system.IsVisible && Equals(picker.SelectedItem, original),
-                "reopening the font dropdown must restore its unfiltered list");
-            dropdown.Collapse();
+            WaitForPanel(popup, $"{picker.Name} rapid reopen");
+            WaitForList("rapid reopen");
+            CheckDeactivation(window, main, popup, picker.Name);
+        }
+    }
+
+    private static void CheckFontKeyboardSelection(ComboBox picker, Popup popup, TextBox search, string expected)
+    {
+        var font = (FontPreference)picker.DataContext;
+        var trace = new List<string>();
+        static string Name(object? item) => item switch { "" => "<system>", string name => name, _ => "<none>" };
+        string Applied() => picker.Name == "ChineseFamilyPicker" ? font.ChineseFamily : font.Family;
+        string Selection() => $"selected={Name(picker.SelectedItem)}@{picker.SelectedIndex}, applied={Name(Applied())}";
+        string State() => $"{PopupState(popup)}, searchFocus={search.IsKeyboardFocused}, {Selection()}";
+        void Changed(object sender, SelectionChangedEventArgs args) =>
+            trace.Add($"SelectionChanged(open={popup.IsOpen}, {Selection()})");
+        void Closed(object? sender, EventArgs args) => trace.Add($"DropDownClosed({Selection()})");
+        void SendKey(Key key)
+        {
+            var input = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(search)!, 0, key)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent, Source = search };
+            InputManager.Current.ProcessInput(input);
+            trace.Add($"{key} handled={input.Handled}");
             Drain();
+        }
+
+        // Capture the filtered value before closing resets the view and reindexes the selection.
+        picker.SelectionChanged += Changed;
+        picker.DropDownClosed += Closed;
+        try
+        {
+            search.Text = expected;
+            Drain();
+            trace.Add($"before Down({State()})");
+            Assert(popup.IsOpen && search.IsKeyboardFocused, "search lost focus or closed before Down");
+            SendKey(Key.Down);
+            var candidates = Descendants<ComboBoxItem>(popup.Child).Where(ComboBoxFilter.GetIsCandidate)
+                .Select(row => $"{Name(row.Content)}@{picker.ItemContainerGenerator.IndexFromContainer(row)} visible={row.IsVisible}");
+            trace.Add($"after Down(candidate=[{string.Join(", ", candidates)}], {State()})");
+            Assert(popup.IsOpen && search.IsKeyboardFocused, "search lost focus or closed before Enter");
+            SendKey(Key.Enter);
+            WaitForDismissal(popup, $"{picker.Name} keyboard selection");
+            Assert(Equals(picker.SelectedItem, expected) && Applied() == expected,
+                "keyboard selection ignored the filtered result");
+        }
+        catch (Exception error) when (error is InvalidOperationException or TimeoutException)
+        {
+            throw new InvalidOperationException($"SettingsUsabilityChecks: {picker.Name} expected={expected}: " +
+                $"{error.Message} | {string.Join(" | ", trace)} | final({State()})", error);
+        }
+        finally
+        {
+            picker.SelectionChanged -= Changed;
+            picker.DropDownClosed -= Closed;
         }
     }
 
@@ -305,23 +655,18 @@ internal static class SettingsUsabilityChecks
             model.Settings.IsReducedMotion = true;
             model.AllSettings.IsAppearance = true;
 
-            // MainWindow.ApplyFonts initializes Size.Menu / Size.MenuSub / Font.Menu dynamically;
-            // seed them the same way when opening AllSettingsWindow standalone.
+            // Use the shell's normal font initialization and its real settings window.
             var main = new MainWindow(model) { ShowActivated = false, ShowInTaskbar = false, Width = 1040, Height = 720 };
             main.Show();
             Drain();
-            // Unconfigured connection opens Server on MainWindow Loaded; switch back to Appearance explicitly for this check.
+            // The unconfigured connection already opens All Settings. A second copy would compete for focus.
+            WaitUntil(() => model.IsAllSettingsOpen, () => "startup did not open server settings");
+            var window = Application.Current.Windows.OfType<AllSettingsWindow>()
+                .Single(w => ReferenceEquals(w.DataContext, model));
+            window.ShowInTaskbar = false;
+            window.Width = 920;
+            window.Height = 660;
             model.AllSettings.IsAppearance = true;
-            Drain();
-
-            var window = new AllSettingsWindow(model, _ => { })
-            {
-                Width = 920,
-                Height = 660,
-                ShowActivated = false,
-                ShowInTaskbar = false
-            };
-            window.Show();
             try
             {
                 Drain();
@@ -356,8 +701,13 @@ internal static class SettingsUsabilityChecks
                         $"FontCard[{i}] size delta between title and sub-item too small ({areaLabels[i].FontSize} vs {cnLabels[i].FontSize})");
                 }
 
-                CheckSizePicker(window, model, fontOptions, screenshots);
-                CheckFontFilter(fontOptions);
+                ActivateWindow(window, "before size picker");
+                var content = (ScrollViewer)window.FindName("ContentScroll");
+                content.ScrollToVerticalOffset(210);
+                WaitUntil(() => content.VerticalOffset > 0, () => "font section did not scroll into view");
+                Drain();
+                CheckSizePicker(window, main, model, fontOptions, screenshots);
+                CheckFontFilter(window, main, fontOptions, screenshots);
                 var composerToggle = Descendants<CheckBox>(fontOptions).Single(
                     toggle => toggle.Name == "ChatFontComposerToggle" && toggle.IsVisible);
                 var fontRow = (Grid)VisualTreeHelper.GetParent(composerToggle);
@@ -372,6 +722,15 @@ internal static class SettingsUsabilityChecks
                 model.Settings.Theme = ThemeChoice.Dark;
                 Drain();
                 CheckNavGap(window, screenshots, "settings-dark-hover.png");
+                var upward = Descendants<ComboBox>(fontOptions).Skip(1).First();
+                var results = (Popup)upward.Template.FindName("PART_Popup", upward);
+                results.Placement = PlacementMode.Top;
+                OpenPicker(upward, results, () => upward.IsDropDownOpen = true, "dark upward");
+                CheckOpenPicker(upward, screenshots, "font-drop-above-dark.png");
+                Assert(((Border)results.Child).BorderThickness.Bottom == 0, "upward list did not join at its bottom edge");
+                upward.IsDropDownOpen = false;
+                results.ClearValue(Popup.PlacementProperty);
+                Drain();
                 model.Settings.Theme = ThemeChoice.Light;
                 Drain();
 
@@ -379,7 +738,7 @@ internal static class SettingsUsabilityChecks
                 var navFirst = (RadioButton)window.FindName("FirstCategory");
                 var navServer = (RadioButton)window.FindName("ServerCategory");
                 var extGroup = (SettingsNavGroup)window.FindName("ExtensionsSubItems");
-                var extHeader = (StackPanel)extGroup.Header;
+                var extHeader = (DockPanel)extGroup.Header;
                 var extHeaderLabel = extHeader.Children.OfType<TextBlock>().Last();
                 var headerSite = (ToggleButton)extGroup.Template.FindName("HeaderSite", extGroup);
                 var chevron = (TextBlock)headerSite.Template.FindName("Chevron", headerSite);
@@ -441,6 +800,15 @@ internal static class SettingsUsabilityChecks
                 Drain();
                 CheckInputLayout(window, model, screenshots, narrow: true);
                 CheckNavGap(window, screenshots, "settings-narrow-hover.png");
+                var narrowPicker = Descendants<ComboBox>(fontOptions).First();
+                scroll.ScrollToVerticalOffset(190);
+                Drain();
+                var narrowPopup = (Popup)narrowPicker.Template.FindName("PART_Popup", narrowPicker);
+                OpenPicker(narrowPicker, narrowPopup, () => narrowPicker.IsDropDownOpen = true, "narrow");
+                CheckOpenPicker(narrowPicker, screenshots, "font-drop-narrow.png");
+                narrowPicker.IsDropDownOpen = false;
+                scroll.ScrollToTop();
+                Drain();
                 AssertHintsAndTogglesFit(window, hints, toggles, "zh-narrow560");
                 Save(window, screenshots, "usability-appearance-zh-narrow560.png");
 
@@ -782,14 +1150,14 @@ internal static class SettingsUsabilityChecks
         Dispatcher.PushFrame(frame);
     }
 
-    private static void WaitUntil(Func<bool> predicate, int timeoutMs = 5000)
+    private static void WaitUntil(Func<bool> predicate, Func<string>? failure = null, int timeoutMs = 5000)
     {
         var deadline = Environment.TickCount64 + timeoutMs;
         while (!predicate())
         {
             if (Environment.TickCount64 > deadline)
             {
-                throw new TimeoutException("SettingsUsabilityChecks: timed out waiting for async UI state");
+                throw new TimeoutException("SettingsUsabilityChecks: " + (failure?.Invoke() ?? "timed out waiting for async UI state"));
             }
 
             Drain();
@@ -800,7 +1168,7 @@ internal static class SettingsUsabilityChecks
     private static void Save(Window window, string? folder, string name) =>
         SaveElement((FrameworkElement)window.Content, folder, name);
 
-    private static void SaveElement(FrameworkElement content, string? folder, string name)
+    internal static void SaveElement(FrameworkElement content, string? folder, string name, Popup? popup = null)
     {
         if (string.IsNullOrWhiteSpace(folder)) return;
         Directory.CreateDirectory(folder);
@@ -811,6 +1179,16 @@ internal static class SettingsUsabilityChecks
             Math.Max(1, (int)Math.Ceiling(content.ActualHeight)),
             96, 96, PixelFormats.Pbgra32);
         bitmap.Render(content);
+        if (popup?.Child is FrameworkElement panel)
+        {
+            WaitForPanel(popup, name);
+            // A popup belongs to another HWND. Composite only our two visuals at their actual screen offset.
+            var origin = content.PointFromScreen(panel.PointToScreen(new Point()));
+            var layer = new DrawingVisual();
+            using (var drawing = layer.RenderOpen())
+                drawing.DrawRectangle(new VisualBrush(panel), null, new Rect(origin, panel.RenderSize));
+            bitmap.Render(layer);
+        }
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
         using var stream = File.Create(Path.Combine(folder, name));

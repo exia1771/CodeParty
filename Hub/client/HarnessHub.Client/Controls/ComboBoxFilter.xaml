@@ -18,7 +18,7 @@
                 </ControlTemplate>
             </TextBox.Template>
         </TextBox>
-        <TextBlock Text="{loc:T Settings.FontSearch}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False"
+        <TextBlock x:Name="Placeholder" Margin="2,0,0,0" Text="{loc:T Settings.FontSearch}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False"
                    VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}">
             <TextBlock.Style>
                 <Style TargetType="TextBlock">

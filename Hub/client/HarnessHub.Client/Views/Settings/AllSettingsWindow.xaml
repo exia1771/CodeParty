@@ -101,7 +101,7 @@
                                                     <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
                                                 <ContentPresenter VerticalAlignment="Center" />
-                                                <TextBlock x:Name="Chevron" Grid.Column="1" Text="&#xE76C;" Margin="8,0,0,0"
+                                                <TextBlock x:Name="Chevron" Grid.Column="1" Text="&#xE76C;" Margin="3,0,0,0"
                                                            FontFamily="{DynamicResource Font.Icon}" FontSize="10"
                                                            Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
                                             </Grid>
@@ -139,14 +139,14 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style x:Key="NavGroupHeader" TargetType="StackPanel">
-            <Setter Property="Orientation" Value="Horizontal" />
+        <Style x:Key="NavGroupHeader" TargetType="DockPanel">
             <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.Text}" />
             <Setter Property="TextElement.FontFamily" Value="{DynamicResource Font.Menu}" />
             <Setter Property="TextElement.FontSize" Value="{DynamicResource Size.Menu}" />
             <Setter Property="TextElement.FontWeight" Value="SemiBold" />
         </Style>
         <Style x:Key="NavGroupIcon" TargetType="TextBlock" BasedOn="{StaticResource NavIcon}">
+            <Setter Property="Margin" Value="0,0,6,0" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
             <Setter Property="FontWeight" Value="Normal" />
         </Style>
@@ -391,7 +391,8 @@
                                 HorizontalAlignment="Right" Content="&#xE711;" Command="{Binding ClearSearchCommand}" ToolTip="{loc:T Chat.0581}"
                                 AutomationProperties.Name="{loc:T Chat.0726}" Visibility="{Binding SearchText, Converter={StaticResource VisibleWhen}}" />
                     </Grid>
-                    <ScrollViewer x:Name="NavScroll" Style="{StaticResource DialogScrollViewer}" HorizontalContentAlignment="Stretch">
+                    <ScrollViewer x:Name="NavScroll" Style="{StaticResource DialogScrollViewer}" HorizontalContentAlignment="Stretch"
+                                  Margin="0,0,-10,0" VerticalScrollBarVisibility="Visible">
                         <StackPanel x:Name="NavItems" KeyboardNavigation.DirectionalNavigation="Cycle">
                             <RadioButton x:Name="ProfileCategory" Style="{StaticResource Category}" GroupName="Category" IsChecked="{Binding IsProfileCategory}" AutomationProperties.Name="{loc:T Shell.0003}"
                                          Visibility="{Binding Nav[Profile], Converter={StaticResource VisibleWhen}}">
@@ -415,10 +416,10 @@
                                                        Visibility="{Binding Nav[ExtensionsGroup], Converter={StaticResource VisibleWhen}}"
                                                        AutomationProperties.Name="{loc:T Settings.0316}">
                                 <settings:SettingsNavGroup.Header>
-                                    <StackPanel Style="{StaticResource NavGroupHeader}">
+                                    <DockPanel Style="{StaticResource NavGroupHeader}">
                                         <TextBlock Style="{StaticResource NavGroupIcon}" Text="&#xE74C;" />
-                                        <TextBlock Text="{loc:T Settings.0316}" VerticalAlignment="Center" />
-                                    </StackPanel>
+                                        <TextBlock Text="{loc:T Settings.0316}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    </DockPanel>
                                 </settings:SettingsNavGroup.Header>
                                 <StackPanel>
                                     <RadioButton x:Name="McpCategory" Style="{StaticResource Subcategory}" GroupName="Category" IsChecked="{Binding IsExtensionsCategory}"
@@ -433,10 +434,10 @@
                                                        Visibility="{Binding Nav[DecisionGroup], Converter={StaticResource VisibleWhen}}"
                                                        AutomationProperties.Name="Decision API">
                                 <settings:SettingsNavGroup.Header>
-                                    <StackPanel Style="{StaticResource NavGroupHeader}">
+                                    <DockPanel Style="{StaticResource NavGroupHeader}">
                                         <TextBlock Style="{StaticResource NavGroupIcon}" Text="&#xE9D5;" />
-                                        <TextBlock Text="Decision API" VerticalAlignment="Center" />
-                                    </StackPanel>
+                                        <TextBlock Text="Decision API" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    </DockPanel>
                                 </settings:SettingsNavGroup.Header>
                                 <StackPanel>
                                     <RadioButton x:Name="DecisionProvidersCategory" Style="{StaticResource Subcategory}" GroupName="Category" IsChecked="{Binding IsDecisionProvidersCategory}"
@@ -459,10 +460,10 @@
                                                        Visibility="{Binding Nav[KeyVaultGroup], Converter={StaticResource VisibleWhen}}"
                                                        AutomationProperties.Name="{loc:T Settings.0569}">
                                 <settings:SettingsNavGroup.Header>
-                                    <StackPanel Style="{StaticResource NavGroupHeader}">
+                                    <DockPanel Style="{StaticResource NavGroupHeader}">
                                         <TextBlock Style="{StaticResource NavGroupIcon}" Text="&#xE72E;" />
-                                        <TextBlock Text="{loc:T Settings.0569}" VerticalAlignment="Center" />
-                                    </StackPanel>
+                                        <TextBlock Text="{loc:T Settings.0569}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    </DockPanel>
                                 </settings:SettingsNavGroup.Header>
                                 <StackPanel>
                                     <RadioButton x:Name="KeyVaultWebsiteCategory" Style="{StaticResource Subcategory}" GroupName="Category"
@@ -1416,8 +1417,11 @@
                             <Border Style="{StaticResource CardFlush}">
                                 <ItemsControl x:Name="FontOptions" ItemsSource="{Binding Settings.TextFonts}" AlternationCount="3" Focusable="False">
                                     <ItemsControl.Resources>
+                                        <controls:FontListViewConverter x:Key="FontListView" />
+                                        <controls:FontPreviewConverter x:Key="FontPreview" />
                                         <DataTemplate x:Key="FontName">
-                                            <TextBlock x:Name="FamilyName" Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock x:Name="FamilyName" Text="{Binding}" TextTrimming="CharacterEllipsis"
+                                                       FontFamily="{Binding Converter={StaticResource FontPreview}}" />
                                             <DataTemplate.Triggers>
                                                 <DataTrigger Binding="{Binding}" Value="">
                                                     <Setter TargetName="FamilyName" Property="Text" Value="{loc:T Settings.FontSystemDefault}" />
@@ -1425,39 +1429,22 @@
                                             </DataTemplate.Triggers>
                                         </DataTemplate>
                                         <Style x:Key="FontOption" TargetType="ComboBoxItem" BasedOn="{StaticResource Secondary.ComboBoxItem}">
+                                            <Setter Property="MinHeight" Value="30" />
                                             <Setter Property="AutomationProperties.Name" Value="{Binding}" />
                                             <Setter Property="Template">
                                                 <Setter.Value>
                                                     <ControlTemplate TargetType="ComboBoxItem">
                                                         <Border x:Name="Row" Background="{TemplateBinding Background}" Margin="2,1"
                                                                 CornerRadius="6" Padding="8,4" BorderThickness="1" BorderBrush="Transparent">
-                                                            <Grid>
-                                                                <Grid.ColumnDefinitions>
-                                                                    <ColumnDefinition Width="*" />
-                                                                    <ColumnDefinition Width="Auto" />
-                                                                    <ColumnDefinition Width="18" />
-                                                                </Grid.ColumnDefinitions>
+                                                            <DockPanel>
+                                                                <controls:HubIcon x:Name="SelectedCheck" DockPanel.Dock="Right" Kind="Check"
+                                                                                  Width="12" Height="12" Margin="6,0,0,0" Visibility="Collapsed"
+                                                                                  Foreground="{DynamicResource Brush.AccentStrong}" />
                                                                 <ContentPresenter Content="{TemplateBinding Content}"
                                                                                   ContentTemplate="{StaticResource FontName}"
                                                                                   VerticalAlignment="Center"
                                                                                   TextElement.Foreground="{TemplateBinding Foreground}" />
-                                                                <TextBlock Grid.Column="1" Text="Aa 123" Margin="8,0,4,0" VerticalAlignment="Center"
-                                                                           Foreground="{DynamicResource Brush.TextMuted}" IsHitTestVisible="False">
-                                                                    <TextBlock.Style>
-                                                                        <Style TargetType="TextBlock">
-                                                                            <Setter Property="FontFamily" Value="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" />
-                                                                            <Style.Triggers>
-                                                                                <DataTrigger Binding="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" Value="">
-                                                                                    <Setter Property="FontFamily" Value="{DynamicResource Font.Ui}" />
-                                                                                </DataTrigger>
-                                                                            </Style.Triggers>
-                                                                        </Style>
-                                                                    </TextBlock.Style>
-                                                                </TextBlock>
-                                                                <controls:HubIcon x:Name="SelectedCheck" Grid.Column="2" Kind="Check"
-                                                                                  Width="12" Height="12" Visibility="Collapsed"
-                                                                                  Foreground="{DynamicResource Brush.AccentStrong}" />
-                                                            </Grid>
+                                                            </DockPanel>
                                                         </Border>
                                                         <ControlTemplate.Triggers>
                                                             <Trigger Property="IsHighlighted" Value="True">
@@ -1476,18 +1463,32 @@
                                                 </Setter.Value>
                                             </Setter>
                                             <Style.Triggers>
+                                                <MultiDataTrigger>
+                                                    <MultiDataTrigger.Conditions>
+                                                        <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource Self}}" Value="True" />
+                                                        <Condition Binding="{Binding (controls:ComboBoxFilter.HideSelection), RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="True" />
+                                                    </MultiDataTrigger.Conditions>
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </MultiDataTrigger>
                                                 <DataTrigger Binding="{Binding}" Value="">
                                                     <Setter Property="AutomationProperties.Name" Value="{loc:T Settings.FontSystemDefault}" />
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
-                                        <Style x:Key="FontPicker" TargetType="ComboBox" BasedOn="{StaticResource Secondary.ComboBox}">
-                                            <Setter Property="ItemsSource" Value="{Binding Families}" />
+                                        <Style x:Key="FontPicker" TargetType="ComboBox" BasedOn="{StaticResource Settings.ComboBox}">
+                                            <Setter Property="ItemsSource" Value="{Binding Families, Converter={StaticResource FontListView}}" />
+                                            <Setter Property="IsSynchronizedWithCurrentItem" Value="False" />
+                                            <Setter Property="ItemsPanel">
+                                                <Setter.Value>
+                                                    <ItemsPanelTemplate><VirtualizingStackPanel /></ItemsPanelTemplate>
+                                                </Setter.Value>
+                                            </Setter>
+                                            <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling" />
+                                            <Setter Property="VirtualizingPanel.CacheLength" Value="0" />
                                             <Setter Property="ItemTemplate" Value="{StaticResource FontName}" />
                                             <Setter Property="ItemContainerStyle" Value="{StaticResource FontOption}" />
                                             <Setter Property="controls:ComboBoxFilter.IsFilterEnabled" Value="True" />
-                                            <Setter Property="MaxDropDownHeight" Value="320" />
-                                            <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
+                                            <Setter Property="MaxDropDownHeight" Value="305" />
                                             <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
                                         </Style>
                                         <Style x:Key="FontCaption" TargetType="TextBlock">
@@ -1518,7 +1519,7 @@
                                                         <RowDefinition Height="Auto" />
                                                     </Grid.RowDefinitions>
                                                     <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="1.18*" />
+                                                        <ColumnDefinition Width="*" MaxWidth="170" />
                                                         <ColumnDefinition Width="*" />
                                                         <ColumnDefinition Width="*" />
                                                         <ColumnDefinition Width="Auto" />
@@ -1529,7 +1530,7 @@
                                                         <StackPanel>
                                                             <TextBlock x:Name="AreaLabel" Text="{Binding Label}" Style="{StaticResource SettingPrimaryTitle}" />
                                                             <TextBlock x:Name="Sample" Margin="0,4,0,0" Text="{loc:T Settings.FontSample}"
-                                                                       FontSize="{Binding PreviewSize, ElementName=AreaSize}" FontFamily="{DynamicResource Font.Menu}"
+                                                                       FontSize="{Binding Size}" FontFamily="{DynamicResource Font.Menu}"
                                                                        Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis" />
                                                         </StackPanel>
                                                     </DockPanel>
@@ -1666,14 +1667,14 @@
                                                     IsEnabled="{Binding AttachLongPastes}">
                                                 <UniformGrid x:Name="PasteLimits" Columns="2">
                                                     <DockPanel Margin="8,4">
-                                                        <ComboBox DockPanel.Dock="Right" x:Name="PasteCharacterLimit" Style="{StaticResource Secondary.ComboBox}" Width="104"
+                                                        <ComboBox DockPanel.Dock="Right" x:Name="PasteCharacterLimit" Style="{StaticResource Settings.ComboBox}" Width="104"
                                                                   ItemsSource="{Binding PasteCharacterLimitChoices}" SelectedItem="{Binding PasteCharacterLimit}"
                                                                   AutomationProperties.Name="{loc:T Settings.PasteCharacterLimit}" />
                                                         <TextBlock Text="{loc:T Settings.PasteCharacterLimit}" Style="{StaticResource RowSub}"
                                                                    FontSize="{DynamicResource Size.Menu}" Margin="0,0,8,0" VerticalAlignment="Center" />
                                                     </DockPanel>
                                                     <DockPanel Margin="8,4">
-                                                        <ComboBox DockPanel.Dock="Right" x:Name="PasteLineLimit" Style="{StaticResource Secondary.ComboBox}" Width="104"
+                                                        <ComboBox DockPanel.Dock="Right" x:Name="PasteLineLimit" Style="{StaticResource Settings.ComboBox}" Width="104"
                                                                   ItemsSource="{Binding PasteLineLimitChoices}" SelectedItem="{Binding PasteLineLimit}"
                                                                   AutomationProperties.Name="{loc:T Settings.PasteLineLimit}" />
                                                         <TextBlock Text="{loc:T Settings.PasteLineLimit}" Style="{StaticResource RowSub}"
@@ -1687,7 +1688,7 @@
                                 <Border Style="{StaticResource CardRow}">
                                     <DockPanel>
                                         <controls:HubIcon Kind="Branch" Style="{StaticResource SectionIcon}" VerticalAlignment="Center" />
-                                        <ComboBox x:Name="BranchQuickListLimit" DockPanel.Dock="Right" Style="{StaticResource Secondary.ComboBox}" Width="104"
+                                        <ComboBox x:Name="BranchQuickListLimit" DockPanel.Dock="Right" Style="{StaticResource Settings.ComboBox}" Width="104"
                                                   VerticalAlignment="Center" Margin="12,0,0,0" ItemsSource="{Binding BranchQuickListLimitChoices}"
                                                   SelectedItem="{Binding BranchQuickListLimit}" AutomationProperties.Name="{loc:T Settings.0440}"
                                                   AutomationProperties.HelpText="{loc:T Settings.0441}" />

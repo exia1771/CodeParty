@@ -166,6 +166,7 @@ internal static class ReceiverMemoryChecks
             // fully enabled state instead of the first frame.
             Pause(350);
             Save(settings, screenshots, "memory-switches-default-light.png");
+            SettingsUsabilityChecks.CheckJoinedPicker(selector, screenshots, "memory-receiver-drop.png");
 
             settings.Width = 640;
             settings.Height = 700;

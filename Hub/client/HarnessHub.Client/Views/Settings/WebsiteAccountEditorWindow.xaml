@@ -8,7 +8,7 @@
         Title="{Binding AccountEditor.Title}" Width="560" Height="600" MinWidth="440" MinHeight="460"
         behaviors:HubWindowChrome.TitleIcon="Settings" Style="{StaticResource HubWindow}"
         WindowStartupLocation="CenterOwner" behaviors:HubWindowChrome.UseBackdrop="False"
-        FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
+        FontFamily="{DynamicResource Font.Menu}" Foreground="{DynamicResource Brush.Text}"
         Background="{DynamicResource Brush.Surface.ReadingSolid}" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Ideal" AutomationProperties.Name="{Binding AccountEditor.Title}">
     <Border Style="{StaticResource Secondary.CanvasSurface}">
@@ -38,7 +38,7 @@
                     </DockPanel>
                     <TextBox x:Name="SiteOriginBox"
                              Style="{StaticResource FormTextBox}"
-                             FontFamily="{DynamicResource Font.Code}" FontSize="12.5" Padding="10,6" MinHeight="34"
+                             FontFamily="{DynamicResource Font.Code}" FontSize="{DynamicResource Size.MenuCaption}" Padding="10,6" MinHeight="34"
                              Text="{Binding SiteOrigin, UpdateSourceTrigger=PropertyChanged}" MaxLength="270"
                              IsEnabled="{Binding IsSaving, Converter={StaticResource Not}}"
                              AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Origin}" />
@@ -52,7 +52,7 @@
                     <TextBlock Text="{loc:T KeyVault.Website.Editor.DisplayName}" Style="{StaticResource Text.Caption}" Margin="0,12,0,4" />
                     <TextBox x:Name="DisplayNameBox"
                              Style="{StaticResource FormTextBox}"
-                             FontSize="12.5" Padding="10,6" MinHeight="34"
+                             FontSize="{DynamicResource Size.MenuCaption}" Padding="10,6" MinHeight="34"
                              Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" MaxLength="100"
                              IsEnabled="{Binding IsSaving, Converter={StaticResource Not}}"
                              AutomationProperties.Name="{loc:T KeyVault.Website.Editor.DisplayName}" />
@@ -60,7 +60,7 @@
                     <DockPanel Margin="0,14,0,6">
                         <Button x:Name="AddCredentialButton" DockPanel.Dock="Right"
                                 Command="{Binding AddCredentialRowCommand}"
-                                Style="{StaticResource CardSecondaryButton}" Padding="9,4" MinHeight="28" FontSize="11.5"
+                                Style="{StaticResource CardSecondaryButton}" Padding="9,4" MinHeight="28" FontSize="{DynamicResource Size.MenuCompact}"
                                 AutomationProperties.Name="{loc:T KeyVault.Website.Editor.AddCredential}">
                             <StackPanel Orientation="Horizontal">
                                 <controls:HubIcon Kind="Add" Width="11" Height="11" Margin="0,0,5,0" />
@@ -80,7 +80,7 @@
                                             <Button DockPanel.Dock="Right"
                                                     Command="{Binding ToggleRemoveCommand}"
                                                     Content="{Binding ToggleRemoveLabel}"
-                                                    Style="{StaticResource GhostButton}" Padding="8,2" MinHeight="24" FontSize="11"
+                                                    Style="{StaticResource GhostButton}" Padding="8,2" MinHeight="24" FontSize="{DynamicResource Size.MenuSmall}"
                                                     Visibility="{Binding CanRemove, Converter={StaticResource VisibleWhen}}" />
                                             <Border DockPanel.Dock="Right" Style="{StaticResource Secondary.Badge}"
                                                     Padding="7,2" Margin="0,0,8,0"
@@ -103,14 +103,14 @@
                                             <StackPanel Grid.Column="0" Margin="0,0,6,0">
                                                 <TextBlock Text="{loc:T KeyVault.Website.Editor.Username}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
                                                 <TextBox Style="{StaticResource FormTextBox}"
-                                                         FontSize="12.5" Padding="10,5" MinHeight="32"
+                                                         FontSize="{DynamicResource Size.MenuCaption}" Padding="10,5" MinHeight="32"
                                                          Text="{Binding Username, UpdateSourceTrigger=PropertyChanged}" MaxLength="320"
                                                          AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Username}" />
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Margin="6,0,0,0">
                                                 <TextBlock Text="{loc:T KeyVault.Website.Editor.Password}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
                                                 <PasswordBox Style="{StaticResource FormPasswordBox}"
-                                                             FontSize="12.5" Padding="10,5" MinHeight="32"
+                                                             FontSize="{DynamicResource Size.MenuCaption}" Padding="10,5" MinHeight="32"
                                                              PasswordChanged="OnSecretChanged" Unloaded="OnPasswordBoxUnloaded"
                                                              AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Password}" />
                                             </StackPanel>

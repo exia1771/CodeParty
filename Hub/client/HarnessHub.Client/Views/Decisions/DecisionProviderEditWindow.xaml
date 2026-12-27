@@ -9,7 +9,7 @@
         Title="{Binding Title}" Width="600" Height="720" MinWidth="460" MinHeight="480"
         behaviors:HubWindowChrome.TitleIcon="Decision"
         WindowStartupLocation="CenterOwner" behaviors:HubWindowChrome.UseBackdrop="False"
-        FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
+        FontFamily="{DynamicResource Font.Menu}" Foreground="{DynamicResource Brush.Text}"
         Background="{DynamicResource Brush.Surface.ReadingSolid}" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Ideal" AutomationProperties.Name="{Binding Title}">
     <Border Style="{StaticResource Secondary.CanvasSurface}">
@@ -59,7 +59,7 @@
                     </Border>
 
                     <TextBlock Text="{loc:T Decision.0137}" Style="{StaticResource Secondary.FieldLabel}" />
-                    <ComboBox x:Name="ProviderTypePicker" Style="{StaticResource Secondary.ComboBox}" Margin="0,4,0,0" HorizontalAlignment="Left" MinWidth="260"
+                    <ComboBox x:Name="ProviderTypePicker" Style="{StaticResource Settings.ComboBox}" Margin="0,4,0,0" HorizontalAlignment="Left" MinWidth="260"
                               ItemsSource="{Binding Types}" SelectedItem="{Binding SelectedType}" DisplayMemberPath="DisplayName"
                               Visibility="{Binding CanChooseType, Converter={StaticResource VisibleWhen}}" AutomationProperties.Name="{loc:T Decision.0138}"
                               AutomationProperties.HelpText="{loc:T Decision.0139}" />
@@ -86,7 +86,7 @@
                                              Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}"
                                              Visibility="{Binding IsText, Converter={StaticResource VisibleWhen}}"
                                              AutomationProperties.Name="{Binding AccessibleLabel}" AutomationProperties.HelpText="{Binding Description}" />
-                                    <ComboBox Style="{StaticResource Secondary.ComboBox}" Margin="0,4,0,0" HorizontalAlignment="Left" MinWidth="240"
+                                    <ComboBox Style="{StaticResource Settings.ComboBox}" Margin="0,4,0,0" HorizontalAlignment="Left" MinWidth="240"
                                               ItemsSource="{Binding Options}" SelectedItem="{Binding SelectedOption}" DisplayMemberPath="Label"
                                               Visibility="{Binding IsSelect, Converter={StaticResource VisibleWhen}}"
                                               AutomationProperties.Name="{Binding AccessibleLabel}" AutomationProperties.HelpText="{Binding Description}" />

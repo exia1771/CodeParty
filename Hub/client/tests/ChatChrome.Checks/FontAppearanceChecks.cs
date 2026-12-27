@@ -3,6 +3,8 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -29,8 +31,63 @@ internal static class FontAppearanceChecks
         CheckSettingsWindowAndComposerToggle(screenshots);
         CheckHostPreferencesPersistence();
         using var fixture = Phase1MainWindowFixture.Open(width: 1400, height: 1150, theme: ThemeChoice.Light, railExpanded: true);
+        CheckMemberPanels(fixture, screenshots);
         ChatRedesignPhase1Checks.CheckFontSettings(fixture, screenshots);
         Console.WriteLine("PASS: font appearance (3-group derived sizes, immutable base fonts, AllSettingsWindow live left+right, ChatFont composer toggle, shared ToolTip/HubWindow/ActivityFlyout, host JSON persistence)");
+    }
+
+    private static void CheckMemberPanels(Phase1MainWindowFixture fixture, string? screenshots)
+    {
+        var menu = fixture.Shell.Settings.MenuFont;
+        var originalFamily = menu.Family;
+        var originalSize = menu.Size;
+        var chatWindow = new ChatWindow(new ChatWindowViewModel(fixture.Shell, fixture.Group))
+            { Width = 1100, Height = 800, ShowInTaskbar = false, ShowActivated = false };
+        chatWindow.Show();
+        try
+        {
+            Drain();
+            var panels = new[] { fixture.ChatView, (ChatView)chatWindow.FindName("Chat") }.Select(chat =>
+            {
+                var panel = chat.MemberPanel!;
+                if (!panel.IsVisible)
+                {
+                    var toggle = (Button)chat.FindName("MembersAndTasksButton");
+                    ((IInvokeProvider)new ButtonAutomationPeer(toggle).GetPattern(PatternInterface.Invoke)!).Invoke();
+                    Drain();
+                }
+                var labels = Descendants<TextBlock>(panel).Where(t => t.IsVisible).ToArray();
+                return (Panel: panel, Heading: (TextBlock)panel.FindName("OverflowHeading"),
+                    Section: labels.First(t => t.Name == "SectionHeaderTitle"), Name: labels.First(t => t.Name == "OverflowName"));
+            }).ToArray();
+            Assert(panels[0].Panel != panels[1].Panel && panels.All(p => p.Panel.IsVisible && p.Name.FontSize == 13.5),
+                "both member panels must be visible at the original size");
+            Phase1MainWindowFixture.SaveElement(panels[0].Panel, screenshots, "menu-members-original.png");
+            menu.Family = PickFont(menu, "Georgia", "Consolas");
+            menu.Size = 18;
+            Drain();
+            foreach (var p in panels)
+            {
+                Assert(p.Heading.IsVisible && p.Section.IsVisible && p.Name.IsVisible && p.Heading.FontSize == 18.5
+                    && p.Section.FontSize == 16.5 && p.Name.FontSize == 18.5
+                    && ReferenceEquals(p.Name.FontFamily, p.Panel.FindResource("Font.Menu"))
+                    && ReferenceEquals(p.Heading.FontFamily, p.Panel.FindResource("Font.MenuDisplay")),
+                    $"open member list did not scale immediately: {p.Heading.FontSize}, {p.Section.FontSize}, {p.Name.FontSize}");
+            }
+            Phase1MainWindowFixture.SaveElement(panels[0].Panel, screenshots, "menu-members-main.png");
+            Phase1MainWindowFixture.SaveElement(panels[1].Panel, screenshots, "menu-members-chat.png");
+            menu.Size = 24;
+            Drain();
+            Assert(panels.All(p => p.Heading.FontSize == 24.5 && p.Name.FontSize == 24.5 && p.Section.FontSize == 22.5),
+                "member panels did not follow a second menu size change");
+        }
+        finally
+        {
+            menu.Family = originalFamily;
+            menu.Size = originalSize;
+            chatWindow.Close();
+            Drain();
+        }
     }
 
     private static void CheckSharedResourcesAndHierarchy()
@@ -317,6 +374,8 @@ internal static class FontAppearanceChecks
                         $"open ToolTip did not update live (size={tip.FontSize})");
                     Assert(ReferenceEquals(flyoutHost.FontFamily, expectedMenu) && flyoutHost.FontSize == 16.0,
                         $"HubWindow style did not update live to Font.Menu / Size.MenuSub (16), got {flyoutHost.FontSize}");
+                    Assert(((TextBlock)flyout.FindName("FlyoutEmpty")).FontSize == 19
+                        && ReferenceEquals(flyout.FontFamily, expectedMenu), "activity popup labels missed the new menu font");
                     Assert(Equals(flyout.Resources["WorkTimeline.Font.Body"], 19.0) && Equals(flyout.Resources["WorkTimeline.Font.Title"], 19.5),
                         $"open ActivityFlyoutView did not update local WorkTimeline.Font.* live (Body={flyout.Resources["WorkTimeline.Font.Body"]})");
 
@@ -402,6 +461,14 @@ internal static class FontAppearanceChecks
         try
         {
             var prefsPath = Path.Combine(tempDir, "window-preferences.json");
+
+            File.WriteAllText(prefsPath, """{"menu_font_size":72,"chat_font_size":36,"timeline_font_size":24.5}""");
+            var oversized = new SettingsViewModel();
+            followMethod.Invoke(null, [oversized, tempDir]);
+            FontAppearance.Apply(oversized);
+            Assert(oversized.TextFonts.All(font => font.Size == 24)
+                && DoubleRes("Size.Menu") == 24 && DoubleRes("Size.ChatBody") == 24 && DoubleRes("Size.TimelineBody") == 24,
+                "oversized persisted fonts must be capped before applying menu, chat and timeline resources");
 
             // 1. Legacy JSON without use_chat_font_for_composer defaults to false.
             File.WriteAllText(prefsPath, """{"close_to_tray":true,"chat_font":"Georgia","chat_font_size":18}""");

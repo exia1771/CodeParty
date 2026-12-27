@@ -6,6 +6,8 @@ namespace HarnessHub.Client.ViewModels;
 
 public sealed class FontPreference : ObservableObject
 {
+    public const int MaximumSize = 24;
+
     // Keep symbol fonts out of text fallback chains (including the FlowDocument emoji path).
     private static readonly Lazy<string[]> Installed = new(() => Fonts.SystemFontFamilies
         .Select(font => font.Source)
@@ -25,17 +27,20 @@ public sealed class FontPreference : ObservableObject
     {
         this.labelKey = labelKey;
         size = defaultSize;
+        // Keep the chat body's fractional default selectable in the same seven-row list.
+        SizePresets = [12, 13, 14, defaultSize == 14.5 ? defaultSize : 15, 16, 18, MaximumSize];
         ShowsComposerToggle = showsComposerToggle;
         ResetSize = new RelayCommand(() => Size = defaultSize);
         ObserveLanguage(nameof(Label), nameof(SizeLabel), nameof(ResetLabel), nameof(ChineseLabel), nameof(EnglishLabel));
     }
 
+    public IReadOnlyList<double> SizePresets { get; }
     public bool ShowsComposerToggle { get; }
 
     public string Label => Loc.T(labelKey);
     public string ChineseLabel => $"{Label} · {Loc.T("Settings.ChineseFont")}";
     public string EnglishLabel => $"{Label} · {Loc.T("Settings.EnglishFont")}";
-    public string SizeLabel => Loc.F("Settings.FontSize", Label);
+    public string SizeLabel => Loc.F("Settings.FontSize", Label, MaximumSize);
     public string ResetLabel => Loc.F("Settings.FontReset", Label);
     public RelayCommand ResetSize { get; }
     public IReadOnlyList<string> Families => Installed.Value;
@@ -85,7 +90,7 @@ public sealed class FontPreference : ObservableObject
     public double Size
     {
         get => size;
-        set { if (value is >= 8 and <= 72) SetProperty(ref size, value); }
+        set { if (value >= 8 && double.IsFinite(value)) SetProperty(ref size, Math.Min(value, MaximumSize)); }
     }
 
     public void Restore(string? savedFamily, double? savedSize, string? savedChineseFamily = null)
