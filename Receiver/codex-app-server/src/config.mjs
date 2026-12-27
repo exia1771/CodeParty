@@ -206,6 +206,7 @@ export async function loadConfig(file, environment = process.env, { wsl = detect
       ...(followedHome ? { followNative: true } : defaultSpeed !== null ? { defaultSpeed } : {}) },
     customEnv,
     executableMoved: located.moved,
+    privateHome,
     stateDir,
     poll: normalizedPoll,
     experimental,

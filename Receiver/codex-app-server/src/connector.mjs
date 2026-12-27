@@ -8,6 +8,7 @@ import { Connector as SharedConnector, acquireStateLock,
   createConnector as createSharedConnector } from '../../common/connector.mjs';
 import { harnessVersion } from '../../common/discovery.mjs';
 import { NativeRuntime } from './native/runtime.mjs';
+import { CodexCloneCache } from './clone-cache.mjs';
 import { RouteInsights } from './insights.mjs';
 
 export { acquireStateLock };
@@ -27,10 +28,11 @@ export const CODEX_HARNESS = Object.freeze({
 
     // Use only the chosen profile's native login files. Session history stays in the source home.
     const copyHomeFiles = await availableCloneFiles(config.codex.home, ['auth.json', 'config.toml']);
+    const stateDir = path.join(config.stateDir, 'clone-supervisor');
     return new CloneSupervisor({
       hub: { base_url: config.hub.baseUrl, token_env: config.hub.tokenEnv, credential_env: config.hub.credentialEnv },
       source_receiver_instance_id: instanceId,
-      state_dir: path.join(config.stateDir, 'clone-supervisor'),
+      state_dir: stateDir,
       launch: {
         command: process.execPath,
         args: [fileURLToPath(new URL('../src/connector-cli.mjs', import.meta.url)), '--config', '{config}'],
@@ -43,7 +45,10 @@ export const CODEX_HARNESS = Object.freeze({
           ...(config.customEnv?.names ?? [])],
         ready_timeout_ms: 120_000,
       },
-    }, { sourceToken: config.hub.token });
+    }, {
+      sourceToken: config.hub.token,
+      cloneCache: new CodexCloneCache(stateDir, config.codex.windows ? config.privateHome : null),
+    });
   },
   describe: async config => ({
     harness: { name: 'Codex', version: await harnessVersion(config.codex.executable) },

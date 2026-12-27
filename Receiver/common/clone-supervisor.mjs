@@ -51,8 +51,10 @@ export class CloneSupervisor {
   #sourceToken;
   #abort = new AbortController();
 
-  constructor(config, { sourceToken, fetchImpl = fetch, spawnImpl = spawn, retryBaseMs = 2000, retryMaxMs = 60000, pollMs = null, failedReportRetryMs = defaultFailedReportRetryMs, failedReportBudgetMs = defaultFailedReportBudgetMs } = {}) {
+  constructor(config, { sourceToken, cloneCache, fetchImpl = fetch, spawnImpl = spawn, retryBaseMs = 2000, retryMaxMs = 60000, pollMs = null, failedReportRetryMs = defaultFailedReportRetryMs, failedReportBudgetMs = defaultFailedReportBudgetMs } = {}) {
     this.config = config;
+    this.cloneCache = cloneCache;
+    this.preparing = new Set();
     this.fetch = fetchImpl;
     this.spawn = spawnImpl;
     this.#sourceToken = text(sourceToken);
@@ -120,6 +122,8 @@ export class CloneSupervisor {
   async start() {
     await this.#ensurePrivateDirectory(this.config.state_dir, 'state_dir');
     log('info', 'supervisor-started', { pollMs: this.pollMs });
+    let maintenance;
+    let nextMaintenance = 0;
     while (!this.stopping) {
       try {
         const intents = await this.pending();
@@ -148,11 +152,21 @@ export class CloneSupervisor {
         if (this.stopping) break;
         log('warn', 'pending-failed', { code: error?.code ?? 'UNKNOWN', retryMs: this.pollMs });
       }
+      if (this.cloneCache && !this.stopping && !maintenance && Date.now() >= nextMaintenance) {
+        nextMaintenance = Date.now() + 6 * 60 * 60 * 1000;
+        maintenance = this.cloneCache.sweep({
+          busy: id => this.children.has(id) || this.preparing.has(id),
+          signal: this.#abort.signal,
+        }).then(result => log('info', 'clone-cache-maintained', result))
+          .catch(() => log('warn', 'clone-cache-maintenance-failed'))
+          .finally(() => { maintenance = null; });
+      }
       await delay(this.pollMs, undefined, { signal: this.#abort.signal }).catch(error => {
         if (!this.stopping) throw error;
       });
     }
     await this.stopChildren();
+    await maintenance;
     log('info', 'supervisor-stopped');
   }
 
@@ -178,11 +192,14 @@ export class CloneSupervisor {
     }
 
     const state = { intent, cloneInstanceId, token: claim.access_token, ready: false, exited: false };
+    this.preparing.add(intent.agent_id);
     try {
       state.child = await this.#spawn(state, claim);
     } catch (error) {
       await this.#reportFailed(state, `prepare:${error?.code ?? 'UNKNOWN'}`);
       throw error;
+    } finally {
+      this.preparing.delete(intent.agent_id);
     }
     const child = state.child;
     this.children.set(intent.agent_id, state);
@@ -230,6 +247,7 @@ export class CloneSupervisor {
     const cloneHome = windowsNative
       ? await this.#mountedCodexHome(native.home, intent.agent_id)
       : await this.#ensurePrivateDirectory(path.join(cloneDir, 'home'), 'clone home');
+    await this.cloneCache?.prepare(intent.agent_id, cloneHome);
     if (windowsNative && workspace && !windowsDrivePath(workspace))
       throw fail('WORKSPACE_UNSUPPORTED', 'Windows Codex needs a Windows drive workspace');
     config.hub = { base_url: this.config.hub.base_url, token_env: 'HARNESSHUB_TOKEN' };

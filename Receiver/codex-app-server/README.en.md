@@ -77,6 +77,14 @@ Credentials are stored by Codex inside the instance's isolated home directory (`
 - **Model context**. In Models & Pricing, set the window and auto-compaction threshold in tokens per model. Local Initial Defaults offers model, reasoning effort and speed. Choose a catalog model without an explicit Provider and one of its enabled efforts, or use native defaults. Save and restart when idle. Receiver matches the provider and model ID and reads `context_window_tokens` and `auto_compact_token_limit` from each `models[]` entry. Omitted fields inherit the instance settings. Use `null` for native defaults. Switching limits on a thread with history preserves that history through a native fork. Codex determines the effective limits.
 - **Context usage**. The card shows context usage and window size from Codex. In `codex-cli 0.177.0-alpha.2.1`, the app-server protocol and usage records from an isolated rollout provided no counts for system instructions, tools or messages. For this version the receiver shows the total and leaves the breakdown unavailable.
 
+## Clone cache maintenance
+
+When branch cloning is enabled, the source Receiver runs maintenance in the background on startup and every six hours. It skips starting and running clones, homes with live Receiver locks, and homes outside its own managed state.
+
+- On a filesystem that supports hard links, stopped clones share identical copies of `.sandbox-bin/codex.exe` and selected files of at least 128 KiB in versioned OpenAI bundled and curated plugin caches. The Receiver compares SHA-256 digests and file permissions. The main installation and source profile stay separate.
+- Before launch, the Receiver verifies shared content and restores private writable files. Sessions, credentials, configuration, databases, memory, workspaces and generated files remain independent. Keep `.shared-cache-v1` in the clone root and avoid editing shared files. A failed integrity check blocks that clone's launch with `CLONE_CACHE_INVALID`.
+- After seven idle days, the Receiver removes model lists, app server metadata and tool lists that are themselves at least seven days old. Installed plugins and conversation history remain intact. The `clone-cache-maintained` event reports only bytes shared, bytes cleaned and a failure count. Summing file lengths by path counts hard links multiple times.
+
 ## Configuration Example & Troubleshooting
 
 `config.json` is generated automatically and references only environment variable names:
