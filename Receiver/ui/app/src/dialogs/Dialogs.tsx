@@ -1,3 +1,4 @@
+import { HubInfo, Preferences } from '../components/Sidebar.tsx';
 import { useState } from 'preact/hooks';
 import { Icon } from '../components/icons.tsx';
 import { Button, Kbd, Modal } from '../components/ui.tsx';
@@ -111,6 +112,8 @@ export function Dialogs() {
       {dialog.value === 'palette' && <Palette />}
       {dialog.value === 'activity' && <Activity />}
       {dialog.value === 'help' && <Help />}
+      {dialog.value === 'hub' && <HubInfo />}
+      {dialog.value === 'settings' && <Preferences />}
       <Confirm />
     </>
   );

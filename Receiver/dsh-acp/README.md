@@ -16,7 +16,7 @@
 
 ## 安装与配置凭据
 
-在 Linux / WSL2 或原生 Windows 管理页左下角打开 **「程序更新 → DeepSeek Harness」** 点击 **「下载」**，显示「已安装」后即可在「添加接收端 → dsh-acp」中直接选用。也可先安装对应平台的 DSH，再在添加接收端时选择其程序路径。
+在 Linux / WSL2 或原生 Windows 管理页导航栏打开 **「程序更新 → DeepSeek Harness」** 点击 **「下载」**，显示「已安装」后即可在「添加接收端 → dsh-acp」中直接选用。也可先安装对应平台的 DSH，再在添加接收端时选择其程序路径。
 
 如果你希望在终端也能直接调用 `dsh`，可使用 `npm` 全局安装已下载的 `.tgz` 包：
 
@@ -39,7 +39,7 @@ DSH 的 ACP 接口不提供交互式账号登录（`authMethods` 为空），需
 
 先按 [`../README.md`](../README.md) 在 `Receiver/` 目录下构建前端并启动管理页（`http://127.0.0.1:5619/`；若连接非默认或远程 Hub 且使用 `hhr_` 发现好友，须在启动管理页前先设置环境变量 `HUB_URL`）：
 
-1. 在管理页左下角点击 **「接收端凭证」**（**Receiver Credential**）保存 `hhr_` 凭证。
+1. 在管理页导航栏点击 **「接收端凭证」**（**Receiver Credential**）保存 `hhr_` 凭证。
 2. 点击 **「添加接收端」**（**Add Receiver**），选择 `dsh-acp` 及本机 `dsh` 可执行程序，保持默认 Hub 地址并**将配对模式选为「发现好友」**（对话框默认选中「接入 Token」），勾选实验性确认并安装。
 3. 在实例 **「凭据与代理」**（**Credentials & Proxy**）页签录入 `DEEPSEEK_API_KEY`（保存在接收端本机 `secrets.env`，权限 `0600`，不上传至 Hub），或开启「跟随本机配置」选用已有的 DSH profile（如 `~/.dsh` 的 `web` profile）。
 4. 如需代理，在 **「凭据与代理 → 代理」** 中保存代理地址。

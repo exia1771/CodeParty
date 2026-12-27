@@ -39,8 +39,6 @@ export interface SettingsForm {
   concurrentReasoningSummaries?: boolean;
   modelSpeeds?: ModelSpeed[];
   importedSpeed?: { tier: string | null; confirmed: boolean };
-  /** Effort columns added by hand that no model has ticked yet. */
-  extraEfforts: string[];
 }
 
 export interface SettingsPayload {
@@ -53,7 +51,6 @@ export interface SettingsPayload {
 
 export const MAX_MODELS = 32;
 export const MAX_PRICES = 32;
-const STANDARD_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'none'];
 const DECIMAL = /^\d{1,18}(\.\d{1,6})?$/;
 const CURRENCY = /^[A-Z]{3}$/;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
@@ -74,13 +71,31 @@ export function codexSpeedOptions(form: SettingsForm): string[] {
   return [...new Set(['default', ...tiers.map(tier => tier === 'priority' ? 'fast' : tier)])];
 }
 
-/** Columns of the model × effort matrix: the usual native levels, then anything seen or added. */
-export function effortColumns(form: SettingsForm): string[] {
-  const seen = form.models.flatMap(row => row.efforts);
-  return [...new Set([...STANDARD_EFFORTS, ...(form.dsh ? [''] : []), ...seen, ...form.extraEfforts])];
+/** The native catalog is an upper bound, independent of the user's selected subset. */
+export function modelEfforts(models: ModelEntry[], dsh: boolean) {
+  return new Map(models.map(model => [modelImportKey(model, dsh),
+    [...new Set(model.reasoning_efforts.filter(level => dsh || level !== ''))]]));
 }
 
-export function newModelRow(model_id = '', efforts: string[] = ['medium']): ModelRow {
+/** Only an exact native match can invalidate stored levels. A missing model
+ * or failed probe is not evidence that an existing setting is unsupported. */
+export function supportedSettings(form: SettingsForm, native?: Map<string, string[]> | null) {
+  if (!native) return form;
+  let changed = false;
+  const models = form.models.map(row => {
+    const choices = native.get(modelImportKey(row, form.dsh));
+    if (!choices || row.noEffort) return row;
+    const efforts = row.efforts.filter(level => choices.includes(level));
+    if (efforts.length === row.efforts.length) return row;
+    changed = true;
+    return { ...row, efforts, noEffort: !efforts.length };
+  });
+  const initial = native.get(modelImportKey({ model_id: form.model }, form.dsh));
+  const effort = initial && form.effort !== null && !initial.includes(form.effort) ? null : form.effort;
+  return changed || effort !== form.effort ? { ...form, models, effort } : form;
+}
+
+export function newModelRow(model_id = '', efforts: string[] = []): ModelRow {
   return { key: rowKey(), provider: '', model_id, efforts, noEffort: efforts.length === 0 };
 }
 
@@ -110,7 +125,6 @@ export function settingsToForm(settings: Settings | null): SettingsForm {
       key: rowKey(), model_id: price.model_id, currency: price.currency,
       amounts: Object.fromEntries(PRICE_FIELDS.map(([field]) => [field, price[field] ?? ''])) as Record<PriceField, string>,
     })),
-    extraEfforts: [],
   };
 }
 

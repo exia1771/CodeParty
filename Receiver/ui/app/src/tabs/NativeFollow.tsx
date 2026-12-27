@@ -145,7 +145,7 @@ export function NativeFollow({ integration, target }: { integration: Integration
           {choice || !saved ? t('保存跟随设置', 'Save Follow Setting') : t('停止跟随', 'Stop Following')}
         </Button>
         {(pendingRestart || dirty) && <span class="muted">{t('保存后重启接收端生效。', 'Restart the receiver after saving to apply.')}</span>}
-        {pendingRestart && !dirty && !isExternalManaged(target) && <Button icon="restart" onClick={async () => { await restart(target); setPendingRestart(false); }}>{t('立即重启', 'Restart Now')}</Button>}
+        {pendingRestart && !dirty && !isExternalManaged(target) && <Button icon="restart" onClick={async () => { if ((await restart(target))?.ok) setPendingRestart(false); }}>{t('立即重启', 'Restart Now')}</Button>}
       </div>
       {addOpen && <Modal title={t('手动添加配置路径', 'Add Config Path')} icon="folder" size="sm" onClose={() => { if (!adding) setAddOpen(false); }} footer={<>
         <Button disabled={adding} onClick={() => setAddOpen(false)}>{t('取消', 'Cancel')}</Button>

@@ -1,129 +1,150 @@
-import { dirtyTargets } from '../drafts.ts';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { langPref, setLangPref, t, urlLangOverride, type LangPref } from '../i18n.ts';
-import { dialog, globalPage, offline, openUpdates, refresh, select, selected, state, targets } from '../store.ts';
+import { dialog, globalPage, lastRefresh, offline, openUpdates, refresh, select, state } from '../store.ts';
+import { updateRows } from '../tabs/GlobalUpdates.tsx';
+import logo from '../assets/logo.svg';
+import scene from '../assets/scene.svg';
 import { Icon } from './icons.tsx';
-import { Beacon, IconButton, Kbd } from './ui.tsx';
-import { ThemeToggle } from './Theme.tsx';
-import { readinessOf } from '../lib/readiness.ts';
+import { Beacon, Button, Field, IconButton, Kbd, Modal } from './ui.tsx';
+import { applyTheme, theme, ThemeToggle } from './Theme.tsx';
 
-function HubStatus() {
+export function HubInfo() {
   const hub = state.value?.hub;
-  if (offline.value) return <div class="hub hub-error"><Beacon tone="error" /><div><strong>{t('管理服务已停止', 'Management service offline')}</strong><span>{t('重新启动接收端管理页', 'Restart the Receiver console')}</span></div></div>;
-  if (!hub) return <div class="hub"><Beacon tone="off" /><div><strong>{t('正在读取…', 'Loading…')}</strong></div></div>;
-  const tone = !hub.reachable ? 'warn' : !hub.discovery ? 'warn' : 'ok';
-  const text = !hub.reachable ? t('默认 Hub 不可达', 'Default Hub unreachable') : !hub.discovery ? t('默认 Hub 未启用发现好友', 'Friend Discovery disabled on Hub') : t('默认 Hub 可达', 'Default Hub reachable');
   return (
-    <div class={`hub hub-${tone}`} title={hub.url ?? ''}>
-      <Beacon tone={tone} />
-      <div><strong>{text}</strong><span class="mono">{hub.url?.replace(/^https?:\/\//, '') ?? t('未知地址', 'Unknown URL')}{hub.version ? t(`，契约 ${hub.version}`, ` · contract ${hub.version}`) : ''}</span></div>
-    </div>
+    <Modal title={t('默认 Hub', 'Default Hub')} size="sm" icon="server" onClose={() => { dialog.value = null; }}>
+      <dl class="hub-info">
+        <dt>{t('地址', 'Address')}</dt><dd>{hub?.url ?? '—'}</dd>
+        <dt>{t('契约版本', 'Contract')}</dt><dd>{hub?.version ?? '—'}</dd>
+        <dt>{t('发现好友', 'Friend Discovery')}</dt><dd>{hub?.discovery ? t('已启用', 'Enabled') : t('未启用', 'Disabled')}</dd>
+        <dt>{t('接收端凭证', 'Receiver Credential')}</dt><dd>{state.value?.credentialSaved ? t('已保存', 'Saved') : t('未保存', 'Not saved')}</dd>
+      </dl>
+      {offline.value && <p role="alert">{offline.value}</p>}
+      <Button icon="key" onClick={() => { dialog.value = 'credential'; }}>{t('管理凭证', 'Manage Credential')}</Button>
+    </Modal>
+  );
+}
+
+export function Preferences() {
+  const [query, setQuery] = useState('');
+  const [section, setSection] = useState('appearance');
+  const groups = [
+    { id: 'appearance', name: t('外观', 'Appearance'), icon: 'sun', field: t('主题', 'Theme') },
+    { id: 'language', name: t('语言', 'Language'), icon: 'globe', field: t('显示语言', 'Language') },
+    { id: 'keys', name: t('快捷键', 'Shortcuts'), icon: 'keyboard', field: t('键盘快捷键', 'Keyboard shortcuts') },
+  ].filter(item => (item.name + item.field).toLowerCase().includes(query.toLowerCase().trim()));
+  const item = groups.find(group => group.id === section) ?? groups[0];
+  return (
+    <Modal title={t('设置', 'Settings')} icon="settings" onClose={() => { dialog.value = null; }}>
+      <div class="preferences">
+        <nav>
+          <input type="search" class="input" placeholder={t('搜索设置', 'Search settings')} aria-label={t('搜索设置', 'Search settings')}
+            value={query} onInput={event => setQuery(event.currentTarget.value)} />
+          {groups.map(group => <button type="button" key={group.id} aria-pressed={item.id === group.id}
+            onClick={() => setSection(group.id)}><Icon name={group.icon} />{group.name}</button>)}
+        </nav>
+        <div>
+          {!item && t('没有匹配项', 'No matches')}
+          {item?.id === 'appearance' && <Field label={item.field}>
+            <select class="input" value={theme.value} onChange={event => applyTheme(event.currentTarget.value as typeof theme.value)}>
+              <option value="auto">{t('跟随系统', 'Follow system')}</option>
+              <option value="light">{t('浅色', 'Light')}</option><option value="dark">{t('深色', 'Dark')}</option>
+            </select>
+          </Field>}
+          {item?.id === 'language' && <Field label={item.field}>
+            <select class="input" value={urlLangOverride.value ?? langPref.value} onChange={event => {
+              setLangPref(event.currentTarget.value as LangPref);
+              void refresh();
+            }}>
+              <option value="auto">{t('跟随系统', 'Follow system')}</option>
+              <option value="zh-CN">简体中文</option><option value="en">English</option>
+            </select>
+          </Field>}
+          {item?.id === 'keys' && <Button icon="keyboard" kbd="?" onClick={() => { dialog.value = 'help'; }}>{item.field}</Button>}
+        </div>
+      </div>
+    </Modal>
   );
 }
 
 export function Sidebar() {
-  const list = targets.value;
-  const credentialSaved = state.value?.credentialSaved;
-  const readiness = list.map(({ integration, target }) => readinessOf(integration, target, credentialSaved ?? false, t));
-  const blocked = readiness.reduce((count, item) => count + item.blocking, 0);
-  const attention = readiness.reduce((count, item) => count + item.attention, 0);
-  const health = blocked && attention
-    ? t(`${blocked} 阻塞 · ${attention} 待确认`, `${blocked} blocker(s) · ${attention} to confirm`)
-    : blocked ? t(`${blocked} 需处理`, `${blocked} need action`)
-      : attention ? t(`${attention} 待确认`, `${attention} to confirm`) : t('全部就绪', 'All ready');
-  // Group by integration only when several kinds are installed; one kind needs no heading.
-  const kinds = new Set(list.map(item => item.integration.name));
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobile, setMobile] = useState(false);
+  const logoAction = mobile ? t('关闭导航', 'Close navigation')
+    : collapsed ? t('展开侧栏', 'Expand sidebar') : t('收起侧栏', 'Collapse sidebar');
+  const sidebar = useRef<HTMLElement>(null);
+  const updates = globalPage.value === 'updates';
+  const count = updateRows().filter(row => row.action === 'update').length;
+  const hub = state.value?.hub;
+  const platform = state.value?.platform;
+  const tone = offline.value ? 'error' : !hub ? 'off' : !hub.reachable || !hub.discovery ? 'warn' : 'ok';
+  const status = offline.value ? t('管理服务已停止', 'Console offline')
+    : !hub ? t('正在读取…', 'Loading…')
+    : !hub.reachable ? t('默认 Hub 不可达', 'Hub unreachable')
+    : !hub.discovery ? t('未启用发现好友', 'Discovery disabled') : t('Hub 可达', 'Hub reachable');
+  useLayoutEffect(() => {
+    if (!mobile) return;
+    const button = document.activeElement as HTMLElement;
+    const behind = document.querySelectorAll<HTMLElement>('.app-bar, main');
+    behind.forEach(element => { element.inert = true; });
+    sidebar.current?.querySelector<HTMLButtonElement>('nav button')?.focus();
+    const close = () => setMobile(false);
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
+    window.addEventListener('keydown', escape);
+    window.addEventListener('resize', close);
+    return () => {
+      window.removeEventListener('keydown', escape);
+      window.removeEventListener('resize', close);
+      behind.forEach(element => { element.inert = false; });
+      if (document.activeElement === document.body || sidebar.current?.contains(document.activeElement)) button?.focus();
+    };
+  }, [mobile]);
+
   return (
-    <aside class="sidebar glass" aria-label={t('接收端', 'Receiver')}>
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true"><span /><span /><span /></span>
-        <div>
-          <strong>{t('接收端驿站', 'Receiver Station')}</strong>
-          <span>Code Party</span>
-        </div>
-      </div>
-
-      <HubStatus />
-
-      <nav class="roster" aria-label={t('接收端实例', 'Receiver instances')}>
-        <div class="roster-head">
-          <span>{t('实例', 'Instances')}</span>
-          <span class="roster-head-meta">
-            {list.length > 0 && (
-              <span class={`roster-health is-${blocked ? 'blocked' : attention ? 'attention' : 'ready'}`}
-                title={blocked && attention
-                  ? t(`${blocked} 项阻塞，${attention} 项待确认`, `${blocked} blocker(s), ${attention} to confirm`)
-                  : blocked ? t(`${blocked} 项需要处理`, `${blocked} item(s) need action`)
-                    : attention ? t(`${attention} 项待确认`, `${attention} to confirm`) : t('所有实例已就绪', 'All instances ready')}>
-                {health}
-              </span>
-            )}
-            <span class="roster-count">{list.length}</span>
-          </span>
-        </div>
-        {list.length === 0 && state.value && (
-          <p class="roster-empty">{t('还没有安装接收端。', 'No receivers installed yet.')}</p>
-        )}
-        <ul role="listbox" aria-label={t('选择实例', 'Select instance')}>
-          {list.map(({ integration, target }, index) => {
-            const showKind = kinds.size > 1 && list[index - 1]?.integration.name !== integration.name;
-            const name = target.instance ?? t('默认实例', 'default');
-            const active = !globalPage.value && selected.value === target.target;
-            return (
-              <>
-                {showKind && <li class="roster-kind" role="presentation">{integration.displayName ?? integration.name}</li>}
-                <li role="option" aria-selected={active} key={target.target}>
-                  <button type="button" class={`roster-item ${active ? 'is-active' : ''}`}
-                    onClick={() => select(target.target)} title={target.status.text}>
-                    <Beacon tone={target.status.tone} />
-                    <span class="roster-text">
-                      <span class="roster-name roster-name-short">{kinds.size > 1 ? name : target.target}</span>
-                      <span class="roster-name roster-name-full">{target.target}</span>
-                      <span class="roster-sub">{target.status.text}</span>
-                    </span>
-                    {dirtyTargets.value.has(target.target) && <span class="roster-dirty" title={t('有未保存的修改', 'Unsaved changes')} aria-label={t('有未保存的修改', 'Unsaved changes')} />}
-                  </button>
-                </li>
-              </>
-            );
-          })}
-        </ul>
-        <button type="button" class="roster-add" onClick={() => { dialog.value = 'add'; }}>
-          <Icon name="plus" /><span>{t('添加接收端', 'Add Receiver')}</span><Kbd>N</Kbd>
-        </button>
-      </nav>
-
-      <div class="sidebar-foot">
-        <button type="button" class={`credential program-update ${globalPage.value === 'updates' ? 'is-active' : ''}`}
-          aria-current={globalPage.value === 'updates' ? 'page' : undefined} onClick={() => { openUpdates(); }}>
-          <Icon name="download" />
-          <span><strong>{t('程序更新', 'Program Updates')}</strong><span>{t('检查并更新本机 Harness 程序', 'Check and update local Harness CLIs')}</span></span>
-        </button>
-        <button type="button" class={`credential ${credentialSaved ? 'is-saved' : ''}`} onClick={() => { dialog.value = 'credential'; }}>
-          <Icon name="key" />
-          <span><strong>{t('接收端凭证', 'Receiver Credential')}</strong><span>{credentialSaved ? t('已保存，所有实例共用', 'Saved, shared across instances') : t('未保存，点这里粘贴', 'Not saved, click to paste')}</span></span>
-        </button>
-        <label class="lang-switch">
-          <Icon name="globe" size={16} />
-          <span class="lang-label">{t('显示语言', 'Language')}</span>
-          <select class="lang-select" aria-label={t('显示语言', 'Language')}
-            value={urlLangOverride.value ?? langPref.value}
-            onChange={event => {
-              setLangPref((event.currentTarget as HTMLSelectElement).value as LangPref);
-              void refresh();
-            }}>
-            <option value="auto">{t('跟随系统', 'Follow system')}</option>
-            <option value="zh-CN">简体中文</option>
-            <option value="en">English</option>
-          </select>
-        </label>
-        <div class="sidebar-tools">
-          <button type="button" class="palette-open" onClick={() => { dialog.value = 'palette'; }}>
-            <Icon name="search" size={16} /><span>{t('命令与跳转', 'Command Palette')}</span><Kbd>Ctrl K</Kbd>
+    <>
+      {mobile && <div class="nav-shade" onClick={() => setMobile(false)} />}
+      <aside ref={sidebar} class={`sidebar${collapsed ? ' collapsed' : ''}${mobile ? ' mobile' : ''}`}
+        aria-label={t('主导航', 'Navigation')} onClick={() => setMobile(false)}>
+        <div class="brand">
+          <button type="button" aria-label={logoAction} title={logoAction} aria-expanded={mobile || !collapsed}
+            onClick={() => mobile ? setMobile(false) : setCollapsed(!collapsed)}>
+            <img src={logo} alt="Code Party" />
           </button>
-          <IconButton icon="keyboard" label={t('快捷键（?）', 'Shortcuts (?)')} onClick={() => { dialog.value = 'help'; }} />
-          <ThemeToggle />
+          <div><strong>Code Party</strong><span>Receiver Web UI</span></div>
         </div>
-      </div>
-    </aside>
+        <nav>
+          <button type="button" title={t('接收端', 'Receivers')} aria-current={!updates ? 'page' : undefined} onClick={() => select(null, 'overview')}>
+            <Icon name="server" /><span class="nav-label">{t('接收端', 'Receivers')}</span>
+          </button>
+          <button type="button" title={t('程序更新', 'Program Updates')} aria-current={updates ? 'page' : undefined} onClick={openUpdates}>
+            <Icon name="download" /><span class="nav-label">{t('程序更新', 'Program Updates')}</span>
+            {count > 0 && <span class="nav-count">{count}</span>}
+          </button>
+          <button type="button" title={t('接收端凭证', 'Receiver Credential')} onClick={() => { dialog.value = 'credential'; }}>
+            <Icon name="key" /><span class="nav-label">{t('接收端凭证', 'Receiver Credential')}</span>
+            {state.value && !state.value.credentialSaved && <Icon name="alert" class="tone-text-warn" size={15} />}
+          </button>
+          <button type="button" title={t('操作记录', 'Recent Activity')} onClick={() => { dialog.value = 'activity'; }}>
+            <Icon name="history" /><span class="nav-label">{t('操作记录', 'Recent Activity')}</span>
+          </button>
+        </nav>
+        <img class="landscape" src={scene} alt="" />
+        <button type="button" class="hub" title={status} onClick={() => { dialog.value = 'hub'; }}>
+          <Beacon tone={tone} /><span><strong>{status}</strong><small>{hub?.url?.replace(/^https?:\/\//, '')}</small></span>
+          <Icon name="chevron" size={16} />
+        </button>
+      </aside>
+      <header class="app-bar">
+        <IconButton icon="panel" class="btn-icon mobile-nav" label={t('切换导航', 'Toggle navigation')} onClick={() => setMobile(true)} />
+        <button type="button" class="search-launch" onClick={() => { dialog.value = 'palette'; }}>
+          <Icon name="search" /><span>{t('搜索实例或命令', 'Search or run a command')}</span><Kbd>Ctrl K</Kbd>
+        </button>
+        <span class="spacer" />
+        {platform && <span class="platform"><Icon name="monitor" size={17} />{platform === 'win32' ? 'Windows' : platform === 'linux' ? 'Linux' : platform}</span>}
+        <IconButton icon="restart" label={t('刷新状态', 'Refresh Status')}
+          title={t('刷新状态', 'Refresh Status') + (lastRefresh.value ? ' · ' + new Date(lastRefresh.value).toLocaleTimeString() : '')} onClick={() => void refresh()} />
+        <ThemeToggle />
+        <IconButton icon="settings" label={t('设置', 'Settings')} onClick={() => { dialog.value = 'settings'; }} />
+      </header>
+    </>
   );
 }

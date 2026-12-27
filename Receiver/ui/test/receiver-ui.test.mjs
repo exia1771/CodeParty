@@ -12,16 +12,15 @@ const read = file => readFile(app + file, 'utf8');
 test('Receiver console presents Code Party as the shared product brand and supports zh-CN / en UI switching', async () => {
   const index = await readFile(new URL('../app/index.html', import.meta.url), 'utf8');
   const sidebar = await read('components/Sidebar.tsx');
-  assert.match(index, /<title>Code Party · 接收端驿站<\/title>/);
-  assert.match(sidebar, /<strong>\{t\('接收端驿站', 'Receiver Station'\)\}<\/strong>\s*<span>Code Party<\/span>/);
+  assert.match(index, /<title>Code Party · Receiver Web UI<\/title>/);
+  assert.match(sidebar, /<strong>Code Party<\/strong>\s*<span>Receiver Web UI<\/span>/);
   assert.match(sidebar, /value="auto".*跟随系统.*value="zh-CN">简体中文.*value="en">English/s);
   const deployedIndex = await readFile(new URL('../dist/index.html', import.meta.url), 'utf8');
-  assert.match(deployedIndex, /<title>Code Party · 接收端驿站<\/title>/);
+  assert.match(deployedIndex, /<title>Code Party · Receiver Web UI<\/title>/);
   const scriptPath = deployedIndex.match(/<script[^>]+src="(\/assets\/[^"/]+\.js)"/i)?.[1];
   assert.ok(scriptPath, 'deployed HTML must load its built JavaScript asset');
   const deployedScript = await readFile(new URL(`../dist${scriptPath}`, import.meta.url), 'utf8');
-  assert.match(deployedScript, /接收端驿站/);
-  assert.match(deployedScript, /Receiver Station/);
+  assert.match(deployedScript, /Receiver Web UI/);
   assert.match(deployedScript, /Code Party/);
 
   assert.equal(resolveBrowserLang(['zh-CN', 'en-US']), 'zh-CN');
@@ -103,23 +102,23 @@ test('readiness separates blockers from attention, direct actions and ready chec
   assert.equal(external.open[0].detail, 'started by the IDE');
 });
 
-test('sidebar, header and overview share the compact readiness projection', async () => {
-  const sidebar = await read('components/Sidebar.tsx');
+test('dashboard, header and overview share the compact readiness projection', async () => {
   const header = await read('components/Header.tsx');
   const overview = await read('tabs/Overview.tsx');
   const styles = await read('styles.css');
   const access = await read('tabs/Access.tsx');
-  assert.match(sidebar, /readinessOf\(/);
-  assert.match(sidebar, /roster-health/);
-  assert.match(sidebar, /blocked && attention/);
-  assert.match(sidebar, /\{health\}/);
+  const cards = await read('components/Receivers.tsx');
+  assert.match(cards, /readinessOf\(/);
+  assert.match(cards, /readiness\.open\.find/);
+  assert.match(cards, /<RepairButton item=\{issue\}/);
+  assert.match(cards, /dirtyTargets\.value\.has/);
   assert.match(header, /readiness-pill/);
   assert.match(header, /readiness\.attention/);
   assert.match(header, /readiness\.state === 'ready'/);
   assert.match(overview, /readiness-summary/);
   assert.match(overview, /readiness-details/);
   assert.match(overview, /readyItems\.map/);
-  assert.match(overview, /openAccess\(action\.focus\)/);
+  assert.match(overview, /openAccess\(action\.focus, target\.target\)/);
   assert.match(access, /data-access-focus="login"/);
   assert.match(access, /accessFocus\.value/);
   assert.match(styles, /--space-4:\s*16px/);
@@ -221,15 +220,14 @@ test('access tab stacks credentials on the left and custom env on the right, col
   assert.match(css, /@container \(max-width: 360px\)\s*\{[\s\S]*?\.custom-env-row-main > \.btn-icon\s*\{\s*grid-column:\s*2;\s*grid-row:\s*1;[\s\S]*?\.custom-env-row-main > \.segmented\s*\{\s*grid-column:\s*1 \/ -1;\s*grid-row:\s*2;/);
 });
 
-test('aurora background spans the full shell height instead of clipping at a fixed viewport edge', async () => {
+test('dashboard keeps the instance editors in a viewport-sized drawer', async () => {
   const app = await read('App.tsx');
-  const css = await read('styles.css');
-  assert.match(app, /<div class="shell">\s*<div class="aurora"/);
-  assert.match(css, /\.shell\s*\{[^}]*position:\s*relative;[^}]*min-height:\s*100vh/s);
-  assert.match(css, /\.aurora\s*\{\s*position:\s*absolute;\s*inset:\s*0;\s*overflow:\s*hidden;[^}]*z-index:\s*0/s);
-  assert.doesNotMatch(css, /\.aurora\s*\{[^}]*position:\s*fixed/s);
+  const css = await read('dashboard.css');
+  assert.match(app, /<Receivers \/>/);
+  assert.match(app, /<Drawer \/>/);
+  assert.match(css, /\.drawer-shade, \.nav-shade \{ position: fixed; inset: 0/);
+  assert.match(css, /\.drawer \.content \{ overflow: auto/);
 });
-
 
 test('program updates is a global sidebar entry, not a per-instance tab', async () => {
   const store = await read('store.ts');

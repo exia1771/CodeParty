@@ -132,6 +132,12 @@ for (const [section, integration] of [
         assert.equal(await summaries.isChecked(), true);
         await window.fill('400000');
         await page.getByLabel('alpha Auto-compact at', { exact: true }).fill('350000');
+        await page.getByRole('button', { name: 'Close receiver details' }).click();
+        await page.getByRole('article').getByRole('img', { name: 'Unsaved changes' }).waitFor();
+        await page.getByRole('button', { name: 'Open ' + f.target.target }).click();
+        await page.getByRole('tab', { name: 'Models & Pricing' }).click();
+        assert.equal(await window.inputValue(), '400000');
+        assert.equal(await summaries.isChecked(), true);
       } else if (hasWindow) {
         await window.selectOption('400000');
       }
@@ -176,6 +182,78 @@ for (const [section, integration] of [
   });
 }
 
+test('the combined catalog edits shared rates and reasoning levels without dropping price-only entries', options, async t => {
+  const f = fixture();
+  f.state.integrations[0].native.push('models');
+  f.actions.nativeModels = async () => ({ ok: true, models: [
+    { model_id: 'alpha', reasoning_efforts: ['medium', 'high', 'persistent'] },
+    { model_id: 'alpha', provider: 'second', reasoning_efforts: ['low', 'high'] },
+    { model_id: 'beta', reasoning_efforts: [] },
+  ] });
+  f.target.settings = { section: 'codex', version: '1'.repeat(64), model: null, reasoning_effort: null,
+    models: [{ model_id: 'alpha', reasoning_efforts: ['medium'] },
+      { model_id: 'alpha', provider: 'second', reasoning_efforts: ['high'] },
+      { model_id: 'beta', reasoning_efforts: [] }],
+    prices: [{ model_id: 'alpha', currency: 'USD', input_per_million: '1.5' },
+      { model_id: 'legacy', currency: 'CNY', cache_read_per_million: '0' }] };
+  f.actions.settings = async ({ settings }) => {
+    f.target.settings = { ...settings, section: 'codex', version: '2'.repeat(64) };
+    return { ok: true };
+  };
+  await withPage(t, f, async (page, base) => {
+    await page.goto(base + `#/${targetId}/models`);
+    const picker = page.getByRole('button', { name: 'alpha reasoning levels' }).first();
+    await picker.click();
+    const menu = page.locator('.effort-popup');
+    assert.deepEqual(await menu.locator('label').allTextContents(), ['medium', 'high', 'persistent']);
+    assert.equal(await page.getByRole('button', { name: 'Bulk reasoning levels' }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'beta reasoning levels' }).isDisabled(), true);
+    await menu.getByLabel('high', { exact: true }).check();
+    await menu.getByLabel('persistent', { exact: true }).check();
+    const bounds = await menu.boundingBox();
+    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 420 && bounds.y >= 0 && bounds.y + bounds.height <= 900);
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+    assert.equal(await picker.evaluate(el => el === document.activeElement), true);
+    assert.match(await picker.innerText(), /3 selected/);
+    await page.getByRole('button', { name: 'alpha reasoning levels' }).last().click();
+    assert.deepEqual(await menu.locator('label').allTextContents(), ['low', 'high']);
+    await menu.getByLabel('low', { exact: true }).check();
+    await page.keyboard.press('Escape');
+    const rates = page.getByLabel('alpha Input per 1M tokens');
+    await rates.first().fill('2.75');
+    assert.equal(await rates.last().inputValue(), '2.75');
+    await page.getByLabel('beta Output per 1M tokens').fill('0');
+    const currency = page.getByRole('combobox', { name: 'beta currency' });
+    await currency.click();
+    await page.getByRole('option', { name: 'EUR', exact: true }).click();
+    await page.getByRole('listbox', { name: 'beta currency' }).waitFor({ state: 'hidden' });
+    assert.equal(await currency.inputValue(), 'EUR');
+    await currency.fill('usd');
+    await page.getByLabel('Price model ID row 1').fill('alpha-legacy');
+    await page.keyboard.press('Tab');
+    for (const width of [420, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.ok(await page.locator('.drawer .content').evaluate(el => el.scrollWidth <= el.clientWidth));
+      assert.ok((await currency.boundingBox()).y > (await page.getByLabel('Model ID row 3').boundingBox()).y);
+    }
+    const save = page.getByRole('button', { name: /^Save Settings/ });
+    await save.click();
+    await save.waitFor({ state: 'hidden' });
+    const { models, prices } = f.target.settings;
+    assert.deepEqual(models.map(row => row.reasoning_efforts), [['medium', 'high', 'persistent'], ['high', 'low'], []]);
+    assert.deepEqual(prices.map(row => row.model_id), ['alpha', 'alpha-legacy', 'beta']);
+    assert.equal(prices[0].input_per_million, '2.75');
+    assert.equal(prices[1].cache_read_per_million, '0');
+    assert.equal(prices[2].output_per_million, '0');
+    assert.equal(prices[2].currency, 'USD');
+    await page.getByRole('button', { name: 'Remove beta', exact: true }).click();
+    assert.equal(await page.getByLabel('Price model ID row 2').inputValue(), 'beta');
+    await page.getByRole('button', { name: 'Remove price for beta' }).click();
+    assert.equal(await page.getByLabel('Price model ID row 2').count(), 0);
+  });
+});
+
 test('Codex preserves unlisted defaults without offering manual or Provider-specific model choices', options, async t => {
   const f = fixture();
   f.target.settings = { section: 'codex', version: '1'.repeat(64), model: 'legacy', reasoning_effort: 'high',
@@ -205,9 +283,47 @@ test('Codex preserves unlisted defaults without offering manual or Provider-spec
   });
 });
 
+async function openPrograms(page) {
+  await page.getByRole('button', { name: 'Toggle navigation' }).click();
+  await page.getByRole('button', { name: /Program Updates/ }).click();
+}
+
+test('Program Updates offers deletion only for unassigned copies, confirms the path and refreshes', options, async t => {
+  const f = fixture();
+  const provider = f.state.updates.programs[0];
+  const current = { version: oldVersion, path: f.target.executable };
+  const unused = { version: '0.9.0', path: '/synthetic/programs/codex-app-server/0.9.0/node_modules/@openai/codex/bin/codex.js' };
+  provider.managed_installs = [current, unused];
+  f.actions.harnessProgramRemove = async body => {
+    f.calls.push(body);
+    provider.managed_installs = [current];
+    return { ok: true };
+  };
+  await withPage(t, f, async (page, base) => {
+    await page.goto(base);
+    await openPrograms(page);
+    const remove = page.getByRole('button', { name: 'Delete Codex 0.9.0' });
+    await remove.waitFor();
+    assert.equal(await page.getByRole('button', { name: /^Delete Codex/ }).count(), 1);
+    await remove.click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText(unused.path, { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 420);
+    await dialog.locator(':focus').waitFor({ state: 'attached' });
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.deepEqual(f.calls, []);
+    await remove.click();
+    await dialog.getByRole('button', { name: 'Confirm Delete' }).click();
+    await remove.waitFor({ state: 'hidden' });
+    assert.deepEqual(f.calls, [{ integration: provider.integration, version: unused.version, execute: true }]);
+    assert.equal(await page.locator('[data-program="codex-app-server"]').count(), 1);
+  });
+});
+
 async function openUpdate(page, base) {
   await page.goto(base);
-  await page.getByRole('button', { name: /Program Updates/ }).click();
+  await openPrograms(page);
   const update = page.getByRole('button', { name: 'Update Codex', exact: true });
   await update.focus();
   await page.keyboard.press('Enter');
@@ -246,7 +362,7 @@ test('standalone Windows Codex checks and confirms a side-by-side update from WS
   };
   await withPage(t, f, async (page, base) => {
     await page.goto(base);
-    await page.getByRole('button', { name: /Program Updates/ }).click();
+    await openPrograms(page);
     const row = page.locator('[data-program="codex-app-server"]');
     await row.getByText('Standalone', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Check Updates', exact: true }).click();
@@ -297,13 +413,14 @@ for (const batch of [false, true]) {
     await withPage(t, f, async (page, base) => {
       if (batch) {
         await page.goto(base);
-        await page.getByRole('button', { name: /Program Updates/ }).click();
+        await openPrograms(page);
         await page.getByRole('button', { name: 'Update All (2)', exact: true }).click();
       } else {
         const { dialog } = await openUpdate(page, base);
         assert.ok((await dialog.innerText()).includes(targetId));
       }
       assert.deepEqual(f.calls, []);
+      assert.match(await page.getByRole('dialog').innerText(), /previous version is deleted if unused/);
       await page.getByRole('dialog').getByRole('button', { name: batch ? 'Confirm Update All' : 'Confirm Update', exact: true }).click();
       await page.getByRole('button', { name: 'Update Codex', exact: true }).waitFor({ state: 'hidden' });
       if (batch) {
@@ -391,5 +508,146 @@ test('NativeFollow preserves selection after failed CAS, reloads version and onl
     assert.equal(f.target.restartRequired, true);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 420);
     assert.equal(await save.isDisabled(), true);
+  });
+});
+
+test('dashboard filters, per-instance actions, nested confirmation and focus return', options, async t => {
+  const f = fixture();
+  f.state.manager = 'node';
+  const other = { ...f.target, target: 'codex-app-server@external', instance: 'external', externalManaged: true,
+    active: 'inactive', status: { tone: 'off', text: 'Externally stopped' } };
+  f.state.integrations[0].targets.push(other);
+  await withPage(t, f, async (page, base) => {
+    await page.goto(base);
+    const cards = page.getByRole('article');
+    await cards.first().waitFor();
+    assert.equal(await cards.count(), 2);
+    assert.equal(await page.title(), 'Code Party · Receiver Web UI');
+    await page.getByRole('button', { name: 'List view' }).click();
+    await page.getByRole('button', { name: /^Stopped/ }).click();
+    assert.equal(await cards.count(), 1);
+    assert.equal(await cards.getAttribute('aria-label'), other.target);
+    await cards.getByRole('button', { name: 'More actions' }).click();
+    assert.equal(await cards.getByRole('button', { name: /Start|Restart/ }).count(), 0);
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: /^Running/ }).click();
+    assert.equal(await cards.count(), 1);
+    const open = cards.getByRole('button', { name: 'Open ' + targetId });
+    await open.click();
+    const drawer = page.getByRole('dialog', { name: targetId, exact: true });
+    await drawer.waitFor();
+    assert.equal(new URL(page.url()).hash, '#/' + targetId + '/overview');
+    await drawer.getByRole('button', { name: 'Stop', exact: true }).click();
+    const confirm = page.getByRole('dialog', { name: 'Stop ' + targetId });
+    await confirm.waitFor();
+    await page.keyboard.press('Escape');
+    await confirm.waitFor({ state: 'hidden' });
+    assert.deepEqual(f.calls, []);
+    await drawer.getByRole('tab', { name: 'Credentials & Proxy' }).click();
+    assert.equal(new URL(page.url()).hash, '#/' + targetId + '/access');
+    assert.equal(await drawer.getByRole('combobox', { name: 'Switch instance' }).count(), 0);
+    await drawer.focus();
+    await page.keyboard.press('j');
+    assert.equal(new URL(page.url()).hash, '#/' + other.target + '/access');
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    assert.equal(await open.evaluate(element => element === document.activeElement), true);
+    await page.getByRole('button', { name: 'More actions' }).click();
+    await page.getByRole('button', { name: 'Stop', exact: true }).click();
+    await confirm.getByRole('button', { name: 'Stop', exact: true }).click();
+    await page.getByRole('button', { name: /^Running\s*0/ }).waitFor();
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].target, targetId);
+    assert.equal(f.calls[0].action, 'stop');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 420);
+  });
+});
+
+test('compact navigation, constant drawer width, themed select and one log scroll area', options, async t => {
+  const f = fixture();
+  f.target.settings = { section: 'codex', version: '1'.repeat(64), models: [{ model_id: 'alpha', reasoning_efforts: ['high'] }] };
+  f.actions.logs = async () => Array.from({ length: 120 }, (_, i) => 'synthetic log ' + i).join('\n');
+  await withPage(t, f, async (page, base) => {
+    await page.setViewportSize({ width: 1440, height: 768 });
+    await page.goto(base);
+    const sidebar = page.locator('.sidebar');
+    const sort = page.getByLabel('Sort', { exact: true });
+    if (await page.evaluate(() => CSS.supports('appearance', 'base-select'))) {
+      assert.equal(await sort.evaluate(el => getComputedStyle(el, '::picker-icon').display), 'none');
+      await sort.click();
+      assert.ok(await sort.evaluate(el => el.options[1].getBoundingClientRect().top > el.options[0].getBoundingClientRect().bottom));
+      await page.keyboard.press('Escape');
+    }
+    await page.evaluate(() => document.fonts.ready);
+    const iconTops = () => sidebar.locator('.brand img, nav button .icon:first-child, .hub .beacon')
+      .evaluateAll(icons => icons.map(icon => icon.getBoundingClientRect().top));
+    const expandedTops = await iconTops();
+    await sidebar.getByRole('button', { name: 'Collapse sidebar' }).locator('img').click();
+    assert.ok((await sidebar.boundingBox()).width < 90);
+    assert.deepEqual(await iconTops(), expandedTops);
+    await sidebar.locator('.brand img').waitFor();
+    assert.equal(await sidebar.locator('nav button .icon:first-child:visible').count(), 4);
+    await sidebar.getByRole('button', { name: /Program Updates/ }).click();
+    await sidebar.getByRole('button', { name: 'Receivers', exact: true }).click();
+    await sidebar.getByRole('button', { name: 'Expand sidebar' }).locator('img').click();
+    assert.deepEqual(await iconTops(), expandedTops);
+    const logIcon = page.getByRole('article').getByRole('button', { name: 'View Logs' });
+    const logPath = await logIcon.locator('path').getAttribute('d');
+    await page.getByRole('button', { name: 'Open ' + targetId }).click();
+    const panel = page.locator('.drawer');
+    const width = (await panel.boundingBox()).width;
+    await page.getByRole('tab', { name: 'Models & Pricing' }).click();
+    assert.equal((await panel.boundingBox()).width, width);
+    const model = page.getByLabel('Initial model', { exact: true });
+    if (await page.evaluate(() => CSS.supports('appearance', 'base-select'))) {
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        await model.click();
+        assert.ok(await model.evaluate(el => el.matches(':open') &&
+          getComputedStyle(el, '::picker(select)').borderRadius !== '0px' &&
+          getComputedStyle(el.querySelector('option:checked')).backgroundColor !== getComputedStyle(el.querySelector('option:not(:checked)')).backgroundColor));
+        await page.keyboard.press('Escape');
+        await page.locator('select:open').waitFor({ state: 'hidden' });
+        assert.equal(await panel.isVisible(), true);
+      }
+    }
+    await page.getByRole('tab', { name: 'Logs' }).click();
+    assert.equal(await page.getByRole('tab', { name: 'Logs' }).locator('path').getAttribute('d'), logPath);
+    assert.equal((await panel.boundingBox()).width, width);
+    await page.locator('.log-line').first().waitFor();
+    for (const width of [1440, 420]) {
+      await page.setViewportSize({ width, height: 768 });
+      assert.ok(await panel.locator('.content').evaluate(el => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth));
+      assert.ok(await panel.locator('.log-view').evaluate(el => el.scrollHeight > el.clientHeight && el.clientHeight > 100));
+    }
+  });
+});
+
+test('desktop cards open the correct repair field, support search, theme and language changes', options, async t => {
+  const f = fixture();
+  f.target.secrets = { SYNTHETIC_KEY: false };
+  f.state.integrations[0].secrets = ['SYNTHETIC_KEY'];
+  await withPage(t, f, async (page, base) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.goto(base);
+    await page.getByRole('button', { name: 'Enter Value' }).click();
+    const input = page.locator('[data-access-focus="secret:SYNTHETIC_KEY"] input');
+    await input.waitFor();
+    await page.waitForFunction(() => document.activeElement?.closest('[data-access-focus="secret:SYNTHETIC_KEY"]') != null);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Control+k');
+    await page.getByRole('combobox', { name: 'Search commands' }).fill('acceptance');
+    await page.keyboard.press('Enter');
+    await page.getByRole('dialog', { name: targetId }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('combobox', { name: 'Theme' }).selectOption('dark');
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+    await page.getByRole('button', { name: 'Language' }).click();
+    await page.getByRole('combobox', { name: 'Language' }).selectOption('zh-CN');
+    await page.keyboard.press('Escape');
+    await page.getByRole('heading', { name: '接收端' }).waitFor();
+    assert.equal(await page.title(), 'Code Party · Receiver Web UI');
+    assert.deepEqual(f.calls, []);
   });
 });

@@ -1,4 +1,4 @@
-// Readiness is a small, UI-free classification so the sidebar, header and overview
+// Readiness is a small, UI-free classification so the dashboard, header and overview
 // agree on what blocks a receiver. Actions name the direct repair entry; callers own
 // dialogs/navigation and never infer success from a missing field.
 import type { Integration, Target } from '../types.ts';

@@ -2,9 +2,9 @@ import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import { start, switchToDiscovery, uninstall } from '../actions.tsx';
 import { Icon } from '../components/icons.tsx';
-import { Button, copyText, Field, Notice, Section } from '../components/ui.tsx';
-import { t } from '../i18n.ts';
-import { dialog, notify, openAccess, run, selectTab, state } from '../store.ts';
+import { Button, copyText, relativeTime, Field, Notice, Section } from '../components/ui.tsx';
+import { resolvedLang, t } from '../i18n.ts';
+import { dialog, notify, openAccess, run, select, selectTab, state } from '../store.ts';
 import type { Integration, Target } from '../types.ts';
 import { readinessOf, secretLabel, type ReadinessItem } from '../lib/readiness.ts';
 import { BrowseRootsSettings } from './BrowseRootsSettings.tsx';
@@ -12,7 +12,7 @@ import { ConnectionSettings } from './ConnectionSettings.tsx';
 
 const CHECK_ICON: Record<'block' | 'attention' | 'ready', string> = { ready: 'check', attention: 'info', block: 'alert' };
 
-function RepairButton({ item, target, primary = false }: { item: ReadinessItem; target: Target; primary?: boolean }) {
+export function RepairButton({ item, target, primary = false }: { item: ReadinessItem; target: Target; primary?: boolean }) {
   const action = item.action;
   if (!action) return null;
   const icon = action.kind === 'start' ? 'play' : action.kind === 'credential' ? 'key' : action.kind === 'login' ? 'user' : action.kind === 'discovery' ? 'compass' : 'chevron';
@@ -20,8 +20,8 @@ function RepairButton({ item, target, primary = false }: { item: ReadinessItem; 
     if (action.kind === 'credential') dialog.value = 'credential';
     else if (action.kind === 'discovery') void switchToDiscovery(target);
     else if (action.kind === 'start') void start(target);
-    else if (action.kind === 'models') selectTab('models');
-    else openAccess(action.focus);
+    else if (action.kind === 'models') select(target.target, 'models');
+    else openAccess(action.focus, target.target);
   };
   return <Button size="sm" variant={primary ? 'primary' : 'soft'} icon={icon} onClick={run}>{action.label}</Button>;
 }
@@ -71,14 +71,10 @@ export function Overview({ integration, target }: { integration: Integration; ta
   const settings = target.settings;
   const experimental = target.experimental || integration.experimental;
   const hubUrl = target.hubUrl ?? state.value?.hub.url ?? null;
-  const headline = readiness.state === 'ready'
-    ? t('全部就绪', 'All ready')
-    : readiness.blocking
+  const headline = readiness.blocking
       ? t(`${readiness.blocking} 项阻塞`, `${readiness.blocking} blocker(s)`)
       : t(`${readiness.attention} 项待确认`, `${readiness.attention} item(s) to confirm`);
-  const summary = readiness.state === 'ready'
-    ? t(`${readiness.total} 项检查通过，服务状态正常。`, `${readiness.total} checks passed; the service is healthy.`)
-    : readiness.state === 'blocked'
+  const summary = readiness.state === 'blocked'
       ? [
         readiness.attention ? t(`${readiness.attention} 项待确认`, `${readiness.attention} to confirm`) : '',
         t(`${readiness.ready} 项已就绪`, `${readiness.ready} already ready`),
@@ -87,15 +83,14 @@ export function Overview({ integration, target }: { integration: Integration; ta
   return (
     <div class="tab-body">
       {target.needsMigration && <Migrate integration={integration} target={target} />}
-      {experimental && <Notice tone="warn" title={t('实验性接入', 'Experimental Integration')}>{experimental}</Notice>}
 
       <div class="overview-grid">
         <Section title={t('就绪检查', 'Readiness')} icon="shield">
-          <div class={`readiness-summary is-${readiness.state}`} role="status" aria-live="polite">
-            <span class="readiness-mark"><Icon name={readiness.state === 'ready' ? 'check' : readiness.state === 'blocked' ? 'alert' : 'info'} size={18} /></span>
+          {issues.length > 0 && <div class={`readiness-summary is-${readiness.state}`} role="status" aria-live="polite">
+            <span class="readiness-mark"><Icon name={readiness.state === 'blocked' ? 'alert' : 'info'} size={18} /></span>
             <div class="readiness-copy"><strong>{headline}</strong><span>{summary}</span></div>
             {primary?.action && <RepairButton item={primary} target={target} primary />}
-          </div>
+          </div>}
           {issues.length > 0 && (
             <ul class="checklist readiness-open">
               {issues.map(item => (
@@ -114,7 +109,7 @@ export function Overview({ integration, target }: { integration: Integration; ta
             <details class="readiness-details">
               <summary>
                 <Icon name="chevron" size={14} />
-                {readiness.state === 'ready' ? t(`查看全部 ${readiness.total} 项检查`, `View all ${readiness.total} checks`) : t(`查看 ${readyItems.length} 项已就绪检查`, `View ${readyItems.length} ready check(s)`)}
+                {readiness.state === 'ready' ? t(`${readiness.total} 项检查通过`, `${readiness.total} checks passed`) : t(`查看 ${readyItems.length} 项已就绪检查`, `View ${readyItems.length} ready check(s)`)}
               </summary>
               <ul class="checklist">
                 {readyItems.map(item => (
@@ -136,6 +131,9 @@ export function Overview({ integration, target }: { integration: Integration; ta
           description={target.connectionVersion ? t('保存后，启动或重启接收端以应用新设置。', 'Start or restart the receiver after saving to apply changes.') : undefined}>
           {target.connectionVersion && <ConnectionSettings integration={integration} target={target} />}
           <dl class="facts">
+            {experimental && <Fact label={t('实验性接入', 'Experimental')} value={experimental} />}
+            <Fact label={t('接入方式', 'Integration')} value={integration.description} />
+            <Fact label={t('上次事件', 'Last event')} value={relativeTime(target.lastEventAt, resolvedLang.value)} />
             {!target.connectionVersion && <Fact label={t('Hub 地址', 'Hub URL')} value={hubUrl ?? t('未知', 'Unknown')} mono copy={hubUrl} />}
             <Fact label={t('工作区', 'Workspace')} value={target.workspace ?? t('未配置', 'Not configured')} mono copy={target.workspace} />
             {!target.connectionVersion && <Fact label={t('Harness 程序', 'Harness executable')} value={target.executable ?? t('默认查找', 'Auto-detected')} mono copy={target.executable} />}

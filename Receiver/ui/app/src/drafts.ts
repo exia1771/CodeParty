@@ -23,7 +23,7 @@ export function draftFor<S, F>(target: Target, name: string, kind: DraftKind<S, 
   return entry.draft as Signal<Draft<S, F>>;
 }
 
-/** Instances with unsaved edits, for the sidebar dot and the leave-page warning. */
+/** Instances with unsaved edits, for the instance badge and the leave-page warning. */
 export const dirtyTargets = signal<Set<string>>(new Set());
 export function markDirty() {
   const next = new Set<string>();

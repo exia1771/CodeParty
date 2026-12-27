@@ -20,7 +20,7 @@
 
 先按 [`../README.md`](../README.md) 在 `Receiver/` 目录下构建前端，并在 Linux / WSL2 中启动管理页 `bash scripts/service.sh ui --no-open`（访问 `http://127.0.0.1:5619/`；若连接非默认或远程 Hub 且使用 `hhr_` 发现好友，须在启动管理页前先 `export HUB_URL=https://...`）：
 
-1. 在管理页左下角点击 **「接收端凭证」**（**Receiver Credential**）保存 `hhr_` 凭证。
+1. 在管理页导航栏点击 **「接收端凭证」**（**Receiver Credential**）保存 `hhr_` 凭证。
 2. 点击 **「添加接收端」**（**Add Receiver**），选择 `claude-code`，保持默认 Hub 地址并**将配对模式选为「发现好友」**（对话框默认选中「接入 Token」），勾选实验性确认并安装（首次安装会自动执行 `npm ci` 还原 SDK，或在「程序更新」中先行下载）。
 3. 如需代理，先在实例 **「凭据与代理 → 代理」** 中保存代理地址。
 4. 在 **「凭据与代理 → 登录」** 选择认证方式：

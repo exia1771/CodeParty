@@ -61,13 +61,15 @@ export function selectTab(next: Tab) {
   writeHash();
 }
 /** Jump to Credentials & Proxy and focus the control that repairs a blocker. */
-export function openAccess(focus?: string) {
+export function openAccess(focus?: string, target = selected.value) {
+  selected.value = target;
   globalPage.value = null;
   accessFocus.value = focus ?? null;
   tab.value = 'access';
   writeHash();
 }
 export function openUpdates() {
+  select(null, 'overview');
   globalPage.value = 'updates';
 }
 export const targets = computed(() => state.value?.integrations.flatMap(integration => integration.targets.map(target => ({ integration, target }))) ?? []);
@@ -107,7 +109,7 @@ export function ask(request: Omit<ConfirmRequest, 'resolve'>): Promise<{ ok: boo
   return new Promise(resolve => { confirmRequest.value = { ...request, resolve }; });
 }
 
-export type Dialog = 'add' | 'credential' | 'palette' | 'activity' | 'help' | null;
+export type Dialog = 'add' | 'credential' | 'palette' | 'activity' | 'settings' | 'hub' | 'help' | null;
 export const dialog = signal<Dialog>(null);
 
 // ----- refresh and operations ---------------------------------------------------------------
@@ -131,9 +133,9 @@ export async function refresh(timeoutMs = STATE_TIMEOUT_MS): Promise<boolean> {
       state.value = next;
       offline.value = null;
       lastRefresh.value = Date.now();
-      // Land on something useful: the first instance, unless the hash names a real one.
+      // A bare URL opens the dashboard. Keep deep links until the instance disappears.
       const all = next.integrations.flatMap(item => item.targets.map(target => target.target));
-      if (!selected.value || !all.includes(selected.value)) selected.value = all[0] ?? null;
+      if (selected.value && !all.includes(selected.value)) selected.value = null;
     });
     writeHash();
     for (const listener of listeners) listener(next);

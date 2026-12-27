@@ -20,7 +20,7 @@ Connect a local [MiniMax Code](https://github.com/MiniMax-AI/minimax-code) insta
 
 ### 1. Web Console
 
-1. Save the **Receiver Credential** (`hhr_`) at the bottom-left of the Receiver console, or prepare an access token.
+1. Save the **Receiver Credential** (`hhr_`) in the Receiver console navigation menu, or prepare an access token.
 2. Open **Program Updates** and download/select `mcode`. The official installer layout (default `~/.minimax-code`, overridable with `MCODE_INSTALL_DIR`) and the global npm package `@minimax-ai/code` are supported. You may also skip the download and select a local `mcode` when adding the receiver.
 3. Click **Add Receiver**, choose **MiniMax Code**, confirm the experimental notice, and install. On Linux / WSL2 the default service is `harnesshub-minimax-code`; named instances append `-<instance>`.
 4. Configure a proxy if needed under **Credentials & Proxy**, then choose `cn`, `global`, or `api_key`.

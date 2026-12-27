@@ -36,14 +36,10 @@ export function t<T>(zh: T, en: T): T {
   return langMsg(zh, en, resolvedLang.value);
 }
 
-export function pageTitle(lang: Lang): string {
-  return lang === 'zh-CN' ? 'Code Party · 接收端驿站' : 'Code Party · Receiver Station';
-}
-
 export function applyLang(lang: Lang = resolvedLang.value) {
   if (typeof document !== 'undefined') {
     document.documentElement.lang = intlLocale(lang);
-    document.title = pageTitle(lang);
+    document.title = 'Code Party · Receiver Web UI';
   }
 }
 

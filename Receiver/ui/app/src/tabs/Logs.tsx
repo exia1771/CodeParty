@@ -56,7 +56,7 @@ export function Logs({ target }: { target: Target }) {
           <Icon name="search" size={16} />
           <input ref={filterRef} class="input" value={filter} placeholder={t('筛选日志', 'Filter logs')} aria-label={t('筛选日志', 'Filter logs')} spellcheck={false}
             onInput={event => setFilter((event.currentTarget as HTMLInputElement).value)}
-            onKeyDown={event => { if (event.key === 'Escape') { setFilter(''); (event.currentTarget as HTMLInputElement).blur(); } }} />
+            onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setFilter(''); (event.currentTarget as HTMLInputElement).blur(); } }} />
           {!filter && <Kbd>/</Kbd>}
         </div>
         <div class="log-levels" role="group" aria-label={t('级别', 'Levels')}>

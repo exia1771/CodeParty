@@ -147,9 +147,9 @@ export async function switchUpgrade(plan, { manager, requestId, exec, serial, st
           }
           fail(`${instance.target} 重启和恢复未确认，请检查程序位置及服务状态。`, `Check the executable and service for ${instance.target}. Restart and recovery unconfirmed.`);
         }
-        return true;
+        return running.map(item => item.instance);
       });
-      if (done) return;
+      if (done) return { restarted: done, installId: after.install_id };
       if (Date.now() >= deadline) fail('等待接收端空闲超时，未切换。', 'Timed out waiting for idle receivers. No switch made.');
       await sleep(1500);
     }

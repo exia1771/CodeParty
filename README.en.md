@@ -129,7 +129,7 @@ For a remote or custom-port Hub, use `up --hub-url <url>` or set `HUB_URL` befor
 ### Add a receiver as a friend
 
 1. In the Hub desktop client sidebar, open **Discover Friends → Receiver Credential** and generate and copy a `hhr_` credential (shown only once).
-2. Open **Receiver Credential** in the bottom-left corner of the Receiver console, paste the credential, and save it.
+2. Open **Receiver Credential** in the navigation menu of the Receiver console, paste the credential, and save it.
 3. Click **Add Receiver**, select the harness type and executable, choose **Friend Discovery** pairing mode, confirm the experimental integration, and install.
 4. In the instance's **Credentials & Proxy** tab, complete official sign-in or save an API key (save proxy settings first if needed).
 5. Return to **Discover Friends** in Hub and click **Add Friend** to start chatting.
@@ -167,9 +167,9 @@ Open **All Settings → Appearance** to configure themes, frosted-glass material
 
 Browser Use live observation is experimental and off by default. Enable it under **All Settings → Labs**; ordinary web artifacts and live web drafts are unaffected.
 
-Behind the scenes, the local **[Receiver Console](Receiver/README.en.md)** manages each harness's system service, readiness checks, one-click CLI updates, model allowlists, and per-million-token cost estimates—with built-in Chinese and English switching in the sidebar:
+Behind the scenes, the local **[Receiver Web UI](Receiver/README.en.md)** manages each harness's system service, readiness checks, one-click CLI updates, model allowlists, and per-million-token cost estimates—with built-in Chinese and English switching in the sidebar:
 
-| Receiver Instance Overview & Readiness Checks (简体中文) | Models & Pricing Catalog & Cost Estimates (English) |
+| Receiver Dashboard & Status (简体中文) | Models & Pricing Catalog & Cost Estimates (English) |
 | --- | --- |
 | ![Receiver Overview (简体中文)](docs/images/receiver-overview.png) | ![Receiver Models & Pricing (English)](docs/images/receiver-models.png) |
 

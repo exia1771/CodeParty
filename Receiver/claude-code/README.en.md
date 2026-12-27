@@ -20,7 +20,7 @@ Drives Claude Code inside an isolated `CLAUDE_CONFIG_DIR` via the official [`@an
 
 First build the frontend in `Receiver/` and launch the web console on Linux / WSL2 with `bash scripts/service.sh ui --no-open` (`http://127.0.0.1:5619/`; export `HUB_URL=https://...` before starting the console if connecting to a non-default or remote Hub with `hhr_` discovery) as described in [`../README.en.md`](../README.en.md):
 
-1. Click **Receiver Credential** (**「接收端凭证」**) in the bottom-left corner and save your `hhr_` credential.
+1. Click **Receiver Credential** (**「接收端凭证」**) in the navigation menu and save your `hhr_` credential.
 2. Click **Add Receiver** (**「添加接收端」**), select `claude-code`, keep the default Hub URL and **select the "Friend Discovery"（「发现好友」）mode** (the dialog defaults to "Access Token"), confirm the experimental integration checkbox, and install (first-time installation automatically runs `npm ci` to restore the SDK, or you can pre-install via **Program Updates**).
 3. If your network requires a proxy, save it first under **Credentials & Proxy → Proxy**.
 4. Under **Credentials & Proxy → Sign In**, choose an authentication method:

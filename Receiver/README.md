@@ -12,7 +12,7 @@
 ## 环境要求与平台支持
 
 - **Node.js**：[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download) 及 `npm`（Windows PowerShell 下建议使用 `npm.cmd`，避免被 PowerShell 执行策略拦截 `npm.ps1`）。
-- **界面与 CLI 语言**：管理页与命令行完整支持**简体中文**与 **English**。管理页（**Code Party · 接收端驿站** / **Receiver Station**）默认根据浏览器首选语言自动选择（`zh*` 使用中文，其余使用英文），也可在侧边栏左下角的 **「显示语言」**（**Language**：`跟随系统` / `简体中文` / `English`）或命令面板（`Ctrl+K` → 切换语言）中随时切换并持久化至 `localStorage['receiver-ui-lang']`（支持通过 `?lang=en` 或 `?lang=zh-CN` 临时预览而不改写已存偏好）。各 CLI 脚本（`scripts/service.sh`、`scripts/windows-service.mjs`、`ui/server.mjs`、`scripts/harness-updates-cli.mjs`）均支持 `--lang auto|zh-CN|en` 与环境变量 `HARNESSHUB_LANG`。未指定时依次检查 `LC_ALL`、`LC_MESSAGES`、`LANGUAGE` 和 `LANG`；Node.js 入口随后参考系统 `Intl`，Bash 脚本无可用 locale 时回退英文。
+- **界面与 CLI 语言**：管理页与命令行完整支持**简体中文**与 **English**。管理页（**Code Party · Receiver Web UI**）默认根据浏览器首选语言自动选择（`zh*` 使用中文，其余使用英文），也可在右上角设置中的 **「显示语言」**（**Language**：`跟随系统` / `简体中文` / `English`）或命令面板（`Ctrl+K` → 切换语言）中随时切换并持久化至 `localStorage['receiver-ui-lang']`（支持通过 `?lang=en` 或 `?lang=zh-CN` 临时预览而不改写已存偏好）。各 CLI 脚本（`scripts/service.sh`、`scripts/windows-service.mjs`、`ui/server.mjs`、`scripts/harness-updates-cli.mjs`）均支持 `--lang auto|zh-CN|en` 与环境变量 `HARNESSHUB_LANG`。未指定时依次检查 `LC_ALL`、`LC_MESSAGES`、`LANGUAGE` 和 `LANG`；Node.js 入口随后参考系统 `Intl`，Bash 脚本无可用 locale 时回退英文。
 - **平台与适配器范围**：
   - **原生 Windows**：支持 **Codex**、**Antigravity**、**DeepSeek Harness**；**MiniMax Code** 为实验性接线，兼容 fixture 已加入但尚未在真实 Windows 宿主运行（**不支持 Claude Code**）。可在管理页「程序更新」按官方 Windows 来源下载并安装，也可沿用本机已安装的 CLI。
   - **Linux / WSL2**：五个适配器均已接线，可在管理页「程序更新」一键下载安装 CLI；**MiniMax Code 仅完成协议探测，真实账号回合待验证**。npm 前台总控无需 systemd。
@@ -104,10 +104,12 @@ Windows PowerShell 使用 `codeparty-receiver.cmd up` 和相同参数。Windows 
 
 ### 安装或选择 Harness 程序
 
-- **管理页一键下载（Linux / WSL2，以及 Windows 的 Codex、Antigravity、DSH）**：在管理页左下角打开 **「程序更新」**（**Program Updates**），在目标程序行点击 **「下载」**（**Download**）。管理页按该接入声明的官方来源下载、校验并安装到管理服务专用的 `programs/<接入名>/<版本>/` 目录下，不改写系统 `PATH`。当状态显示「已安装」后，即可在「添加接收端」中直接选用，日后也可在此处检查更新并切换新版本。Claude Code 仍仅支持 Linux / WSL2，不会在 Windows 显示为可下载。
+- **管理页一键下载（Linux / WSL2，以及 Windows 的 Codex、Antigravity、DSH）**：在管理页导航栏打开 **「程序更新」**（**Program Updates**），在目标程序行点击 **「下载」**（**Download**）。管理页按该接入声明的官方来源下载、校验并安装到管理服务专用的 `programs/<接入名>/<版本>/` 目录下，不改写系统 `PATH`。当状态显示「已安装」后，即可在「添加接收端」中直接选用，日后也可在此处检查更新并切换新版本。Claude Code 仍仅支持 Linux / WSL2，不会在 Windows 显示为可下载。
 - **沿用本机程序**：不使用管理页下载时，可先按上游文档安装 CLI，再在「添加接收端」的「程序位置」中选择检测到的路径或手动填入绝对路径。
 
-对已绑定实例的管理页安装，点击 **「更新」** 或 **「全部更新」** 后，Receiver 会安装并核对新版，再切换使用该旧版的实例。运行中的实例空闲后自动重启，已停止的实例下次启动使用新版。新版已在本机时直接复用。其他路径和版本的实例保持原配置，旧版仍可在「概览 → 程序位置」选择。
+对已绑定实例的管理页安装，点击 **「更新」** 或 **「全部更新」** 后，Receiver 会安装并核对新版，再切换使用该旧版的实例。运行中的实例空闲后自动重启，已停止的实例下次启动使用新版。新版已在本机时直接复用。
+
+确认重启的实例都在运行新版后，Receiver 自动删除本次替换且已无人使用的旧版。没有实例重启、启动未确认或仍有实例引用旧版时，旧版会保留。在 **「程序更新」** 中可点击未关联版本旁的垃圾桶，核对版本和路径后永久删除该版本。删除仅限管理页安装的程序，不影响实例配置和会话。
 
 使用接收端专用 **Codex Windows 独立版**（含 WSL 调用 Windows 程序）时，在「程序更新」点「检查更新」，再点 Codex 行的「更新」或「全部更新」。仅识别 `HarnessHub/harnesshub-codex-app-server/cli/<版本>/` 下的 `codex.exe` 或 `bin/codex.exe`。接收端通过 curl 获取 OpenAI 官方 GitHub 稳定版，核对 SHA-256 后用 tar 解包到同级新版本目录，验证实际版本后按上述规则切换。旧目录保留，需回退时可在「概览 → 程序位置」手动指定原路径。桌面版和其他自定义位置不受影响。
 
@@ -116,7 +118,7 @@ Windows PowerShell 使用 `codeparty-receiver.cmd up` 和相同参数。Windows 
 ### 添加接收端并加为好友
 
 1. 在 Hub 桌面客户端左侧进入 **「发现好友 → 接收端凭证」**（**Discover Friends → Receiver Credential**），生成并复制 `hhr_` 凭证。
-2. 在 Receiver 管理页左下角点击 **「接收端凭证」**（**Receiver Credential**）粘贴保存。
+2. 在 Receiver 管理页导航栏点击 **「接收端凭证」**（**Receiver Credential**）粘贴保存。
 3. 点击 **「添加接收端」**（**Add Receiver**），选定 Harness 与程序位置，保持默认 Hub 地址并**将配对模式选为「发现好友」**（或使用默认的「接入 Token」模式粘贴已有好友的单次 Token），勾选实验性接口确认后安装。
 4. 在实例的 **「凭据与代理」**（**Credentials & Proxy**）页签完成官方登录或录入 API Key（需代理时先保存实例代理）。
 5. 回到 Hub 客户端 **「发现好友」**，点击 **「加为好友」**（**Add Friend**）。

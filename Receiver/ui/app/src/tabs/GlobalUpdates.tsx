@@ -6,7 +6,7 @@ import { Icon } from '../components/icons.tsx';
 import { Button, IconButton, Modal } from '../components/ui.tsx';
 import { langMsg, resolvedLang, t, type Lang } from '../i18n.ts';
 import { intlLocale } from '../lib/i18n.ts';
-import { ask, busy as siteBusy, notify, offline, onState, refresh, state } from '../store.ts';
+import { ask, busy as siteBusy, notify, offline, onState, refresh, run, state } from '../store.ts';
 import {
   canRequestMaintenance, canRestoreInstall, checkFailureMessage, didNotSubmitUpdate, installStatus, installWriteBlocked,
   instancesGone, jobInProgress, matchesUpdateJob, serverManagedJob, serviceStopped,
@@ -85,6 +85,10 @@ function reporter(key: string): Reporter {
 
 function waitFor(check: () => boolean | null, timeoutMs: number, intervalMs = 2000): Promise<boolean> {
   return waitForFresh(refresh, check, timeoutMs, intervalMs);
+}
+
+export function updateRows() {
+  return programRows(state.value?.updates?.programs ?? [], state.value?.integrations ?? [], allJobs());
 }
 
 function allJobs(): HarnessUpdateJob[] {
@@ -466,6 +470,22 @@ async function updateRow(row: ProgramRow, control: OperationControl, lang: Lang)
   }
 }
 
+async function removeProgram(row: ProgramRow) {
+  if (locked() || !row.removable || !row.managed) return;
+  const { version, path } = row.managed;
+  const title = t('删除 ', 'Delete ') + row.name + ' ' + version;
+  const answer = await ask({
+    title, danger: true, confirm: t('确认删除', 'Confirm Delete'),
+    body: <p>{t('将永久删除此版本的安装目录。其他版本和接收端配置会保留。', 'Permanently delete this installation directory. Other versions and receiver settings will be kept.')}
+      <br /><code>{path}</code></p>,
+  });
+  if (answer.ok) await run(title, '/api/harness-program-remove', { integration: row.provider.integration, version, execute: true });
+}
+
+function cleanupNotice(lang: Lang) {
+  return langMsg('新版启动成功后，将自动删除不再使用的旧版。', 'After a successful restart, the previous version is deleted if unused.', lang);
+}
+
 async function updateOne(row: ProgramRow) {
   const toVersion = row.upgrade?.toVersion ?? row.card?.install.candidate_version;
   if (locked() || row.action !== 'update' || !toVersion) return;
@@ -474,7 +494,8 @@ async function updateOne(row: ProgramRow) {
     title: langMsg('更新 ', 'Update ', lang) + row.name,
     body: row.upgrade
       ? <p>{langMsg(`切换到 ${toVersion}，运行中的接收端将在空闲后重启。`, `Switch to ${toVersion}. Running receivers will restart when idle.`, lang)}<br />
-        <code>{row.upgrade.targets.map(item => item.target).join(', ')}</code></p>
+        <code>{row.upgrade.targets.map(item => item.target).join(', ')}</code>
+        {!row.card?.install.standalone_upgrade && <><br />{cleanupNotice(lang)}</>}</p>
       : lang === 'zh-CN'
         ? <p>更新到 <code>{toVersion}</code>。可能短暂停止并恢复相关接收端。</p>
         : <p>Update to <code>{toVersion}</code>. Related receivers may restart briefly.</p>,
@@ -495,7 +516,8 @@ async function updateAll(rows: ProgramRow[]) {
   const lang = resolvedLang.value;
   const answer = await ask({
     title: langMsg(`更新 ${updateable.length} 个程序`, `Update ${updateable.length} program(s)`, lang),
-    body: <p>{langMsg('逐个更新所有可更新的程序，必要时短暂停止并恢复相关接收端。', 'Update all eligible programs sequentially, restarting related receivers if needed.', lang)}</p>,
+    body: <p>{langMsg('逐个更新所有可更新的程序，必要时短暂停止并恢复相关接收端。', 'Update all eligible programs sequentially, restarting related receivers if needed.', lang)}
+      {updateable.some(row => row.upgrade && !row.card?.install.standalone_upgrade) && <><br />{cleanupNotice(lang)}</>}</p>,
     confirm: langMsg('确认全部更新', 'Confirm Update All', lang),
   });
   if (!answer.ok) return;
@@ -850,7 +872,7 @@ function rowStatus(row: ProgramRow, lang: Lang, download = activeDownloadForRow(
   if (row.managed && !install?.standalone_upgrade && row.action !== 'update') {
     const label = row.card ? langMsg(`已关联 ${row.card.targets.length} 个实例`, `Receivers: ${row.card.targets.length}`, lang)
       : row.action === 'install-newer' ? langMsg('可安装 ', 'Installable ', lang) + row.managed.candidate_version
-        : langMsg('已安装', 'Installed', lang);
+        : row.removable ? langMsg('未关联', 'Unassigned', lang) : langMsg('已关联', 'Assigned', lang);
     return [label, failure].filter(Boolean).join(' · ');
   }
   if (!install) return [row.path ? langMsg('版本未知', 'Version unknown', lang) : langMsg('未配置', 'Not configured', lang), failure].filter(Boolean).join(' · ');
@@ -869,7 +891,7 @@ export function GlobalUpdates() {
   const lang = resolvedLang.value;
   const [logRow, setLogRow] = useState<ProgramRow | null>(null);
   const [showProxy, setShowProxy] = useState(false);
-  const rows = programRows(state.value?.updates?.programs ?? [], state.value?.integrations ?? [], allJobs());
+  const rows = updateRows();
   const capabilities = state.value?.capabilities;
   const updateable = rows.filter(row => row.action === 'update');
   const updateFailures = [...new Map(rows.flatMap(row => {
@@ -957,6 +979,8 @@ export function GlobalUpdates() {
                     : row.action === 'update' ? t('更新', 'Update') : row.action === 'install-newer' ? t('安装新版', 'Install Newer') : t('下载', 'Download')}
                 </Button>}
                 <IconButton icon="scroll" size="sm" label={row.name + t(' 日志', ' Logs')} onClick={() => setLogRow(row)} />
+                {row.removable && <IconButton icon="trash" size="sm" variant="danger" disabled={disabled || running}
+                  label={t('删除 ', 'Delete ') + row.name + ' ' + row.version} onClick={() => void removeProgram(row)} />}
               </div>
             </li>
           );

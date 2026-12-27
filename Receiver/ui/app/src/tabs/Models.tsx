@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { signal } from '@preact/signals';
 import { draftFor, markDirty } from '../drafts.ts';
 import { beginSave, canSave, editDraft, endSave, reloadDraft } from '../lib/draft.ts';
 import {
-  codexSpeedOptions, effortColumns, effortLabel, formToSettings, jsonToSettingsForm, MAX_MODELS, MAX_PRICES, modelLimits, newModelRow, newPriceRow,
-  PRICE_FIELDS, priceFieldLabel, settingsKind, settingsProblems, settingsToJson, speedLabel, unpricedModels, type ModelRow, type PriceRow, type SettingsForm,
+  codexSpeedOptions, effortLabel, formToSettings, jsonToSettingsForm, MAX_MODELS, MAX_PRICES, modelEfforts, modelImportKey, modelLimits, newModelRow, newPriceRow,
+  PRICE_FIELDS, priceFieldLabel, settingsKind, settingsProblems, settingsToJson, speedLabel, supportedSettings, unpricedModels, type ModelRow, type PriceRow, type SettingsForm,
 } from '../lib/settings.ts';
+import { EffortPicker } from '../components/EffortPicker.tsx';
+import { SuggestionInput } from '../components/Picker.tsx';
 import { Icon } from '../components/icons.tsx';
 import { RestartNotice } from '../components/AppliedState.tsx';
 import { Button, Field, IconButton, JsonEditor, Notice, SaveBar, Section, Segmented, Switch } from '../components/ui.tsx';
@@ -16,219 +19,160 @@ import { modelCatalogReader } from '../lib/native-model-catalog.ts';
 
 const CURRENCIES = ['USD', 'CNY', 'EUR', 'JPY', 'GBP', 'HKD'];
 
-function ContextCells({ form, row, index, codex, setRow }: {
-  form: SettingsForm; row: ModelRow; index: number; codex: boolean;
-  setRow: (key: string, patch: Partial<ModelRow>) => void;
-}) {
-  const limits = modelLimits(form, row);
-  const label = row.model_id || t(`第 ${index + 1} 行`, `Row ${index + 1}`);
-  if (codex) {
-    return (['contextWindowTokens', 'autoCompactTokenLimit'] as const).map(key => {
-      const isWindow = key === 'contextWindowTokens';
-      return <td class="matrix-limit" key={key}>
-        <input class="input mono" type="number" min={1} step={1} value={(isWindow ? limits.window : limits.compact) ?? ''}
-          aria-label={`${label} ${isWindow ? t('上下文窗口', 'Context window') : t('自动压缩阈值', 'Auto-compact at')}`}
-          placeholder={t('沿用原生', 'Native')}
-          onInput={event => setRow(row.key, { [key]: event.currentTarget.value ? event.currentTarget.valueAsNumber : null })} />
-      </td>;
-    });
+type CatalogProps = { form: SettingsForm; update: (form: SettingsForm) => void };
+
+function Pricing({ form, update, id, price }: CatalogProps & { id: string; price?: PriceRow }) {
+  const lang = resolvedLang.value;
+  const disabled = !price && (!id || form.prices.length >= MAX_PRICES);
+  function edit(patch: (current: PriceRow) => PriceRow) {
+    if (price) {
+      update({ ...form, prices: form.prices.map(item => item === price ? patch(item) : item) });
+    } else if (form.prices.length < MAX_PRICES) {
+      update({ ...form, prices: [...form.prices, patch(newPriceRow(id, form.prices.at(-1)?.currency))] });
+    } else priceLimit();
   }
-  return <td class="matrix-limit">
-    <select class="input" value={limits.window ?? ''} aria-label={`${label} ${t('上下文窗口', 'Context window')}`}
-      onChange={event => setRow(row.key, { contextWindowTokens: event.currentTarget.value ? Number(event.currentTarget.value) : null })}>
-      <option value="1000000">1M</option>
-      <option value="400000">400K</option>
-      <option value="">{t('沿用原生', 'Native')}</option>
-      {limits.window != null && ![1_000_000, 400_000].includes(limits.window) &&
-        <option value={limits.window}>{limits.window.toLocaleString(resolvedLang.value)}</option>}
-    </select>
-  </td>;
+  return <div class="price-fields">
+    <Field label={t('币种', 'Currency')}>
+      <SuggestionInput choices={CURRENCIES} value={price?.currency ?? ''} maxLength={3}
+        label={id + t(' 币种', ' currency')} placeholder={price ? 'USD' : '—'} disabled={disabled}
+        onValue={value => edit(item => ({ ...item, currency: value.toUpperCase() }))} />
+    </Field>
+    {PRICE_FIELDS.map(([field]) => {
+      const label = priceFieldLabel(field, lang);
+      return <Field key={field} label={label}>
+        <input class="input mono num" inputMode="decimal" value={price?.amounts[field] ?? ''} maxLength={25} spellcheck={false}
+          disabled={disabled} aria-label={t(`${id} ${label}每百万 Token 单价`, `${id} ${label} per 1M tokens`)} placeholder="—"
+          onInput={event => edit(item => ({ ...item, amounts: { ...item.amounts, [field]: event.currentTarget.value } }))} />
+      </Field>;
+    })}
+    {price && <Button size="sm" variant="ghost"
+      aria-label={t(`移除 ${id || '这一行'} 的价格`, `Remove price for ${id || 'row'}`)}
+      title={t('清除价格', 'Clear price')} onClick={() => update({ ...form, prices: form.prices.filter(item => item !== price) })}>
+      {t('清除价格', 'Clear price')}
+    </Button>}
+  </div>;
 }
 
-function Matrix({ form, update, codex, minimax }: {
-  form: SettingsForm; update: (form: SettingsForm) => void; codex: boolean; minimax: boolean;
+function priceLimit() {
+  notify(false, t('添加价格', 'Add Price'), t(`最多配置 ${MAX_PRICES} 组价格。`, `At most ${MAX_PRICES} price entries supported.`));
+}
+
+function Catalog({ form, update, codex, minimax, available, loading }: CatalogProps & {
+  codex: boolean; minimax: boolean; available: Map<string, string[]>; loading: boolean;
 }) {
-  const lang = resolvedLang.value;
-  const columns = effortColumns(form);
-  const [custom, setCustom] = useState('');
   const focusNext = useRef<string | null>(null);
+  const [editingPrice, setEditingPrice] = useState<string | null>(null);
   useEffect(() => {
     if (!focusNext.current) return;
     document.querySelector<HTMLInputElement>(`[data-model-row="${focusNext.current}"]`)?.focus();
     focusNext.current = null;
   });
-  const setRow = (key: string, patch: Partial<ModelRow>) => update({ ...form, models: form.models.map(row => row.key === key ? { ...row, ...patch } : row) });
-  const toggle = (row: ModelRow, effort: string) => setRow(row.key, {
-    efforts: row.efforts.includes(effort) ? row.efforts.filter(item => item !== effort) : [...row.efforts, effort], noEffort: false,
-  });
-  const toggleColumn = (effort: string) => {
-    const rows = form.models.filter(row => !row.noEffort);
-    const all = rows.length > 0 && rows.every(row => row.efforts.includes(effort));
-    update({ ...form, models: form.models.map(row => row.noEffort ? row : { ...row, efforts: all ? row.efforts.filter(item => item !== effort) : [...new Set([...row.efforts, effort])] }) });
+  // Prices follow the ID in the native usage receipt, not the provider.
+  // Preserve unmatched prices (including duplicates being corrected in JSON).
+  const ids = new Set(form.models.map(row => row.model_id.trim()).filter(Boolean));
+  const prices = new Map<string, PriceRow>();
+  const standalone: PriceRow[] = [];
+  for (const price of form.prices) {
+    const id = price.model_id.trim();
+    if (price.key !== editingPrice && ids.has(id) && !prices.has(id)) prices.set(id, price);
+    else standalone.push(price);
+  }
+  const missing = unpricedModels(form);
+  const addPrices = (ids: string[]) => {
+    const room = MAX_PRICES - form.prices.length;
+    if (room <= 0) return priceLimit();
+    const added = ids.slice(0, room).map(id => newPriceRow(id, form.prices.at(-1)?.currency));
+    if (!ids[0]) focusNext.current = added[0].key;
+    update({ ...form, prices: [...form.prices, ...added] });
   };
-  const addRow = (after?: string) => {
+  const insert = (index = form.models.length, source?: ModelRow) => {
     if (form.models.length >= MAX_MODELS) return notify(false, t('添加模型', 'Add Model'), t(`最多配置 ${MAX_MODELS} 个模型。`, `At most ${MAX_MODELS} models supported.`));
-    const row = newModelRow('', ['medium']);
-    const index = after ? form.models.findIndex(item => item.key === after) + 1 : form.models.length;
+    const row = source ? { ...source, ...newModelRow(source.model_id + '-copy'), provider: source.provider } : newModelRow();
     const models = [...form.models];
     models.splice(index, 0, row);
     focusNext.current = row.key;
     update({ ...form, models });
   };
-  const addColumn = () => {
-    const value = custom.trim();
-    if (!value || columns.includes(value)) { setCustom(''); return; }
-    update({ ...form, extraEfforts: [...form.extraEfforts, value] });
-    setCustom('');
-  };
 
-  if (form.models.length === 0) {
-    return (
-      <div class="empty-block">
-        <Icon name="chip" size={28} />
-        <p>{t('还没有提供给 Hub 的模型。添加后，Hub 好友设置里可以为这位好友选模型和思考级别。', 'No models exposed to Hub yet. Once added, Hub friend settings can select a model and reasoning effort.')}</p>
-        <Button variant="primary" icon="plus" onClick={() => addRow()}>{t('添加第一个模型', 'Add First Model')}</Button>
-      </div>
-    );
-  }
-  return (
-    <div class="matrix-wrap">
-      <table class="matrix">
-        <thead>
-          <tr>
-            {codex && <th class="matrix-provider">{t('Provider（可选）', 'Provider (opt.)')}</th>}
-            <th class="matrix-model">{t('模型 ID', 'Model ID')}</th>
-            {(codex || minimax) && <th class="matrix-limit">{t('上下文窗口', 'Context window')}</th>}
-            {codex && <th class="matrix-limit">{t('自动压缩阈值', 'Auto-compact at')}</th>}
-            <th class="matrix-none" title={t('这个模型没有可调的思考级别', 'No adjustable reasoning levels')}>{t('无级别', 'None')}</th>
-            {columns.map(effort => (
-              <th>
-                <button type="button" class="matrix-col" title={t(`为全部模型切换 ${effortLabel(effort, lang)}`, `Toggle ${effortLabel(effort, lang)} for all models`)} onClick={() => toggleColumn(effort)}>{effortLabel(effort, lang)}</button>
-              </th>
-            ))}
-            <th class="matrix-add">
-              <input class="input input-sm mono" value={custom} placeholder={t('+ 级别', '+ level')} aria-label={t('添加自定义思考级别列', 'Add custom reasoning level column')} maxLength={64} spellcheck={false}
-                onInput={event => setCustom((event.currentTarget as HTMLInputElement).value)}
-                onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addColumn(); } }} onBlur={addColumn} />
-            </th>
-            <th class="matrix-tools" aria-label={t('操作', 'Actions')} />
-          </tr>
-        </thead>
-        <tbody>
-          {form.models.map((row, index) => (
-            <tr key={row.key} class={!row.noEffort && row.efforts.length === 0 ? 'is-invalid' : ''}>
-              {codex && <td class="matrix-provider">
-                <input class="input mono" value={row.provider} maxLength={128} spellcheck={false}
-                  aria-label={t(`Provider 第 ${index + 1} 行`, `Provider row ${index + 1}`)} placeholder={t('沿用原生提供方', 'Native provider')}
-                  onInput={event => setRow(row.key, { provider: (event.currentTarget as HTMLInputElement).value })} />
-              </td>}
-              <td class="matrix-model">
-                <input class="input mono" data-model-row={row.key} value={row.model_id} maxLength={512} spellcheck={false}
-                  aria-label={t(`模型 ID 第 ${index + 1} 行`, `Model ID row ${index + 1}`)} placeholder={form.dsh ? '["provider","model-id"]' : t('原生模型 ID', 'Native model ID')}
-                  onInput={event => setRow(row.key, { model_id: (event.currentTarget as HTMLInputElement).value })}
-                  onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addRow(row.key); } }} />
-              </td>
-              {(codex || minimax) && <ContextCells form={form} row={row} index={index} codex={codex} setRow={setRow} />}
-              <td class="matrix-none">
-                <button type="button" class={`cell ${row.noEffort ? 'on' : ''}`} aria-pressed={row.noEffort} aria-label={t(`${row.model_id || `第 ${index + 1} 行`} 无可调思考级别`, `${row.model_id || `row ${index + 1}`} has no adjustable efforts`)}
-                  onClick={() => setRow(row.key, { noEffort: !row.noEffort })}><Icon name={row.noEffort ? 'check' : 'dots'} size={14} /></button>
-              </td>
-              {columns.map(effort => {
-                const on = !row.noEffort && row.efforts.includes(effort);
-                return (
-                  <td>
-                    <button type="button" class={`cell ${on ? 'on' : ''}`} disabled={row.noEffort} aria-pressed={on}
-                      aria-label={t(`${row.model_id || `第 ${index + 1} 行`} 允许 ${effortLabel(effort, lang)}`, `${row.model_id || `row ${index + 1}`} allow ${effortLabel(effort, lang)}`)} onClick={() => toggle(row, effort)}>
-                      {on ? <Icon name="check" size={14} /> : null}
-                    </button>
-                  </td>
-                );
-              })}
-              <td />
-              <td class="matrix-tools">
-                <IconButton icon="duplicate" size="sm" label={t('复制这一行', 'Duplicate row')} onClick={() => {
-                  if (form.models.length >= MAX_MODELS) return notify(false, t('添加模型', 'Add Model'), t(`最多配置 ${MAX_MODELS} 个模型。`, `At most ${MAX_MODELS} models supported.`));
-                  const copy = { ...row, key: newModelRow().key, model_id: `${row.model_id}-copy`, efforts: [...row.efforts] };
-                  const models = [...form.models];
-                  models.splice(index + 1, 0, copy);
-                  focusNext.current = copy.key;
-                  update({ ...form, models });
+  return <>
+    <div class="catalog">
+      {form.models.map((row, index) => {
+        const id = row.model_id.trim();
+        const label = id || t(`第 ${index + 1} 行`, `Row ${index + 1}`);
+        const limits = modelLimits(form, row);
+        const choices = available.get(modelImportKey(row, form.dsh)) ?? [];
+        const set = (patch: Partial<ModelRow>) => update({ ...form, models: form.models.map(item => item === row ? { ...row, ...patch } : item) });
+        return <div class="catalog-row" key={row.key}>
+          <div class={'model-fields' + (codex ? ' is-codex' : minimax ? ' is-minimax' : '')}>
+            <Field label={t('模型 ID', 'Model ID')}>
+              <input class="input mono" data-model-row={row.key} value={row.model_id} maxLength={512} spellcheck={false}
+                aria-label={t(`模型 ID 第 ${index + 1} 行`, `Model ID row ${index + 1}`)} placeholder={form.dsh ? '["provider","model-id"]' : t('原生模型 ID', 'Native model ID')}
+                onInput={event => set({ model_id: event.currentTarget.value })}
+                onKeyDown={event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); insert(index + 1); } }} />
+            </Field>
+            {codex && <Field label="Provider">
+              <input class="input mono" value={row.provider} maxLength={128} spellcheck={false}
+                aria-label={t(`Provider 第 ${index + 1} 行`, `Provider row ${index + 1}`)} placeholder={t('沿用原生', 'Native')}
+                onInput={event => set({ provider: event.currentTarget.value })} />
+            </Field>}
+            {codex && (['contextWindowTokens', 'autoCompactTokenLimit'] as const).map(key => {
+              const isWindow = key === 'contextWindowTokens';
+              const title = isWindow ? t('上下文窗口', 'Context window') : t('自动压缩阈值', 'Auto-compact at');
+              return <Field key={key} label={isWindow ? title : t('自动压缩阈值', 'Auto-compact')}>
+                <input class="input mono" type="number" min={1} step={1} value={(isWindow ? limits.window : limits.compact) ?? ''}
+                  aria-label={label + ' ' + title} placeholder={t('沿用原生', 'Native')}
+                  onInput={event => set({ [key]: event.currentTarget.value ? event.currentTarget.valueAsNumber : null })} />
+              </Field>;
+            })}
+            {minimax && <Field label={t('上下文窗口', 'Context window')}>
+              <select class="input" value={limits.window ?? ''} aria-label={label + t(' 上下文窗口', ' Context window')}
+                onChange={event => set({ contextWindowTokens: event.currentTarget.value ? Number(event.currentTarget.value) : null })}>
+                <option value="1000000">1M</option><option value="400000">400K</option>
+                <option value="">{t('沿用原生', 'Native')}</option>
+                {limits.window != null && ![1_000_000, 400_000].includes(limits.window) &&
+                  <option value={limits.window}>{limits.window.toLocaleString(resolvedLang.value)}</option>}
+              </select>
+            </Field>}
+            <div class={'field' + (!row.noEffort && !row.efforts.length ? ' has-error' : '')}>
+              <span class="field-label">{t('思考级别', 'Reasoning')}</span>
+              <EffortPicker key={modelImportKey(row, form.dsh)} label={label + t(' 思考级别', ' reasoning levels')}
+                choices={choices} loading={loading} selected={row.efforts.filter(level => choices.includes(level))}
+                onChange={efforts => {
+                  const reset = (form.dsh || !row.provider) && id === form.model.trim() && form.effort !== null && !efforts.includes(form.effort);
+                  update({ ...form, effort: reset ? null : form.effort, models: form.models.map(item =>
+                    item === row ? { ...row, efforts, noEffort: efforts.length === 0 } : item) });
                 }} />
-                <IconButton icon="trash" size="sm" label={t(`移除 ${row.model_id || '这一行'}`, `Remove ${row.model_id || 'row'}`)} onClick={() => update({ ...form, models: form.models.filter(item => item.key !== row.key) })} />
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <div class="table-foot">
-        <Button icon="plus" size="sm" variant="plain" onClick={() => addRow()}>{t('添加模型', 'Add Model')}</Button>
-        <span class="muted">{t(`在模型 ID 里按 Enter 添加下一行；点列名为全部模型切换该级别。${form.models.length}/${MAX_MODELS}`, `Press Enter in Model ID to add a row; click a column header to toggle all. ${form.models.length}/${MAX_MODELS}`)}</span>
-      </div>
-    </div>
-  );
-}
-
-function Prices({ form, update }: { form: SettingsForm; update: (form: SettingsForm) => void }) {
-  const lang = resolvedLang.value;
-  const missing = unpricedModels(form);
-  const setRow = (key: string, patch: Partial<PriceRow>) => update({ ...form, prices: form.prices.map(row => row.key === key ? { ...row, ...patch } : row) });
-  const add = (ids: string[]) => {
-    const room = MAX_PRICES - form.prices.length;
-    if (room <= 0) return notify(false, t('添加价格', 'Add Price'), t(`最多配置 ${MAX_PRICES} 组价格。`, `At most ${MAX_PRICES} price entries supported.`));
-    const currency = form.prices.at(-1)?.currency ?? '';
-    update({ ...form, prices: [...form.prices, ...(ids.length ? ids : ['']).slice(0, room).map(id => newPriceRow(id, currency))] });
-  };
-  return (
-    <>
-      {form.prices.length > 0 && (
-        <div class="grid-wrap">
-          <table class="sheet">
-            <thead>
-              <tr>
-                <th class="sheet-model">{t('模型 ID', 'Model ID')}</th>
-                <th class="sheet-currency">{t('币种', 'Currency')}</th>
-                {PRICE_FIELDS.map(([field]) => <th class="sheet-num">{priceFieldLabel(field, lang)}<span>{t('/百万', '/1M')}</span></th>)}
-                <th aria-label={t('操作', 'Actions')} />
-              </tr>
-            </thead>
-            <tbody>
-              {form.prices.map((row, index) => (
-                <tr key={row.key}>
-                  <td class="sheet-model">
-                    <input class="input mono" list="catalog-models" value={row.model_id} maxLength={512} spellcheck={false} aria-label={t(`费用模型 ID 第 ${index + 1} 行`, `Price model ID row ${index + 1}`)}
-                      placeholder={t('与原生回执的模型 ID 一致', 'Exact model ID from native receipt')} onInput={event => setRow(row.key, { model_id: (event.currentTarget as HTMLInputElement).value })} />
-                  </td>
-                  <td class="sheet-currency">
-                    <input class="input mono" list="currencies" value={row.currency} maxLength={3} spellcheck={false} aria-label={t(`币种第 ${index + 1} 行`, `Currency row ${index + 1}`)}
-                      placeholder="USD" onInput={event => setRow(row.key, { currency: (event.currentTarget as HTMLInputElement).value.toUpperCase() })} />
-                  </td>
-                  {PRICE_FIELDS.map(([field]) => {
-                    const label = priceFieldLabel(field, lang);
-                    return (
-                      <td class="sheet-num">
-                        <input class="input mono num" inputMode="decimal" value={row.amounts[field]} maxLength={25} spellcheck={false}
-                          aria-label={t(`第 ${index + 1} 行${label}每百万 Token 单价`, `Row ${index + 1} ${label} per 1M tokens`)} placeholder={t('未知', 'Unknown')}
-                          onInput={event => setRow(row.key, { amounts: { ...row.amounts, [field]: (event.currentTarget as HTMLInputElement).value } })} />
-                      </td>
-                    );
-                  })}
-                  <td class="sheet-tools">
-                    <IconButton icon="trash" size="sm" label={t(`移除 ${row.model_id || '这一行'} 的价格`, `Remove price for ${row.model_id || 'row'}`)} onClick={() => update({ ...form, prices: form.prices.filter(item => item.key !== row.key) })} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <datalist id="currencies">{CURRENCIES.map(code => <option value={code} />)}</datalist>
+            </div>
+          </div>
+          <Pricing form={form} update={update} id={id} price={prices.get(id)} />
+          <div class="catalog-tools">
+            <IconButton icon="duplicate" size="sm" label={t('复制这一行', 'Duplicate row')} onClick={() => insert(index + 1, row)} />
+            <IconButton icon="trash" size="sm" label={t(`移除 ${id || '这一行'}`, `Remove ${id || 'row'}`)}
+              onClick={() => update({ ...form, models: form.models.filter(item => item !== row) })} />
+          </div>
+        </div>;
+      })}
+      {standalone.map((price, index) => <div class="catalog-row" key={price.key}>
+        <div class="price-only">
+          <Field label={t('模型 ID', 'Model ID')}>
+            <SuggestionInput choices={[...ids]} rowKey={price.key} value={price.model_id} maxLength={512}
+              label={t(`费用模型 ID 第 ${index + 1} 行`, `Price model ID row ${index + 1}`)}
+              placeholder={t('原生回执中的模型 ID', 'Model ID from native receipt')}
+              onFocus={() => setEditingPrice(price.key)} onBlur={() => setEditingPrice(null)}
+              onValue={model_id => update({ ...form, prices: form.prices.map(item => item === price ? { ...item, model_id } : item) })} />
+          </Field>
+          <span class="tag">{t('仅计价', 'Pricing only')}</span>
         </div>
-      )}
-      <div class="table-foot">
-        <Button icon="plus" size="sm" variant="plain" onClick={() => add([])}>{t('添加价格', 'Add Price')}</Button>
-        {missing.length > 0 && <Button icon="sparkle" size="sm" variant="plain" onClick={() => add(missing)}>{t(`为目录里 ${missing.length} 个模型补上价格行`, `Add rows for ${missing.length} unpriced model(s)`)}</Button>}
-        <span class="muted">{t('留空表示未知，0 表示免费；币种分开累计，不换汇。', 'Blank = unknown, 0 = free; currencies stay separate without conversion.')}</span>
-      </div>
-    </>
-  );
+        <Pricing form={form} update={update} id={price.model_id} price={price} />
+      </div>)}
+    </div>
+    <div class="table-foot">
+      <Button icon="plus" size="sm" variant="plain" onClick={() => insert()}>{t('添加模型', 'Add Model')}</Button>
+      <Button icon="plus" size="sm" variant="plain" onClick={() => addPrices([''])}>{t('仅添加价格', 'Add Price Only')}</Button>
+      {missing.length > 0 && <Button size="sm" variant="plain" onClick={() => addPrices(missing)}>{t(`补齐价格行 (${missing.length})`, `Add missing prices (${missing.length})`)}</Button>}
+      <span class="muted">{form.models.length}/{MAX_MODELS}</span>
+    </div>
+  </>;
 }
 
 export function Models({ integration, target }: { integration: Integration; target: Target }) {
@@ -244,6 +188,31 @@ export function Models({ integration, target }: { integration: Integration; targ
   const dsh = integration.name === 'dsh-acp';
   const codex = integration.name === 'codex-app-server';
   const minimax = integration.name === 'minimax-code';
+  const canImport = integration.native?.includes('models') ?? false;
+  // Share the native probe with Import. A different worker or follow source
+  // gets a new reader, so a late response cannot replace its catalog.
+  const { readCatalog, catalog } = useMemo(() => {
+    const catalog = signal<Map<string, string[]> | null | undefined>(undefined);
+    const read = modelCatalogReader(target.target, true);
+    const readCatalog = async (refresh = false) => {
+      try {
+        const result = await read(refresh);
+        catalog.value = result.ok && result.models ? modelEfforts(result.models, dsh) : null;
+        return result;
+      } catch (error) {
+        catalog.value = null;
+        throw error;
+      }
+    };
+    return { readCatalog, catalog };
+  }, [target.target, dsh, target.executable, target.mainPid, target.nativeFollow?.version]);
+  useEffect(() => {
+    if (canImport) void readCatalog().catch(() => {});
+  }, [canImport, readCatalog]);
+  const loading = canImport && catalog.value === undefined;
+  const available = modelEfforts(draft.latest?.models ?? [], dsh);
+  for (const [id, levels] of catalog.value ?? []) available.set(id, levels);
+  const supported = supportedSettings(form, catalog.value);
   // Local defaults store only an ID. DSH encodes the provider in the ID itself.
   const localModels = form.models.filter(row => {
     const id = row.model_id.trim();
@@ -251,14 +220,16 @@ export function Models({ integration, target }: { integration: Integration; targ
       && !(integration.name === 'claude-code' && id === 'default');
   });
   const initialRow = localModels.find(row => row.model_id.trim() === form.model.trim());
-  const initialEffort = form.effort;
+  const initialEffort = supported.effort;
   const efforts = initialRow && !initialRow.noEffort
-    ? effortColumns(form).filter(level => (level || dsh) && initialRow.efforts.includes(level)) : [];
+    ? (available.get(modelImportKey(initialRow, dsh)) ?? []).filter(level => initialRow.efforts.includes(level)) : [];
   // Use option indices so native inheritance (null) and DSH provider default ('') stay distinct.
   const effortOptions = [null, ...efforts];
   const missingModel = !!form.model && !initialRow;
   const missingEffort = initialEffort !== null && !efforts.includes(initialEffort);
   const problems = settingsProblems(form, lang);
+  if (supported !== form) problems.push({ where: t('思考级别', 'Reasoning effort'),
+    message: t('请移除模型不支持的级别', 'Remove unsupported levels') });
   const savedRow = draft.latest?.models?.find(row => (dsh || !row.provider) && row.model_id.trim() === draft.latest?.model);
   // Keep legacy defaults on unrelated edits, but don't save a newly orphaned selection.
   if (missingModel && (form.model !== draft.latest?.model || savedRow)) {
@@ -268,12 +239,9 @@ export function Models({ integration, target }: { integration: Integration; targ
   }
   const speedOptions = codex ? codexSpeedOptions(form) : [];
   const selectedSpeed = form.defaultSpeed === 'priority' ? 'fast' : form.defaultSpeed ?? '';
-  const canImport = integration.native?.includes('models') ?? false;
   const harness = dsh ? 'DSH' : integration.name === 'codex-app-server' ? 'Codex' : integration.name === 'claude-code' ? 'Claude Code' : integration.name === 'antigravity' ? 'Antigravity' : integration.name === 'minimax-code' ? 'MiniMax Code' : integration.name;
   const [importing, setImporting] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const readCatalog = useMemo(() => modelCatalogReader(target.target, dsh),
-    [target.target, dsh, target.executable, target.mainPid, target.nativeFollow?.version]);
 
   // Keep the JSON text in step with table edits and external reloads, but not with its own edits.
   useEffect(() => {
@@ -318,6 +286,9 @@ export function Models({ integration, target }: { integration: Integration; targ
         }} options={[{ value: 'table', label: t('表格', 'Table'), icon: 'table' }, { value: 'json', label: 'JSON', icon: 'braces' }]} />
       </div>
 
+      {supported !== form && <Notice tone="warn" title={t('已隐藏原生模型不支持的思考级别', 'Unsupported reasoning levels are hidden')}>
+        <Button size="sm" variant="plain" onClick={() => update(supported)}>{t('从草稿移除失效级别', 'Remove unsupported levels from draft')}</Button>
+      </Notice>}
       {mode === 'json' ? (
         <Section title={t('模型设置 JSON', 'Model Settings JSON')} icon="braces" description={t(
           <>与 <code>codeparty-receiver {target.target} settings set</code> 读取的格式相同。可整段粘贴或批量修改。</>,
@@ -347,7 +318,8 @@ export function Models({ integration, target }: { integration: Integration; targ
                   onChange={event => {
                     const model = event.currentTarget.value;
                     const row = localModels.find(item => item.model_id.trim() === model);
-                    const keepEffort = row && !row.noEffort && initialEffort !== null && row.efforts.includes(initialEffort);
+                    const keepEffort = row && !row.noEffort && initialEffort !== null && row.efforts.includes(initialEffort)
+                      && available.get(modelImportKey(row, dsh))?.includes(initialEffort);
                     update({ ...form, model, effort: keepEffort ? initialEffort : null });
                   }}>
                   <option value="">{t('沿用原生配置', 'Use native default')}</option>
@@ -356,12 +328,13 @@ export function Models({ integration, target }: { integration: Integration; targ
                 </select>
               </Field>
               <Field label={t('思考级别', 'Reasoning effort')}>
-                <select class="input" aria-label={t('初始思考级别', 'Initial reasoning effort')} value={effortOptions.indexOf(initialEffort)}
+                <select class="input" aria-label={t('初始思考级别', 'Initial reasoning effort')} disabled={loading}
+                  value={effortOptions.indexOf(initialEffort)}
                   onChange={event => update({ ...form, effort: effortOptions[event.currentTarget.selectedIndex] })}>
                   {effortOptions.map((level, index) => <option value={index}>
                     {level === null ? t('沿用原生配置', 'Use native default') : effortLabel(level, lang)}
                   </option>)}
-                  {missingEffort && <option disabled value={-1}>{effortLabel(initialEffort, lang)}{t('（不在可选级别中）', ' (unlisted)')}</option>}
+                  {missingEffort && <option hidden disabled value={-1}>{t('未匹配', 'Unlisted')}</option>}
                 </select>
               </Field>
               {codex && <Field label={t('默认速度', 'Default speed')}>
@@ -382,23 +355,23 @@ export function Models({ integration, target }: { integration: Integration; targ
             </div>
           </details>
 
-          <Section title={t('提供给 Hub 的模型', 'Models Exposed to Hub')} icon="chip"
+          <Section title={t('模型与单价', 'Models & Pricing')} icon="chip"
             actions={canImport ? <Button size="sm" variant="soft" icon="arrowDown" onClick={() => setImporting(true)}>{t(`从 ${harness} 导入`, `Import from ${harness}`)}</Button> : null}
-            description={t('每行一个模型，勾选可用的思考级别。保存后自动同步到 Hub，好友的选择适用于全部会话。', 'Choose allowed efforts per model. Saving syncs the catalog to Hub. Each friend’s selection applies to all their conversations.')}>
-            <Matrix form={form} update={update} codex={codex} minimax={minimax} />
-            {codex && <p class="field-hint">{t('窗口和压缩阈值以 Token 为单位，留空沿用原生配置。保存后空闲重启生效。', 'Window and compaction values are in tokens. Leave blank for native settings. Restart when idle to apply.')}</p>}
-            {minimax && <p class="field-hint">{t('保存后空闲重启生效，仅应用模型支持的窗口档位。', 'Restart when idle to apply. Only windows supported by the selected model take effect.')}</p>}
-            <datalist id="catalog-models">{form.models.map(row => row.model_id.trim()).filter(Boolean).map(id => <option value={id} />)}</datalist>
-            {integration.name === 'codex-app-server' && <p class="field-hint">{t('同名模型可分别填写不同 Provider；未支持 Provider 的 Hub 仅接收无 Provider 的模型项。', 'Same model ID may repeat under different Providers; legacy Hubs without Provider support receive entries without Provider only.')}</p>}
-            {dsh && <p class="field-hint">{t(
-              <>DSH 模型 ID 用原生配置值，例如 <code>["provider","model-id"]</code>；“提供方默认”表示显式使用模型提供方的默认级别。</>,
-              <>DSH model IDs use native JSON form such as <code>["provider","model-id"]</code>; “Provider default” explicitly selects the provider’s default effort.</>,
-            )}</p>}
-          </Section>
-
-          <Section title={t('费用估算单价', 'Cost Estimate Pricing')}
-            description={t('按模型 ID 配置每百万 Token 的单价。输入价用于未缓存部分，缓存读写分别计价，推理已含在输出里。这是展示估算，不是账单。', 'Per-million token pricing by model ID. Input applies to uncached tokens; cache reads/writes are billed separately; reasoning is included in output. Informational estimates only.')}>
-            <Prices form={form} update={update} />
+            description={t('模型保存后同步到 Hub。单价按每百万 Token 估算，同名模型共用价格。', 'Saving syncs models to Hub. Prices are per million tokens and shared by model ID.')}>
+            {catalog.value === null && <p class="field-hint">{t('原生目录读取失败，仅显示各模型已保存的级别。', 'Native catalog unavailable. Only saved levels for each model are shown.')}</p>}
+            <Catalog form={form} update={update} codex={codex} minimax={minimax} available={available} loading={loading} />
+            <details class="catalog-help">
+              <summary>{t('模型与计价说明', 'Model and pricing details')}</summary>
+              <p>{t('在模型 ID 中按 Enter 添加下一行。移除模型会保留价格，可单独清除。', 'Press Enter in a model ID to insert a row. Removing a model keeps its price until cleared separately.')}</p>
+              <p>{t('输入仅计未缓存部分，输出含推理，缓存读写单独计价。留空表示未知，0 表示免费。各币种分开估算，不换汇。', 'Input excludes cached tokens. Output includes reasoning. Cache reads and writes are separate. Blank means unknown, 0 means free. Currencies are estimated separately.')}</p>
+              {codex && <p>{t('窗口和压缩阈值以 Token 为单位，留空沿用原生配置。保存后空闲重启生效。', 'Window and compaction values are in tokens. Leave blank for native settings. Restart when idle to apply.')}</p>}
+              {minimax && <p>{t('保存后空闲重启生效，仅应用模型支持的窗口档位。', 'Restart when idle to apply. Only windows supported by the selected model take effect.')}</p>}
+              {integration.name === 'codex-app-server' && <p>{t('同名模型可分别填写不同 Provider；未支持 Provider 的 Hub 仅接收无 Provider 的模型项。', 'Same model ID may repeat under different Providers; legacy Hubs without Provider support receive entries without Provider only.')}</p>}
+              {dsh && <p>{t(
+                <>DSH 模型 ID 用原生配置值，例如 <code>["provider","model-id"]</code>；“提供方默认”表示显式使用模型提供方的默认级别。</>,
+                <>DSH model IDs use native JSON form such as <code>["provider","model-id"]</code>; “Provider default” explicitly selects the provider’s default effort.</>,
+              )}</p>}
+            </details>
           </Section>
         </>
       )}

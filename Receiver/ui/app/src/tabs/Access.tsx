@@ -348,7 +348,7 @@ function EnvRows({ rows, disabled, validation, declaredSecrets, onPatch, onRemov
               />
               {row.secret ? (
                 <input
-                  class="input custom-env-value"
+                  class="input mono custom-env-value"
                   type="password"
                   value={row.value}
                   placeholder={valuePlaceholder}

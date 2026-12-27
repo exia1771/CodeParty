@@ -2,7 +2,9 @@
 
 **简体中文** ｜ [English](README.en.md) ｜ 返回接收端总览：[../../README.md](../../README.md) ｜ 返回总入口：[../../../README.md](../../../README.md)
 
-本目录是 Receiver 本地管理页面（**Code Party · Receiver Station**）的前端源码，由 `harnesshub-receiver-console.service`（Linux / WSL2）或当前用户的登录后台进程（Windows）提供；手动 `bash scripts/service.sh ui` / `node .\scripts\windows-service.mjs ui` 仍可用于首次安装前或调试。（基于 Vite + Preact + `@preact/signals` + TypeScript）。页面完整支持**简体中文**与 **English**（默认跟随浏览器首选语言，手动切换持久化到 `localStorage['receiver-ui-lang']`，并支持 `?lang=en` / `?lang=zh-CN` 预览而不改写已保存偏好）。以下所有命令均在 **`Receiver/` 目录**下执行（从仓库根目录先 `cd Receiver`）。
+本目录是 Receiver 本地管理页面（**Code Party · Receiver Web UI**）的前端源码，由 `harnesshub-receiver-console.service`（Linux / WSL2）或当前用户的登录后台进程（Windows）提供；手动 `bash scripts/service.sh ui` / `node .\scripts\windows-service.mjs ui` 仍可用于首次安装前或调试。（基于 Vite + Preact + `@preact/signals` + TypeScript）。页面完整支持**简体中文**与 **English**（默认跟随浏览器首选语言，手动切换持久化到 `localStorage['receiver-ui-lang']`，并支持 `?lang=en` / `?lang=zh-CN` 预览而不改写已保存偏好）。以下所有命令均在 **`Receiver/` 目录**下执行（从仓库根目录先 `cd Receiver`）。
+
+首页提供接收端卡片和列表，可按状态筛选、按名称或最近活动排序。点击实例打开右侧抽屉，顶部可以切换实例或展开至全屏。按 Esc 返回首页，直接访问 `#/<目标>/<页签>` 仍打开对应实例。窄窗通过左上角按钮打开导航。主题、语言和快捷键位于右上角设置中。
 
 ## 构建与测试
 

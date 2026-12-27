@@ -1113,6 +1113,7 @@ export function createActions(options = {}) {
   const logins = new Map();
   const updateRestorations = new Map();
   const programDownloads = new Map();
+  let removingProgram = null;
   const terminalUpdate = state => ['succeeded', 'failed', 'blocked', 'cancelled'].includes(state);
   const pendingRestoration = job => job?.restore_managed === true &&
     Array.isArray(job.restore_targets) && job.restore_targets.length > 0 &&
@@ -1131,6 +1132,35 @@ export function createActions(options = {}) {
     const { integration } = await integrationOf(target.split('@')[0]);
     if (!integration.targets.some(item => item.target === target)) throw badRequest(msg(`${target} 还没有安装。`, `${target} is not installed yet.`));
     return integration;
+  }
+
+  // Both explicit removal and post-upgrade cleanup re-read the current
+  // connections inside the same queue as installs and connection edits.
+  async function removeProgram(integration, version, ownDownload = null) {
+    const provider = programProviderForIntegration(integration, { platform });
+    if (!provider) throw badRequest(msg('当前环境没有接入这个应用。', 'This integration is not available in the current environment.'));
+    const { integration: current } = await integrationOf(integration);
+    if ([...programDownloads.values()].some(item => item !== ownDownload && item.integration === integration && item.state === 'downloading'))
+      throw badRequest(msg('程序正在下载或切换，请稍后重试。', 'Download or switch in progress. Try again later.'));
+    removingProgram = integration;
+    try {
+      const references = [];
+      for (const { target, configDir } of current.targets) {
+        let config;
+        try { config = JSON.parse(await readFile(path.join(configDir, 'config.json'), 'utf8')); }
+        catch { throw badRequest(msg(`无法核实 ${target} 的程序位置，未删除。`, `Could not verify the program for ${target}. Nothing removed.`)); }
+        const configured = config?.[provider.settings_section ?? provider.harness]?.executable;
+        const resolved = await resolveProgramExecutable(integration, config);
+        references.push({ target, executable: configured });
+        if (resolved !== configured) references.push({ target, executable: resolved });
+      }
+      await updateManager(env, platform).removeManagedProgram({ integration, version, references });
+      forgetUpdateInspect();
+      const label = provider.display_name + ' ' + version;
+      return { ok: true, output: msg(`已删除 ${label}。`, `Removed ${label}.`) };
+    } finally {
+      removingProgram = null;
+    }
   }
 
   async function candidatesOf(name) {
@@ -1578,6 +1608,11 @@ export function createActions(options = {}) {
       return { ok: true, download: { ...download } };
     },
 
+    harnessProgramRemove: body => serial(async () => {
+      if (body.execute !== true) throw badRequest(msg('请明确确认删除此版本。', 'Confirm removal of this version.'));
+      return removeProgram(body.integration, body.version);
+    }),
+
     harnessProgramDownload: async body => {
       const activeLang = currentLang(null, env);
       // Windows uses the same fixed official sources and verified install
@@ -1598,6 +1633,7 @@ export function createActions(options = {}) {
         return { ok: false, code: 'PROGRAM_SOURCE_NOT_FOUND', output: msg('这个下载来源不在当前接入的固定来源里。', 'This download source is not in the fixed catalog for this integration.', activeLang) };
       }
       const manager = updateManager(env, platform);
+      if (removingProgram === integration) throw badRequest(msg('程序正在删除，请稍后重试。', 'Removal in progress. Try again later.'));
       const upgrade = body.upgrade ?? null;
       const nativeCli = (integration === 'antigravity' && sourceId === 'cli')
         || (upgrade && programProviderForIntegration(integration)?.standalone?.sourceId === sourceId);
@@ -1656,14 +1692,33 @@ export function createActions(options = {}) {
           if (plan) {
             if (version !== plan.toVersion) throw badRequest(msg('安装版本与确认版本不同，未切换。', 'Installed version differs from confirmation. No switch made.'));
             entry.version = version;
-            await switchUpgrade(plan, {
-              manager, requestId, exec, serial, nodeSupervisor: described.manager === 'node',
-              status: instance => managerStatus(instance, described.manager, env, exec),
+            const status = instance => managerStatus(instance, described.manager, env, exec);
+            const { restarted, installId } = await switchUpgrade(plan, {
+              manager, requestId, exec, serial, status, nodeSupervisor: described.manager === 'node',
               phase: phase => { entry.phase = phase; entry.progress = null; entry.updated_at = now(); },
             });
             result = { ok: true, kind: 'switched', version, output: msg(
               `已将 ${plan.receivers.length} 个接收端切换到 ${version}。`,
               `Switched ${plan.receivers.length} receiver(s) to ${version}.`, activeLang) };
+            if (!plan.standalone && restarted.length) {
+              // Switching succeeded. Cleanup failure must not trigger rollback
+              // or turn this into a failed download.
+              try {
+                const cleanup = await serial(async () => {
+                  const services = await Promise.all(restarted.map(status));
+                  const { instances } = await manager.instances({ installId });
+                  if (!services.every(service => service.active === 'active' && service.mainPid &&
+                    instances.some(worker => !worker.stale && worker.pid === service.mainPid &&
+                      worker.activity !== 'starting' && worker.running_version === version))) {
+                    return { output: msg('未确认新版运行版本，已保留旧版。', 'Running version unconfirmed. Previous version retained.', activeLang) };
+                  }
+                  return removeProgram(integration, plan.from.version, entry);
+                });
+                result.output += ' ' + cleanup.output;
+              } catch (error) {
+                result.output += ' ' + (error.status ? error.message : msg('旧版清理未完成。', 'Previous version cleanup incomplete.', activeLang));
+              }
+            }
           } else {
             result = { ok: true, kind: 'installed', version, output: msg(`${match.provider.display_name} ${version} 已安装，可在「添加接收端」中选择。`, `${match.provider.display_name} ${version} installed; selectable under Add Receiver.`, activeLang) };
           }
@@ -2234,6 +2289,7 @@ export function createServer({
             'harness-update-allow': 'harnessUpdateAllow', 'harness-update-maintenance': 'harnessUpdateMaintenance',
             'harness-update-request': 'harnessUpdateRequest', 'harness-update-cancel': 'harnessUpdateCancel',
             'harness-program-download': 'harnessProgramDownload', 'harness-program-proxy': 'setProgramProxy',
+            'harness-program-remove': 'harnessProgramRemove',
           };
           if (!Object.hasOwn(posts, name) && name !== 'sudo-prompt') return send(response, 404, { error: 'not found' });
           if (!String(request.headers['content-type'] ?? '').startsWith('application/json')) throw badRequest(msg('需要 JSON。', 'JSON required.'));

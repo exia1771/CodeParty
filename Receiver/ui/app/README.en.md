@@ -2,7 +2,9 @@
 
 [简体中文](README.md) ｜ **English** ｜ Back to Receiver Overview: [../../README.en.md](../../README.en.md) ｜ Root: [../../../README.en.md](../../../README.en.md)
 
-Frontend source code for the local management console (**Code Party · Receiver Station**), served by `harnesshub-receiver-console.service` on Linux / WSL2 or a current-user sign-in background process on Windows (built with Vite, Preact, `@preact/signals`, and TypeScript). Manual `bash scripts/service.sh ui` / `node .\scripts\windows-service.mjs ui` remains available before the first install or while debugging. The console supports **English** and **简体中文** (following your browser language by default, persisting manual selections to `localStorage['receiver-ui-lang']`, and supporting `?lang=en` / `?lang=zh-CN` URL previews without overwriting saved preferences). Run all commands below from the **`Receiver/` directory** (`cd Receiver` from the repository root first).
+Frontend source code for the local management console (**Code Party · Receiver Web UI**), served by `harnesshub-receiver-console.service` on Linux / WSL2 or a current-user sign-in background process on Windows (built with Vite, Preact, `@preact/signals`, and TypeScript). Manual `bash scripts/service.sh ui` / `node .\scripts\windows-service.mjs ui` remains available before the first install or while debugging. The console supports **English** and **简体中文** (following your browser language by default, persisting manual selections to `localStorage['receiver-ui-lang']`, and supporting `?lang=en` / `?lang=zh-CN` URL previews without overwriting saved preferences). Run all commands below from the **`Receiver/` directory** (`cd Receiver` from the repository root first).
+
+The dashboard offers cards and a list, status filters, and sorting by name or recent activity. Select a receiver to open its detail drawer, switch instances or expand the editor. Esc returns to the dashboard. Existing `#/<target>/<tab>` links open the corresponding drawer. On narrow screens, use the top-left navigation button. Settings at the top right include theme, language and shortcuts.
 
 ## Build & Testing
 

@@ -502,7 +502,7 @@ test('settings form checks problems before saving and round-trips through raw JS
     models: [{ model_id: '["deepseek","v4"]', reasoning_efforts: ['', 'high'] }], prices: [] });
   assert.equal(form.effort, '');
   assert.equal(settingsUi.formToSettings({ ...form, effort: null }).reasoning_effort, null);
-  assert.ok(settingsUi.effortColumns(form).includes(''), 'DSH offers the provider-default level');
+  assert.deepEqual(settingsUi.modelEfforts(settingsUi.formToSettings(form).models, true).get('["deepseek","v4"]'), ['', 'high']);
   assert.deepEqual(settingsUi.settingsProblems(form), []);
   const broken = { ...form,
     models: [...form.models, { ...form.models[0], key: 'k2', efforts: [] }],

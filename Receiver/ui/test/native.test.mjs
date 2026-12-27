@@ -8,6 +8,26 @@ import { followVersion } from '../../common/native-harness.mjs';
 import * as settingsUi from '../app/src/lib/settings.ts';
 import { modelCatalogReader } from '../app/src/lib/native-model-catalog.ts';
 
+test('native effort limits apply per model and provider without silently overwriting legacy data', () => {
+  const form = settingsUi.settingsToForm({ section: 'codex', model: 'alpha', reasoning_effort: 'old',
+    models: [{ model_id: 'alpha', reasoning_efforts: ['old', 'low'] },
+      { model_id: 'alpha', provider: 'other', reasoning_efforts: ['old'] },
+      { model_id: 'beta', reasoning_efforts: ['low'] },
+      { model_id: 'missing', reasoning_efforts: ['legacy'] }] });
+  const native = settingsUi.modelEfforts([
+    { model_id: 'alpha', reasoning_efforts: ['low', 'high'] },
+    { model_id: 'alpha', provider: 'other', reasoning_efforts: ['old'] },
+    { model_id: 'beta', reasoning_efforts: [] },
+  ], false);
+  assert.equal(settingsUi.supportedSettings(form, null), form);
+  const clean = settingsUi.supportedSettings(form, native);
+  assert.equal(clean.effort, null);
+  assert.equal(form.effort, 'old');
+  assert.deepEqual(clean.models.map(row => row.efforts), [['low'], ['old'], [], ['legacy']]);
+  assert.deepEqual(settingsUi.settingsProblems(clean), []);
+  assert.equal(settingsUi.supportedSettings(clean, native), clean);
+});
+
 test('only Codex accepts boolean concurrent summaries in the JSON and table editors', () => {
   for (const enabled of [true, false]) {
     const json = JSON.stringify({ concurrent_reasoning_summaries: enabled });
@@ -126,7 +146,7 @@ test('imported Hydrogen xhigh (Extra) remains visible and savable when updating 
     selected: [settingsUi.modelImportKey(offered[0], form.dsh)], overwrite: true, removeMissing: false,
   });
   assert.equal(imported.updated, 1);
-  assert.ok(settingsUi.effortColumns(imported.form).includes('xhigh'));
+  assert.deepEqual(settingsUi.modelEfforts(offered, false).get(settingsUi.modelImportKey(offered[0], false)), offered[0].reasoning_efforts);
   assert.ok(imported.form.models[0].efforts.includes('xhigh'));
   assert.deepEqual(settingsUi.settingsProblems(imported.form), []);
   assert.deepEqual(settingsUi.formToSettings(imported.form).models[0].reasoning_efforts, offered[0].reasoning_efforts);

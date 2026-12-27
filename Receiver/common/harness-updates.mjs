@@ -405,6 +405,46 @@ export class HarnessUpdateManager {
     return installProgram({ ...request, stateDir: this.#stateDir, env, npmEntry });
   }
 
+  async removeManagedProgram({ integration, version, references }) {
+    // Only the verified inventory identifies a removable directory. Never use
+    // a launcher, npm prefix, or a path supplied by the browser as the root.
+    const program = (await installedPrograms(this.#stateDir, integration)).find(item => item.version === version);
+    const changed = () => fault('INSTALL_CHANGED', msg('未找到对应的管理页安装，请刷新。', 'Console installation not found. Refresh the page.'));
+    if (!program) throw changed();
+    const directory = path.join(this.#stateDir, 'programs', integration, program.version);
+    const expected = path.join(await realpath(this.#stateDir), 'programs', integration, program.version);
+    const entry = await realpath(program.path);
+    if (!inside(expected, entry)) throw changed();
+    const belongs = async file => {
+      if (!file) return false;
+      const resolved = await realpath(file).catch(() => null);
+      return samePath(directory, file) || inside(directory, file)
+        || (resolved && (samePath(expected, resolved) || inside(expected, resolved)));
+    };
+    for (const { target, executable } of references) {
+      if (await belongs(executable)) throw fault('PROGRAM_IN_USE', msg(
+        `${target} 已关联此版本，请先切换程序。`, `${target} uses this version. Switch programs first.`));
+    }
+    const id = (await this.#recordByEntry(entry))?.install_id;
+    const lock = id && await acquireFileLock(this.#lockFile(id));
+    try {
+      if (id && ((await this.maintenanceState(id)).active || (await this.#allJobs()).some(job => job.install_id === id && workInProgress(job))))
+        throw fault('INSTALL_BUSY', msg('程序正在维护，请稍后重试。', 'Program under maintenance. Try again later.'));
+      // A saved connection may already point to the next version while its
+      // previous worker is still alive pending restart.
+      for (const worker of (await this.instances()).instances) {
+        if (worker.stale && !pidAlive(worker.pid)) continue;
+        if ((id && worker.install_id === id) || await belongs(worker.executable))
+          throw fault('PROGRAM_IN_USE', msg('仍有接收端在运行此版本，请先停止或重启。', 'A receiver is still running this version. Stop or restart it first.'));
+      }
+      if (await realpath(directory).catch(() => null) !== expected) throw changed();
+      try { await rm(directory, { recursive: true, maxRetries: 3 }); }
+      catch { throw fault('PROGRAM_REMOVE_FAILED', msg('删除未完成，请检查文件占用和目录权限。', 'Removal incomplete. Check for open files and directory permissions.')); }
+    } finally {
+      await lock?.release();
+    }
+  }
+
   async installStandalone({ provider, from, toVersion }, onProgress) {
     const env = await programTransferEnv(this.#stateDir, this.#options.env);
     return provider.standalone.install({ from, toVersion, env, onProgress, run: this.#options.runStandalone });

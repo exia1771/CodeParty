@@ -41,6 +41,17 @@ const PATHS: Record<string, string> = {
   arrowDown: 'M12 5v14M6 13l6 6 6-6',
   duplicate: 'M8 8h11v11H8zM5 16V5h11',
   filter: 'M4 5h16l-6.5 7.5V19l-3-1.5v-5z',
+  panel: 'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2zM9 4v16',
+  history: 'M3 4v5h5M3 9a9 9 0 1 1 .5 7M12 7v5l3 2',
+  grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+  list: 'M4 6h.5M4 12h.5M4 18h.5M9 6h11M9 12h11M9 18h11',
+  sort: 'M5 4v16m-3-3 3 3 3-3M11 6h10M11 11h7M11 16h4',
+  box: 'M12 2.5 21 7.5v9l-9 5-9-5v-9zM3 7.5l9 5 9-5M12 12.5v9',
+  more: 'M12 4a.7.7 0 1 0 .01 0M12 12a.7.7 0 1 0 .01 0M12 20a.7.7 0 1 0 .01 0',
+  monitor: 'M4 4h16q1 0 1 1v11H3V5q0-1 1-1M12 16v4M8 20h8',
+  expand: 'M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6',
+  shrink: 'M10 4v6H4M20 10h-6V4M14 20v-6h6M4 14h6v6',
+  settings: 'M10 2h4l.8 2.5 2 .9 2.5-1.1 2 3.5-1.8 2v4.4l1.8 2-2 3.5-2.5-1.1-2 .9L14 22h-4l-.8-2.5-2-.9-2.5 1.1-2-3.5 1.8-2V9.8l-1.8-2 2-3.5 2.5 1.1 2-.9zM12 8.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 1 1 0-7',
   download: 'M12 4v10M8 10l4 4 4-4M5 19h14',
 };
 

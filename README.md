@@ -129,7 +129,7 @@ codeparty-receiver up
 ### 添加接收端并加为好友
 
 1. 在 Hub 桌面客户端左侧打开 **「发现好友 → 接收端凭证」**（**Discover Friends → Receiver Credential**），生成并复制 `hhr_` 开头的凭证（仅显示一次）。
-2. 在 Receiver 管理页左下角打开 **「接收端凭证」**，粘贴并保存该凭证。
+2. 在 Receiver 管理页导航栏打开 **「接收端凭证」**，粘贴并保存该凭证。
 3. 点击 **「添加接收端」**（**Add Receiver**），选择 Harness 类型及程序路径，将配对模式选为 **「发现好友」**（**Friend Discovery**），确认实验性接口并安装。
 4. 在实例的 **「凭据与代理」**（**Credentials & Proxy**）完成官方登录或录入 API Key（如需代理，先保存代理设置）。
 5. 回到 Hub 客户端 **「发现好友」**，点击 **「加为好友」**（**Add Friend**）即可开始聊天。
@@ -167,9 +167,9 @@ codeparty-receiver up
 
 Browser Use 实时观察为默认关闭的实验性功能，可在 **「全部设置 → 实验室」** 启用；普通网页作品与网页草稿的预览不受此开关影响。
 
-而在幕后，本机 **[Receiver 接收端驿站](Receiver/README.md)** 负责打理每位 Harness 好友的系统服务、就绪自检、程序更新，以及允许向 Hub 暴露的模型目录与 Token 费用估算单价（同样支持中英文随时切换）：
+而在幕后，本机 **[Receiver Web UI](Receiver/README.md)** 负责打理每位 Harness 好友的系统服务、就绪自检、程序更新，以及允许向 Hub 暴露的模型目录与 Token 费用估算单价（同样支持中英文随时切换）：
 
-| Receiver 实例概览与就绪自检（简体中文） | Models & Pricing 模型目录与单价估算（English） |
+| Receiver 实例与运行状态（简体中文） | Models & Pricing 模型目录与单价估算（English） |
 | --- | --- |
 | ![Receiver 管理页概览（简体中文）](docs/images/receiver-overview.png) | ![Receiver Models & Pricing (English)](docs/images/receiver-models.png) |
 

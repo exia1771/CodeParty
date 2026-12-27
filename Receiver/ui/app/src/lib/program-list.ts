@@ -10,6 +10,7 @@ export interface ProgramRow {
   version: string | null;
   action: 'download' | 'update' | 'install-newer' | null;
   managed?: ManagedProgram;
+  removable?: boolean;
   upgrade?: { fromVersion: string; toVersion: string; targets: { target: string; connectionVersion: string }[] };
   activeJob: HarnessActiveJob | null;
   latestJob: HarnessUpdateJob | null;
@@ -91,6 +92,7 @@ export function programRows(providers: ProgramProvider[], integrations: Integrat
       rows.push(observeJobs({
         key: provider.integration + ':' + copy.path, provider, card: null, managed: copy, name: provider.display_name,
         path: copy.path, version: copy.version,
+        removable: !targets.some(target => target.executable && sameEntry(target.executable, copy.path)),
         action: !attached.size && !copy.installed_candidate_version && copy.candidate_version ? 'install-newer' : null,
         activeJob: null, latestJob: null,
       }, jobs));

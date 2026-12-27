@@ -5,7 +5,7 @@ import { Icon } from '../components/icons.tsx';
 import { Beacon, Kbd } from '../components/ui.tsx';
 import { cycleTheme } from '../components/Theme.tsx';
 import { resolvedLang, setLangPref, t } from '../i18n.ts';
-import { current, dialog, refresh, select, targets } from '../store.ts';
+import { current, dialog, openUpdates, refresh, select, targets } from '../store.ts';
 import type { Tone } from '../types.ts';
 
 interface Command { id: string; label: string; hint?: string; icon?: string; tone?: Tone; run: () => void; keywords?: string }
@@ -48,10 +48,12 @@ export function Palette() {
         result.push({ id: 'restart', label: t(`重启 ${target.target}`, `Restart ${target.target}`), icon: 'restart', run: () => restart(target), keywords: 'restart 重启' });
       }
     }
-    for (const { target } of targets.value) {
-      result.push({ id: `go:${target.target}`, label: target.target, hint: target.status.text, tone: target.status.tone, run: () => select(target.target), keywords: 'go switch 切换' });
+    for (const { integration, target } of targets.value) {
+      result.push({ id: `go:${target.target}`, label: target.target, hint: target.status.text, tone: target.status.tone, run: () => select(target.target), keywords: ['go switch 切换', integration.displayName, target.settings?.model, target.workspace].join(' ') });
     }
     result.push(
+      { id: 'updates', label: t('程序更新', 'Program Updates'), icon: 'download', run: openUpdates },
+      { id: 'settings', label: t('设置', 'Settings'), icon: 'settings', run: () => { dialog.value = 'settings'; } },
       { id: 'add', label: t('添加接收端', 'Add Receiver'), icon: 'plus', run: () => { dialog.value = 'add'; }, keywords: 'install new 添加 安装' },
       { id: 'credential', label: t('接收端凭证', 'Receiver Credential'), icon: 'key', run: () => { dialog.value = 'credential'; }, keywords: 'credential hhr 凭证' },
       { id: 'refresh', label: t('刷新状态', 'Refresh Status'), icon: 'restart', run: () => { refresh(); }, keywords: 'refresh reload 刷新' },

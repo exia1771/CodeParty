@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes, ComponentChildren } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { langMsg, t, type Lang } from '../i18n.ts';
 import { Icon } from './icons.tsx';
 import type { Tone } from '../types.ts';
@@ -190,6 +190,7 @@ export function SaveBar({ dirty, conflict, saving, problems, error, onSave, onDi
     const key = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
+        if (document.querySelector('.modal-backdrop')) return;
         if (dirty && !conflict && !saving && problems.length === 0) onSave();
         else if (problems.length) setShowProblems(true);
       }
@@ -233,14 +234,16 @@ export function Modal({ title, onClose, children, footer, size = 'md', icon, lab
   title: ComponentChildren; onClose: () => void; children: ComponentChildren; footer?: ComponentChildren; size?: 'sm' | 'md' | 'lg'; icon?: string; labelledBy?: string; danger?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const node = ref.current!;
     const first = node.querySelector<HTMLElement>('[data-autofocus]')
       ?? node.querySelector<HTMLElement>('.modal-body :is(input:not([type=hidden]):not([type=radio]):not([type=checkbox]),select,textarea)')
-      ?? node.querySelector<HTMLElement>('.modal-foot button.btn-primary, .modal-foot button');
+      ?? node.querySelector<HTMLElement>('.modal-foot button.btn-primary, .modal-foot button')
+      ?? node.querySelector<HTMLElement>('.modal-head button');
     first?.focus();
     const key = (event: KeyboardEvent) => {
+      if (event.target instanceof HTMLOptionElement) return;
       if (event.key === 'Escape') { event.stopPropagation(); onClose(); }
       if (event.key === 'Tab') {
         const items = [...node.querySelectorAll<HTMLElement>('input,select,textarea,button,a[href]')].filter(item => !item.hasAttribute('disabled') && item.offsetParent !== null);

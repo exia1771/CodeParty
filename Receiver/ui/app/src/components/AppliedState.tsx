@@ -1,5 +1,6 @@
 // One banner for every saved-but-not-yet-live change, shared by Models, Extensions and Access.
-import { busy, run } from '../store.ts';
+import { isExternalManaged, restart, restartLabel } from '../actions.tsx';
+import { busy } from '../store.ts';
 import { resolvedLang, t } from '../i18n.ts';
 import type { Target } from '../types.ts';
 import { Button, Notice } from './ui.tsx';
@@ -18,12 +19,11 @@ export function restartReasonText(reason: string | null | undefined) {
 
 export function RestartNotice({ target }: { target: Target }) {
   if (!target.restartRequired) return null;
-  const label = t(`重启 ${target.target}`, `Restart ${target.target}`);
   return (
     <Notice tone="warn" title={t('有配置等待重启后生效', 'Saved changes are waiting for a restart')}>
       <div class="restart-notice">
         <span>{restartReasonText(target.restartReason)}{resolvedLang.value === 'en' ? ' ' : ''}{t('当前接收端仍在用旧配置；确认后手动重启。', 'The running receiver still uses the previous configuration. Restart it when ready.')}</span>
-        <Button size="sm" variant="primary" icon="restart" busy={busy.value === label} onClick={() => run(label, '/api/action', { target: target.target, action: 'restart' })}>
+        <Button size="sm" variant="primary" icon="restart" busy={busy.value === restartLabel(target)} disabled={isExternalManaged(target) || !!busy.value} onClick={() => restart(target)}>
           {t('立即重启', 'Restart Now')}
         </Button>
       </div>

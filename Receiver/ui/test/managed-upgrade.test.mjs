@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, writeFile, rm, rename, symlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
@@ -129,8 +129,67 @@ async function fixture(t, integration = 'minimax-code', { installed = true, fail
   if (standalone) assert.equal(row.source.id, 'official');
   assert.equal(row.upgrade.toVersion, '1.1.0');
   const request = { integration, sourceId: source.id, execute: true, autoInstall: true, requestId: 'upgrade', upgrade: row.upgrade };
-  return { actions, request, trace, from, to, names, set, read, section, observe, manager, customPath, installId: initial.install_id };
+  return { actions, request, trace, from, to, names, set, read, section, observe, manager, customPath, install, installId: initial.install_id };
 }
+
+test('manual cleanup removes only the selected unused MiniMax installation', async t => {
+  const f = await fixture(t);
+  const request = { integration: 'minimax-code', version: '1.1.0', execute: true };
+  const remove = changes => f.actions.harnessProgramRemove({ ...request, ...changes });
+  await assert.rejects(remove({ execute: false }), { status: 400 });
+  await assert.rejects(remove({ version: '../custom' }), { code: 'INSTALL_CHANGED' });
+  await assert.rejects(remove({ version: '1.0.0' }), { code: 'PROGRAM_IN_USE' });
+  await f.set(f.names[1], f.to);
+  await assert.rejects(remove(), { code: 'PROGRAM_IN_USE' });
+  await f.set(f.names[1], f.from);
+  await f.manager.observeInstance({ harness: 'mcode', executable: f.to, receiverInstanceId: 'previous', activity: 'idle' });
+  await assert.rejects(remove(), { code: 'PROGRAM_IN_USE' });
+  await f.manager.releaseInstance('previous');
+  assert.equal((await remove()).ok, true);
+  await assert.rejects(readFile(f.to), { code: 'ENOENT' });
+  await assert.rejects(remove(), { code: 'INSTALL_CHANGED' });
+  assert.deepEqual((await f.manager.managedPrograms(request.integration)).map(copy => copy.version), ['1.0.0']);
+  assert.equal(await readFile(f.from, 'utf8'), '1.0.0');
+  assert.deepEqual(f.trace, []);
+});
+
+test('a redirected managed root cannot grant removal of an external folder', async t => {
+  const f = await fixture(t);
+  const programs = path.join(f.manager.stateDir, 'programs');
+  const redirected = path.join(f.manager.stateDir, 'external');
+  await rename(programs, redirected);
+  await symlink(redirected, programs, 'junction');
+  await assert.rejects(f.actions.harnessProgramRemove({ integration: 'minimax-code', version: '1.1.0', execute: true }),
+    { code: 'INSTALL_CHANGED' });
+  assert.equal(await readFile(f.to, 'utf8'), '1.1.0');
+});
+
+test('a verified restart cleans the replaced version only, retaining other unused copies', async t => {
+  const f = await fixture(t);
+  const older = await f.install('0.9.0');
+  const result = await f.actions.harnessProgramDownload(f.request);
+  assert.equal(result.kind, 'switched');
+  await assert.rejects(readFile(f.from), { code: 'ENOENT' });
+  assert.equal(await readFile(older, 'utf8'), '0.9.0');
+  assert.equal(await readFile(f.to, 'utf8'), '1.1.0');
+});
+
+test('an unselected stopped instance, a live worker or missing version proof retains the old copy', async t => {
+  for (const reason of ['stopped', 'running', 'unknown', 'no-start']) {
+    const f = await fixture(t, 'minimax-code', { reported: reason === 'unknown' ? null : '1.1.0' });
+    if (reason === 'stopped') f.request.upgrade.targets.pop();
+    if (reason === 'running') await f.manager.observeInstance({ harness: 'mcode', executable: f.from,
+      receiverInstanceId: 'extra', activity: 'idle' });
+    if (reason === 'no-start') {
+      f.request.upgrade.targets.shift();
+      await f.set(f.names[0], f.to);
+      await f.manager.releaseInstance('active');
+    }
+    const result = await f.actions.harnessProgramDownload(f.request);
+    assert.equal(result.kind, 'switched', reason);
+    assert.equal(await readFile(f.from, 'utf8'), '1.0.0', reason);
+  }
+});
 
 test('Codex accepts only the Receiver Windows CLI layout and stable official platform assets', () => {
   const dir = '/mnt/c/Users/test/AppData/Local/HarnessHub/harnesshub-codex-app-server/cli';
@@ -191,6 +250,7 @@ for (const integration of ['codex-app-server', 'dsh-acp', 'claude-code', 'antigr
       const f = await fixture(t, integration);
       const result = await f.actions.harnessProgramDownload(f.request);
       assert.equal(result.kind, 'switched');
+      await assert.rejects(readFile(f.from), { code: 'ENOENT' });
       assert.deepEqual(await f.actions.harnessProgramDownload(f.request), result);
       assert.deepEqual(f.trace, [['save', integration, f.to], ['restart', integration, f.to], ['save', f.names[1], f.to]]);
       for (const name of f.names.slice(0, 2)) assert.deepEqual((await f.read(name))[f.section], { executable: f.to, model: 'kept' });
@@ -206,7 +266,7 @@ test('fresh download installs then waits for background work before switching', 
   await f.observe(1);
   const instances = f.manager.instances.bind(f.manager);
   let checked = false;
-  f.manager.instances = async options => {
+  f.manager.instances = async (options = {}) => {
     const snapshot = await instances(options);
     if (options.installId === f.installId && (await f.manager.maintenanceState(f.installId)).active && !checked) {
       checked = true;
@@ -244,6 +304,7 @@ test('failed service restart restores the original path and reports failure', as
     ['save', f.to], ['restart', f.to], ['save', f.from], ['restart', f.from],
   ]);
   assert.equal((await f.read(f.names[0]))[f.section].executable, f.from);
+  assert.equal(await readFile(f.from, 'utf8'), '1.0.0');
   assert.equal((await f.manager.maintenanceState(f.installId)).active, false);
 });
 

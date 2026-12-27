@@ -20,7 +20,7 @@
 
 ### 1. 通过管理页
 
-1. 在 Receiver 管理页左下角保存 **「接收端凭证」**（`hhr_`）或准备接入 Token。
+1. 在 Receiver 管理页导航栏保存 **「接收端凭证」**（`hhr_`）或准备接入 Token。
 2. 打开 **「程序更新」**，下载/选择 `mcode`：支持官方安装器布局（默认 `~/.minimax-code`，可用 `MCODE_INSTALL_DIR` 指定）和 npm 全局包 `@minimax-ai/code`。也可跳过下载，在添加实例时选择本机 `mcode`。
 3. 点击 **「添加接收端」**，选择 **MiniMax Code**，勾选实验性确认并安装。Linux / WSL2 默认实例服务名为 `harnesshub-minimax-code`；命名实例追加 `-<实例名>`。
 4. 在实例 **「凭据与代理」** 中按需配置代理，再选择登录方式：`cn`、`global` 或 `api_key`。

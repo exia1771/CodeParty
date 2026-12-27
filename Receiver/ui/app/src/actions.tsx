@@ -1,6 +1,6 @@
 // Instance operations shared by the header, the overview and the command palette.
 import { t } from './i18n.ts';
-import { ask, run } from './store.ts';
+import { ask, busy, run } from './store.ts';
 import type { Target } from './types.ts';
 
 export const isRunning = (target: Target) => target.active === 'active' || target.active === 'activating';
@@ -10,9 +10,23 @@ export const startLabel = (target: Target) => t(`启动 ${target.target}`, `Star
 export const stopLabel = (target: Target) => t(`停止 ${target.target}`, `Stop ${target.target}`);
 export const restartLabel = (target: Target) => t(`重启 ${target.target}`, `Restart ${target.target}`);
 
-export const start = (target: Target) => run(startLabel(target), '/api/action', { target: target.target, action: 'start' });
-export const stop = (target: Target) => run(stopLabel(target), '/api/action', { target: target.target, action: 'stop' });
-export const restart = (target: Target) => run(restartLabel(target), '/api/action', { target: target.target, action: 'restart' });
+async function serviceAction(target: Target, action: 'start' | 'stop' | 'restart') {
+  if (busy.value || isExternalManaged(target)) return;
+  const label = { start: startLabel, stop: stopLabel, restart: restartLabel }[action](target);
+  const answer = await ask({
+    title: label,
+    body: action === 'start'
+      ? t('启动此实例并连接 Hub。', 'Start this instance and connect to Hub.')
+      : t('此实例将断开连接，进行中的任务可能中断。', 'This instance will disconnect. Running tasks may be interrupted.'),
+    confirm: { start: t('启动', 'Start'), stop: t('停止', 'Stop'), restart: t('重启', 'Restart') }[action],
+    danger: action === 'stop',
+  });
+  if (answer.ok) return run(label, '/api/action', { target: target.target, action });
+}
+
+export const start = (target: Target) => serviceAction(target, 'start');
+export const stop = (target: Target) => serviceAction(target, 'stop');
+export const restart = (target: Target) => serviceAction(target, 'restart');
 
 export async function switchToDiscovery(target: Target) {
   const answer = await ask({

@@ -20,8 +20,8 @@
 
 先按 [`../README.md`](../README.md) 在 `Receiver/` 目录下构建前端并启动管理页（`http://127.0.0.1:5619/`；若连接非默认或远程 Hub 且使用 `hhr_` 发现好友，须在启动管理页前先设置环境变量 `HUB_URL`）：
 
-1. 在管理页左下角点击 **「接收端凭证」**（**Receiver Credential**）保存 `hhr_` 凭证。
-2. Linux / WSL2 与原生 Windows 首次使用可在左下角 **「程序更新」**（**Program Updates**）中点击 Antigravity 的 **「下载」**；也可先装好对应平台的 `agy` 后在添加接收端时选择。
+1. 在管理页导航栏点击 **「接收端凭证」**（**Receiver Credential**）保存 `hhr_` 凭证。
+2. Linux / WSL2 与原生 Windows 首次使用可在导航栏的 **「程序更新」**（**Program Updates**）中点击 Antigravity 的 **「下载」**；也可先装好对应平台的 `agy` 后在添加接收端时选择。
 3. 点击 **「添加接收端」**（**Add Receiver**），选择 `antigravity` 及本机 `agy` 可执行文件，保持默认 Hub 地址并**将配对模式选为「发现好友」**（对话框默认选中「接入 Token」），勾选实验性确认并安装。
 4. 如需代理，先在实例 **「凭据与代理 → 代理」** 中配置。
 5. 在 **「凭据与代理 → 登录」** 选择认证方式：
