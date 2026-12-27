@@ -110,13 +110,22 @@ public partial class ChatView : UserControl
         row.OpenPrimaryRecovery(Window.GetWindow(this), Members.MemberMenu.CaptureHostScope(this, group));
     }
 
+    private bool IsMembersPageVisible => MemberPanel is { IsMembersPageVisible: true };
+
     internal ActivityOverflowView? MemberPanel
     {
         get;
         set
         {
+            if (ReferenceEquals(field, value)) return;
+            if (field is not null) field.MembersPageVisibilityChanged -= OnMemberPanelPageVisibilityChanged;
             field = value;
-            if (value is not null) value.Chat = this;
+            if (value is not null)
+            {
+                value.Chat = this;
+                value.MembersPageVisibilityChanged += OnMemberPanelPageVisibilityChanged;
+            }
+            UpdateSessionFeedbackVisibility();
         }
     }
 
@@ -552,7 +561,10 @@ public partial class ChatView : UserControl
         previous?.Activity.SetShown(this, false);
         previous?.Work.SetWatched(this, false);
         SetActivityLayout(next);
+        trackingSessionFeedback = false;
+        trackingSessionError = false;
         if (BarSessionFeedback is not null) BarSessionFeedback.Visibility = Visibility.Collapsed;
+        if (BarSessionError is not null) BarSessionError.Visibility = Visibility.Collapsed;
         ClearLocateFeedback();
         ListFilterPopup.IsOpen = false;
         CloseActivityFlyout(restoreFocus: false);
@@ -1571,6 +1583,7 @@ public partial class ChatView : UserControl
 
     private ConversationWorkspaceViewModel? observedWorkspaceSessions;
     private bool trackingSessionFeedback;
+    private bool trackingSessionError;
 
     internal bool IsObserving(GroupViewModel? group) => group is not null && ReferenceEquals(ObservedGroup, group);
 
@@ -1578,11 +1591,16 @@ public partial class ChatView : UserControl
 
     private void SetSessionFeedbackVisible(bool restarted)
     {
-        if (BarSessionFeedback is null) return;
         trackingSessionFeedback = restarted;
-        BarSessionFeedback.Visibility = restarted && !string.IsNullOrEmpty(ObservedGroup?.WorkspaceSessions?.ActionableFeedbackText)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        trackingSessionError = restarted && !IsMembersPageVisible;
+        UpdateSessionFeedbackVisibility();
+    }
+
+    private void OnMemberPanelPageVisibilityChanged(object? sender, EventArgs args)
+    {
+        if (IsMembersPageVisible)
+            trackingSessionError = false;
+        UpdateSessionFeedbackVisibility();
     }
 
     private void OnObservedWorkspaceSessionsChanged(object? sender, PropertyChangedEventArgs args)
@@ -1600,11 +1618,20 @@ public partial class ChatView : UserControl
         if (!ReferenceEquals(observedWorkspaceSessions, next))
         {
             trackingSessionFeedback = false;
+            trackingSessionError = false;
             if (observedWorkspaceSessions is not null)
+            {
                 PropertyChangedEventManager.RemoveHandler(observedWorkspaceSessions, OnWorkspaceSessionsChanged, nameof(ConversationWorkspaceViewModel.ActionableFeedbackText));
+                PropertyChangedEventManager.RemoveHandler(observedWorkspaceSessions, OnWorkspaceSessionsChanged, nameof(ConversationWorkspaceViewModel.Error));
+                PropertyChangedEventManager.RemoveHandler(observedWorkspaceSessions, OnWorkspaceSessionsChanged, nameof(ConversationWorkspaceViewModel.IsBusy));
+            }
             observedWorkspaceSessions = next;
             if (observedWorkspaceSessions is not null)
+            {
                 PropertyChangedEventManager.AddHandler(observedWorkspaceSessions, OnWorkspaceSessionsChanged, nameof(ConversationWorkspaceViewModel.ActionableFeedbackText));
+                PropertyChangedEventManager.AddHandler(observedWorkspaceSessions, OnWorkspaceSessionsChanged, nameof(ConversationWorkspaceViewModel.Error));
+                PropertyChangedEventManager.AddHandler(observedWorkspaceSessions, OnWorkspaceSessionsChanged, nameof(ConversationWorkspaceViewModel.IsBusy));
+            }
         }
 
         UpdateSessionFeedbackVisibility();
@@ -1620,16 +1647,37 @@ public partial class ChatView : UserControl
             _ = Dispatcher.BeginInvoke(UpdateSessionFeedbackVisibility);
             return;
         }
-        if (BarSessionFeedback is null) return;
-        if (!string.IsNullOrEmpty(ObservedGroup?.WorkspaceSessions?.ActionableFeedbackText))
+        var workspace = ObservedGroup?.WorkspaceSessions;
+        var isBusy = workspace is { IsBusy: true };
+        if (BarSessionFeedback is not null)
         {
-            if (trackingSessionFeedback)
-                BarSessionFeedback.Visibility = Visibility.Visible;
+            if (!string.IsNullOrEmpty(workspace?.ActionableFeedbackText))
+            {
+                if (trackingSessionFeedback)
+                    BarSessionFeedback.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                if (!isBusy) trackingSessionFeedback = false;
+                BarSessionFeedback.Visibility = Visibility.Collapsed;
+            }
         }
-        else
+        if (BarSessionError is not null)
         {
-            trackingSessionFeedback = false;
-            BarSessionFeedback.Visibility = Visibility.Collapsed;
+            if (IsMembersPageVisible)
+            {
+                trackingSessionError = false;
+                BarSessionError.Visibility = Visibility.Collapsed;
+            }
+            else if (!string.IsNullOrEmpty(workspace?.Error))
+            {
+                BarSessionError.Visibility = trackingSessionError ? Visibility.Visible : Visibility.Collapsed;
+            }
+            else
+            {
+                if (!isBusy) trackingSessionError = false;
+                BarSessionError.Visibility = Visibility.Collapsed;
+            }
         }
     }
 

@@ -93,7 +93,7 @@ internal static partial class ConversationBranchChecks
         CheckDeleteOnlyBranch();
         CheckLiveBranchActivity();
         CheckPinned(screenshots);
-        RunMemberSessions();
+        RunMemberSessions(screenshots);
         CheckBranches(screenshots);
         CheckLivePermissionMenu(screenshots);
         CheckConfirmWindow(screenshots);
@@ -103,12 +103,13 @@ internal static partial class ConversationBranchChecks
         Console.WriteLine("PASS: conversation branches (local viewing without switch, branch_id sends, branch title header + fallback, session status in branch list, 新窗口 in the right button group, per-branch 运行中/后台剩余/未开启, send hint, send-to-activate progress, member rows idle/pending/failed + base retry, unsupported friends + 设为主分支 gates, unread marks, pinned branch windows + ShownBranchChanged + deleted branch, per-branch history, late reads dropped, BRANCH_CONFLICT keeps draft, @branch chips + payload + limit, create/rename/delete, work filter) and the model picker");
     }
 
-    public static void RunMemberSessions()
+    public static void RunMemberSessions(string? screenshots = null)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckMemberRestartTargetsViewedBranch();
         CheckMemberRestartOnBaseBranch();
         CheckRetryResumeInUniversalMemberMenu();
+        CheckMemberSessionResourceBusyAndComposerErrors(screenshots);
         Console.WriteLine("PASS: member session restart and resume in the viewed branch");
     }
 
@@ -1155,23 +1156,35 @@ internal static partial class ConversationBranchChecks
                 WaitFor(() => branches.Members.Single(item => item.Name == "木木").Phase == BranchMemberPhase.Pending,
                     "failed branch row transitioned to Pending after retry");
 
-                // 4. On server rejection, 重试恢复 surfaces the real error message instead of swallowing it.
+                // 4. With branch list and members panel closed, real chat avatar menu 重试恢复 surfaces a single visible error.
+                branchWindow.Close();
+                Drain();
                 hub.FailRow("木木", hub.B3, "native_start_failed");
                 Pump(branches.RefreshSessionsAsync());
-                hub.SessionFailure = new HarnessHubBusinessException(BusinessErrorCodes.ResourceBusy, "Synthetic receiver still restarting");
-                var errorMenu = new ContextMenu();
-                MemberMenu.Build(errorMenu, group, mumu, null);
-                var retryForError = errorMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, MemberSessionAction.RetryResumeTitle));
+                const string busyError = "Synthetic receiver still restarting";
+                hub.SessionFailure = new HarnessHubBusinessException(BusinessErrorCodes.ResourceBusy, busyError);
+                avatarMenu.PlacementTarget = avatarButton;
+                avatarMenu.IsOpen = true;
+                Drain();
+                var retryForError = avatarMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, MemberSessionAction.RetryResumeTitle));
                 Assert(retryForError.IsEnabled, "重试恢复 was disabled after second failure");
                 retryForError.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-                WaitFor(() => !workspace.IsBusy && workspace.Error is not null, "retry resume real error surfaced");
-                Assert(workspace.Error!.Length > 0 && branches.Members.Single(item => item.Name == "木木").Error is not null,
-                    "重试恢复 failure did not surface real server error to workspace and branch row");
+                avatarMenu.IsOpen = false;
+                WaitFor(() => !workspace.IsBusy && workspace.Error == busyError, "retry resume real error surfaced");
+                window.UpdateLayout();
+                Drain();
+                var barNotice = (FrameworkElement)chat.FindName("BarSessionNotice");
+                var barError = (FrameworkElement)chat.FindName("BarSessionError");
+                var barErrorTexts = Descendants<TextBlock>(barError).Where(tb => tb.IsVisible).Select(tb => tb.Text).ToArray();
+                Assert(workspace.Error == busyError
+                    && branches.Members.Single(item => item.Name == "木木").Error == busyError
+                    && barNotice.IsVisible && barError.IsVisible && barErrorTexts.Contains(busyError),
+                    $"重试恢复 failure from closed-panel chat avatar did not render visible BarSessionError (notice={barNotice.IsVisible}, error={barError.IsVisible}, texts=[{string.Join(" | ", barErrorTexts)}])");
                 hub.SessionFailure = null;
             }
             finally
             {
-                branchWindow.Close();
+                if (branchWindow.IsLoaded) branchWindow.Close();
                 Drain();
             }
         }

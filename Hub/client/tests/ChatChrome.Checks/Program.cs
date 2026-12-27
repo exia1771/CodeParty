@@ -437,7 +437,7 @@ internal static class Program
             }
             if (args.Contains("--member-sessions-only"))
             {
-                ConversationBranchChecks.RunMemberSessions();
+                ConversationBranchChecks.RunMemberSessions(output);
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
