@@ -300,13 +300,24 @@ public partial class MainWindow : Window
         window.Activated += (_, _) => viewModel.NotePopOutOpened(group);
         window.Closing += (_, _) => viewModel.SaveLastChatWindow();
         void OnGroupSettingsRequested() => preferredDialogOwners["group-settings"] = window;
+        void OnFriendEditorRequested()
+        {
+            // An open editor keeps its window and draft; a second request only brings it forward.
+            if (!viewModel.IsEditFriendOpen) preferredDialogOwners["edit-friend"] = window;
+        }
         context.GroupSettingsRequested += OnGroupSettingsRequested;
+        context.FriendEditorRequested += OnFriendEditorRequested;
         window.Closed += (_, _) =>
         {
             context.GroupSettingsRequested -= OnGroupSettingsRequested;
+            context.FriendEditorRequested -= OnFriendEditorRequested;
             if (preferredDialogOwners.TryGetValue("group-settings", out var preferred) && ReferenceEquals(preferred, window))
             {
                 preferredDialogOwners.Remove("group-settings");
+            }
+            if (preferredDialogOwners.TryGetValue("edit-friend", out var preferredEditor) && ReferenceEquals(preferredEditor, window))
+            {
+                preferredDialogOwners.Remove("edit-friend");
             }
             chatWindows.Remove(group);
             viewModel.DetachPopOut(context);
@@ -596,7 +607,8 @@ public partial class MainWindow : Window
                     520, 680, 420, 440,
                     modal: false,
                     canClose: () => viewModel.CloseEditFriendCommand.CanExecute(null),
-                    onUserClose: () => Execute(viewModel.CloseEditFriendCommand));
+                    onUserClose: () => Execute(viewModel.CloseEditFriendCommand),
+                    allowReparent: false);
                 break;
             case nameof(MainWindowViewModel.IsFriendsOpen):
                 SyncDialogWindow("friends", () => viewModel.IsFriendsOpen, Loc.T("Shell.0125"),
@@ -681,7 +693,8 @@ public partial class MainWindow : Window
         double minHeight,
         bool modal,
         Func<bool>? canClose,
-        Action onUserClose)
+        Action onUserClose,
+        bool allowReparent = true)
     {
         if (!getIsOpen())
         {
@@ -699,6 +712,7 @@ public partial class MainWindow : Window
         {
             if (preferredDialogOwners.Remove(key, out var preferred)
                 && !modal
+                && allowReparent
                 && IsUsableDialogOwner(preferred)
                 && !ReferenceEquals(existing.Owner, preferred))
             {
@@ -782,6 +796,7 @@ public partial class MainWindow : Window
                 // Closing an owner also closes its owned windows, bypassing their Closing event.
                 if (key == "invite" && viewModel.IsInviteOpen) viewModel.IsInviteOpen = false;
                 if (key == "member-detail" && viewModel.IsMemberDetailOpen) viewModel.DetailMember = null;
+                if (key == "edit-friend" && viewModel.IsEditFriendOpen) viewModel.CloseEditFriendWithHost();
             }
             if (key == "member-detail")
             {

@@ -786,6 +786,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--friend-editor-window-only"))
+            {
+                ChatWindowEditChecks.RunFriendEditor(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             CheckStatus(output);
             GroupNotificationChecks.Run(output);
             FriendReceiversChecks.Run(output);

@@ -67,12 +67,11 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
             DetailMember = null;
             InMain(main.RemoveFromGroupCommand, member);
         }, value => CanRemove(value as Members.MemberViewModel));
-        OpenContextFriendEditorCommand = new RelayCommand(value =>
-        {
-            if (value is not Members.MemberViewModel member || !main.OpenContextFriendEditorCommand.CanExecute(member)) return;
-            DetailMember = null;
-            InMain(main.OpenContextFriendEditorCommand, member);
-        }, value => value is Members.MemberViewModel member && main.OpenContextFriendEditorCommand.CanExecute(member));
+        // The friend editor opens in this window (2026-12-27): running it in the main window switched that
+        // window to this conversation and buried this one.
+        OpenContextFriendEditorCommand = new RelayCommand(
+            value => { if (value is Members.MemberViewModel member) RequestEditFriend(member); },
+            value => CanEditFriend(value as Members.MemberViewModel));
         OpenInviteCommand = new RelayCommand(() => _ = main.OpenInviteAsync(Listed, this),
             () => ShowsGroupTools && main.OpenInviteCommand.CanExecute(Listed));
         CloseOverviewCommand = new RelayCommand(HideMembersTile);
@@ -211,6 +210,19 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
         InMain(main.DeleteFriendCommand, member);
     }
 
+    public bool CanEditFriend(Members.MemberViewModel? member) =>
+        !detached && member is not null && main.CanOpenFriendEditorFor(member);
+
+    /// <summary>The editor state lives on the main window's view model; this window presents the dialog.</summary>
+    public void RequestEditFriend(Members.MemberViewModel member)
+    {
+        if (!CanEditFriend(member)) return;
+        DetailMember = null;
+        // An open editor keeps its own window and its unsaved input; only a fresh editor is presented here.
+        if (!main.IsEditFriendOpen) FriendEditorRequested?.Invoke();
+        main.OpenFriendEditorFor(member, SelectedGroup.TeamId);
+    }
+
     /// <summary>The pop-out docks its panel; there is no floating panel to close.</summary>
     public ICommand CloseOverviewCommand { get; }
 
@@ -254,6 +266,9 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
 
     /// <summary>Raised right before opening group settings so the dialog is owned by this conversation window.</summary>
     public event Action? GroupSettingsRequested;
+
+    /// <summary>Raised right before opening the friend editor so the dialog is owned by this conversation window.</summary>
+    public event Action? FriendEditorRequested;
 
     public ICommand OpenCreateGroupCommand { get; }
 
