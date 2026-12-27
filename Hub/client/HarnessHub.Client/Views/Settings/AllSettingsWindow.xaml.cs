@@ -103,6 +103,7 @@ public partial class AllSettingsWindow : Window
             {
                 // Let the open drop-down handle cancellation before closing its owner.
                 if (e.OriginalSource is System.Windows.Controls.ComboBox { IsDropDownOpen: true }
+                    || e.OriginalSource is FrameworkElement { Name: "FontSearchBox" }
                     || e.OriginalSource is System.Windows.Media.Visual target
                     && PresentationSource.FromVisual(target) != PresentationSource.FromVisual(this)) return;
                 e.Handled = true;

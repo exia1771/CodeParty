@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
@@ -44,7 +45,7 @@ internal static class DecisionChecks
         CheckPresetFreeTextAlignmentAndLegacyHub(screenshots);
         CheckServerProxy();
         CheckGroupRulesAndImport(screenshots);
-        Console.WriteLine("PASS: settings search/always-expanded navigation/persistent lab gate (Decision API + Browser Use), provider type picker, Decision old-Hub degradation, Provider CRUD/test/single-active, vertical presets & arrowless friend suggestions, proxy, group rules/SSE & import preview");
+        Console.WriteLine("PASS: settings search/collapsible navigation/persistent lab gate (Decision API + Browser Use), provider type picker, Decision old-Hub degradation, Provider CRUD/test/single-active, vertical presets & arrowless friend suggestions, proxy, group rules/SSE & import preview");
     }
 
     private static void CheckOldHubDegradation()
@@ -802,8 +803,8 @@ internal static class DecisionChecks
         var search = (TextBox)window.FindName("SettingsSearchBox");
         var clear = (Button)window.FindName("ClearSearchButton");
         var noResults = (FrameworkElement)window.FindName("NavNoResults");
-        var extensions = (StackPanel)window.FindName("ExtensionsSubItems");
-        var decision = (StackPanel)window.FindName("DecisionSubItems");
+        var extensions = (SettingsNavGroup)window.FindName("ExtensionsSubItems");
+        var decision = (SettingsNavGroup)window.FindName("DecisionSubItems");
         var mcp = (RadioButton)window.FindName("McpCategory");
         var skill = (RadioButton)window.FindName("SkillCategory");
         var provider = (RadioButton)window.FindName("DecisionProvidersCategory");
@@ -813,8 +814,8 @@ internal static class DecisionChecks
 
         Assert(search.IsVisible && appearance.IsVisible && mcp.IsVisible && skill.IsVisible && extensions.IsVisible,
             "sidebar search or expanded Extensions children missing at startup");
-        Assert(extensions.Children[0] is StackPanel && decision.Children[0] is StackPanel,
-            "secondary group headers still use a collapsing/clickable control");
+        var expansion = (IExpandCollapseProvider)new ExpanderAutomationPeer(extensions).GetPattern(PatternInterface.ExpandCollapse)!;
+        Assert(expansion.ExpandCollapseState == ExpandCollapseState.Expanded, "secondary groups must start expanded");
         Assert(!all.IsDecisionApiEnabled && !decision.IsVisible && lab.IsVisible,
             "Decision group is not hidden by default or Lab is missing");
         AssertNoPageTitle(window, "外观");
@@ -826,8 +827,12 @@ internal static class DecisionChecks
             Assert(all.SearchText == value, "real search box failed to update the filter");
         }
 
+        expansion.Collapse();
+        Drain();
+        Assert(!mcp.IsVisible && !skill.IsVisible && extensions.IsVisible, "collapsing the group should hide only its children");
         Search("sKiLl");
-        Assert(skill.IsVisible && extensions.IsVisible && !mcp.IsVisible && !appearance.IsVisible
+        Assert(expansion.ExpandCollapseState == ExpandCollapseState.Expanded
+            && skill.IsVisible && extensions.IsVisible && !mcp.IsVisible && !appearance.IsVisible
             && all.Category == SettingsCategory.Appearance, "child search failed or changed the current content page");
         Save(window, screenshots, "settings-search.png");
         Search("扩展");
@@ -837,8 +842,12 @@ internal static class DecisionChecks
         Search("无匹配设置_012345");
         Assert(noResults.IsVisible && !extensions.IsVisible && !lab.IsVisible, "empty search result did not filter sidebar");
         Invoke(clear);
-        Assert(all.SearchText.Length == 0 && !noResults.IsVisible && appearance.IsVisible && skill.IsVisible,
-            "clear search failed to restore navigation");
+        Assert(all.SearchText.Length == 0 && !noResults.IsVisible && appearance.IsVisible && !skill.IsVisible
+            && expansion.ExpandCollapseState == ExpandCollapseState.Collapsed,
+            "clearing search should restore the user's collapsed group");
+        expansion.Expand();
+        Drain();
+        Assert(mcp.IsVisible && skill.IsVisible, "expanding the group should reveal its children");
 
         Select(lab);
         Assert(all.Category == SettingsCategory.Lab && ((FrameworkElement)window.FindName("LabPanel")).IsVisible,

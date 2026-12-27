@@ -1,4 +1,4 @@
-<!-- 全部设置：独立窗口。左栏常展开的分类导航（顶部设置名称搜索，二级分组无展开 / 收起控件），右侧不再重复页面大标题，内容从首行操作开始。
+<!-- 全部设置：独立窗口。左栏分类导航（顶部按设置名称搜索，二级分组默认展开），右侧不再重复页面大标题，内容从首行操作开始。
      扩展分 MCP / Skill 两页，实验室控制 Decision API 分组是否显示；目录式页面统一为卡片列表（图标、名称、简述、开关、编辑 / 删除）。 -->
 <Window x:Class="HarnessHub.Client.Views.Settings.AllSettingsWindow" Style="{StaticResource HubWindow}"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -77,10 +77,70 @@
                 </DataTrigger>
             </Style.Triggers>
         </Style>
-        <!-- 二级分组标题：一级纯标签，与普通一级项保持同级层次，常展开、不可点击、无展开 / 收起箭头 -->
+        <Style x:Key="NavGroup" TargetType="settings:SettingsNavGroup">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Margin" Value="0,3,0,4" />
+            <Setter Property="IsFiltering" Value="{Binding HasSearchText}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="settings:SettingsNavGroup">
+                        <StackPanel>
+                            <ToggleButton x:Name="HeaderSite" MinHeight="35" Padding="10,0"
+                                          HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                          FocusVisualStyle="{x:Null}" Cursor="Hand"
+                                          Content="{TemplateBinding Header}"
+                                          IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="Row" Background="Transparent" CornerRadius="8"
+                                                Padding="{TemplateBinding Padding}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <ContentPresenter VerticalAlignment="Center" />
+                                                <TextBlock x:Name="Chevron" Grid.Column="1" Text="&#xE76C;" Margin="8,0,0,0"
+                                                           FontFamily="{DynamicResource Font.Icon}" FontSize="10"
+                                                           Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                            </Trigger>
+                                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                            </Trigger>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="Chevron" Property="Text" Value="&#xE70D;" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <Grid x:Name="Children" Visibility="Collapsed">
+                                <Border Width="1" Margin="17,3,0,3" HorizontalAlignment="Left"
+                                        Background="{DynamicResource Brush.BorderHairline}" IsHitTestVisible="False" />
+                                <ContentPresenter />
+                            </Grid>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsExpanded" Value="True">
+                                <Setter TargetName="Children" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsFiltering" Value="True">
+                                <Setter TargetName="HeaderSite" Property="IsHitTestVisible" Value="False" />
+                                <Setter TargetName="HeaderSite" Property="Focusable" Value="False" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="NavGroupHeader" TargetType="StackPanel">
             <Setter Property="Orientation" Value="Horizontal" />
-            <Setter Property="Margin" Value="10,10,10,4" />
             <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.Text}" />
             <Setter Property="TextElement.FontFamily" Value="{DynamicResource Font.Menu}" />
             <Setter Property="TextElement.FontSize" Value="{DynamicResource Size.Menu}" />
@@ -331,7 +391,7 @@
                                 HorizontalAlignment="Right" Content="&#xE711;" Command="{Binding ClearSearchCommand}" ToolTip="{loc:T Chat.0581}"
                                 AutomationProperties.Name="{loc:T Chat.0726}" Visibility="{Binding SearchText, Converter={StaticResource VisibleWhen}}" />
                     </Grid>
-                    <ScrollViewer x:Name="NavScroll" Style="{StaticResource DialogScrollViewer}">
+                    <ScrollViewer x:Name="NavScroll" Style="{StaticResource DialogScrollViewer}" HorizontalContentAlignment="Stretch">
                         <StackPanel x:Name="NavItems" KeyboardNavigation.DirectionalNavigation="Cycle">
                             <RadioButton x:Name="ProfileCategory" Style="{StaticResource Category}" GroupName="Category" IsChecked="{Binding IsProfileCategory}" AutomationProperties.Name="{loc:T Shell.0003}"
                                          Visibility="{Binding Nav[Profile], Converter={StaticResource VisibleWhen}}">
@@ -350,27 +410,41 @@
                                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE716;" /><TextBlock Text="{loc:T Settings.0314}" VerticalAlignment="Center" /></StackPanel>
                             </RadioButton>
 
-                            <!-- 扩展：常展开的二级分组（MCP / Skill） -->
-                            <StackPanel x:Name="ExtensionsSubItems" Margin="0,0,0,4" Visibility="{Binding Nav[ExtensionsGroup], Converter={StaticResource VisibleWhen}}">
-                                <StackPanel Style="{StaticResource NavGroupHeader}">
-                                    <TextBlock Style="{StaticResource NavGroupIcon}" Text="&#xE74C;" /><TextBlock Text="{loc:T Settings.0316}" VerticalAlignment="Center" />
+                            <!-- 扩展：MCP / Skill -->
+                            <settings:SettingsNavGroup x:Name="ExtensionsSubItems" Style="{StaticResource NavGroup}"
+                                                       Visibility="{Binding Nav[ExtensionsGroup], Converter={StaticResource VisibleWhen}}"
+                                                       AutomationProperties.Name="{loc:T Settings.0316}">
+                                <settings:SettingsNavGroup.Header>
+                                    <StackPanel Style="{StaticResource NavGroupHeader}">
+                                        <TextBlock Style="{StaticResource NavGroupIcon}" Text="&#xE74C;" />
+                                        <TextBlock Text="{loc:T Settings.0316}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </settings:SettingsNavGroup.Header>
+                                <StackPanel>
+                                    <RadioButton x:Name="McpCategory" Style="{StaticResource Subcategory}" GroupName="Category" IsChecked="{Binding IsExtensionsCategory}"
+                                                 Content="MCP" AutomationProperties.Name="{loc:T Settings.0317}" Visibility="{Binding Nav[Extensions], Converter={StaticResource VisibleWhen}}" />
+                                    <RadioButton x:Name="SkillCategory" Style="{StaticResource Subcategory}" GroupName="Category" IsChecked="{Binding IsSkillsCategory}"
+                                                 Content="Skill" AutomationProperties.Name="{loc:T Settings.0318}" Visibility="{Binding Nav[Skills], Converter={StaticResource VisibleWhen}}" />
                                 </StackPanel>
-                                <RadioButton x:Name="McpCategory" Style="{StaticResource Subcategory}" GroupName="Category" IsChecked="{Binding IsExtensionsCategory}"
-                                             Content="MCP" AutomationProperties.Name="{loc:T Settings.0317}" Visibility="{Binding Nav[Extensions], Converter={StaticResource VisibleWhen}}" />
-                                <RadioButton x:Name="SkillCategory" Style="{StaticResource Subcategory}" GroupName="Category" IsChecked="{Binding IsSkillsCategory}"
-                                             Content="Skill" AutomationProperties.Name="{loc:T Settings.0318}" Visibility="{Binding Nav[Skills], Converter={StaticResource VisibleWhen}}" />
-                            </StackPanel>
+                            </settings:SettingsNavGroup>
 
-                            <!-- Decision API：常展开的二级分组（Provider / 预设）；只在 实验室 开启后显示 -->
-                            <StackPanel x:Name="DecisionSubItems" Margin="0,0,0,4" Visibility="{Binding Nav[DecisionGroup], Converter={StaticResource VisibleWhen}}">
-                                <StackPanel Style="{StaticResource NavGroupHeader}">
-                                    <TextBlock Style="{StaticResource NavGroupIcon}" Text="&#xE9D5;" /><TextBlock Text="Decision API" VerticalAlignment="Center" />
+                            <!-- Decision API：在实验室开启后显示 -->
+                            <settings:SettingsNavGroup x:Name="DecisionSubItems" Style="{StaticResource NavGroup}"
+                                                       Visibility="{Binding Nav[DecisionGroup], Converter={StaticResource VisibleWhen}}"
+                                                       AutomationProperties.Name="Decision API">
+                                <settings:SettingsNavGroup.Header>
+                                    <StackPanel Style="{StaticResource NavGroupHeader}">
+                                        <TextBlock Style="{StaticResource NavGroupIcon}" Text="&#xE9D5;" />
+                                        <TextBlock Text="Decision API" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </settings:SettingsNavGroup.Header>
+                                <StackPanel>
+                                    <RadioButton x:Name="DecisionProvidersCategory" Style="{StaticResource Subcategory}" GroupName="Category" IsChecked="{Binding IsDecisionProvidersCategory}"
+                                                 Content="Provider" AutomationProperties.Name="Decision API：Provider" Visibility="{Binding Nav[DecisionProviders], Converter={StaticResource VisibleWhen}}" />
+                                    <RadioButton x:Name="DecisionPresetsCategory" Style="{StaticResource Subcategory}" GroupName="Category" IsChecked="{Binding IsDecisionPresetsCategory}"
+                                                 Content="{loc:T Decision.0106}" AutomationProperties.Name="{loc:T Settings.0319}" Visibility="{Binding Nav[DecisionPresets], Converter={StaticResource VisibleWhen}}" />
                                 </StackPanel>
-                                <RadioButton x:Name="DecisionProvidersCategory" Style="{StaticResource Subcategory}" GroupName="Category" IsChecked="{Binding IsDecisionProvidersCategory}"
-                                             Content="Provider" AutomationProperties.Name="Decision API：Provider" Visibility="{Binding Nav[DecisionProviders], Converter={StaticResource VisibleWhen}}" />
-                                <RadioButton x:Name="DecisionPresetsCategory" Style="{StaticResource Subcategory}" GroupName="Category" IsChecked="{Binding IsDecisionPresetsCategory}"
-                                             Content="{loc:T Decision.0106}" AutomationProperties.Name="{loc:T Settings.0319}" Visibility="{Binding Nav[DecisionPresets], Converter={StaticResource VisibleWhen}}" />
-                            </StackPanel>
+                            </settings:SettingsNavGroup>
 
                             <RadioButton x:Name="ProxyCategory" Style="{StaticResource Category}" GroupName="Category" IsChecked="{Binding IsProxyCategory}" AutomationProperties.Name="{loc:T Settings.0320}"
                                          Visibility="{Binding Nav[Proxy], Converter={StaticResource VisibleWhen}}">
@@ -380,18 +454,25 @@
                                          Visibility="{Binding Nav[Server], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE968;" /><TextBlock Text="{loc:T Settings.0321}" VerticalAlignment="Center" /></StackPanel>
                             </RadioButton>
-                            <!-- Key Vault：常驻展开的二级分组（网站账号 / 其他凭据） -->
-                            <StackPanel x:Name="KeyVaultSubItems" Margin="0,0,0,4" Visibility="{Binding Nav[KeyVaultGroup], Converter={StaticResource VisibleWhen}}">
-                                <StackPanel Style="{StaticResource NavGroupHeader}">
-                                    <TextBlock Style="{StaticResource NavGroupIcon}" Text="&#xE72E;" /><TextBlock Text="{loc:T Settings.0569}" VerticalAlignment="Center" />
+                            <!-- Key Vault：网站账号 / 其他凭据 -->
+                            <settings:SettingsNavGroup x:Name="KeyVaultSubItems" Style="{StaticResource NavGroup}"
+                                                       Visibility="{Binding Nav[KeyVaultGroup], Converter={StaticResource VisibleWhen}}"
+                                                       AutomationProperties.Name="{loc:T Settings.0569}">
+                                <settings:SettingsNavGroup.Header>
+                                    <StackPanel Style="{StaticResource NavGroupHeader}">
+                                        <TextBlock Style="{StaticResource NavGroupIcon}" Text="&#xE72E;" />
+                                        <TextBlock Text="{loc:T Settings.0569}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </settings:SettingsNavGroup.Header>
+                                <StackPanel>
+                                    <RadioButton x:Name="KeyVaultWebsiteCategory" Style="{StaticResource Subcategory}" GroupName="Category"
+                                                 Content="{loc:T KeyVault.Website.Title}" AutomationProperties.Name="{loc:T KeyVault.Website.Title}"
+                                                 IsChecked="{Binding IsKeyVaultWebsiteCategory}" Visibility="{Binding Nav[KeyVaultWebsite], Converter={StaticResource VisibleWhen}}" />
+                                    <RadioButton x:Name="KeyVaultCredentialsCategory" Style="{StaticResource Subcategory}" GroupName="Category"
+                                                 Content="{loc:T KeyVault.OtherCredentials}" AutomationProperties.Name="{loc:T KeyVault.OtherCredentials}"
+                                                 IsChecked="{Binding IsKeyVaultCredentialsCategory}" Visibility="{Binding Nav[KeyVaultCredentials], Converter={StaticResource VisibleWhen}}" />
                                 </StackPanel>
-                                <RadioButton x:Name="KeyVaultWebsiteCategory" Style="{StaticResource Subcategory}" GroupName="Category"
-                                             Content="{loc:T KeyVault.Website.Title}" AutomationProperties.Name="{loc:T KeyVault.Website.Title}"
-                                             IsChecked="{Binding IsKeyVaultWebsiteCategory}" Visibility="{Binding Nav[KeyVaultWebsite], Converter={StaticResource VisibleWhen}}" />
-                                <RadioButton x:Name="KeyVaultCredentialsCategory" Style="{StaticResource Subcategory}" GroupName="Category"
-                                             Content="{loc:T KeyVault.OtherCredentials}" AutomationProperties.Name="{loc:T KeyVault.OtherCredentials}"
-                                             IsChecked="{Binding IsKeyVaultCredentialsCategory}" Visibility="{Binding Nav[KeyVaultCredentials], Converter={StaticResource VisibleWhen}}" />
-                            </StackPanel>
+                            </settings:SettingsNavGroup>
                             <RadioButton x:Name="MemoryCategory" Style="{StaticResource Category}" GroupName="Category" IsChecked="{Binding IsMemoryCategory}" AutomationProperties.Name="{loc:T Memory.NavTitle}"
                                          Visibility="{Binding Nav[Memory], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE70B;" /><TextBlock Text="{loc:T Memory.NavTitle}" VerticalAlignment="Center" /></StackPanel>
@@ -1308,6 +1389,30 @@
                                     </Border>
                                 </StackPanel>
                             </Border>
+                            <Border Style="{StaticResource CardFlush}" DataContext="{Binding Settings}">
+                                <Border x:Name="AppearanceLanguageRow" Style="{StaticResource CardFirstRow}">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE774;" />
+                                            <TextBlock x:Name="LanguageSectionTitle" Text="{loc:T Language.SectionTitle}" Style="{StaticResource SettingPrimaryTitle}" Margin="0,0,0,10" />
+                                        </DockPanel>
+                                        <Border x:Name="LanguageSelectorGroup" Style="{StaticResource SettingsSegmentGroup}" MinWidth="348" Width="348" HorizontalAlignment="Left">
+                                            <UniformGrid Columns="3">
+                                                <RadioButton x:Name="LanguageSystemOption" Style="{StaticResource SettingsSegment}" GroupName="DisplayLanguage"
+                                                             Content="{loc:T Language.FollowSystem}" IsChecked="{Binding IsSystemLanguage}"
+                                                             AutomationProperties.Name="{loc:T Language.FollowSystem}"
+                                                             AutomationProperties.HelpText="{loc:T Language.FollowSystemHelp}" />
+                                                <RadioButton x:Name="LanguageChineseOption" Style="{StaticResource SettingsSegment}" GroupName="DisplayLanguage"
+                                                             Content="简体中文" IsChecked="{Binding IsChineseLanguage}"
+                                                             AutomationProperties.Name="简体中文" />
+                                                <RadioButton x:Name="LanguageEnglishOption" Style="{StaticResource SettingsSegment}" GroupName="DisplayLanguage"
+                                                             Content="English" IsChecked="{Binding IsEnglishLanguage}"
+                                                             AutomationProperties.Name="English" />
+                                            </UniformGrid>
+                                        </Border>
+                                    </StackPanel>
+                                </Border>
+                            </Border>
                             <Border Style="{StaticResource CardFlush}">
                                 <ItemsControl x:Name="FontOptions" ItemsSource="{Binding Settings.TextFonts}" AlternationCount="3" Focusable="False">
                                     <ItemsControl.Resources>
@@ -1315,14 +1420,72 @@
                                             <TextBlock x:Name="FamilyName" Text="{Binding}" TextTrimming="CharacterEllipsis" />
                                             <DataTemplate.Triggers>
                                                 <DataTrigger Binding="{Binding}" Value="">
-                                                    <Setter TargetName="FamilyName" Property="Text" Value="{loc:T Language.FollowSystem}" />
+                                                    <Setter TargetName="FamilyName" Property="Text" Value="{loc:T Settings.FontSystemDefault}" />
                                                 </DataTrigger>
                                             </DataTemplate.Triggers>
                                         </DataTemplate>
-                                        <!-- Keep the shared ComboBox template, filtering and keyboard support. -->
+                                        <Style x:Key="FontOption" TargetType="ComboBoxItem" BasedOn="{StaticResource Secondary.ComboBoxItem}">
+                                            <Setter Property="AutomationProperties.Name" Value="{Binding}" />
+                                            <Setter Property="Template">
+                                                <Setter.Value>
+                                                    <ControlTemplate TargetType="ComboBoxItem">
+                                                        <Border x:Name="Row" Background="{TemplateBinding Background}" Margin="2,1"
+                                                                CornerRadius="6" Padding="8,4" BorderThickness="1" BorderBrush="Transparent">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="18" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <ContentPresenter Content="{TemplateBinding Content}"
+                                                                                  ContentTemplate="{StaticResource FontName}"
+                                                                                  VerticalAlignment="Center"
+                                                                                  TextElement.Foreground="{TemplateBinding Foreground}" />
+                                                                <TextBlock Grid.Column="1" Text="Aa 123" Margin="8,0,4,0" VerticalAlignment="Center"
+                                                                           Foreground="{DynamicResource Brush.TextMuted}" IsHitTestVisible="False">
+                                                                    <TextBlock.Style>
+                                                                        <Style TargetType="TextBlock">
+                                                                            <Setter Property="FontFamily" Value="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" />
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" Value="">
+                                                                                    <Setter Property="FontFamily" Value="{DynamicResource Font.Ui}" />
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </TextBlock.Style>
+                                                                </TextBlock>
+                                                                <controls:HubIcon x:Name="SelectedCheck" Grid.Column="2" Kind="Check"
+                                                                                  Width="12" Height="12" Visibility="Collapsed"
+                                                                                  Foreground="{DynamicResource Brush.AccentStrong}" />
+                                                            </Grid>
+                                                        </Border>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger Property="IsHighlighted" Value="True">
+                                                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                                            </Trigger>
+                                                            <Trigger Property="IsSelected" Value="True">
+                                                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                                                <Setter TargetName="SelectedCheck" Property="Visibility" Value="Visible" />
+                                                            </Trigger>
+                                                            <Trigger Property="controls:ComboBoxFilter.IsCandidate" Value="True">
+                                                                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                                                            </Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Setter.Value>
+                                            </Setter>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding}" Value="">
+                                                    <Setter Property="AutomationProperties.Name" Value="{loc:T Settings.FontSystemDefault}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
                                         <Style x:Key="FontPicker" TargetType="ComboBox" BasedOn="{StaticResource Secondary.ComboBox}">
                                             <Setter Property="ItemsSource" Value="{Binding Families}" />
                                             <Setter Property="ItemTemplate" Value="{StaticResource FontName}" />
+                                            <Setter Property="ItemContainerStyle" Value="{StaticResource FontOption}" />
+                                            <Setter Property="controls:ComboBoxFilter.IsFilterEnabled" Value="True" />
                                             <Setter Property="MaxDropDownHeight" Value="320" />
                                             <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
                                             <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
@@ -1387,7 +1550,7 @@
                                                         <settings:FontSizePicker x:Name="AreaSize" />
                                                     </StackPanel>
                                                     <CheckBox x:Name="ChatFontComposerToggle" Grid.Row="2" Grid.ColumnSpan="4"
-                                                              Style="{StaticResource ToggleSwitch}" Padding="0" Margin="26,10,0,0"
+                                                              Style="{StaticResource ToggleSwitch}" Padding="0" Margin="26,18,0,0"
                                                               FontSize="{DynamicResource Size.MenuBody}" FontWeight="Normal" Content="{loc:T Settings.ChatFontUseInComposer}"
                                                               Visibility="{Binding ShowsComposerToggle, Converter={StaticResource VisibleWhen}}"
                                                               IsChecked="{Binding DataContext.Settings.UseChatFontForComposer, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
@@ -1415,31 +1578,6 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
-                            </Border>
-
-                            <Border Style="{StaticResource CardFlush}" DataContext="{Binding Settings}">
-                                <Border x:Name="AppearanceLanguageRow" Style="{StaticResource CardFirstRow}">
-                                    <StackPanel>
-                                        <DockPanel>
-                                            <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE774;" />
-                                            <TextBlock x:Name="LanguageSectionTitle" Text="{loc:T Language.SectionTitle}" Style="{StaticResource SettingPrimaryTitle}" Margin="0,0,0,10" />
-                                        </DockPanel>
-                                        <Border x:Name="LanguageSelectorGroup" Style="{StaticResource SettingsSegmentGroup}" MinWidth="348" Width="348" HorizontalAlignment="Left">
-                                            <UniformGrid Columns="3">
-                                                <RadioButton x:Name="LanguageSystemOption" Style="{StaticResource SettingsSegment}" GroupName="DisplayLanguage"
-                                                             Content="{loc:T Language.FollowSystem}" IsChecked="{Binding IsSystemLanguage}"
-                                                             AutomationProperties.Name="{loc:T Language.FollowSystem}"
-                                                             AutomationProperties.HelpText="{loc:T Language.FollowSystemHelp}" />
-                                                <RadioButton x:Name="LanguageChineseOption" Style="{StaticResource SettingsSegment}" GroupName="DisplayLanguage"
-                                                             Content="简体中文" IsChecked="{Binding IsChineseLanguage}"
-                                                             AutomationProperties.Name="简体中文" />
-                                                <RadioButton x:Name="LanguageEnglishOption" Style="{StaticResource SettingsSegment}" GroupName="DisplayLanguage"
-                                                             Content="English" IsChecked="{Binding IsEnglishLanguage}"
-                                                             AutomationProperties.Name="English" />
-                                            </UniformGrid>
-                                        </Border>
-                                    </StackPanel>
-                                </Border>
                             </Border>
                             <Border Style="{StaticResource CardFlush}">
                                 <StackPanel DataContext="{Binding Settings}">
