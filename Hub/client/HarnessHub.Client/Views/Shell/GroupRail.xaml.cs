@@ -236,7 +236,11 @@ public partial class GroupRail : UserControl
         preparedTipGroup = null;
     }
 
-    private void OnHoverBranchClick(object sender, RoutedEventArgs e)
+    private void OnHoverBranchClick(object sender, RoutedEventArgs e) => OpenHoverBranch(sender, e, popOut: false);
+
+    private void OnHoverBranchPopOut(object sender, RoutedEventArgs e) => OpenHoverBranch(sender, e, popOut: true);
+
+    private void OpenHoverBranch(object sender, RoutedEventArgs e, bool popOut)
     {
         var entry = activeHoverEntry ?? RailHoverPopup.DataContext as RailEntryViewModel;
         var item = (sender as FrameworkElement)?.DataContext as ConversationBranchItemViewModel;
@@ -245,7 +249,8 @@ public partial class GroupRail : UserControl
         CloseHoverCard();
         if (shell is not null && group is not null && item is not null)
         {
-            shell.OpenRailBranch(group, item);
+            if (popOut) shell.OpenRailBranchWindow(group, item);
+            else shell.OpenRailBranch(group, item);
         }
         e.Handled = true;
     }

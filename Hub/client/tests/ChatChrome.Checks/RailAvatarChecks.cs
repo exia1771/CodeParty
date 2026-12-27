@@ -701,11 +701,28 @@ internal static class RailAvatarChecks
             Assert(rail.IsHoverCardOpen && ReferenceEquals(rail.HoverPopup.DataContext, entryB),
                 "floating hover card dismissed when pointer entered the card and stayed past grace period");
 
+            var popOutRequests = new List<GroupViewModel>();
+            shell.PopOutRequested += popOutRequests.Add;
+            var popOutB2 = Descendants<Button>(popupRoot).Single(button => button.Name == "HoverBranchPopOutButton"
+                && button.DataContext is ConversationBranchItemViewModel item && item.BranchId == targetB2);
+            var bounds = Bounds(popOutB2, popupRoot);
+            var hit = VisualTreeHelper.HitTest(popupRoot, new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2))?.VisualHit;
+            Assert(popOutB2.Focusable && !string.IsNullOrEmpty(AutomationProperties.GetName(popOutB2))
+                && hit is not null && IsVisualDescendantOf(hit, popOutB2),
+                "hover pop-out button must be a separately named keyboard and mouse target");
+            Invoke(popOutB2);
+            Assert(!rail.IsHoverCardOpen && ReferenceEquals(shell.SelectedGroup, groupA)
+                && popOutRequests is [{ PinnedBranchId: var pinned, BranchViewSource: var source }]
+                && pinned == targetB2 && ReferenceEquals(source, groupB),
+                "opening a hover branch in a new window must close the popup and preserve the main selection");
+
+            HoverOpen(rail, entryB);
             // Click "B 最新分支" -> closes card immediately, switches SelectedGroup to B and ViewedBranchId to targetB2.
             var clickB2 = HoverBranchButtons(rail).Single(btn => ((ConversationBranchItemViewModel)btn.DataContext).BranchId == targetB2);
             Invoke(clickB2);
             Assert(!rail.IsHoverCardOpen, "clicking a branch in the hover card did not close the popup");
             WaitFor(() => ReferenceEquals(shell.SelectedGroup, groupB) && groupB.Branches is { IsListLoaded: true } bVm && bVm.ViewedBranchId == targetB2);
+            Assert(popOutRequests.Count == 1, "clicking the hover row itself must only switch the main window");
 
             // 3. Dormant Group C: hover fetches fresh server branch list and clicking switches to newly created branch.
             var entryC = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, groupC));

@@ -47,24 +47,32 @@
         </Style>
 
         <DataTemplate x:Key="RailHoverBranchRow" DataType="{x:Type branches:ConversationBranchItemViewModel}">
-            <Button x:Name="HoverBranchButton" Style="{StaticResource RailHoverBranchButton}" Margin="0,1"
-                    Click="OnHoverBranchClick"
-                    AutomationProperties.Name="{Binding Title}"
-                    AutomationProperties.HelpText="{loc:T Shell.0239}">
-                <DockPanel>
-                    <TextBlock x:Name="BranchTime" DockPanel.Dock="Right" Text="{Binding LastActiveShortText}" FontSize="11" Margin="8,0,0,0"
-                               Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                    <Border x:Name="BranchUnread" DockPanel.Dock="Right" CornerRadius="7" MinWidth="14" Height="14" Padding="4,0" Margin="6,0,0,0"
-                            Background="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center"
-                            Visibility="{Binding HasUnread, Converter={StaticResource VisibleWhen}}"
-                            AutomationProperties.Name="{Binding UnreadText}">
-                        <TextBlock Text="{Binding UnreadCount}" FontSize="10" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
-                    <TextBlock x:Name="BranchTitle" Text="{Binding Title}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" TextTrimming="CharacterEllipsis"
-                               VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
-                </DockPanel>
-            </Button>
+            <Grid Margin="0,1">
+                <Button x:Name="HoverBranchButton" Style="{StaticResource RailHoverBranchButton}"
+                        Click="OnHoverBranchClick"
+                        AutomationProperties.Name="{Binding Title}"
+                        AutomationProperties.HelpText="{loc:T Shell.0239}">
+                    <DockPanel Margin="0,0,24,0">
+                        <TextBlock x:Name="BranchTime" DockPanel.Dock="Right" Text="{Binding LastActiveShortText}" FontSize="11" Margin="8,0,0,0"
+                                   Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                        <Border x:Name="BranchUnread" DockPanel.Dock="Right" CornerRadius="7" MinWidth="14" Height="14" Padding="4,0" Margin="6,0,0,0"
+                                Background="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center"
+                                Visibility="{Binding HasUnread, Converter={StaticResource VisibleWhen}}"
+                                AutomationProperties.Name="{Binding UnreadText}">
+                            <TextBlock Text="{Binding UnreadCount}" FontSize="10" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <TextBlock x:Name="BranchTitle" Text="{Binding Title}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" TextTrimming="CharacterEllipsis"
+                                   VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
+                    </DockPanel>
+                </Button>
+                <Button x:Name="HoverBranchPopOutButton" Style="{StaticResource IconButton}" Width="24" Height="24"
+                        Margin="0,0,4,0" HorizontalAlignment="Right" VerticalAlignment="Center"
+                        Click="OnHoverBranchPopOut" ToolTip="{loc:T Chat.0574}"
+                        AutomationProperties.Name="{loc:F Branch.0191, Path=Title}">
+                    <controls:HubIcon Kind="PopOut" Width="12" Height="12" />
+                </Button>
+            </Grid>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding HasUnread}" Value="True">
                     <Setter TargetName="BranchTitle" Property="Foreground" Value="{DynamicResource Brush.Text}" />
