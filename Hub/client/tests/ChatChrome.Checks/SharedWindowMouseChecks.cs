@@ -280,6 +280,17 @@ internal static partial class ChatWindowEditChecks
             Close(settings, preview);
             Close(preview, chat);
             Check(activations.Count == 0, $"main activated during reuse: {string.Join(", ", activations)}");
+            stage = "return to existing settings from main";
+            OpenSettings();
+            settings = CurrentSettings();
+            Inspect(settings, chat);
+            Position(settings, 1080, 75, 650, 600);
+            mouse.Click((TextBox)main.ChatView.FindName("Composer"));
+            WaitUntilActive(main, stage);
+            mouse.Click((FrameworkElement)settings.FindName("LabCategory"));
+            WaitUntilActive(settings, stage);
+            Close(settings, main);
+            mouse.Move(main.PointToScreen(new Point(810, 180)), main);
             stage = "main settings setup";
             mouse.Click((TextBox)main.ChatView.FindName("Composer"));
             WaitUntilActive(main, stage);
@@ -287,12 +298,14 @@ internal static partial class ChatWindowEditChecks
             settings = CurrentSettings();
             Inspect(settings, main);
             Reactivate(settings, "SettingsSearchBox");
-            Close(settings, main);
+            Close(settings, chat);
+            main.Activate();
+            WaitUntilActive(main, "main usage setup");
             Click(usageButton, "main usage");
             usage = CurrentUsage();
             Inspect(usage, main);
             Reactivate(usage, "DetailsTabButton");
-            Close(usage, main);
+            Close(usage, chat);
             Assert(failures.Count == 0, string.Join(" | ", failures));
             Console.WriteLine("PASS: shared window real mouse paths");
         }

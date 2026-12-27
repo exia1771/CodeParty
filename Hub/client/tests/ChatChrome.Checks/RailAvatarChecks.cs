@@ -56,17 +56,23 @@ internal static class RailAvatarChecks
 
         CheckLayout(shell, group, working, output);
         CheckViewportBatches(output);
-        CheckHoverCardSortingAndEmptyStates(output);
-        CheckHoverCardSharedAvatarAndNameTrigger();
-        CheckHoverCardNonCurrentDormantDirectAndClickSwitch(output);
-        CheckHoverCardDelayedNavigationRaces();
-        CheckHoverCardFailuresOldServerAndWindowDismissal(output);
+        RunHover(output, realMouse: false);
         CheckLazyMembers(output);
         CheckContextMenus(output);
         CheckRightClickKeepsSelection();
         CheckCloneBlockedFromGroupAndDirectCommands();
         CheckCreateRailBranchResult();
         CheckMainWindowRailDivider(output);
+    }
+
+    public static void RunHover(string? output, bool realMouse)
+    {
+        CheckHoverCardSortingAndEmptyStates(output, realMouse);
+        CheckHoverCardSharedAvatarAndNameTrigger();
+        CheckHoverCardNonCurrentDormantDirectAndClickSwitch(output);
+        CheckHoverCardDelayedNavigationRaces();
+        CheckHoverCardFailuresOldServerAndWindowDismissal(output);
+        Console.WriteLine("PASS: stable rail hover during refresh, sorting, branch navigation and dismissal");
     }
 
     public static void RunMainWindowDividerOnly(string? output) => CheckMainWindowRailDivider(output);
@@ -449,7 +455,7 @@ internal static class RailAvatarChecks
         finally { window.Close(); Drain(); }
     }
 
-    private static void CheckHoverCardSortingAndEmptyStates(string? output)
+    private static void CheckHoverCardSortingAndEmptyStates(string? output, bool realMouse)
     {
         var hub = new MultiProjectRailHub();
         var groupProject = hub.AddGroup("固定多分支群",
@@ -483,7 +489,16 @@ internal static class RailAvatarChecks
                 "obsolete member-runtime ToolTip resources are still declared in GroupRail");
 
             var multiEntry = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, multiGroup));
-            HoverOpen(rail, multiEntry);
+            using var mouse = realMouse ? new CheckMouse() : null;
+            if (mouse is null) HoverOpen(rail, multiEntry);
+            else
+            {
+                window.Topmost = true;
+                window.Activate();
+                CheckMouse.Pump(100);
+                mouse.Move(AvatarHitAreaOf(rail, multiEntry));
+                WaitFor(() => HoverBranchButtons(rail).Length == 5);
+            }
             var buttons = HoverBranchButtons(rail);
             var shownTitles = buttons.Select(button => Descendants<TextBlock>(button).Single(t => t.Name == "BranchTitle").Text).ToArray();
             Assert(shownTitles.Length == 5, $"hover card showed {shownTitles.Length} branches instead of 5");
@@ -496,6 +511,28 @@ internal static class RailAvatarChecks
                 && !popupTexts.Any(t => t.Contains("在忙", StringComparison.Ordinal)),
                 "hover card leaked member runtime status: " + string.Join(" | ", popupTexts));
             Save((FrameworkElement)rail.HoverPopup.Child, output, "rail-hover-branches-top5.png");
+            // Startup snapshots can refresh the active branch repeatedly while the pointer stays on row two.
+            var live = multiGroup.Branches!;
+            var leaves = 0;
+            mouse?.Move(buttons[1]);
+            buttons[1].MouseLeave += (_, _) => leaves++;
+            for (var i = 0; i < 6; i++)
+            {
+                live.ApplyProject(live.ActiveBranchId, live.BranchRevision);
+                Drain();
+                Assert(buttons.SequenceEqual(HoverBranchButtons(rail)), "unchanged snapshot replaced hover buttons");
+                Assert(mouse is null || (buttons[1].IsMouseOver && leaves == 0), "stationary pointer lost branch hover");
+            }
+            var newest = Guid.NewGuid();
+            hub.AddBranch(groupProject, new(newest, 8, "新增分支", false, 0));
+            var refresh = window.Dispatcher.InvokeAsync(live.RefreshAsync).Task.Unwrap();
+            WaitFor(() => refresh.IsCompleted);
+            refresh.GetAwaiter().GetResult();
+            Drain();
+            var refreshed = HoverBranchButtons(rail);
+            Assert(live.Error is null && refreshed.Length == 5 &&
+                refreshed[0].DataContext is ConversationBranchItemViewModel row && row.BranchId == newest,
+                "a new branch did not move to the top of the five visible rows");
             rail.CloseHoverCard();
 
             // 0-branch conversation renders concise empty state and zero branch buttons.

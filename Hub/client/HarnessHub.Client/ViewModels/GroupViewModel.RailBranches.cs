@@ -74,16 +74,21 @@ public sealed partial class GroupViewModel
                 wanted[^1] = viewed;
         }
 
-        for (var index = RailBranchesShown.Count - 1; index >= 0; index--)
-            if (!wanted.Contains(RailBranchesShown[index])) RailBranchesShown.RemoveAt(index);
+        SyncRailRows(RailBranchesShown, wanted);
+        RaiseRailMore();
+    }
+
+    private static void SyncRailRows(ObservableCollection<ConversationBranchItemViewModel> rows,
+        IReadOnlyList<ConversationBranchItemViewModel> wanted)
+    {
+        for (var index = rows.Count - 1; index >= 0; index--)
+            if (!wanted.Contains(rows[index])) rows.RemoveAt(index);
         for (var index = 0; index < wanted.Count; index++)
         {
-            var at = RailBranchesShown.IndexOf(wanted[index]);
-            if (at < 0) RailBranchesShown.Insert(index, wanted[index]);
-            else if (at != index) RailBranchesShown.Move(at, index);
+            var at = rows.IndexOf(wanted[index]);
+            if (at < 0) rows.Insert(index, wanted[index]);
+            else if (at != index) rows.Move(at, index);
         }
-
-        RaiseRailMore();
     }
 
     private static int RailAttention(ConversationBranchItemViewModel item) => item.Session switch

@@ -389,9 +389,9 @@ public partial class BrowserPreviewWindow : Window
         if (existing is not null)
         {
             // An explicit reopen can come from another chat window, unlike a passive preview update.
-            if (owner is { IsLoaded: true } && OwnedWindowFocus.GetReturnTarget(existing) != owner)
+            if (owner is { IsLoaded: true })
             {
-                existing.source = source;
+                if (OwnedWindowFocus.GetReturnTarget(existing) != owner) existing.source = source;
                 existing.FollowCaller(owner);
             }
             existing.ShowActivated = true;

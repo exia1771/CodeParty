@@ -569,6 +569,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--rail-hover-only"))
+            {
+                RailAvatarChecks.RunHover(output, args.Contains("--rail-real-mouse"));
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--rail-only"))
             {
                 CheckRail(output);

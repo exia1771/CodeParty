@@ -7,15 +7,31 @@ namespace HarnessHub.Client.Views;
 
 internal static class OwnedWindowFocus
 {
-    // Independent windows can outlive their caller. A weak target carries no native ownership.
-    private static readonly DependencyProperty ReturnTargetProperty = DependencyProperty.RegisterAttached(
-        "ReturnTarget", typeof(WeakReference<Window>), typeof(OwnedWindowFocus));
+    // The caller also controls preview lifetime. Only the initial activation should force focus
+    // back to it; after a manual switch Windows already knows which window is underneath.
+    private sealed class Launch(Window caller)
+    {
+        public WeakReference<Window> Caller { get; } = new(caller);
+        public bool ReturnOnClose { get; set; } = true;
+    }
 
-    public static void SetReturnTarget(Window window, Window caller) =>
-        window.SetValue(ReturnTargetProperty, new WeakReference<Window>(caller));
+    private static readonly DependencyProperty ReturnTargetProperty = DependencyProperty.RegisterAttached(
+        "ReturnTarget", typeof(Launch), typeof(OwnedWindowFocus));
+
+    public static void SetReturnTarget(Window window, Window caller)
+    {
+        if (window.GetValue(ReturnTargetProperty) is null) window.Deactivated += OnDeactivated;
+        window.SetValue(ReturnTargetProperty, new Launch(caller));
+    }
+
+    private static void OnDeactivated(object? sender, EventArgs args)
+    {
+        if (sender is Window window && window.GetValue(ReturnTargetProperty) is Launch launch)
+            launch.ReturnOnClose = false;
+    }
 
     public static Window? GetReturnTarget(Window window) =>
-        window.GetValue(ReturnTargetProperty) is WeakReference<Window> reference && reference.TryGetTarget(out var target)
+        window.GetValue(ReturnTargetProperty) is Launch launch && launch.Caller.TryGetTarget(out var target)
             ? target : window.Owner;
 
     /// <summary>An explicitly reopened conversation window follows its latest caller.</summary>
@@ -31,7 +47,8 @@ internal static class OwnedWindowFocus
 
     public static void ReturnToOwner(Window child)
     {
-        if (!child.IsActive || child.Dispatcher.HasShutdownStarted)
+        if (!child.IsActive || child.Dispatcher.HasShutdownStarted ||
+            child.GetValue(ReturnTargetProperty) is Launch { ReturnOnClose: false })
             return;
 
         var resolved = GetReturnTarget(child);

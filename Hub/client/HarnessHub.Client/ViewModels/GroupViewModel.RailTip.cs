@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Localization;
@@ -107,14 +108,18 @@ public sealed partial class GroupViewModel
             ? []
             : UseStandaloneRailBranchTip ? railRead : branches!.Branches;
 
-    /// <summary>Up to five most recently active branches of this conversation, stably sorted descending by activity.</summary>
+    private ObservableCollection<ConversationBranchItemViewModel>? railTipBranches;
+
+    // Keep the ItemsSource stable so startup snapshots don't replace the button under the pointer.
     public IReadOnlyList<ConversationBranchItemViewModel> RailTipBranches =>
+        railTipBranches ??= new ObservableCollection<ConversationBranchItemViewModel>(RecentRailBranches());
+
+    private IEnumerable<ConversationBranchItemViewModel> RecentRailBranches() =>
         RailTipBranchSource
             .Where(item => !item.IsSideQuestion)
             .OrderByDescending(item => item.LastActiveAt)
             .ThenByDescending(item => item.Ordinal)
-            .Take(RailTipBranchLimit)
-            .ToArray();
+            .Take(RailTipBranchLimit);
 
     public bool HasRailTipBranches => RailTipBranches.Count > 0;
 
@@ -222,8 +227,8 @@ public sealed partial class GroupViewModel
 
     internal void RaiseRailBranchTip()
     {
+        if (railTipBranches is not null) SyncRailRows(railTipBranches, RecentRailBranches().ToArray());
         OnPropertyChanged(nameof(IsRailTipBranchesUnsupported));
-        OnPropertyChanged(nameof(RailTipBranches));
         OnPropertyChanged(nameof(HasRailTipBranches));
         OnPropertyChanged(nameof(IsRailTipBranchesLoading));
         OnPropertyChanged(nameof(HasRailTipBranchesError));
