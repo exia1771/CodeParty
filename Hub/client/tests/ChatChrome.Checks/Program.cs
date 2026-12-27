@@ -805,6 +805,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--shared-window-owner-only"))
+            {
+                ChatWindowEditChecks.RunSharedWindows();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             CheckStatus(output);
             GroupNotificationChecks.Run(output);
             FriendReceiversChecks.Run(output);
