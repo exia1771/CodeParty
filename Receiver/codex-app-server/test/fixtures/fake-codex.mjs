@@ -483,7 +483,7 @@ input.on('line', line => {
     } else if (mode === 'auth-turn') complete('failed', { message: 'synthetic-secret authentication required' });
     else if (mode === 'failed-turn') complete('failed', { message: 'synthetic-secret unrelated model failure' });
     else if (mode === 'turn-eof') process.exit(7);
-    else if (!['hold', 'permission-live-hold', 'cancel-eof', 'unsubscribe-fail', 'finish-during-interrupt'].includes(mode) && !mode.startsWith('steer-')) {
+    else if (!['hold', 'permission-live-hold', 'settings-speed-route-hold', 'cancel-eof', 'unsubscribe-fail', 'finish-during-interrupt'].includes(mode) && !mode.startsWith('steer-')) {
       process.stderr.write('synthetic-secret'.repeat(100_000));
       setTimeout(() => complete('completed'), 10);
     }

@@ -628,7 +628,7 @@ test('a newer saved override replaces an idle selection before any native reconf
     receipt.route_revision === 2 && receipt.state === 'applying')));
 });
 
-test('a Codex branch speed waits while another branch works and drains already delivered input on Standard', async t => {
+test('a Codex branch changes speed without waiting for a busy sibling or touching its settings', async t => {
   const hub = concurrentHub({ modelControl: true });
   hub.entries.receiver_model_service_tiers = true;
   hub.workspaces.push(hub.openBranch(B));
@@ -636,6 +636,12 @@ test('a Codex branch speed waits while another branch works and drains already d
   const standard = { ...hub.desired, project_id: projectId, membership_id: membershipId, branch_id: A, service_tier: 'default' };
   hub.overrides = [standard];
   const runtime = new BranchNative();
+  const speeds = new Map();
+  runtime.trySetTurnSpeed = (thread, settings) => {
+    if (runtime.metadata.get(thread)?.model !== settings.model) return false;
+    speeds.set(thread, settings.serviceTier);
+    return true;
+  };
   runtime.readModelServiceTiers = async () => ({ provider: 'openai', speed_billing: 'chatgpt',
     models: [{ model_id: model.model_id, service_tiers: ['fast'] }] });
   const f = await setup(t, { hub, runtime, models: [model] });
@@ -653,7 +659,7 @@ test('a Codex branch speed waits while another branch works and drains already d
   runtime.close = async thread => { release.resolve(); await close(thread); };
   runtime.prompt = async (thread, _text, { beforeInput }) => {
     await beforeInput();
-    runtime.prompts.push([thread, runtime.reconfigured.findLast(item => item.threadId === thread)?.settings.serviceTier]);
+    runtime.prompts.push([thread, speeds.get(thread) ?? runtime.reconfigured.findLast(item => item.threadId === thread)?.settings.serviceTier]);
     if (thread === b.threadId) await release.promise;
     return { status: 'completed' };
   };
@@ -664,16 +670,18 @@ test('a Codex branch speed waits while another branch works and drains already d
   await until(() => runtime.prompts.length === 1);
   hub.overrides = [{ ...standard, revision: 2, service_tier: 'fast' }];
   await f.instance.syncModelSettings();
-  await until(() => hasReceipt('deferred', 'fast'));
+  await until(() => hasReceipt('applied', 'fast'));
+  assert.equal(b.executing, true);
+  assert.deepEqual([...speeds], [[a.threadId, 'fast']]);
   hub.sendBranch(3, A);
   await until(() => f.store.event(ids[6])?.state === 'completed');
-  assert.deepEqual(runtime.prompts, [[b.threadId, undefined], [a.threadId, 'default']]);
+  assert.deepEqual(runtime.prompts, [[b.threadId, undefined], [a.threadId, 'fast']]);
   assert.equal(runtime.reconfigured.length, 2);
   release.resolve();
   await until(() => f.instance.modelSettings.confirmed(a, a.threadId, f.instance.modelIdentity(a)));
   await f.instance.syncModelSettings();
   assert.ok(hasReceipt('applied', 'fast'));
-  assert.equal(runtime.reconfigured.findLast(item => item.threadId === a.threadId).settings.serviceTier, 'fast');
+  assert.equal(runtime.reconfigured.length, 2);
 });
 
 test('model switch retains applied state and retries Hub reporting when receivers.report fails after native reconfiguration', async t => {

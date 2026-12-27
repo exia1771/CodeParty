@@ -38,6 +38,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     private (bool? Active, bool HasStarted) branchSession;
     private bool isLoading;
     private bool isSubmitting;
+    private bool submittingSpeedOnly;
     private bool isMenuOpen;
     private bool paused;
     private string? error;
@@ -48,6 +49,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     private string? draftModelId;
     private string? draftEffort;
     private string? draftServiceTier;
+    private bool inheritedSpeedOnly;
     private Guid? draftConnectorId;
     private long connectorGeneration;
     private long draftConnectorGeneration;
@@ -348,6 +350,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         draftProvider = provider;
         draftModelId = modelId;
         draftEffort = effort;
+        inheritedSpeedOnly = false;
         TouchDraft();
     }
 
@@ -361,6 +364,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
             return;
         }
         draftEffort = effort;
+        inheritedSpeedOnly = false;
         TouchDraft();
     }
 
@@ -388,6 +392,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         draftModelId = model.ModelId;
         // A full cycle restores the previous intent, including following a receiver default.
         draftServiceTier = mode == originalSpeed ? savedSpeed : mode;
+        inheritedSpeedOnly = isInheritedModel && effort == inheritedEffort;
         TouchDraft();
     }
 
@@ -411,12 +416,18 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         if (CaptureDraft() is { } snapshot) await ApplyDraftAsync(snapshot, waitForIdle);
     }
 
+    private bool IsSpeedOnlyDraft => inheritedSpeedOnly || (AppliedSelection is { ModelId: not null } applied
+        ? applied.Provider == draftProvider && applied.ModelId == draftModelId && applied.ReasoningEffort == draftEffort
+            && applied.ServiceTier != NormalizedDraftServiceTier
+        : view?.Effective is { ModelId: not null } current && current.Provider == draftProvider
+            && current.ModelId == draftModelId && current.ReasoningEffort == draftEffort && current.ServiceTier != draftServiceTier);
+
     // Capture the whole per-friend CAS target before refreshing the catalog or sending a request.
     internal RouteModelDraftSnapshot? CaptureDraft() => HasDraft && draftModelId is { } model
         && membershipId is { } membership && view is { ConnectorId: { } connector, Catalog: { } catalog }
         && DraftConnectorCurrent
         ? new RouteModelDraftSnapshot(projectId, membership, branchId, connector, catalog.Version, view.RouteRevision,
-            connectorGeneration, draftGeneration, draftProvider, model, draftEffort, draftServiceTier, NormalizedDraftServiceTier)
+            connectorGeneration, draftGeneration, draftProvider, model, draftEffort, draftServiceTier, NormalizedDraftServiceTier, IsSpeedOnlyDraft)
         : null;
 
     internal bool IsDraftCurrent(RouteModelDraftSnapshot snapshot) => CanApply && snapshot == CaptureDraft();
@@ -430,7 +441,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
             return new(null, CanApply ? Loc.T("Chat.0386") : ApplyButtonToolTip);
 
         var result = await RequestAsync(snapshot.Provider, snapshot.ModelId, snapshot.ReasoningEffort,
-            snapshot.ServiceTier, waitForIdle);
+            snapshot.ServiceTier, waitForIdle, snapshot.SpeedOnly);
         // A failed save keeps the draft (and the idempotency attempt) for retry. Never clear a newer draft.
         if (result.Saved && draftGeneration == snapshot.DraftGeneration && MatchesTarget(snapshot))
             ResetDraft();
@@ -452,6 +463,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         var owner = epoch;
         var connection = gateway.Generation;
         var cancelling = IsCancellingPendingSwitch;
+        submittingSpeedOnly = draft.SpeedOnly;
         IsSubmitting = true;
         ResetDraft();
         try
@@ -470,7 +482,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
                 return new(null, Error);
             }
             var waitForIdle = !cancelling && !SessionInactive && (current.ReceiverBusy ?? memberBusy);
-            return await RequestAsync(draft.Provider, draft.ModelId, draft.ReasoningEffort, draft.ServiceTier, waitForIdle);
+            return await RequestAsync(draft.Provider, draft.ModelId, draft.ReasoningEffort, draft.ServiceTier, waitForIdle, draft.SpeedOnly);
         }
         finally
         {
@@ -486,6 +498,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         draftModelId = null;
         draftEffort = null;
         draftServiceTier = null;
+        inheritedSpeedOnly = false;
         draftConnectorId = null;
         draftGeneration++;
         RaiseDraft();
@@ -618,7 +631,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         && applied.ModelId == DraftModelId
         && applied.ReasoningEffort == DraftEffort
         && applied.ServiceTier == NormalizedDraftServiceTier;
-    private bool SuppressSwitchProgress => SessionInactive || HasQueuedSwitch || IsWaitingForIdle;
+    private bool SuppressSwitchProgress => IsSubmitting && submittingSpeedOnly || SessionInactive || HasQueuedSwitch || IsWaitingForIdle;
     // Older Hub versions omit session_active. Keep their progress indication
     // while current sessions with no receipt continue polling without an animation.
     public bool IsSwitchingModel => !lifetime.IsCancellationRequested && Error is null && !SuppressSwitchProgress && (IsSubmitting
@@ -810,7 +823,8 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
 
     public Task ClearAsync() => CanClear ? RequestAsync(null, null, null, null) : Task.CompletedTask;
 
-    private async Task<RouteModelSaveResult> RequestAsync(string? provider, string? modelId, string? effort, string? serviceTier, bool waitForIdle = false)
+    private async Task<RouteModelSaveResult> RequestAsync(string? provider, string? modelId, string? effort, string? serviceTier,
+        bool waitForIdle = false, bool speedOnly = false)
     {
         if (view is not { ConnectorId: { } connector } current || membershipId is not { } membership)
             return new(null, Loc.T("Chat.0458"));
@@ -823,7 +837,8 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         if (attempt is not { } previous || previous.Intent != intent) attempt = (intent, $"route-model-{Guid.NewGuid():N}");
         var key = attempt.Value.Key;
         var previousQueue = queuedSwitch;
-        queuedSwitch = waitForIdle ? (connector, current.RouteRevision + 1) : null;
+        queuedSwitch = waitForIdle && !speedOnly ? (connector, current.RouteRevision + 1) : null;
+        submittingSpeedOnly = speedOnly;
         IsSubmitting = true;
         Error = null;
         try
@@ -1018,7 +1033,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
 
 internal sealed record RouteModelDraftSnapshot(Guid ProjectId, Guid MembershipId, Guid? BranchId, Guid ConnectorId,
     string CatalogVersion, long RouteRevision, long ConnectorGeneration, long DraftGeneration, string? Provider, string ModelId,
-    string? ReasoningEffort, string? DraftServiceTier, string? ServiceTier);
+    string? ReasoningEffort, string? DraftServiceTier, string? ServiceTier, bool SpeedOnly);
 
 internal sealed record RouteModelSaveResult(long? SavedRevision, string? Failure)
 {

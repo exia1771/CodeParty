@@ -809,7 +809,7 @@ export class NativeRuntime extends EventEmitter {
     if (!this.defaultModelProvider && !savedThreadId && !forkThreadId && !explicitProvider && !active && metadata.modelProvider) {
       this.defaultModelProvider = metadata.modelProvider;
     }
-    let turnSpeed;
+    let turnSpeed, inheritedTurnSpeed;
     try {
       // Native treats an explicit null as a Standard reset; omission may resume
       // a previous thread's speed. An explicit tier is never verified by null.
@@ -819,7 +819,8 @@ export class NativeRuntime extends EventEmitter {
       }
       if (explicitTier !== null && (metadata.model !== o.model || metadata.modelProvider !== (o.modelProvider ?? startupProvider)))
         throw nativeError('RUNTIME_SETTINGS_UNCONFIRMED', 'Codex did not confirm the model and provider for the service tier');
-      if (explicitTier === null) turnSpeed = await this._resolveTurnSpeed(metadata, catalog);
+      inheritedTurnSpeed = await this._resolveTurnSpeed(metadata, catalog);
+      if (explicitTier === null) turnSpeed = inheritedTurnSpeed;
       else if (speedEpoch === this.speedCatalogEpoch) turnSpeed = configuredTier;
       else turnSpeed = await this._explicitTurnSpeed(metadata.model, metadata.modelProvider, explicitTier);
     } catch (error) {
@@ -832,6 +833,10 @@ export class NativeRuntime extends EventEmitter {
     thread.explicitServiceTier = explicitTier;
     // The native usage stream has no served tier. Standard price rows cannot price requests for a higher tier.
     const nativeSpeed = Object.hasOwn(response, 'serviceTier') ? response.serviceTier : this.nativeServiceTier;
+    // Omission inherits the thread's persisted tier. If we opened it with an override,
+    // clearing that override must explicitly send the original default on subsequent turns.
+    thread.inheritedTurnSpeed = explicitTier === null ? inheritedTurnSpeed : inheritedTurnSpeed ?? inheritedTier ?? 'default';
+    thread.nativeSpeed = nativeSpeed;
     const estimatedTier = turnSpeed ?? nativeSpeed;
     thread.standardPrice = estimatedTier == null || estimatedTier === 'default';
     this.metadata.set(id, metadata);
@@ -928,13 +933,32 @@ export class NativeRuntime extends EventEmitter {
   }
 
   async _explicitTurnSpeed(model, provider, tier) {
-    const catalog = await this.readModelServiceTiers();
+    return this._wireTurnSpeed(await this.readModelServiceTiers(), model, provider, tier);
+  }
+
+  _wireTurnSpeed(catalog, model, provider, tier) {
     const selected = catalog?.provider === provider ? catalog.models.find(entry => entry.model_id === model) : null;
     if (!selectableServiceTier(tier) || !selected?.service_tiers.length ||
       (tier !== 'default' && !selected.service_tiers.includes(tier)))
       throw nativeError('RUNTIME_SETTINGS_UNSUPPORTED', 'Codex did not advertise the requested service tier for this model');
     return tier === 'default' || selected.wireTiers.includes(tier)
       ? tier : selected.wireTiers.find(value => speedKey(value) === tier);
+  }
+
+  // The connector has already validated the advertised tier. Only the next turn/start
+  // consumes this selection; never unsubscribe, steer or mutate the running turn.
+  trySetTurnSpeed(threadId, { model, modelProvider, reasoningEffort, serviceTier = null }) {
+    const thread = this.threads.get(threadId);
+    const current = this.metadata.get(threadId);
+    if (!this.ready || !thread || thread.closing || !current || !model || current.model !== model
+      || current.modelProvider !== (modelProvider ?? this.defaultModelProvider ?? 'openai')
+      || current.reasoningEffort !== reasoningEffort && !(reasoningEffort == null && thread.settings.reasoningEffort == null))
+      return false;
+    thread.explicitServiceTier = serviceTier;
+    thread.turnSpeed = serviceTier ?? thread.inheritedTurnSpeed;
+    const speed = thread.turnSpeed ?? thread.nativeSpeed;
+    thread.standardPrice = speed == null || speed === 'default';
+    return true;
   }
 
   canUseConfiguredPrices(threadId) {
@@ -1550,9 +1574,13 @@ export class NativeRuntime extends EventEmitter {
         throw nativeError('PERMISSION_MODE_UNCONFIRMED', 'Codex session permissions are no longer confirmed');
       if (thread.explicitServiceTier != null) {
         const metadata = this.metadata.get(threadId);
-        thread.turnSpeed = await this._explicitTurnSpeed(metadata?.model, metadata?.modelProvider, thread.explicitServiceTier);
+        const catalog = await this.readModelServiceTiers();
         if (this.threads.get(threadId) !== thread || thread.closing || thread.active)
           throw nativeError('RUNTIME_SETTINGS_UNCONFIRMED', 'Codex service tier session changed during input preparation');
+        // A new selection may have arrived during the probe. Resolve the latest one
+        // synchronously with submission, including a return to inherited speed.
+        if (thread.explicitServiceTier != null)
+          thread.turnSpeed = this._wireTurnSpeed(catalog, metadata?.model, metadata?.modelProvider, thread.explicitServiceTier);
       }
       options.onInputSubmitted?.();
     } catch (error) {

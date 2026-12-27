@@ -76,10 +76,10 @@ internal static class ModelSpeedChecks
                 writes++;
                 state = state with
                 {
-                    RouteRevision = 1,
+                    RouteRevision = command.ExpectedRouteRevision + 1,
                     Override = new RouteModelOverrideView
                     {
-                        ProjectId = project, MembershipId = membership, BranchId = branch, Revision = 1,
+                        ProjectId = project, MembershipId = membership, BranchId = branch, Revision = command.ExpectedRouteRevision + 1,
                         Provider = command.Provider, ModelId = command.ModelId, ReasoningEffort = command.ReasoningEffort,
                         ServiceTier = command.ServiceTier
                     },
@@ -88,7 +88,7 @@ internal static class ModelSpeedChecks
                         Source = RouteModelSources.Override, Provider = command.Provider, ModelId = command.ModelId,
                         ReasoningEffort = command.ReasoningEffort, ServiceTier = command.ServiceTier
                     },
-                    Receipt = state.SessionActive == false ? null
+                    Receipt = state.SessionActive == false || state.ReceiverBusy == true ? null
                         : MakeReceipt(1, "deferred", command.Provider, command.ModelId, command.ReasoningEffort, command.ServiceTier)
                 };
                 return Task.FromResult(new CommandResult<RouteModelSettingsView>
@@ -387,6 +387,21 @@ internal static class ModelSpeedChecks
                 && !model.SelectedMember!.HasConfirmedAcceleration && !overflowBadge.IsVisible
                 && model.ActiveStateText.Contains("会话启动时使用"),
                 "Saving before the first input must save the branch speed intent without claiming it is applied");
+
+            state = state with { SessionActive = true, ReceiverBusy = true,
+                Receipt = MakeReceipt(1, "applied", null, sol, "high", ModelServiceTiers.Fast) };
+            await picker.RefreshAsync();
+            await InvokeSpeedAsync();
+            Assert(picker.CaptureDraft() is { SpeedOnly: true }, "a tier change on a busy branch must be speed-only");
+            await model.SaveAsync();
+            Assert(submitted?.ServiceTier == ModelServiceTiers.Standard && state.RouteRevision == 2
+                && !picker.IsWaitingForIdle && !picker.IsSwitchingModel && picker.IsPending
+                && !rowModel.HasPendingModelSwitch && picker.ConfirmedServiceTier is null,
+                "speed-only saves must wait for confirmation without queueing a model switch");
+            state = state with { Receipt = MakeReceipt(2, "applied", null, sol, "high", ModelServiceTiers.Standard) };
+            await picker.RefreshAsync();
+            Assert(picker.ConfirmedServiceTier == ModelServiceTiers.Standard && !picker.IsPending,
+                "a busy branch can confirm the next turn's speed");
 
             async Task InvokeSpeedAsync()
             {

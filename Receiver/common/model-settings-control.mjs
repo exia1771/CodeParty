@@ -24,7 +24,8 @@ export const targetSignature = target => JSON.stringify([target.source, target.r
   target.model_id, target.reasoning_effort, target.provider ?? null, target.service_tier ?? null]);
 
 export class ModelSettingsControl {
-  constructor(models = [], { expandModel = null } = {}) {
+  constructor(models = [], { expandModel = null, trySetTurnSpeed = null } = {}) {
+    this.trySetTurnSpeed = trySetTurnSpeed;
     this.expandModel = typeof expandModel === 'function' ? expandModel : null;
     this.providerCatalog = catalogOf(this.expandModel ? models.map(this.expandModel) : models);
     this.configuredCatalog = catalogOf(models);
@@ -261,8 +262,10 @@ export class ModelSettingsControl {
     const state = this.states.get(key);
     const running = state?.state === 'applied' && state.sessionId === sessionId ? state.target : null;
     if (this.intentRead && !this.available(running)) return null;
-    return JSON.stringify([this.epoch, running?.model_id ?? null, running?.reasoning_effort ?? null,
-      running?.provider ?? null, running?.service_tier ?? null]);
+    // A per-turn override must not invalidate the active turn's continuation or recovery.
+    const session = running && (state.sessionTarget ?? running);
+    return JSON.stringify([this.epoch, session?.model_id ?? null, session?.reasoning_effort ?? null,
+      session?.provider ?? null, session?.service_tier ?? null]);
   }
 
   /** The route's current session runs its current target (or needs nothing). */
@@ -321,7 +324,17 @@ export class ModelSettingsControl {
       && previous?.sessionId === sessionId && previous.state === 'applied' && sameNativeSettings(previous.target, target)) {
       // Preserve object identity when nothing changed so Connector doesn't treat the readback as a state transition.
       if (previous.revision === target.revision && previous.sig === sig && same(previous.target, target)) return true;
-      this.states.set(key, { sessionId, revision: target.revision, sig, target, state: 'applied' });
+      this.states.set(key, { ...previous, revision: target.revision, sig, target });
+      return true;
+    }
+    // The adapter checks the actual loaded model, including an inherited native default.
+    // Commit synchronously so that a racing intent cannot publish an obsolete selection.
+    if (this.serviceTiers && sessionId && !this.applying.has(key) && this.available(target)
+      && (target.service_tier != null || previous?.target?.service_tier != null)
+      && this.trySetTurnSpeed?.(key, sessionId, target)) {
+      const sessionTarget = previous?.sessionId === sessionId && previous.state === 'applied'
+        ? previous.sessionTarget ?? previous.target : target;
+      this.states.set(key, { sessionId, revision: target.revision, sig, target, sessionTarget, state: 'applied' });
       return true;
     }
     if (busy) return previous?.state === 'applied' && previous.sessionId === sessionId && previous.sig === sig;

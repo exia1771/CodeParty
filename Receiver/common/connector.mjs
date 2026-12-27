@@ -258,7 +258,17 @@ export class Connector {
     this.lockFile = null;
     this.lastProjectId = null;
     this.authFailed = false;
-    this.modelSettings = new ModelSettingsControl(config.models ?? [], { expandModel: this.harness.expandModel });
+    this.modelSettings = new ModelSettingsControl(config.models ?? [], {
+      expandModel: this.harness.expandModel,
+      trySetTurnSpeed: (route, threadId, target) => {
+        if (!this.nativeReady || !this.current(route) || route.threadId !== threadId
+          || route.workspaceApplying || !this.workspaceReady(route)) return false;
+        const settings = this.nativeModelSettings(target);
+        if (!settings || !this.runtime.trySetTurnSpeed?.(threadId, settings)) return false;
+        route.settingsThreadId = threadId;
+        return true;
+      },
+    });
     this.modelEpoch = -1;
     this.modelSettingsSyncRequested = false;
     this.modelSettingsWorker = null;
@@ -3092,6 +3102,14 @@ export class Connector {
     finally { this.track(Promise.resolve().then(() => this.wakeAfterControl(route))); }
   }
 
+  nativeModelSettings(selected) {
+    if (selected.model_id === null) return this.native.model != null
+      ? { model: this.native.model, reasoningEffort: this.native.reasoningEffort ?? null } : this.nativeDefaults;
+    return { model: selected.model_id, reasoningEffort: selected.reasoning_effort,
+      ...(selected.provider != null ? { modelProvider: selected.provider } : {}),
+      ...(selected.service_tier != null ? { serviceTier: selected.service_tier } : {}) };
+  }
+
   async applyModelSettings(route, selected) {
     if (!this.current(route) || route.executing || route.waiting.size || route.workspaceApplying
       || this.livePermissions.running.has(route)) throw fault('MODEL_SETTINGS_UNAVAILABLE');
@@ -3117,11 +3135,7 @@ export class Connector {
     try {
       // A cleared route override with no friend-level selection returns to the native default:
       // the configured local default, else what a fresh thread started with. Unknown → unconfirmed.
-      const settings = selected.model_id !== null ? { model: selected.model_id, reasoningEffort: selected.reasoning_effort,
-        ...(selected.provider != null ? { modelProvider: selected.provider } : {}),
-        ...(selected.service_tier != null ? { serviceTier: selected.service_tier } : {}) }
-        : this.native.model != null ? { model: this.native.model, reasoningEffort: this.native.reasoningEffort ?? null }
-          : this.nativeDefaults;
+      const settings = this.nativeModelSettings(selected);
       if (!settings) throw fault('RUNTIME_SETTINGS_UNCONFIRMED');
       const cwd = route.workspaceResolved?.nativePath ?? null;
       if (workspace?.permissionMode && !cwd) throw fault('WORKSPACE_UNAVAILABLE');
@@ -5157,8 +5171,9 @@ export class Connector {
       }
       await this.ensureCostSession(route);
       const costKey = this.costEstimateReports || this.costSync.enabled ? route.costKey : null;
-      const costTurn = costKey ? await this.costLedger.begin(costKey,
-        this.runtime.canUseConfiguredPrices?.(threadId) === false ? null : route.insights.costModelId) : null;
+      const standardPrice = costKey && this.runtime.canUseConfiguredPrices?.(threadId) !== false;
+      const costTurn = costKey ? await this.costLedger.begin(costKey, standardPrice ? route.insights.costModelId : null) : null;
+      let priceChangedBeforeSubmit = false;
       route.insights.startTurn();
       const cancel = async target => {
         if (!this.current(route) || !this.turnControls.current(route, target) || route.threadId !== threadId) return 'already_finished';
@@ -5205,6 +5220,8 @@ export class Connector {
         if (execution.stopRequested || sourceStopped) { outcome = 'cancelled'; return { status: 'interrupted' }; }
         if (recovery && !recovery.isCurrent()) { outcome = 'cancelled'; return { status: 'interrupted' }; }
         const onInputSubmitted = () => {
+          // A tier may change while preparing input. Never bill a faster turn at the standard rate.
+          priceChangedBeforeSubmit = standardPrice && this.runtime.canUseConfiguredPrices?.(threadId) === false;
           if (execution.stopRequested || sourceStopped || followup?.source.stopped)
             throw Object.assign(fault('NATIVE_INPUT_CANCELLED'), { nativeInputNotSubmitted: true });
           if (!this.current(route) || route.threadId !== threadId || route.binding.workspace?.generation !== generation || !this.workspaceReady(route)
@@ -5325,7 +5342,7 @@ export class Connector {
         route.insights.endTurn({ endedAt: new Date(), endedTick: performance.now(), outcome });
         if (costTurn) {
           await this.costLedger.finish(costKey, costTurn, route.insights.costCounters(),
-            { uncertain: outcome !== 'completed', modelChanged: route.insights.costModelChanged });
+            { uncertain: outcome !== 'completed', modelChanged: route.insights.costModelChanged || priceChangedBeforeSubmit });
           this.track(this.syncCosts().catch(error => this.handleFailure(error)));
         }
       }

@@ -203,6 +203,35 @@ test('Codex confirms route speed readback and keeps Standard distinct from inher
   assert.equal(audit.some(item => item.persistentSpeed), false);
 });
 
+test('speed-only changes during a Codex turn affect only subsequent starts on the same thread', async t => {
+  const { runtime, events } = await setup(t, 'settings-speed-route-hold');
+  await runtime.start();
+  const settings = { model: 'synthetic-model', reasoningEffort: 'high' };
+  const id = await runtime.open({ settings: { ...settings, serviceTier: 'fast' } });
+  const run = async change => {
+    const started = new Promise(resolve => runtime.once('native-turn-started', resolve));
+    const turn = runtime.prompt(id, 'synthetic');
+    await started;
+    try { change(); }
+    finally { await runtime._request('synthetic/complete', {}); await turn; }
+  };
+  await run(() => {
+    for (const other of [{ model: 'other' }, { modelProvider: 'custom' }, { reasoningEffort: 'medium' }])
+      assert.equal(runtime.trySetTurnSpeed(id, { ...settings, ...other, serviceTier: 'default' }), false);
+    assert.equal(runtime.trySetTurnSpeed(id, { ...settings, serviceTier: 'ultrafast' }), true);
+    assert.equal(runtime.trySetTurnSpeed(id, { ...settings, serviceTier: 'default' }), true);
+    assert.equal(runtime.canUseConfiguredPrices(id), true);
+  });
+  await run(() => assert.equal(runtime.trySetTurnSpeed(id, { ...settings, serviceTier: 'fast' }), true));
+  await run(() => assert.equal(runtime.trySetTurnSpeed(id, settings), true));
+  await run(() => {});
+  const audit = await events();
+  assert.deepEqual(audit.filter(item => 'persistentSpeed' in item).map(item => item.submittedSpeed),
+    ['priority', 'default', 'priority', 'default']);
+  assert.deepEqual(audit.filter(item => item.method?.startsWith('thread/')).map(item => item.method), ['thread/start']);
+  assert.ok(!audit.some(item => item.method === 'turn/interrupt' || item.persistentSpeed));
+});
+
 test('Codex restart with an omitted route speed clears a managed native tier and preserves unmanaged preferences', async t => {
   const stateDir = await mkdtemp(join(tmpdir(), 'hh-codex-managed-speed-'));
   t.after(() => rm(stateDir, { recursive: true, force: true }));

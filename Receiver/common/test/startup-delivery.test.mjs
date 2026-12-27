@@ -452,6 +452,69 @@ test('a fresh branch clone confirms Fast without a prior catalog refresh or user
   assert.equal(runtime.prompts.length, 0);
 });
 
+for (const clone of [false, true]) test(`busy Codex ${clone ? 'clone' : 'friend'} applies the latest speed to the next queued turn`, async t => {
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  let tier = clone ? 'fast' : null, revision = 1;
+  const turns = [];
+  const { hub, connector, runtime, workspace } = await createHarness(t, {
+    branchSessions: true, desired: null,
+    entries: { receiver_model_settings_intent_read: true, receiver_branch_model_overrides: true,
+      receiver_model_service_tiers: true },
+    beforeStart(hub, { runtime, workspace }) {
+      runtime.readModelServiceTiers = async () => ({ provider: 'openai',
+        models: [{ model_id: MODEL_A.model_id, service_tiers: ['fast', 'ultrafast'] }] });
+      const get = hub.get.bind(hub);
+      hub.get = async (url, query) => {
+        const result = await get(url, query);
+        if (clone && url.endsWith('/members')) result.members[0].scope_branch_id = workspace.branch_id;
+        if (tier && url.endsWith('/receiver-model-settings/intent')) result.route_overrides = [{
+          ...MODEL_A, revision, project_id: ID.project, membership_id: ID.membership,
+          branch_id: workspace.branch_id, service_tier: tier,
+        }];
+        return result;
+      };
+      let selected;
+      runtime.trySetTurnSpeed = (id, settings) => {
+        const current = runtime.getMetadata(id);
+        if (current.model !== settings.model || current.reasoningEffort !== settings.reasoningEffort) return false;
+        selected = settings.serviceTier;
+        return true;
+      };
+      const prompt = runtime.prompt.bind(runtime);
+      runtime.prompt = async (id, text, options) => {
+        const result = await prompt(id, text, options);
+        turns.push([id, selected ?? runtime.reconfigures.at(-1)?.settings.serviceTier]);
+        if (turns.length === 1) await release.promise;
+        return result;
+      };
+    },
+  });
+  const route = connector.routes.get(ID.project);
+  hub.commitMessage('First');
+  hub.wake();
+  await until(() => turns.length === 1);
+  const id = route.threadId;
+  const opens = runtime.opens.length, changes = runtime.reconfigures.length;
+  const signature = connector.modelSettings.runningSignature(route, id);
+  const second = hub.commitMessage('Second');
+  hub.wake();
+  for (tier of ['default', 'ultrafast']) {
+    revision++;
+    await connector.syncModelSettings();
+    await until(() => hub.modelSyncs.some(({ body }) => body.route_receipts?.some(receipt =>
+      receipt.branch_id === workspace.branch_id && receipt.route_revision === revision &&
+      receipt.service_tier === tier && receipt.state === 'applied')));
+    assert.equal(route.executing, true);
+    assert.equal(connector.modelSettings.runningSignature(route, id), signature);
+  }
+  release.resolve();
+  await until(() => connector.store.event(second.eventId)?.state === 'completed');
+  assert.deepEqual(turns, [[id, clone ? 'fast' : undefined], [id, 'ultrafast']]);
+  assert.equal(runtime.opens.length, opens);
+  assert.equal(runtime.reconfigures.length, changes);
+});
+
 test('the first input re-reads an explicit model change before the stream announces it', async t => {
   const { connector, hub, runtime } = await createHarness(t, {
     desired: null, entries: { receiver_model_settings_intent_read: true },
