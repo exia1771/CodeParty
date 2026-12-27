@@ -42,6 +42,16 @@ public sealed partial class MainWindowViewModel
         lastPopOutBranch = group.PinnedBranchId ?? group.Branches?.ViewedBranchId ?? group.PreferredBranchId;
     }
 
+    internal void NotePopOutClosed(GroupViewModel group)
+    {
+        if (ReferenceEquals(lastOpenedPopOut, group))
+        {
+            lastOpenedPopOut = popOutWindows.LastOrDefault()?.SelectedGroup;
+            lastPopOutBranch = null;
+        }
+        SaveLastChatWindow();
+    }
+
     internal void SaveLastChatWindow()
     {
         chatWindowRevision++;

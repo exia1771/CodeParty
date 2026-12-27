@@ -1,8 +1,10 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
 using HarnessHub.Client.Data.Local;
 using HarnessHub.Client.Views;
 using HarnessHub.Client.Views.Chat;
+using HarnessHub.Client.Views.Shell;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Queries;
 
@@ -25,7 +27,7 @@ internal static partial class Program
         List<ProjectData>? projects = null;
         try
         {
-            for (var start = 0; start < 2; start++)
+            for (var start = 0; start < 3; start++)
             {
                 await using var state = new UiStateStore(directory);
                 using var fixture = new Fixture(uiState: state, existingData: projects);
@@ -64,11 +66,24 @@ internal static partial class Program
                         shell.OpenConversation(source);
                         await Until(() => source.Branches?.IsListLoaded == true);
                         source.Branches!.ViewFromRail(source.Branches.Branches.Single(row => row.BranchId == other));
-                        if (sameProject) shell.OpenBranchWindow(target, primary);
+                        if (sameProject)
+                        {
+                            shell.OpenBranchWindow(target, primary);
+                            // Closing the newest pop-out must leave the pinned window eligible for restore.
+                            var extra = fixture.Groups[2];
+                            shell.PopOutCommand.Execute(extra);
+                            Application.Current.Windows.OfType<ChatWindow>().Single(w => w.ViewModel.SelectedGroup == extra).Close();
+                        }
                     }
                     Assert(shell.SelectedGroup == source, "restoring the pop-out replaced the main conversation");
                     await Until(() => source.Branches?.IsListLoaded == true);
                     Assert(source.Branches!.ViewedBranchId == other, "the main window lost its previous branch");
+                    if (start == 2)
+                    {
+                        Assert(!Application.Current.Windows.OfType<ChatWindow>().Any(),
+                            "restarting reopened a manually closed chat window");
+                        continue;
+                    }
                     var pop = Application.Current.Windows.OfType<ChatWindow>().Single();
                     Assert(pop.ViewModel.SelectedGroup.ProjectId == target.ProjectId &&
                         pop.ViewModel.SelectedGroup.PinnedBranchId == (sameProject ? primary : null),
@@ -78,12 +93,25 @@ internal static partial class Program
                         await Until(() => pop.ViewModel.SelectedGroup.Branches?.IsListLoaded == true);
                         Assert(pop.ViewModel.SelectedGroup.HeaderTitle != source.HeaderTitle, "both windows show the same branch");
                     }
-                    pop.Close();
+                    if (start == 1) pop.Close();
+                    ClickMainClose(main);
                 }
-                finally { main.Close(); }
+                finally { if (main.IsLoaded) main.Close(); }
             }
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static void ClickMainClose(MainWindow main)
+    {
+        var previous = ConfirmWindow.Present;
+        try
+        {
+            ConfirmWindow.Present = _ => true;
+            ((Button)main.FindName("CloseButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(!Application.Current.Windows.OfType<ChatWindow>().Any(), "closing main left the pop-out open");
+        }
+        finally { ConfirmWindow.Present = previous; }
     }
 
     private static async Task CheckLastChatWindowAsync(UiStateStore.ChatWindowKind kind, bool branchExists = true)
@@ -119,23 +147,37 @@ internal static partial class Program
             {
                 Assert(popOut.ViewModel.SelectedGroup.ProjectId == project.ProjectId, "startup pop-out opened another conversation");
                 Assert(popOut.ViewModel.SelectedGroup.PinnedBranchId == saved.BranchId, "startup pop-out opened another branch");
-                // Explicitly closing the last opened pop-out still remembers it on the next start.
-                popOut.Close();
-                main.Hide();
+                void HideToTray(object? sender, System.ComponentModel.CancelEventArgs args)
+                {
+                    args.Cancel = true;
+                    main.Hide();
+                }
+                main.Closing += HideToTray;
+                ClickMainClose(main);
+                Assert(!main.IsVisible, "main window did not hide to tray");
                 main.Show();
                 await main.RestoreLastChatWindowAsync();
                 var reopened = Application.Current.Windows.OfType<ChatWindow>().Single();
                 Assert(reopened.ViewModel.SelectedGroup.PinnedBranchId == saved.BranchId,
                     "return from the tray did not reopen the same chat window");
                 reopened.Close();
+                ClickMainClose(main);
+                main.Closing -= HideToTray;
+                Assert(!main.IsVisible, "main window did not hide after the pop-out was closed");
+                main.Show();
+                await main.RestoreLastChatWindowAsync();
+                Assert(!Application.Current.Windows.OfType<ChatWindow>().Any(),
+                    "return from the tray reopened a manually closed chat window");
             }
         }
         finally { main.Close(); }
 
         await state.DisposeAsync();
         var next = (await state.LoadAsync()).LastWindow;
-        Assert(next == (branchExists ? saved : saved with { Kind = UiStateStore.ChatWindowKind.Main, BranchId = null }),
-            "closing did not persist the restored window or the safe fallback");
+        Assert(next?.Kind == UiStateStore.ChatWindowKind.Main && next.ProjectId == project.ProjectId,
+            "closing did not persist the main conversation alone");
+        if (!branchExists || kind == UiStateStore.ChatWindowKind.Main)
+            Assert(next!.BranchId is null, "closing persisted an unexpected branch");
         Directory.Delete(directory, recursive: true);
     }
 }

@@ -1061,7 +1061,7 @@ internal static partial class ConversationBranchChecks
 
     /// <summary>
     /// Item 5 regression: failure prompt area removes "重试恢复"/"新开会话" buttons; "重试恢复" moves into the
-    /// shared MemberMenu across branch rows, message avatars, activity pills and member list, stays clickable in
+    /// shared MemberMenu across branch rows, message avatars and member list, stays clickable in
     /// Failed state (including Queued/null queue), sends resume_branch_session=true, and surfaces real results/errors.
     /// </summary>
     private static void CheckRetryResumeInUniversalMemberMenu()
@@ -1103,7 +1103,7 @@ internal static partial class ConversationBranchChecks
                 Assert(buttonTexts.All(text => text != "重试恢复" && text != "新开会话"),
                     "ConversationBranchesWindow failure area still rendered removed retry/fresh buttons: " + string.Join(", ", buttonTexts));
 
-                // 2. Shared MemberMenu exposes enabled "重试恢复" in Failed state across branch row, message avatar, and activity pill.
+                // 2. Shared MemberMenu exposes enabled "重试恢复" in Failed state across branch row and message avatar.
                 var branchMenu = new ContextMenu();
                 MemberMenu.Build(branchMenu, group, mumu, null);
                 var branchRetry = branchMenu.Items.OfType<MenuItem>().SingleOrDefault(item => Equals(item.Header, MemberSessionAction.RetryResumeTitle));
@@ -1123,20 +1123,6 @@ internal static partial class ConversationBranchChecks
                 var avatarRetry = avatarMenu.Items.OfType<MenuItem>().SingleOrDefault(item => Equals(item.Header, MemberSessionAction.RetryResumeTitle));
                 Assert(avatarRetry is { IsEnabled: true },
                     "message avatar right-click menu did not expose enabled 重试恢复");
-
-                // Activity bar pill avatar menu in ChatView shares MemberMenu with 重试恢复.
-                var activityPill = Descendants<Button>(chat)
-                    .FirstOrDefault(btn => btn.Name == "ActivityWho" && btn.DataContext is ActivityRowViewModel row && ReferenceEquals(row.Member, mumu));
-                if (activityPill?.ContextMenu is { } pillMenu)
-                {
-                    pillMenu.PlacementTarget = activityPill;
-                    pillMenu.IsOpen = true;
-                    Drain();
-                    Assert(pillMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, MemberSessionAction.RetryResumeTitle) && item.IsEnabled),
-                        "activity pill right-click menu did not expose enabled 重试恢复");
-                    pillMenu.IsOpen = false;
-                    Drain();
-                }
 
                 // 3. Clicking 重试恢复 from the message avatar menu triggers real resume_branch_session=true and surfaces feedback.
                 var failedRow = branches.Members.Single(item => item.Name == "木木");

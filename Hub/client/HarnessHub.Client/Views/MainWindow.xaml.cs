@@ -34,6 +34,7 @@ public partial class MainWindow : Window
     private Shell.UsageDashboardWindow? usageDashboardWindow;
     private bool isClosed;
     private bool askingToClose;
+    private bool closingRelatedWindows;
     private readonly Dictionary<GroupViewModel, ChatWindow> chatWindows = [];
     private readonly Dictionary<GroupViewModel, Shell.GroupDetailWindow> groupDetailWindows = [];
     private readonly Dictionary<string, Shell.DialogHostWindow> dialogWindows = [];
@@ -302,7 +303,10 @@ public partial class MainWindow : Window
             appearance.ApplyTitleBar(window);
             window.ApplyMaterial(appearance.MaterialActive, appearance.IsDark, appearance.SeeThroughActive);
         };
-        window.Activated += (_, _) => viewModel.NotePopOutOpened(group);
+        window.Activated += (_, _) =>
+        {
+            if (!closingRelatedWindows && !isClosed) viewModel.NotePopOutOpened(group);
+        };
         // The rail can open quick settings while the chat retains keyboard focus.
         window.PreviewKeyDown += (_, args) =>
         {
@@ -314,7 +318,6 @@ public partial class MainWindow : Window
         {
             if (viewModel.IsSettingsOpen) viewModel.IsSettingsOpen = false;
         };
-        window.Closing += (_, _) => viewModel.SaveLastChatWindow();
         void OnGroupSettingsRequested() => preferredDialogOwners["group-settings"] = window;
         void OnFriendEditorRequested()
         {
@@ -337,6 +340,7 @@ public partial class MainWindow : Window
             }
             chatWindows.Remove(group);
             viewModel.DetachPopOut(context);
+            if (!closingRelatedWindows && !isClosed) viewModel.NotePopOutClosed(group);
         };
         chatWindows[group] = window;
         ChatWindowOpened?.Invoke(window);
@@ -1061,10 +1065,16 @@ public partial class MainWindow : Window
         }
 
         if (!confirmed || isClosed) return;
-        foreach (var window in RelatedWindows())
+        // These windows close with the main window, including when the host hides it to the tray.
+        closingRelatedWindows = true;
+        try
         {
-            window.Close();
+            foreach (var window in RelatedWindows())
+            {
+                window.Close();
+            }
         }
+        finally { closingRelatedWindows = false; }
 
         Close();
     }
