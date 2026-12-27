@@ -307,6 +307,16 @@ internal static class BackgroundTasksChecks
                 && ReferenceEquals(CommandActivityWindow.Open(model, model.Items.Single(), host), window)
                 && window.WindowState == WindowState.Normal, "re-opening a minimized command detail did not restore it");
             Drain();
+            var second = new Window { ShowActivated = false, ShowInTaskbar = false, Width = 400, Height = 300 };
+            second.Show();
+            try
+            {
+                Assert(CommandActivityWindow.Open(model, model.Items.Single(), second) == window && window.Owner == second,
+                    "reopening a command from another window must update its owner");
+                CommandActivityWindow.Open(model, model.Items.Single(), host);
+            }
+            finally { second.Close(); }
+            Assert(window.IsVisible && window.Owner == host, "a former command owner closed the reused window");
             var command = (ScrollViewer)window.FindName("CommandTextViewer");
             var output = (ScrollViewer)window.FindName("CommandOutputViewer");
             WaitFor(() => command.ScrollableWidth > 0 && output.ScrollableWidth > 0);

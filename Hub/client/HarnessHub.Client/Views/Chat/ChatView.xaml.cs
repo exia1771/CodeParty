@@ -33,11 +33,18 @@ public partial class ChatView : UserControl
     private void OnAvatarKeyboardFocus(object sender, KeyboardFocusChangedEventArgs args)
     {
         if (sender is not Button { ToolTip: ToolTip tip } button) return;
-        // A pointer click already opens the card through ToolTipService; don't pin it open after the pointer leaves.
-        if (button.IsMouseOver && Mouse.LeftButton == MouseButtonState.Pressed) return;
+        // Closing a detail window restores focus to its avatar without keyboard navigation.
+        if (!FocusCue.Current.IsKeyboardNavigation || args.OldFocus is not DependencyObject previous
+            || Window.GetWindow(previous) != Window.GetWindow(button)) return;
         tip.PlacementTarget = button;
         tip.DataContext = button.DataContext;
         tip.IsOpen = true;
+    }
+
+    private void OnAvatarToolTipOpening(object sender, ToolTipEventArgs args)
+    {
+        if (sender is Button button && Window.GetWindow(button)?.IsActive != true)
+            args.Handled = true;
     }
 
     private void OnAvatarKeyboardBlur(object sender, KeyboardFocusChangedEventArgs args)

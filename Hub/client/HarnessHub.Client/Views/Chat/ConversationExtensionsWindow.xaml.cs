@@ -26,7 +26,7 @@ public partial class ConversationExtensionsWindow : Window
     {
         if (Windows.TryGetValue(model, out var current))
         {
-            OwnedWindowFocus.ActivateAndFocus(current, owner);
+            OwnedWindowFocus.Reopen(current, owner);
             return;
         }
         var window = new ConversationExtensionsWindow(model);

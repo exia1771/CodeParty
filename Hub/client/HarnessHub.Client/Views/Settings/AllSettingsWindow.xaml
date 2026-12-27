@@ -165,15 +165,14 @@
             <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
             <Setter Property="ToolTipService.ShowsToolTipOnKeyboardFocus" Value="True" />
         </Style>
-        <Style x:Key="DirectoryIconTile" TargetType="Border">
-            <Setter Property="Width" Value="18" />
-            <Setter Property="VerticalAlignment" Value="Top" />
-            <Setter Property="Margin" Value="0,2,10,0" />
-        </Style>
-        <Style x:Key="DirectoryIconGlyph" TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
+        <Style x:Key="SectionGlyph" TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
             <Setter Property="FontSize" Value="16" />
-            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,0,10,0" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+        </Style>
+        <Style x:Key="DirectoryIconGlyph" TargetType="TextBlock" BasedOn="{StaticResource SectionGlyph}">
+            <Setter Property="Width" Value="18" />
+            <Setter Property="TextAlignment" Value="Center" />
         </Style>
         <Style x:Key="DirectoryName" TargetType="TextBlock">
             <Setter Property="FontSize" Value="{DynamicResource Size.MenuLead}" />
@@ -263,12 +262,6 @@
         <Style x:Key="Group" TargetType="Border" BasedOn="{StaticResource CardFlush}">
             <Setter Property="Padding" Value="16,14" />
         </Style>
-        <Style x:Key="SectionGlyph" TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
-            <Setter Property="FontSize" Value="16" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-            <Setter Property="Margin" Value="0,2,10,0" />
-            <Setter Property="VerticalAlignment" Value="Top" />
-        </Style>
         <Style x:Key="CardFirstRow" TargetType="Border">
             <Setter Property="Padding" Value="18,14" />
         </Style>
@@ -280,14 +273,15 @@
         <Style x:Key="SectionIcon" TargetType="controls:HubIcon">
             <Setter Property="Width" Value="16" />
             <Setter Property="Height" Value="16" />
-            <Setter Property="Margin" Value="0,2,10,0" />
-            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Margin" Value="0,0,10,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
         </Style>
         <Style x:Key="SettingPrimaryTitle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="{DynamicResource Size.MenuHeading}" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="TextWrapping" Value="Wrap" />
         </Style>
         <Style x:Key="SettingSwitch" TargetType="CheckBox" BasedOn="{StaticResource ToggleSwitch}">
@@ -551,23 +545,19 @@
                                                         <ItemsControl.ItemTemplate>
                                                             <DataTemplate>
                                                                 <Border BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0" Padding="0,9">
-                                                                    <DockPanel>
-                                                                        <Border DockPanel.Dock="Left" Style="{StaticResource DirectoryIconTile}">
+                                                                    <StackPanel>
+                                                                        <DockPanel>
                                                                             <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE943;" />
-                                                                        </Border>
-                                                                        <StackPanel VerticalAlignment="Center">
-                                                                            <DockPanel>
-                                                                                <Border DockPanel.Dock="Right" Style="{StaticResource Tag}">
-                                                                                    <TextBlock Text="{Binding ShortDigest}" Style="{StaticResource TagText}" FontFamily="{StaticResource Font.Code}" />
-                                                                                </Border>
-                                                                                <TextBlock Text="{Binding Name}" Style="{StaticResource DirectoryName}" AutomationProperties.Name="{Binding Name}" />
-                                                                            </DockPanel>
-                                                                            <TextBlock Text="{Binding Id}" Style="{StaticResource Text.Caption}" FontFamily="{StaticResource Font.Code}" Margin="0,2,0,0"
-                                                                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                                                                            <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0"
-                                                                                       Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
-                                                                        </StackPanel>
-                                                                    </DockPanel>
+                                                                            <Border DockPanel.Dock="Right" Style="{StaticResource Tag}">
+                                                                                <TextBlock Text="{Binding ShortDigest}" Style="{StaticResource TagText}" FontFamily="{StaticResource Font.Code}" />
+                                                                            </Border>
+                                                                            <TextBlock Text="{Binding Name}" Style="{StaticResource DirectoryName}" AutomationProperties.Name="{Binding Name}" />
+                                                                        </DockPanel>
+                                                                        <TextBlock Text="{Binding Id}" Style="{StaticResource Text.Caption}" FontFamily="{StaticResource Font.Code}" Margin="28,2,0,0"
+                                                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                                                                        <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="28,2,0,0"
+                                                                                   Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
+                                                                    </StackPanel>
                                                                 </Border>
                                                             </DataTemplate>
                                                         </ItemsControl.ItemTemplate>
@@ -625,23 +615,19 @@
                                                         <ItemsControl.ItemTemplate>
                                                             <DataTemplate>
                                                                 <Border BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0" Padding="0,9">
-                                                                    <DockPanel>
-                                                                        <Border DockPanel.Dock="Left" Style="{StaticResource DirectoryIconTile}">
+                                                                    <StackPanel>
+                                                                        <DockPanel>
                                                                             <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE8A5;" />
-                                                                        </Border>
-                                                                        <StackPanel VerticalAlignment="Center">
-                                                                            <DockPanel>
-                                                                                <Border DockPanel.Dock="Right" Style="{StaticResource Tag}">
-                                                                                    <TextBlock Text="{Binding ShortDigest}" Style="{StaticResource TagText}" FontFamily="{StaticResource Font.Code}" />
-                                                                                </Border>
-                                                                                <TextBlock Text="{Binding Name}" Style="{StaticResource DirectoryName}" AutomationProperties.Name="{Binding Name}" />
-                                                                            </DockPanel>
-                                                                            <TextBlock Text="{Binding Id}" Style="{StaticResource Text.Caption}" FontFamily="{StaticResource Font.Code}" Margin="0,2,0,0"
-                                                                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                                                                            <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0"
-                                                                                       Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
-                                                                        </StackPanel>
-                                                                    </DockPanel>
+                                                                            <Border DockPanel.Dock="Right" Style="{StaticResource Tag}">
+                                                                                <TextBlock Text="{Binding ShortDigest}" Style="{StaticResource TagText}" FontFamily="{StaticResource Font.Code}" />
+                                                                            </Border>
+                                                                            <TextBlock Text="{Binding Name}" Style="{StaticResource DirectoryName}" AutomationProperties.Name="{Binding Name}" />
+                                                                        </DockPanel>
+                                                                        <TextBlock Text="{Binding Id}" Style="{StaticResource Text.Caption}" FontFamily="{StaticResource Font.Code}" Margin="28,2,0,0"
+                                                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                                                                        <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="28,2,0,0"
+                                                                                   Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
+                                                                    </StackPanel>
                                                                 </Border>
                                                             </DataTemplate>
                                                         </ItemsControl.ItemTemplate>
@@ -750,20 +736,18 @@
                                                                     Command="{Binding DataContext.ChooseTypeCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                                     AutomationProperties.Name="{loc:F Settings.0364, Path=DisplayName}">
                                                                 <DockPanel>
-                                                                    <Border Style="{StaticResource DirectoryIconTile}" DockPanel.Dock="Left">
-                                                                        <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE774;" />
-                                                                    </Border>
                                                                     <TextBlock DockPanel.Dock="Right" Style="{StaticResource Text.Icon}" Text="&#xE76C;" FontSize="11" Margin="12,0,4,0"
                                                                                Foreground="{DynamicResource Brush.TextMuted}" />
                                                                     <StackPanel VerticalAlignment="Center">
                                                                         <StackPanel Orientation="Horizontal">
+                                                                            <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE774;" />
                                                                             <TextBlock Text="{Binding DisplayName}" Style="{StaticResource DirectoryName}" />
                                                                             <Border Style="{StaticResource Tag}" Visibility="{Binding Experimental, Converter={StaticResource VisibleWhen}}">
                                                                                 <TextBlock Text="{loc:T Settings.0365}" Style="{StaticResource TagText}" />
                                                                             </Border>
                                                                         </StackPanel>
                                                                         <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                                                                                   Margin="0,2,0,0" ToolTip="{Binding Description}" Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
+                                                                                   Margin="28,2,0,0" ToolTip="{Binding Description}" Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
                                                                     </StackPanel>
                                                                 </DockPanel>
                                                             </Button>
@@ -794,9 +778,6 @@
                                                     <Border Style="{StaticResource DirectoryDivider}" />
                                                     <StackPanel Margin="16,12,10,12">
                                                         <DockPanel>
-                                                            <Border Style="{StaticResource DirectoryIconTile}" DockPanel.Dock="Left">
-                                                                <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE774;" />
-                                                            </Border>
                                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                                                 <CheckBox Style="{StaticResource RowSwitch}" IsChecked="{Binding IsActive}" ToolTip="{Binding StatusText}"
                                                                           IsEnabled="{Binding CanInteract}"
@@ -810,12 +791,13 @@
                                                             </StackPanel>
                                                             <StackPanel VerticalAlignment="Center">
                                                                 <StackPanel Orientation="Horizontal">
+                                                                    <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE774;" />
                                                                     <TextBlock Text="{Binding Name}" Style="{StaticResource DirectoryName}" />
                                                                     <Border Style="{StaticResource Tag}" Visibility="{Binding IsExperimental, Converter={StaticResource VisibleWhen}}">
                                                                         <TextBlock Text="{loc:T Settings.0365}" Style="{StaticResource TagText}" />
                                                                     </Border>
                                                                 </StackPanel>
-                                                                <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap">
+                                                                <TextBlock Style="{StaticResource Text.Caption}" Margin="28,2,0,0" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap">
                                                                     <Run Text="{Binding TypeName, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding ProxyText, Mode=OneWay}" />
                                                                 </TextBlock>
                                                             </StackPanel>
@@ -916,7 +898,7 @@
                                                             <ToggleButton Style="{StaticResource RoleHeaderToggle}" IsChecked="{Binding IsExpanded}" AutomationProperties.Name="{Binding HeaderAccessibleName}">
                                                                 <DockPanel>
                                                                     <TextBlock DockPanel.Dock="Right" Text="{Binding CountText}" Visibility="{Binding HasInvalid, Converter={StaticResource VisibleWhen}}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="12,0,0,0" />
-                                                                    <TextBlock FontSize="10" Margin="0,1,10,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}">
+                                                                    <TextBlock FontSize="10" Margin="0,0,10,0" Foreground="{DynamicResource Brush.TextMuted}">
                                                                         <TextBlock.Style>
                                                                             <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
                                                                                 <Setter Property="Text" Value="&#xE76C;" />
@@ -988,7 +970,7 @@
                                                                                                    VerticalAlignment="Top" Margin="0,0,12,0"
                                                                                                    ToolTip="{Binding AgentName}" />
                                                                                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top" MinWidth="68">
-                                                                                            <TextBlock Text="{Binding StateGlyph}" FontSize="12" Margin="0,2,4,0" VerticalAlignment="Top">
+                                                                                            <TextBlock Text="{Binding StateGlyph}" FontSize="12" Margin="0,0,4,0">
                                                                                                 <TextBlock.Style>
                                                                                                     <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
                                                                                                         <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
@@ -1231,6 +1213,9 @@
                                                             AutomationProperties.Name="{loc:T Chat.0655}" />
                                                 </StackPanel>
                                                 <DockPanel VerticalAlignment="Center">
+                                                    <TextBlock x:Name="ServerVersionText" DockPanel.Dock="Bottom" Text="{Binding Connection.ServerVersionText}"
+                                                               Style="{StaticResource RowSub}" Margin="46,0,0,0"
+                                                               Visibility="{Binding Connection.ServerVersionText, Converter={StaticResource VisibleWhen}}" />
                                                     <Border DockPanel.Dock="Left" Width="34" Height="34" CornerRadius="8" Margin="0,0,12,0" VerticalAlignment="Center">
                                                         <Border.Style>
                                                             <Style TargetType="Border">
@@ -1260,12 +1245,8 @@
                                                             </TextBlock.Style>
                                                         </TextBlock>
                                                     </Border>
-                                                    <StackPanel VerticalAlignment="Center">
-                                                        <TextBlock x:Name="ServerStateText" Text="{Binding PageStatusText}" Style="{StaticResource SettingPrimaryTitle}" FontSize="{DynamicResource Size.MenuBody}"
-                                                                   behaviors:LiveRegion.IsLive="True" AutomationProperties.Name="{loc:F Settings.0406, Path=PageStatusText}" />
-                                                        <TextBlock x:Name="ServerVersionText" Text="{Binding Connection.ServerVersionText}" Style="{StaticResource RowSub}" Margin="0,2,0,0"
-                                                                   Visibility="{Binding Connection.ServerVersionText, Converter={StaticResource VisibleWhen}}" />
-                                                    </StackPanel>
+                                                    <TextBlock x:Name="ServerStateText" Text="{Binding PageStatusText}" Style="{StaticResource SettingPrimaryTitle}" FontSize="{DynamicResource Size.MenuBody}"
+                                                               behaviors:LiveRegion.IsLive="True" AutomationProperties.Name="{loc:F Settings.0406, Path=PageStatusText}" />
                                                 </DockPanel>
                                             </DockPanel>
                                             <TextBlock x:Name="ServerErrorDetail" Text="{Binding Connection.ErrorDetail}" Style="{StaticResource FieldError}" TextWrapping="Wrap" Margin="0,8,0,0"
@@ -1382,7 +1363,7 @@
                                     <Border x:Name="AppearanceThemeRow" Style="{StaticResource CardFirstRow}">
                                         <StackPanel>
                                             <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
-                                                <TextBlock Text="&#xE790;" Style="{StaticResource Text.Icon}" FontSize="16" Margin="0,0,10,0" Foreground="{DynamicResource Brush.AccentStrong}" />
+                                                <TextBlock Text="&#xE790;" Style="{StaticResource SectionGlyph}" />
                                                 <TextBlock x:Name="ThemeSectionTitle" Text="{loc:T Settings.0422}" Style="{StaticResource SettingPrimaryTitle}" />
                                             </StackPanel>
                                             <settings:ThemeSelector ShowPreviews="True" Width="Auto" HorizontalAlignment="Stretch" />
@@ -1393,9 +1374,9 @@
                             <Border Style="{StaticResource CardFlush}" DataContext="{Binding Settings}">
                                 <Border x:Name="AppearanceLanguageRow" Style="{StaticResource CardFirstRow}">
                                     <StackPanel>
-                                        <DockPanel>
+                                        <DockPanel Margin="0,0,0,10">
                                             <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE774;" />
-                                            <TextBlock x:Name="LanguageSectionTitle" Text="{loc:T Language.SectionTitle}" Style="{StaticResource SettingPrimaryTitle}" Margin="0,0,0,10" />
+                                            <TextBlock x:Name="LanguageSectionTitle" Text="{loc:T Language.SectionTitle}" Style="{StaticResource SettingPrimaryTitle}" />
                                         </DockPanel>
                                         <Border x:Name="LanguageSelectorGroup" Style="{StaticResource SettingsSegmentGroup}" MinWidth="348" Width="348" HorizontalAlignment="Left">
                                             <UniformGrid Columns="3">
@@ -1524,16 +1505,15 @@
                                                         <ColumnDefinition Width="*" />
                                                         <ColumnDefinition Width="Auto" />
                                                     </Grid.ColumnDefinitions>
-                                                    <DockPanel x:Name="FontHeading" VerticalAlignment="Center" Margin="0,0,10,0">
-                                                        <TextBlock x:Name="AreaIcon" Style="{StaticResource Text.Icon}" Text="&#xE8D2;"
-                                                                   FontSize="16" Margin="0,3,10,0" VerticalAlignment="Top" Foreground="{DynamicResource Brush.AccentStrong}" />
-                                                        <StackPanel>
+                                                    <StackPanel x:Name="FontHeading" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                        <DockPanel>
+                                                            <TextBlock x:Name="AreaIcon" Style="{StaticResource SectionGlyph}" Text="&#xE8D2;" />
                                                             <TextBlock x:Name="AreaLabel" Text="{Binding Label}" Style="{StaticResource SettingPrimaryTitle}" />
-                                                            <TextBlock x:Name="Sample" Margin="0,4,0,0" Text="{loc:T Settings.FontSample}"
-                                                                       FontSize="{Binding Size}" FontFamily="{DynamicResource Font.Menu}"
-                                                                       Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis" />
-                                                        </StackPanel>
-                                                    </DockPanel>
+                                                        </DockPanel>
+                                                        <TextBlock x:Name="Sample" Margin="26,4,0,0" Text="{loc:T Settings.FontSample}"
+                                                                   FontSize="{Binding Size}" FontFamily="{DynamicResource Font.Menu}"
+                                                                   Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis" />
+                                                    </StackPanel>
                                                     <UniformGrid x:Name="FamilyFields" Grid.Column="1" Grid.ColumnSpan="2" Columns="2" Margin="0,0,5,0" VerticalAlignment="Bottom">
                                                         <StackPanel Margin="0,0,5,0" VerticalAlignment="Bottom">
                                                             <TextBlock x:Name="ChineseFontLabel" Style="{StaticResource FontCaption}" Text="{loc:T Settings.ChineseFont}" />
@@ -1648,20 +1628,22 @@
                                 Visibility="{Binding IsInput, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="6">
                             <StackPanel DataContext="{Binding Settings}">
                                 <Border Style="{StaticResource CardFirstRow}">
-                                    <DockPanel>
-                                        <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE751;" />
-                                        <StackPanel>
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE751;" />
                                             <CheckBox Style="{StaticResource SettingSwitch}" Content="{loc:T Settings.0437}" IsChecked="{Binding EnterSends}" />
-                                            <TextBlock Text="{Binding SendHint}" Style="{StaticResource RowSub}" Margin="0,4,0,0" />
-                                        </StackPanel>
-                                    </DockPanel>
+                                        </DockPanel>
+                                        <TextBlock Text="{Binding SendHint}" Style="{StaticResource RowSub}" Margin="26,4,0,0" />
+                                    </StackPanel>
                                 </Border>
                                 <Border Style="{StaticResource CardRow}">
-                                    <DockPanel>
-                                        <controls:HubIcon Kind="File" Style="{StaticResource SectionIcon}" />
-                                        <StackPanel>
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <controls:HubIcon Kind="File" Style="{StaticResource SectionIcon}" />
                                             <CheckBox x:Name="AttachLongPastes" Style="{StaticResource SettingSwitch}"
                                                       Content="{loc:T Settings.AttachLongPastes}" IsChecked="{Binding AttachLongPastes}" />
+                                        </DockPanel>
+                                        <StackPanel Margin="26,0,0,0">
                                             <TextBlock Text="{loc:T Settings.AttachLongPastesHint}" Style="{StaticResource RowSub}" Margin="0,4,0,10" />
                                             <Border Background="{DynamicResource Brush.Surface.Sunken}" CornerRadius="9" Padding="5,5"
                                                     IsEnabled="{Binding AttachLongPastes}">
@@ -1683,11 +1665,11 @@
                                                 </UniformGrid>
                                             </Border>
                                         </StackPanel>
-                                    </DockPanel>
+                                    </StackPanel>
                                 </Border>
                                 <Border Style="{StaticResource CardRow}">
                                     <DockPanel>
-                                        <controls:HubIcon Kind="Branch" Style="{StaticResource SectionIcon}" VerticalAlignment="Center" />
+                                        <controls:HubIcon Kind="Branch" Style="{StaticResource SectionIcon}" />
                                         <ComboBox x:Name="BranchQuickListLimit" DockPanel.Dock="Right" Style="{StaticResource Settings.ComboBox}" Width="104"
                                                   VerticalAlignment="Center" Margin="12,0,0,0" ItemsSource="{Binding BranchQuickListLimitChoices}"
                                                   SelectedItem="{Binding BranchQuickListLimit}" AutomationProperties.Name="{loc:T Settings.0440}"
@@ -1734,8 +1716,8 @@
                                                     Command="{Binding NewRoleCommand}"
                                                     AutomationProperties.Name="{loc:T Settings.0108}" AutomationProperties.HelpText="{loc:T Settings.0445}">
                                                 <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
-                                                    <TextBlock Text="{loc:T Settings.0108}" />
+                                                    <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,0,6,0" />
+                                                    <TextBlock Text="{loc:T Settings.0108}" VerticalAlignment="Center" />
                                                 </StackPanel>
                                             </Button>
                                         </StackPanel>
@@ -1753,8 +1735,8 @@
                                                                 <Button x:Name="RoleEditButton" Style="{StaticResource CardSecondaryButton}" VerticalAlignment="Center"
                                                                         Command="{Binding EditCommand}" AutomationProperties.Name="{Binding EditAccessibleName}">
                                                                     <StackPanel Orientation="Horizontal">
-                                                                        <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE70F;" FontSize="12" Margin="0,1,6,0" />
-                                                                        <TextBlock Text="{loc:T Common.Edit}" />
+                                                                        <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE70F;" FontSize="12" Margin="0,0,6,0" />
+                                                                        <TextBlock Text="{loc:T Common.Edit}" VerticalAlignment="Center" />
                                                                     </StackPanel>
                                                                 </Button>
                                                                 <Button x:Name="RoleDeleteButton" Style="{StaticResource DangerGhostButton}" VerticalAlignment="Center"
@@ -1762,15 +1744,15 @@
                                                                         Command="{Binding DeleteCommand}" AutomationProperties.Name="{Binding DeleteAccessibleName}"
                                                                         Visibility="{Binding IsConfirmingDelete, Converter={StaticResource CollapsedWhen}}">
                                                                     <StackPanel Orientation="Horizontal">
-                                                                        <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE74D;" FontSize="12" Margin="0,1,6,0" />
-                                                                        <TextBlock Text="{loc:T Settings.0105}" />
+                                                                        <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE74D;" FontSize="12" Margin="0,0,6,0" />
+                                                                        <TextBlock Text="{loc:T Settings.0105}" VerticalAlignment="Center" />
                                                                     </StackPanel>
                                                                 </Button>
                                                             </StackPanel>
                                                             <ToggleButton Style="{StaticResource RoleHeaderToggle}" IsChecked="{Binding IsExpanded}"
                                                                           AutomationProperties.Name="{Binding HeaderAccessibleName}">
                                                                 <DockPanel>
-                                                                    <TextBlock FontSize="10" Margin="0,1,10,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}">
+                                                                    <TextBlock FontSize="10" Margin="0,0,10,0" Foreground="{DynamicResource Brush.TextMuted}">
                                                                         <TextBlock.Style>
                                                                             <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
                                                                                 <Setter Property="Text" Value="&#xE76C;" />
@@ -1875,8 +1857,8 @@
                                                     ToolTip="{loc:T Chat.0650}" AutomationProperties.Name="{loc:T Chat.0650}"
                                                     AutomationProperties.HelpText="{Binding CheckButtonToolTip}" />
                                         </StackPanel>
-                                        <controls:HubIcon Kind="Download" Style="{StaticResource SectionIcon}" VerticalAlignment="Center" Margin="0,0,10,0" />
-                                        <TextBlock x:Name="CurrentVersionText" Text="{Binding CurrentVersionText}" Style="{StaticResource SettingPrimaryTitle}" VerticalAlignment="Center" />
+                                        <controls:HubIcon Kind="Download" Style="{StaticResource SectionIcon}" />
+                                        <TextBlock x:Name="CurrentVersionText" Text="{Binding CurrentVersionText}" Style="{StaticResource SettingPrimaryTitle}" />
                                     </DockPanel>
                                     <TextBlock Text="{Binding InstallSourceText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,3,0,0" />
                                     <DockPanel HorizontalAlignment="Left" Margin="0,2,0,10">

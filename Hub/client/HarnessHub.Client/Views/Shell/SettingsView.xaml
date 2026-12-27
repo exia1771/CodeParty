@@ -6,54 +6,56 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              xmlns:settings="clr-namespace:HarnessHub.Client.Views.Settings">
-    <!-- 浮在会话上方，用不透明的密玻璃底：透视玻璃会把停靠面板的 Brush.Glass.Fill 换成薄雾，浮层若跟着变透明就读不清（2026-11-09 Exia：“快捷设置直接纯透明了”） -->
-    <controls:GlassCard CornerRadius="12" HasShadow="False" Padding="18,14,18,16" Background="{DynamicResource Brush.Glass.FillDense}">
-        <StackPanel DataContext="{Binding Settings}">
-            <DockPanel Margin="0,0,0,8">
-                <Button x:Name="CloseButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" FontSize="11"
-                        Content="&#xE711;" ToolTip="{loc:T Chat.0508}" AutomationProperties.Name="{loc:T Settings.0538}"
-                        Command="{Binding DataContext.CloseSettingsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
-                <TextBlock Text="{loc:T Shell.0109}" Style="{StaticResource Text.Title}" VerticalAlignment="Center" />
-            </DockPanel>
-
-            <TextBlock Text="{loc:T Settings.0422}" Style="{StaticResource Text.Section}" />
-            <settings:ThemeSelector Margin="0,0,0,10" />
-
-            <CheckBox Style="{StaticResource ToggleSwitch}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" Content="{loc:T Settings.0437}" IsChecked="{Binding EnterSends}" />
-            <TextBlock Text="{Binding SendHint}" Style="{StaticResource Text.Caption}" Margin="0,-2,0,12" />
-
-            <TextBlock Text="{loc:T Settings.0540}" Style="{StaticResource Text.Section}" />
-            <Border Style="{StaticResource SettingsSegmentGroup}" Width="348" HorizontalAlignment="Left">
-                <UniformGrid Columns="2">
-                    <RadioButton Style="{StaticResource SettingsSegment}" GroupName="CloseAction" Content="{loc:T Settings.0541}" IsChecked="{Binding IsTrayCloseSelected}"
-                                 AutomationProperties.HelpText="{loc:T Settings.0542}" />
-                    <RadioButton Style="{StaticResource SettingsSegment}" GroupName="CloseAction" Content="{loc:T Settings.0543}" IsChecked="{Binding CloseExits}"
-                                 AutomationProperties.HelpText="{loc:T Settings.0544}" />
-                </UniformGrid>
-            </Border>
-            <TextBlock Text="{Binding CloseHint}" Style="{StaticResource Text.Caption}" Margin="0,8,0,12" TextWrapping="Wrap" />
-
-            <Border Height="1" Background="{DynamicResource Brush.BorderHairline}" Margin="0,0,0,10" />
-            <Button Style="{StaticResource SoftButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" Margin="0,0,0,8"
-                    Visibility="{Binding DataContext.Update.HasAvailableUpdate, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
-                    Command="{Binding DataContext.OpenUpdateSettingsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                    AutomationProperties.Name="{loc:T Settings.0545}">
-                <DockPanel>
-                    <Ellipse DockPanel.Dock="Right" Width="8" Height="8" Fill="{DynamicResource Brush.AccentStrong}" Margin="10,0,0,0" VerticalAlignment="Center" />
-                    <TextBlock Text="{Binding DataContext.Update.LatestVersionText, RelativeSource={RelativeSource AncestorType=UserControl}}" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+    <controls:GlassCard x:Name="QuickSettingsCard" HasShadow="True" ShadowEffect="{DynamicResource Effect.Card}" Padding="18,14,18,16">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      Style="{StaticResource AutoHideScrollViewer}" Focusable="False">
+            <StackPanel DataContext="{Binding Settings}">
+                <DockPanel Margin="0,0,0,8">
+                    <Button x:Name="CloseButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" FontSize="11"
+                            Content="&#xE711;" ToolTip="{loc:T Chat.0508}" AutomationProperties.Name="{loc:T Settings.0538}"
+                            Command="{Binding DataContext.CloseSettingsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                    <TextBlock Text="{loc:T Shell.0109}" Style="{StaticResource Text.Title}" VerticalAlignment="Center" />
                 </DockPanel>
-            </Button>
-            <Button Style="{StaticResource SoftButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}"
-                    Command="{Binding DataContext.OpenAllSettingsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                    AutomationProperties.Name="{loc:T Settings.0309}" AutomationProperties.HelpText="{loc:T Settings.0546}">
-                <DockPanel>
-                    <controls:HubIcon DockPanel.Dock="Right" Kind="SettingsGear" Width="16" Height="16" Margin="10,0,0,0" />
-                    <StackPanel>
-                        <TextBlock Text="{loc:T Settings.0309}" FontWeight="Medium" />
 
-                    </StackPanel>
-                </DockPanel>
-            </Button>
-        </StackPanel>
+                <TextBlock Text="{loc:T Settings.0422}" Style="{StaticResource Text.Section}" />
+                <settings:ThemeSelector Margin="0,0,0,10" />
+
+                <CheckBox Style="{StaticResource ToggleSwitch}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" Content="{loc:T Settings.0437}" IsChecked="{Binding EnterSends}" />
+                <TextBlock Text="{Binding SendHint}" Style="{StaticResource Text.Caption}" Margin="0,-2,0,12" />
+
+                <TextBlock Text="{loc:T Settings.0540}" Style="{StaticResource Text.Section}" />
+                <Border Style="{StaticResource SettingsSegmentGroup}">
+                    <UniformGrid Columns="2">
+                        <RadioButton Style="{StaticResource SettingsSegment}" GroupName="CloseAction" Content="{loc:T Settings.0541}" IsChecked="{Binding IsTrayCloseSelected}"
+                                     AutomationProperties.HelpText="{loc:T Settings.0542}" />
+                        <RadioButton Style="{StaticResource SettingsSegment}" GroupName="CloseAction" Content="{loc:T Settings.0543}" IsChecked="{Binding CloseExits}"
+                                     AutomationProperties.HelpText="{loc:T Settings.0544}" />
+                    </UniformGrid>
+                </Border>
+                <TextBlock Text="{Binding CloseHint}" Style="{StaticResource Text.Caption}" Margin="0,8,0,12" TextWrapping="Wrap" />
+
+                <Border Height="1" Background="{DynamicResource Brush.BorderHairline}" Margin="0,0,0,10" />
+                <Button x:Name="UpdateSettingsAction" Style="{StaticResource SoftButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" Margin="0,0,0,8"
+                        Visibility="{Binding DataContext.Update.HasAvailableUpdate, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
+                        Command="{Binding DataContext.OpenUpdateSettingsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                        AutomationProperties.Name="{loc:T Settings.0545}">
+                    <DockPanel>
+                        <Ellipse DockPanel.Dock="Right" Width="8" Height="8" Fill="{DynamicResource Brush.AccentStrong}" Margin="10,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding DataContext.Update.LatestVersionText, RelativeSource={RelativeSource AncestorType=UserControl}}" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                    </DockPanel>
+                </Button>
+                <Button x:Name="AllSettingsAction" Style="{StaticResource SoftButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}"
+                        Command="{Binding DataContext.OpenAllSettingsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                        AutomationProperties.Name="{loc:T Settings.0309}" AutomationProperties.HelpText="{loc:T Settings.0546}">
+                    <DockPanel>
+                        <controls:HubIcon DockPanel.Dock="Right" Kind="SettingsGear" Width="16" Height="16" Margin="10,0,0,0" />
+                        <StackPanel>
+                            <TextBlock Text="{loc:T Settings.0309}" FontWeight="Medium" />
+
+                        </StackPanel>
+                    </DockPanel>
+                </Button>
+            </StackPanel>
+        </ScrollViewer>
     </controls:GlassCard>
 </UserControl>

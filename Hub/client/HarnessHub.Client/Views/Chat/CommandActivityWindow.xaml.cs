@@ -98,8 +98,7 @@ public partial class CommandActivityWindow : Window
         var key = (model, item.Key);
         if (windows.TryGetValue(key, out var existing))
         {
-            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
-            existing.Activate();
+            OwnedWindowFocus.Reopen(existing, opener is ActivityOverflowWindow overflow ? overflow.Owner : opener);
             return existing;
         }
 

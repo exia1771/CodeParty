@@ -40,7 +40,7 @@ public partial class ConversationReceiverWindow : Window
             if (existing.model.IsScopeCurrent || existing.model.IsSaving)
             {
                 model.Dispose();
-                OwnedWindowFocus.ActivateAndFocus(existing, owner);
+                OwnedWindowFocus.Reopen(existing, owner);
                 return;
             }
             existing.Close();

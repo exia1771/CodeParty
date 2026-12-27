@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media.Effects;
 
 namespace HarnessHub.Client.Controls;
 
@@ -14,6 +15,8 @@ public sealed class GlassCard : ContentControl
         new FrameworkPropertyMetadata(new CornerRadius(0)));
     public static readonly DependencyProperty HasShadowProperty = DependencyProperty.Register(
         nameof(HasShadow), typeof(bool), typeof(GlassCard), new FrameworkPropertyMetadata(false));
+    public static readonly DependencyProperty ShadowEffectProperty = DependencyProperty.Register(
+        nameof(ShadowEffect), typeof(Effect), typeof(GlassCard));
     public static readonly DependencyProperty SheenEnabledProperty = DependencyProperty.Register(
         nameof(SheenEnabled), typeof(bool), typeof(GlassCard), new FrameworkPropertyMetadata(false));
     public static bool MaterialEffectsEnabled { get; set; }
@@ -22,5 +25,10 @@ public sealed class GlassCard : ContentControl
 
     public CornerRadius CornerRadius { get => (CornerRadius)GetValue(CornerRadiusProperty); set => SetValue(CornerRadiusProperty, value); }
     public bool HasShadow { get => (bool)GetValue(HasShadowProperty); set => SetValue(HasShadowProperty, value); }
+    public Effect? ShadowEffect
+    {
+        get => (Effect?)GetValue(ShadowEffectProperty);
+        set => SetValue(ShadowEffectProperty, value);
+    }
     public bool SheenEnabled { get => (bool)GetValue(SheenEnabledProperty); set => SetValue(SheenEnabledProperty, value); }
 }

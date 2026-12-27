@@ -102,8 +102,7 @@ public partial class SubagentActivityWindow : Window
         if (windows.TryGetValue(key, out var existing))
         {
             if (jumpToMessage is not null) existing.jumpToMessage = jumpToMessage;
-            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
-            existing.Activate();
+            OwnedWindowFocus.Reopen(existing, opener is ActivityOverflowWindow overflow ? overflow.Owner : opener);
             return existing;
         }
 

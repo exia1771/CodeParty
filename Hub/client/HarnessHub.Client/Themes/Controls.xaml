@@ -180,6 +180,7 @@
          brightest layer. Floating dialogs (HasShadow) are opaque cards with a stronger outline and a soft shadow; the
          shadow is a sibling layer so text inside keeps ClearType. -->
     <Style TargetType="controls:GlassCard">
+        <Setter Property="ShadowEffect" Value="{DynamicResource Effect.Floating}" />
         <Setter Property="Padding" Value="0" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
         <Setter Property="Background" Value="{DynamicResource Brush.Glass.Fill}" />
@@ -189,7 +190,7 @@
                 <ControlTemplate TargetType="controls:GlassCard">
                     <Grid>
                         <Border x:Name="Shadow" CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" Visibility="Collapsed"
-                                Effect="{DynamicResource Effect.Floating}" IsHitTestVisible="False" />
+                                Effect="{TemplateBinding ShadowEffect}" IsHitTestVisible="False" />
                         <Border x:Name="Fill" Background="{TemplateBinding Background}" BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="0" CornerRadius="0">
                             <ContentPresenter Margin="{TemplateBinding Padding}" />
                         </Border>

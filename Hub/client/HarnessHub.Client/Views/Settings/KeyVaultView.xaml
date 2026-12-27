@@ -64,9 +64,9 @@
                                             </Border>
                                             <StackPanel Grid.Column="0">
                                                 <StackPanel Orientation="Horizontal">
-                                                    <controls:HubIcon Kind="Key" Width="16" Height="16" Margin="0,0,8,0" Foreground="{DynamicResource Brush.AccentStrong}" />
-                                                    <TextBlock Text="{Binding DisplayName}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock Text="{Binding KindLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
+                                                    <controls:HubIcon Kind="Key" Width="16" Height="16" Margin="0,0,8,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}" />
+                                                    <TextBlock Text="{Binding DisplayName}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{Binding KindLabel}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="8,0,0,0" />
                                                 </StackPanel>
                                                 <TextBlock Text="{Binding SecretLabel}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
                                             </StackPanel>

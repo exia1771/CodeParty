@@ -44,7 +44,50 @@ internal static class SettingsUsabilityChecks
         CheckAppearanceAndNavigationHierarchy(screenshots);
         CheckAmbientMotionOcclusionAndSuppression();
         CheckServerConnectionWindow(screenshots);
-        Console.WriteLine("PASS: settings usability (appearance hierarchy/hints zh+en/light+dark+hc/narrow560, left nav 1st/2nd hierarchy, ambient drift occlusion gate, redesigned server connection UI & 初始化 flow)");
+        Console.WriteLine("PASS: settings usability (appearance hierarchy/hints zh+en/light+dark+hc/narrow560, nav and section icon alignment, ambient drift occlusion gate, redesigned server connection UI & 初始化 flow)");
+    }
+
+    private static void CheckIconRows(AllSettingsWindow window, int expectedSections)
+    {
+        void CheckPair(FrameworkElement icon, FrameworkElement label)
+        {
+            var left = icon.TranslatePoint(new Point(icon.ActualWidth, icon.ActualHeight / 2), window);
+            var right = label.TranslatePoint(new Point(0, label.ActualHeight / 2), window);
+            var delta = (left.Y - right.Y) * VisualTreeHelper.GetDpi(window).DpiScaleY;
+            Assert(icon.IsVisible && label.IsVisible && icon.ActualHeight > 0 && label.ActualHeight > 0
+                && left.X <= right.X && Math.Abs(delta) <= 1.01,
+                $"icon must align with its adjacent title ({label.Name}, y offset {delta:F2}px at {window.ActualWidth:F0} DIP)");
+        }
+
+        var nav = (StackPanel)window.FindName("NavItems");
+        foreach (var item in nav.Children.OfType<FrameworkElement>().Where(item => item.IsVisible))
+        {
+            var row = item switch
+            {
+                RadioButton category => (Panel)category.Content,
+                SettingsNavGroup group => (Panel)group.Header,
+                _ => null
+            };
+            if (row is not null)
+                CheckPair((FrameworkElement)row.Children[0], (FrameworkElement)row.Children[1]);
+        }
+
+        var glyph = window.FindResource("SectionGlyph");
+        var vector = window.FindResource("SectionIcon");
+        var icons = Descendants<FrameworkElement>((ScrollViewer)window.FindName("ContentScroll"))
+            .Where(e => e.IsVisible && (e.Style == glyph || e.Style == vector)).ToArray();
+        Assert(icons.Length == expectedSections, $"expected {expectedSections} visible section icons, got {icons.Length}");
+        foreach (var icon in icons)
+        {
+            var row = (Panel)VisualTreeHelper.GetParent(icon);
+            var title = (FrameworkElement)row.Children[^1];
+            // Compare the text itself, excluding any hints, sample text or additional fields.
+            if (title is CheckBox toggle)
+                title = (ContentPresenter)toggle.Template.FindName("SwitchLabel", toggle);
+            CheckPair(icon, title);
+        }
+        if (window.FindName("ServerStateIcon") is TextBlock { IsVisible: true } status)
+            CheckPair(status, (TextBlock)window.FindName("ServerStateText"));
     }
 
     private static void CheckInputLayout(AllSettingsWindow window, MainWindowViewModel model, string? screenshots, bool narrow)
@@ -64,7 +107,17 @@ internal static class SettingsUsabilityChecks
         Assert(narrow ? second.Y >= first.Y + chars.ActualHeight && Math.Abs(second.X - first.X) <= 1
             : second.X >= first.X + chars.ActualWidth && Math.Abs(second.Y - first.Y) <= 1,
             "paste controls overlap or have different baselines");
+        CheckIconRows(window, 3);
         SaveElement(window, screenshots, narrow ? "settings-input-narrow.png" : "settings-input.png");
+        if (narrow)
+        {
+            model.Settings.MenuFont.Size = 18;
+            Drain();
+            CheckIconRows(window, 3);
+            Save(window, screenshots, "settings-icons-input-560-large.png");
+            model.Settings.MenuFont.Size = 13;
+            Drain();
+        }
         model.Settings.AttachLongPastes = true;
         Drain();
         foreach (var box in new[] { chars, lines, branch })
@@ -701,6 +754,8 @@ internal static class SettingsUsabilityChecks
                         $"FontCard[{i}] size delta between title and sub-item too small ({areaLabels[i].FontSize} vs {cnLabels[i].FontSize})");
                 }
 
+                CheckIconRows(window, 5);
+                Save(window, screenshots, "settings-icons-appearance-920.png");
                 ActivateWindow(window, "before size picker");
                 var content = (ScrollViewer)window.FindName("ContentScroll");
                 content.ScrollToVerticalOffset(210);
@@ -767,6 +822,7 @@ internal static class SettingsUsabilityChecks
                 Drain();
                 Assert(navFirst.FontSize == 15 && extHeaderLabel.FontSize == 15 && navMcp.FontSize == 14,
                     $"MenuFont size did not propagate cleanly (top={navFirst.FontSize}, group={extHeaderLabel.FontSize}, sub={navMcp.FontSize})");
+                CheckIconRows(window, 5);
                 model.Settings.MenuFont.Size = 13;
                 Drain();
 
@@ -810,7 +866,14 @@ internal static class SettingsUsabilityChecks
                 scroll.ScrollToTop();
                 Drain();
                 AssertHintsAndTogglesFit(window, hints, toggles, "zh-narrow560");
+                CheckIconRows(window, 5);
                 Save(window, screenshots, "usability-appearance-zh-narrow560.png");
+                model.Settings.MenuFont.Size = 18;
+                Drain();
+                CheckIconRows(window, 5);
+                Save(window, screenshots, "settings-icons-appearance-560-large.png");
+                model.Settings.MenuFont.Size = 13;
+                Drain();
 
                 // Switch live to en-US (narrow 560px and wide 920px)
                 var enRadio = (RadioButton)window.FindName("LanguageEnglishOption");
@@ -822,12 +885,16 @@ internal static class SettingsUsabilityChecks
                 Assert(hints.All(h => h.IsVisible && !string.IsNullOrWhiteSpace(h.Text) && !CjkRegex.IsMatch(h.Text)),
                     "English appearance hints missing or still contain CJK");
                 AssertHintsAndTogglesFit(window, hints, toggles, "en-narrow560");
+                CheckIconRows(window, 5);
                 Save(window, screenshots, "usability-appearance-en-narrow560.png");
 
                 window.Width = 920;
                 window.UpdateLayout();
                 Drain();
                 Save(window, screenshots, "usability-appearance-en-light.png");
+                model.AllSettings.Category = SettingsCategory.Update;
+                Drain();
+                CheckIconRows(window, 1);
             }
             finally
             {
@@ -966,6 +1033,7 @@ internal static class SettingsUsabilityChecks
 
                 Assert(placeholder.IsVisible && placeholder.Text == Loc.T("Settings.Server.NewToken")
                     && tokenBox.ToolTip is string && urlBox.ToolTip is string, "missing first-use placeholder or connection tooltips");
+                CheckIconRows(window, 2);
                 Save(window, screenshots, "server-empty.png");
 
                 // Portable file picker via real button fills PasswordBox without echoing synthetic tokens.
@@ -1028,6 +1096,7 @@ internal static class SettingsUsabilityChecks
                     && version.IsVisible && reconnect.IsEnabled && copyTenant.IsVisible && placeholder.IsVisible
                     && placeholder.Text == Loc.T("Settings.Server.SavedToken") && tokenBox.Password.Length == 0,
                     "connected service details, identity or saved-token placeholder did not update after enrollment");
+                CheckIconRows(window, 2);
                 Save(window, screenshots, "server-connected.png");
                 appearance.Apply(ThemeChoice.Dark, false, false);
                 Drain();
@@ -1048,6 +1117,7 @@ internal static class SettingsUsabilityChecks
                 Assert(AutomationProperties.GetName(copyDevice) == "Copy device ID" && AutomationProperties.GetName(copyTenant) == "Copy tenant ID"
                     && placeholder.Text == "Leave blank to keep" && tokenBox.ActualWidth >= 120 && tokenBox.ActualHeight <= 42,
                     "identity controls and placeholder should remain usable at minimum width in English");
+                CheckIconRows(window, 2);
                 Save(window, screenshots, "server-connected-en-narrow560.png");
 
                 string? copied = null;
@@ -1082,6 +1152,7 @@ internal static class SettingsUsabilityChecks
                     && help.IsKeyboardFocused, "Tab should reach the proxy hint");
                 Assert(Descendants<TextBlock>(window).Any(t => t.IsVisible && t.Text == Loc.T("Settings.0388")),
                     "proxy address format and port requirement must stay visible");
+                CheckIconRows(window, model.AllSettings.ShowsDecisionServerProxy ? 2 : 1);
                 SaveElement(window, screenshots, "settings-proxy.png");
                 model.AllSettings.Server.ProxyAddressDraft = "http://127.0.0.1:7890";
                 model.AllSettings.IsServerCategory = true;

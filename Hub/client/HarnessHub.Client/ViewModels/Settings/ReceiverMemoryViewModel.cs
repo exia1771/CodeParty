@@ -354,6 +354,7 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
             }
             foreach (var member in members)
             {
+                if (member.ScopeBranchId is not null || member.SourceAgentId is not null) continue;
                 if (member.ParticipationConnectorId is not { } connectorId || member.Receiver is not { } receiver) continue;
                 if (!string.Equals(receiver.Status, ReceiverStatuses.Live, StringComparison.Ordinal)
                     || receiver.StoppedAt is not null || receiver.ExpiresAt is null
