@@ -721,6 +721,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         OpenFriendEditor(friend, teamId ?? SelectedGroup?.TeamId ?? serviceGroups.FirstOrDefault()?.TeamId);
     }
 
+    /// <summary>
+    /// The window presenting the editor is gone (its owner closed, which bypasses the dialog's Closing event):
+    /// drop the editor state with it so the next request opens a fresh editor.
+    /// </summary>
+    public void CloseEditFriendWithHost() => IsEditFriendOpen = false;
+
     /// <summary>The team's friend instance when a loaded list has it, else the clicked member itself (it carries its own version).</summary>
     private MemberViewModel? ResolveWindowFriend(MemberViewModel member) =>
         ResolveContextFriend(member)

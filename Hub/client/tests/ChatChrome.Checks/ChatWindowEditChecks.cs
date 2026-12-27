@@ -32,8 +32,9 @@ internal static class ChatWindowEditChecks
         CheckBranchChatWindowEditOwnedByBranchAndPreservesMainFlow();
         CheckMemberDetailWindowIsolationAndFocus();
         CheckFriendEditorOpensInTheInvokingPopOutWindow(output);
+        CheckFriendEditorKeepsItsWindowAndSurvivesOwnerClose(output);
         CheckDialogHostIgnoresMinimizedOwner();
-        Console.WriteLine("PASS: conversation list opens group settings, pop-out and branch settings commands preserve ownership and focus; the friend editor opens in the invoking window");
+        Console.WriteLine("PASS: conversation list opens group settings, pop-out and branch settings commands preserve ownership and focus; the friend editor opens in the invoking window, keeps it while open and recovers after its owner closes");
     }
 
     private static T Child<T>(DependencyObject parent) where T : DependencyObject =>
@@ -773,6 +774,139 @@ internal static class ChatWindowEditChecks
                 WaitUntil(() => !vm.IsEditFriendOpen && mainWindow.FindOpenDialogWindow("edit-friend") is null);
 
                 popWindow.Close();
+                Drain();
+            }
+            finally
+            {
+                mainWindow.Close();
+                Drain();
+            }
+        }
+        finally
+        {
+            CleanupDir(dataDir);
+        }
+    }
+
+    private static void CheckFriendEditorKeepsItsWindowAndSurvivesOwnerClose(string? output)
+    {
+        var dataDir = TempDir();
+        try
+        {
+            var (mainWindow, vm, groupA, groupB) = CreateMainWithTwoGroups(dataDir);
+            var alice = groupB.Members[0];
+            var bob = new MemberViewModel("后端好友", "developer", Colors.SeaGreen, Colors.Teal, Presence.Idle, "", [])
+            {
+                AgentId = Guid.NewGuid(),
+                MembershipId = Guid.NewGuid(),
+                Version = 1
+            };
+            groupB.Members = [alice, bob];
+            var memberA = groupA.Members[0];
+            var now = DateTimeOffset.UtcNow;
+            groupA.Append(new MessageItemViewModel(memberA, "会话 A 合成消息", now) { MessageId = Guid.NewGuid() });
+            groupB.Append(new MessageItemViewModel(bob, "会话 B 合成消息", now.AddSeconds(1)) { MessageId = Guid.NewGuid() });
+
+            try
+            {
+                mainWindow.ShowActivated = true;
+                vm.SelectedGroup = groupA;
+                mainWindow.Activate();
+                WaitUntil(() => mainWindow.IsActive);
+
+                vm.PopOutCommand.Execute(groupB);
+                WaitUntil(() => mainWindow.FindOpenChatWindow(groupB) is { IsLoaded: true });
+                var popB = mainWindow.FindOpenChatWindow(groupB)!;
+                popB.ShowActivated = true;
+                popB.Activate();
+                WaitUntil(() => popB.IsActive);
+
+                vm.PopOutCommand.Execute(groupA);
+                WaitUntil(() => mainWindow.FindOpenChatWindow(groupA) is { IsLoaded: true });
+                var popA = mainWindow.FindOpenChatWindow(groupA)!;
+                popA.ShowActivated = true;
+                popA.Activate();
+                WaitUntil(() => popA.IsActive);
+
+                ChatHistoryHost History(ChatWindow window) =>
+                    (ChatHistoryHost)((ChatView)window.FindName("Chat")).FindName("MessageHistory");
+
+                Button FindMessageAvatar(ChatHistoryHost history, MemberViewModel target) =>
+                    Descendants<Button>(history.ActiveList!)
+                        .First(b => b.Name == "Avatar" && b.CommandParameter is MemberViewModel m && m.AgentId == target.AgentId);
+
+                (ContextMenu Menu, MenuItem Item) OpenEditFriendMenuItem(Button avatar)
+                {
+                    var menu = avatar.ContextMenu!;
+                    menu.PlacementTarget = avatar;
+                    menu.IsOpen = true;
+                    Drain();
+                    var item = menu.Items.OfType<MenuItem>().Single(entry => entry.Header as string == "编辑好友");
+                    Assert(item.IsEnabled, "编辑好友 entry is disabled");
+                    return (menu, item);
+                }
+
+                var historyB = History(popB);
+                WaitUntil(() => !historyB.IsPreparing && historyB.ActiveList is { IsLoaded: true });
+                var historyA = History(popA);
+                WaitUntil(() => !historyA.IsPreparing && historyA.ActiveList is { IsLoaded: true });
+
+                // 1. 会话 B 的独立窗打开编辑器（编辑 bob），并留下未保存输入。
+                popB.Activate();
+                WaitUntil(() => popB.IsActive);
+                InvokeButton(FindMessageAvatar(historyB, bob));
+                WaitUntil(() => popB.ViewModel.IsMemberDetailOpen && popB.MemberDetailWindow is { IsVisible: true, IsActive: true });
+                InvokeButton((Button)Child<HarnessHub.Client.Views.Members.MemberDetailView>(popB.MemberDetailWindow!).FindName("EditFriendButton"));
+                WaitUntil(() => vm.IsEditFriendOpen && mainWindow.FindOpenDialogWindow("edit-friend") is { IsVisible: true });
+                Drain();
+                var editor = mainWindow.FindOpenDialogWindow("edit-friend")!;
+                Assert(ReferenceEquals(editor.Owner, popB) && vm.EditFriend.AgentId == bob.AgentId,
+                    "the editor must open in window B for bob");
+                vm.EditFriend.Name = "未保存草稿";
+                FlatShellChecks.Save(editor, output, "friend-editor-before-second-request.png");
+
+                // 2. 在另一个独立窗（会话 A）点「编辑好友」：旧编辑器留在原窗口、保留草稿，不被当作 memberA 的界面。
+                popA.Activate();
+                WaitUntil(() => popA.IsActive);
+                var avatarA = FindMessageAvatar(historyA, memberA);
+                var (menuA, edit) = OpenEditFriendMenuItem(avatarA);
+                ((IInvokeProvider)new MenuItemAutomationPeer(edit).GetPattern(PatternInterface.Invoke)!).Invoke();
+                menuA.IsOpen = false;
+                Drain();
+                WaitUntil(() => mainWindow.FindOpenDialogWindow("edit-friend") is { IsVisible: true });
+                Assert(ReferenceEquals(mainWindow.FindOpenDialogWindow("edit-friend"), editor),
+                    "a second request must reuse the open editor, not replace it");
+                Assert(ReferenceEquals(editor.Owner, popB),
+                    "an open editor must not be re-parented to the requesting window");
+                Assert(vm.EditFriend.AgentId == bob.AgentId && vm.EditFriend.Name == "未保存草稿",
+                    "a second request must not retarget the open editor or discard its unsaved input");
+                Assert(ReferenceEquals(vm.SelectedGroup, groupA), "main window must keep its own conversation");
+
+                // 3. 关闭拥有编辑器的独立窗：编辑状态随之清理。
+                popB.Close();
+                WaitUntil(() => !vm.IsEditFriendOpen && mainWindow.FindOpenDialogWindow("edit-friend") is null);
+                Drain();
+
+                // 4. 再从会话 A 的独立窗编辑另一个好友：对象与 owner 都属于新请求。
+                popA.Activate();
+                WaitUntil(() => popA.IsActive);
+                var (menuA2, edit2) = OpenEditFriendMenuItem(avatarA);
+                ((IInvokeProvider)new MenuItemAutomationPeer(edit2).GetPattern(PatternInterface.Invoke)!).Invoke();
+                menuA2.IsOpen = false;
+                Drain();
+                WaitUntil(() => vm.IsEditFriendOpen && mainWindow.FindOpenDialogWindow("edit-friend") is { IsVisible: true });
+                Drain();
+                var editor2 = mainWindow.FindOpenDialogWindow("edit-friend")!;
+                Assert(ReferenceEquals(editor2.Owner, popA),
+                    "after the owner window closed, a new editor must be owned by the requesting window");
+                Assert(vm.EditFriend.AgentId == memberA.AgentId && vm.EditFriend.Name == memberA.Name,
+                    "after the owner window closed, the new editor must edit the newly requested friend");
+                FlatShellChecks.Save(editor2, output, "friend-editor-after-owner-close.png");
+                WaitUntil(() => vm.CloseEditFriendCommand.CanExecute(null));
+                PressEscape(editor2);
+                WaitUntil(() => !vm.IsEditFriendOpen && mainWindow.FindOpenDialogWindow("edit-friend") is null);
+
+                popA.Close();
                 Drain();
             }
             finally

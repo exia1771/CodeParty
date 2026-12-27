@@ -218,7 +218,8 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
     {
         if (!CanEditFriend(member)) return;
         DetailMember = null;
-        FriendEditorRequested?.Invoke();
+        // An open editor keeps its own window and its unsaved input; only a fresh editor is presented here.
+        if (!main.IsEditFriendOpen) FriendEditorRequested?.Invoke();
         main.OpenFriendEditorFor(member, SelectedGroup.TeamId);
     }
 
