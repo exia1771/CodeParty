@@ -1905,6 +1905,53 @@ test('early nonretry error notifications wait for turn ownership and retain only
   assert.deepEqual(seen, [{ threadId: 'early-thread', willRetry: false, kind: 'limited' }]);
 });
 
+test('long Codex resume and fork omit the history payload and preserve thread identity and history', async t => {
+  const { runtime, events } = await setup(t, 'paged-long');
+  await runtime.start();
+  const id = await runtime.open();
+  await runtime.close(id);
+  assert.equal(await runtime.open({ savedThreadId: id }), id);
+  const fork = await runtime.open({ forkThreadId: id });
+  assert.notEqual(fork, id);
+  assert.equal(runtime.hasThreadHistory(id), true);
+  assert.equal(runtime.hasThreadHistory(fork), true);
+  assert.deepEqual((await events()).filter(event => event.opening), [
+    { opening: 'thread/start' },
+    { opening: 'thread/resume', excludeTurns: true, initialTurnsPage: { limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' } },
+    { opening: 'thread/fork', excludeTurns: true },
+  ]);
+  assert.equal((await runtime.prompt(id, 'synthetic follow-up')).status, 'completed');
+});
+
+test('paged resume tracks the in-progress turn until completion', async t => {
+  const { runtime } = await setup(t, 'paged-active');
+  await runtime.start();
+  const id = await runtime.open({ savedThreadId: 'synthetic-thread' });
+  assert.equal(runtime.threads.get(id).active.id, 'synthetic-turn');
+  await assert.rejects(runtime.prompt(id, 'synthetic blocked'), { code: 'CODEX_UNSUPPORTED' });
+  await runtime._request('synthetic/complete', {});
+  assert.equal(runtime.threads.get(id).active, null);
+});
+
+test('an unidentified active resume is detached without dropping other Codex threads', async t => {
+  const { runtime, events } = await setup(t, 'paged-missing');
+  await runtime.start();
+  const sibling = await runtime.open();
+  await assert.rejects(runtime.open({ savedThreadId: 'unidentified-active' }), { code: 'RUNTIME_SETTINGS_UNCONFIRMED' });
+  assert.deepEqual([...runtime.threads.keys()], [sibling]);
+  assert.ok((await events()).some(event => event.method === 'thread/unsubscribe'));
+  assert.equal((await runtime.prompt(sibling, 'synthetic follow-up')).status, 'completed');
+});
+
+test('legacy Codex resume and fork keep their existing parameter shape', async t => {
+  const { runtime, events } = await setup(t, 'legacy-history');
+  await runtime.start();
+  const id = await runtime.open({ savedThreadId: 'synthetic-thread' });
+  await runtime.open({ forkThreadId: id });
+  assert.deepEqual((await events()).filter(event => event.opening),
+    [{ opening: 'thread/resume' }, { opening: 'thread/fork' }]);
+});
+
 test('a resumed in-progress turn frees its thread when it completes', () => {
   const runtime = detachedRuntime();
   const thread = { active: runtime._turn('synthetic-resumed', false), closing: null };

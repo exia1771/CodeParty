@@ -552,6 +552,8 @@ export class NativeRuntime extends EventEmitter {
       const [major, minor, patch] = version.split('.').map(Number);
       // 0.177.4's schema supports reusing one thread-local MCP connection.
       this.supportsNamedMcpStatus = major > 0 || major === 0 && (minor > 177 || minor === 177 && patch >= 4);
+      // 0.172's schema supports metadata-only resume/fork and a bounded resume page.
+      this.supportsPagedResume = major > 0 || major === 0 && minor >= 172;
       if (this.options.defaultSpeed !== null && !(major > 0 || major === 0 && minor >= 151)) {
         throw nativeError('CODEX_UNSUPPORTED', 'Receiver default speed requires Codex CLI 0.151 or newer');
       }
@@ -709,6 +711,12 @@ export class NativeRuntime extends EventEmitter {
         }, [LOCAL_SERVER_NAME]: { enabled: true, ...localServer } } },
       };
       if (savedThreadId || forkThreadId) next.threadId = savedThreadId ?? forkThreadId;
+      // Keep history in Codex. Hydrating every item can exceed the JSONL frame
+      // limit and take all threads sharing this app-server offline.
+      if (next.threadId && this.supportsPagedResume) {
+        next.excludeTurns = true;
+        if (savedThreadId) next.initialTurnsPage = { limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' };
+      }
       return next;
     };
     const method = forkThreadId ? 'thread/fork' : savedThreadId ? 'thread/resume' : 'thread/start';
@@ -735,7 +743,13 @@ export class NativeRuntime extends EventEmitter {
         throw this.failure;
       }
       // A resumed active turn must be tracked, so it cannot outlive close().
-      active = response.thread.turns?.find(turn => turn.status === 'inProgress');
+      active = response.initialTurnsPage?.data?.find(turn => turn.status === 'inProgress')
+        ?? response.thread.turns?.find(turn => turn.status === 'inProgress');
+      if (params.excludeTurns && response.thread.status?.type === 'active' && !active?.id) {
+        // Never submit to an active thread whose turn we cannot track or interrupt.
+        await this._request('thread/unsubscribe', { threadId: id }, CLOSE_TIMEOUT);
+        throw nativeError('RUNTIME_SETTINGS_UNCONFIRMED', 'Codex did not identify the active turn');
+      }
       const initialSurface = active && surface === 'model' ? 'unverified' : surface;
       this.threads.set(id, { active: active ? this._turn(active.id, false) : null, closing: null,
         hasHistory: savedThreadId !== null || forkThreadId !== null || Boolean(response.thread.turns?.length),

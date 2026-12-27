@@ -77,6 +77,7 @@ input.on('line', line => {
       'approval-session-future': `${request.params.clientInfo.name}/9.0.0 (synthetic)`,
       'approval-session-not-offered': `${request.params.clientInfo.name}/0.166.0-alpha.5.1 (synthetic)`,
     };
+    if (mode.startsWith('paged-')) agents[mode] = 'codex_cli_rs/0.177.4 (synthetic)';
     reply(request, { userAgent: agents[mode] ?? (routeSpeed && mode !== 'settings-speed-route-legacy'
       ? 'codex_cli_rs/0.169.0-alpha.11.1 (synthetic)' : 'codex_cli_rs/0.135.0 (synthetic)') });
   } else if (request.method === 'account/read') {
@@ -232,6 +233,19 @@ input.on('line', line => {
     if (mode.startsWith('permission-')) permissionStates.set(openedThreadId, { ...metadata, sandboxPolicy: metadata.sandbox });
     threadSettings = { model: metadata.model ?? null, modelProvider: metadata.modelProvider ?? null,
       reasoningEffort: metadata.reasoningEffort ?? null };
+    if (mode.startsWith('paged-') || mode === 'legacy-history') {
+      const { excludeTurns, initialTurnsPage } = request.params;
+      record({ opening: request.method, excludeTurns, initialTurnsPage });
+      const resumed = request.method === 'thread/resume';
+      const running = resumed && mode === 'paged-active';
+      const turn = { id: turnId, status: running ? 'inProgress' : 'completed', items: [] };
+      const turns = excludeTurns || request.method === 'thread/start' ? [] : [turn];
+      if (turns.length && mode === 'paged-long') turn.items.push({ text: 'x'.repeat(17 * 1024 * 1024) });
+      reply(request, { thread: { id: openedThreadId, turns,
+        status: { type: running || resumed && mode === 'paged-missing' ? 'active' : 'idle' } },
+        ...(initialTurnsPage ? { initialTurnsPage: { data: [turn] } } : {}) });
+      return;
+    }
     reply(request, { thread: { id: openedThreadId,
       turns: mode === 'settings-active' ? [{ id: 'synthetic-active', status: 'inProgress' }] : [] }, ...metadata });
   } else if (request.method === 'thread/read') {
