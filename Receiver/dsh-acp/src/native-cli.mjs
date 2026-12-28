@@ -15,6 +15,7 @@ const MESSAGES = {
   NATIVE_FOLLOW_UNREADABLE: () => msg('跟随的 DSH 配置文件无法解析（cordis.patch.yml）。', 'Followed DSH configuration file could not be parsed (cordis.patch.yml).'),
   NATIVE_FOLLOW_CREDENTIALS_INSECURE: () => msg('跟随的 DSH 的 .credentials.yaml 权限过宽，DSH 要求 0600：chmod 600 后重试。', 'Followed DSH .credentials.yaml permissions are too open; DSH requires 0600 (chmod 600 and retry).'),
   NATIVE_MODELS_UNSUPPORTED: () => msg('这个 DSH 没有提供模型选项。', 'This DSH version does not expose model options.'),
+  NATIVE_MODELS_TIMEOUT: () => msg('读取 DSH 模型超时，请检查 DSH 能否正常启动。', 'Reading DSH models timed out. Check that DSH starts correctly.'),
   PROTOCOL_MISMATCH: () => msg('DSH 的 ACP 协议版本不兼容。', 'Incompatible DSH ACP protocol version.'),
 };
 

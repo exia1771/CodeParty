@@ -104,7 +104,6 @@
 .roster-sort { margin-left: auto; gap: 4px; color: var(--ink-2); position: relative; }
 .roster-sort select { cursor: pointer; font: inherit; font-size: 13px; color: inherit; background: transparent; border: none; padding: 8px 5px 8px 25px; }
 .roster-sort select::picker-icon { display: none; }
-.roster-sort option + option { margin-top: 4px; }
 @supports not (appearance: base-select) {
   .roster-sort select { appearance: none; }
 }

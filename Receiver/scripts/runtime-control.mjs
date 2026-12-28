@@ -764,14 +764,21 @@ async function runIntegrationNativeCli(shared, instance, action, extraEnv = {}, 
   const env = { ...extraEnv };
   const effectiveLang = normalizeLang(lang) || normalizeLang(currentLang());
   if (effectiveLang) env.HARNESSHUB_LANG = effectiveLang;
-  const { stdout, stderr } = await execFileAsync(process.execPath, [entry, ...(effectiveLang ? ['--lang', effectiveLang] : []), action, instance.configFile], {
+  const { stdout } = await execFileAsync(process.execPath, [entry, ...(effectiveLang ? ['--lang', effectiveLang] : []), action, instance.configFile], {
     cwd: RECEIVER_ROOT,
     env,
-    timeout: 20000,
+    // Model discovery starts the Harness. Allow its own deadline (90s for DSH) and cleanup.
+    timeout: action === 'models' ? 120_000 : 20_000,
     windowsHide: true,
   }).catch(err => {
-    const message = String(err.stderr || err.stdout || err.message || 'Native query failed').trim();
-    throw runtimeFault(err.code === 'ETIMEDOUT' ? 'NATIVE_TIMEOUT' : 'NATIVE_FAILED', message, 400);
+    if (err.killed || err.code === 'ETIMEDOUT') {
+      throw runtimeFault('NATIVE_TIMEOUT', action === 'models'
+        ? msg('读取原生模型超时，请检查程序能否正常启动。', 'Reading native models timed out. Check that the program starts correctly.', effectiveLang)
+        : msg('检测本机配置超时。', 'Detecting local settings timed out.', effectiveLang), 400);
+    }
+    // execFile's default error includes the full command and config path.
+    throw runtimeFault('NATIVE_FAILED', String(err.stderr || '').trim()
+      || msg('读取原生信息失败。', 'Native query failed.', effectiveLang), 400);
   });
   return JSON.parse(String(stdout).trim());
 }

@@ -1,7 +1,7 @@
 // Import the models the Harness itself offers (common/native-harness.mjs "models") into the catalog
 // draft. Nothing is saved here: the rows land in the draft and the save bar takes it from there.
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import type { modelCatalogReader } from '../lib/native-model-catalog.ts';
+import type { catalogFor } from '../lib/native-model-catalog.ts';
 import { Icon } from '../components/icons.tsx';
 import { Button, Modal, Notice, Switch } from '../components/ui.tsx';
 import { resolvedLang, t } from '../i18n.ts';
@@ -9,7 +9,7 @@ import { effortLabel, MAX_MODELS, mergeImported, missingFromNative, modelImportK
 import { notify } from '../store.ts';
 
 export function ImportModels({ readCatalog, harness, form, onImport, onClose }: {
-  readCatalog: ReturnType<typeof modelCatalogReader>; harness: string; form: SettingsForm; onImport: (form: SettingsForm) => void; onClose: () => void;
+  readCatalog: ReturnType<typeof catalogFor>['readCatalog']; harness: string; form: SettingsForm; onImport: (form: SettingsForm) => void; onClose: () => void;
 }) {
   const lang = resolvedLang.value;
   const [models, setModels] = useState<NativeModel[] | null>(null);
@@ -28,7 +28,7 @@ export function ImportModels({ readCatalog, harness, form, onImport, onClose }: 
     setModels(null);
     setError(null);
     setRemoveMissing(false);
-    readCatalog(refresh > 0)
+    readCatalog()
       .then(result => {
         if (!live) return;
         if (!result.ok || !result.models) { setError(result.output ?? t('读取失败。', 'Read failed.')); return; }

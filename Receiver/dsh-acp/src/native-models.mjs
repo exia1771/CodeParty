@@ -18,7 +18,7 @@ async function mirrorProfile(from, to) {
   for (const entry of entries) {
     const source = path.join(from, entry.name), target = path.join(to, entry.name);
     // Out-of-tree plugins stay where pnpm installed them.
-    if (entry.name === 'node_modules' && entry.isDirectory()) await symlink(source, target, 'dir');
+    if (entry.name === 'node_modules' && entry.isDirectory()) await symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir');
     else if (entry.isFile()) await copyFile(source, target);
   }
 }
@@ -43,7 +43,11 @@ export async function listNativeModels(dsh, { timeoutMs = 90000, defaultsOnly = 
   const root = await mkdtemp(path.join(os.tmpdir(), 'hh-dsh-models-'));
   const home = path.join(root, 'home'), workspace = path.join(root, 'workspace');
   let native;
-  const timer = setTimeout(() => native?.stop({ graceMs: 0, termMs: 1000, killMs: 1000 }).catch(() => {}), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    native?.stop({ graceMs: 0, termMs: 1000, killMs: 1000 }).catch(() => {});
+  }, timeoutMs);
   try {
     await mkdir(workspace, { recursive: true });
     await mirrorProfile(path.join(dsh.home, 'profiles', dsh.profile), path.join(home, 'profiles', dsh.profile));
@@ -72,6 +76,9 @@ export async function listNativeModels(dsh, { timeoutMs = 90000, defaultsOnly = 
     }
     await peer.request('session/close', { sessionId: created.sessionId }, 15000).catch(() => {});
     return { models };
+  } catch (error) {
+    if (timedOut || error.code === 'TIMEOUT') throw fault('NATIVE_MODELS_TIMEOUT');
+    throw error;
   } finally {
     clearTimeout(timer);
     await native?.stop().catch(() => {});

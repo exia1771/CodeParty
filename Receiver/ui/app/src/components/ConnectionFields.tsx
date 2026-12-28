@@ -32,20 +32,20 @@ export function HarnessProgramField({ integration, value, onChange, optional, di
   integration: Integration; value: string; onChange: (value: string) => void; optional: boolean; disabled?: boolean;
 }) {
   const [editingPath, setEditingPath] = useState(false);
-  const [candidates, setCandidates] = useState<{ path: string; label: string }[]>([]);
+  const [candidates, setCandidates] = useState<{ path: string; label: string }[] | null>(null);
   useEffect(() => {
     let active = true;
-    setCandidates([]);
     if (integration.binVar) {
       const name = encodeURIComponent(integration.name);
       api<{ path: string; label: string }[]>(`/api/candidates?integration=${name}`).catch(() => []).then(items => {
-        if (active && Array.isArray(items)) setCandidates(items);
+        if (active) setCandidates(Array.isArray(items) ? items : []);
       });
     }
     return () => { active = false; };
   }, [integration.name, integration.binVar]);
 
-  const custom = editingPath || Boolean(value && !candidates.some(item => item.path === value));
+  const pending = integration.binVar && candidates === null;
+  const custom = editingPath || Boolean(value && !pending && !candidates?.some(item => item.path === value));
   return (<>
     <Field label={t(`${integration.name} 程序位置`, `${integration.name} executable`)}>
       <select class="input" value={custom ? 'custom' : value} disabled={disabled} onChange={event => {
@@ -54,7 +54,8 @@ export function HarnessProgramField({ integration, value, onChange, optional, di
         if (choice !== 'custom') onChange(choice);
       }}>
         {optional && <option value="">{t('自动查找', 'Auto-detect')}</option>}
-        {candidates.map(item => <option key={item.path} value={item.path}>{item.label} — {item.path}</option>)}
+        {pending && value && !editingPath && <option value={value}>{value}</option>}
+        {candidates?.map(item => <option key={item.path} value={item.path}>{item.label} — {item.path}</option>)}
         <option value="custom">{t('手动填写路径', 'Enter path manually')}</option>
       </select>
     </Field>

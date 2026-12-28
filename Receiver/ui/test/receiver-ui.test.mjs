@@ -170,7 +170,8 @@ test('editor tabs share inline save failures, pending-restart state and program 
   assert.match(programs, /rowFailure/);
   assert.match(programs, /program-attention/);
   assert.match(programs, /program-failure/);
-  assert.match(programs, /查看日志/);
+  assert.doesNotMatch(programs, /查看日志['"]/);
+  assert.match(programs, /<IconButton icon="scroll".*setLogRow\(row\)/);
   assert.match(programs, /latestDownloadBySource\(allDownloads\(\)\)/);
   assert.match(programs, /key: 'download:' \+ download\.request_id/);
   assert.match(programs, /key: 'job:' \+ job\.job_id/);

@@ -896,16 +896,11 @@ export function GlobalUpdates() {
   const updateable = rows.filter(row => row.action === 'update');
   const updateFailures = [...new Map(rows.flatMap(row => {
     const failure = rowFailure(row, lang);
-    return failure?.kind === 'update' ? [[failure.key, { row, failure }] as const] : [];
+    return failure?.kind === 'update' ? [[failure.key, failure.message] as const] : [];
   })).values()];
   const downloadFailures = latestDownloadBySource(allDownloads())
     .filter(download => !download.from_version && download.state === 'failed')
-    .map(download => {
-      const row = rows.find(item => item.provider.integration === download.integration
-        && (item.source?.id ?? installSource(item.provider)?.id) === download.source_id)
-        ?? rows.find(item => item.provider.integration === download.integration);
-      return { row, failure: { key: 'download:' + download.request_id, kind: 'download' as const, message: downloadFailureMessage(download, lang) } };
-    });
+    .map(download => downloadFailureMessage(download, lang));
   const uniqueFailures = [...updateFailures, ...downloadFailures];
   const failureLabel = downloadFailures.length && !updateFailures.length
     ? t(`${uniqueFailures.length} 次来源下载未完成`, `${uniqueFailures.length} source download(s) failed`)
@@ -935,9 +930,8 @@ export function GlobalUpdates() {
         <div class="program-attention" role="alert">
           <Icon name="alert" />
           <div><strong>{failureLabel}</strong>
-            <span>{uniqueFailures[0].failure.message}</span>
+            <span>{uniqueFailures[0]}</span>
             {downloadFailures.length > 0 && <span class="program-failure-note">{t('下载属于来源操作，不是单个安装失败；按请求去重。', 'Downloads belong to the source, not an individual install; counted once per request.')}</span>}</div>
-          {uniqueFailures[0].row && <Button size="sm" onClick={() => setLogRow(uniqueFailures[0].row!)}>{t('查看日志', 'View Logs')}</Button>}
         </div>
       )}
       <ul class="program-list" aria-label={t('程序列表', 'Program list')}>
@@ -962,7 +956,7 @@ export function GlobalUpdates() {
                     title={[install ? installStatus(install, lang).text : status, row.latestJob ? jobStateMessage(row.latestJob, lang) : ''].filter(Boolean).join(t('；', '; '))}>{status}</span>}
                 </div>
                 {row.path && <div class="program-path mono" title={row.path}>{row.path}</div>}
-                {failure && <div class="program-failure" role="alert"><Icon name="alert" size={14} /><span>{failure.kind === 'download' && <strong class="program-failure-kind">{t('来源下载', 'Source download')}</strong>}{failure.message}</span>{!running && <Button size="sm" variant="plain" onClick={() => setLogRow(row)}>{t('查看日志', 'View Logs')}</Button>}</div>}
+                {failure && <div class="program-failure" role="alert"><Icon name="alert" size={14} /><span>{failure.kind === 'download' && <strong class="program-failure-kind">{t('来源下载', 'Source download')}</strong>}{failure.message}</span></div>}
                 {row.optional && <div class="program-note">{t('可选依赖，不参与主程序更新；这里只下载官方程序包，不自动安装。', 'Optional dependency, not part of main-program updates; this only downloads the official package and does not install it.')}</div>}
                 {progress.active && <ProgramProgress progress={progress.progress} lang={lang} />}
               </div>

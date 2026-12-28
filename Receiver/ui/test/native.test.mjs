@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createActions, parseDescribe } from '../server.mjs';
 import { followVersion } from '../../common/native-harness.mjs';
 import * as settingsUi from '../app/src/lib/settings.ts';
-import { modelCatalogReader } from '../app/src/lib/native-model-catalog.ts';
+import { catalogFor } from '../app/src/lib/native-model-catalog.ts';
 
 test('native effort limits apply per model and provider without silently overwriting legacy data', () => {
   const form = settingsUi.settingsToForm({ section: 'codex', model: 'alpha', reasoning_effort: 'old',
@@ -39,19 +39,43 @@ test('only Codex accepts boolean concurrent summaries in the JSON and table edit
   assert.ok(settingsUi.jsonToSettingsForm('{"concurrent_reasoning_summaries":"false"}', 'codex').error);
 });
 
-test('reopening the DSH catalog shares a running read and only reuses a recent success', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+test('DSH imports share pending work and retain only successful effort choices for the same instance and source', async () => {
+  const draft = {};
+  const target = { target: 'dsh-acp', mainPid: 1, nativeFollow: { version: 'a' } };
   let calls = 0;
-  const read = modelCatalogReader('dsh-acp', true, async () => ({ ok: ++calls !== 2, models: [] }));
-  const first = read();
-  assert.equal(read(), first);
-  const result = await first;
-  assert.equal(await read(), result);
-  assert.equal((await read(true)).ok, false);
-  assert.equal((await read()).ok, true);
-  t.mock.timers.tick(60_000);
-  await read();
-  assert.equal(calls, 4);
+  const open = () => catalogFor(draft, target, true, async () => ({
+    ok: ++calls !== 2, models: [{ model_id: 'alpha', reasoning_efforts: ['', 'high'] }],
+  }));
+  const catalog = open();
+  assert.equal(calls, 0);
+  const first = catalog.readCatalog();
+  assert.equal(open().readCatalog(), first);
+  await first;
+  const key = settingsUi.modelImportKey({ model_id: 'alpha' }, true);
+  assert.deepEqual(open().efforts.value.get(key), ['', 'high']);
+  assert.equal((await open().readCatalog()).ok, false);
+  assert.deepEqual(open().efforts.value.get(key), ['', 'high']);
+  assert.equal(catalogFor({}, target, true).efforts.value, undefined);
+  const previous = open().readCatalog();
+  target.nativeFollow.version = 'b';
+  const next = open();
+  await previous;
+  assert.equal(next.efforts.value, undefined);
+  target.mainPid++;
+  assert.notEqual(open(), next);
+  assert.equal(calls, 3);
+});
+
+test('saving a subset before import keeps the previous choices available for the same program', () => {
+  const draft = {};
+  const model = { model_id: 'alpha', reasoning_efforts: ['low', 'high'] };
+  const target = { target: 'codex-app-server', executable: '/synthetic/bin/a', settings: { models: [model] } };
+  const key = settingsUi.modelImportKey(model, false);
+  catalogFor(draft, target, false);
+  model.reasoning_efforts = ['high'];
+  assert.deepEqual(catalogFor(draft, target, false).saved.get(key), ['low', 'high']);
+  target.executable = '/synthetic/bin/b';
+  assert.deepEqual(catalogFor(draft, target, false).saved.get(key), ['high']);
 });
 
 const describe = (native = 'follow models') => [

@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { signal } from '@preact/signals';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { draftFor, markDirty } from '../drafts.ts';
 import { beginSave, canSave, editDraft, endSave, reloadDraft } from '../lib/draft.ts';
 import {
-  codexSpeedOptions, effortLabel, formToSettings, jsonToSettingsForm, MAX_MODELS, MAX_PRICES, modelEfforts, modelImportKey, modelLimits, newModelRow, newPriceRow,
+  codexSpeedOptions, effortLabel, formToSettings, jsonToSettingsForm, MAX_MODELS, MAX_PRICES, modelImportKey, modelLimits, newModelRow, newPriceRow,
   PRICE_FIELDS, priceFieldLabel, settingsKind, settingsProblems, settingsToJson, speedLabel, supportedSettings, unpricedModels, type ModelRow, type PriceRow, type SettingsForm,
 } from '../lib/settings.ts';
 import { EffortPicker } from '../components/EffortPicker.tsx';
@@ -15,7 +14,7 @@ import { resolvedLang, t } from '../i18n.ts';
 import { notify, run } from '../store.ts';
 import type { Integration, Target } from '../types.ts';
 import { ImportModels } from '../dialogs/ImportModels.tsx';
-import { modelCatalogReader } from '../lib/native-model-catalog.ts';
+import { catalogFor } from '../lib/native-model-catalog.ts';
 
 const CURRENCIES = ['USD', 'CNY', 'EUR', 'JPY', 'GBP', 'HKD'];
 
@@ -57,8 +56,8 @@ function priceLimit() {
   notify(false, t('添加价格', 'Add Price'), t(`最多配置 ${MAX_PRICES} 组价格。`, `At most ${MAX_PRICES} price entries supported.`));
 }
 
-function Catalog({ form, update, codex, minimax, available, loading }: CatalogProps & {
-  codex: boolean; minimax: boolean; available: Map<string, string[]>; loading: boolean;
+function Catalog({ form, update, codex, minimax, available }: CatalogProps & {
+  codex: boolean; minimax: boolean; available: Map<string, string[]>;
 }) {
   const focusNext = useRef<string | null>(null);
   const [editingPrice, setEditingPrice] = useState<string | null>(null);
@@ -136,7 +135,7 @@ function Catalog({ form, update, codex, minimax, available, loading }: CatalogPr
             <div class={'field' + (!row.noEffort && !row.efforts.length ? ' has-error' : '')}>
               <span class="field-label">{t('思考级别', 'Reasoning')}</span>
               <EffortPicker key={modelImportKey(row, form.dsh)} label={label + t(' 思考级别', ' reasoning levels')}
-                choices={choices} loading={loading} selected={row.efforts.filter(level => choices.includes(level))}
+                choices={choices} selected={row.efforts.filter(level => choices.includes(level))}
                 onChange={efforts => {
                   const reset = (form.dsh || !row.provider) && id === form.model.trim() && form.effort !== null && !efforts.includes(form.effort);
                   update({ ...form, effort: reset ? null : form.effort, models: form.models.map(item =>
@@ -189,28 +188,12 @@ export function Models({ integration, target }: { integration: Integration; targ
   const codex = integration.name === 'codex-app-server';
   const minimax = integration.name === 'minimax-code';
   const canImport = integration.native?.includes('models') ?? false;
-  // Share the native probe with Import. A different worker or follow source
-  // gets a new reader, so a late response cannot replace its catalog.
-  const { readCatalog, catalog } = useMemo(() => {
-    const catalog = signal<Map<string, string[]> | null | undefined>(undefined);
-    const read = modelCatalogReader(target.target, true);
-    const readCatalog = async (refresh = false) => {
-      try {
-        const result = await read(refresh);
-        catalog.value = result.ok && result.models ? modelEfforts(result.models, dsh) : null;
-        return result;
-      } catch (error) {
-        catalog.value = null;
-        throw error;
-      }
-    };
-    return { readCatalog, catalog };
-  }, [target.target, dsh, target.executable, target.mainPid, target.nativeFollow?.version]);
-  useEffect(() => {
-    if (canImport) void readCatalog().catch(() => {});
-  }, [canImport, readCatalog]);
-  const loading = canImport && catalog.value === undefined;
-  const available = modelEfforts(draft.latest?.models ?? [], dsh);
+  const { readCatalog, efforts: catalog, saved } = catalogFor(draftSignal, target, dsh);
+  const available = new Map(saved);
+  for (const row of form.models) {
+    const key = modelImportKey(row, dsh);
+    available.set(key, [...new Set([...(available.get(key) ?? []), ...row.efforts])]);
+  }
   for (const [id, levels] of catalog.value ?? []) available.set(id, levels);
   const supported = supportedSettings(form, catalog.value);
   // Local defaults store only an ID. DSH encodes the provider in the ID itself.
@@ -328,7 +311,7 @@ export function Models({ integration, target }: { integration: Integration; targ
                 </select>
               </Field>
               <Field label={t('思考级别', 'Reasoning effort')}>
-                <select class="input" aria-label={t('初始思考级别', 'Initial reasoning effort')} disabled={loading}
+                <select class="input" aria-label={t('初始思考级别', 'Initial reasoning effort')}
                   value={effortOptions.indexOf(initialEffort)}
                   onChange={event => update({ ...form, effort: effortOptions[event.currentTarget.selectedIndex] })}>
                   {effortOptions.map((level, index) => <option value={index}>
@@ -358,8 +341,7 @@ export function Models({ integration, target }: { integration: Integration; targ
           <Section title={t('模型与单价', 'Models & Pricing')} icon="chip"
             actions={canImport ? <Button size="sm" variant="soft" icon="arrowDown" onClick={() => setImporting(true)}>{t(`从 ${harness} 导入`, `Import from ${harness}`)}</Button> : null}
             description={t('模型保存后同步到 Hub。单价按每百万 Token 估算，同名模型共用价格。', 'Saving syncs models to Hub. Prices are per million tokens and shared by model ID.')}>
-            {catalog.value === null && <p class="field-hint">{t('原生目录读取失败，仅显示各模型已保存的级别。', 'Native catalog unavailable. Only saved levels for each model are shown.')}</p>}
-            <Catalog form={form} update={update} codex={codex} minimax={minimax} available={available} loading={loading} />
+            <Catalog form={form} update={update} codex={codex} minimax={minimax} available={available} />
             <details class="catalog-help">
               <summary>{t('模型与计价说明', 'Model and pricing details')}</summary>
               <p>{t('在模型 ID 中按 Enter 添加下一行。移除模型会保留价格，可单独清除。', 'Press Enter in a model ID to insert a row. Removing a model keeps its price until cleared separately.')}</p>

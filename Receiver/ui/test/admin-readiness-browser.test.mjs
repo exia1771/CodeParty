@@ -182,14 +182,40 @@ for (const [section, integration] of [
   });
 }
 
+test('a saved executable stays in the dropdown while candidates load and falls back to manual for unknown paths', options, async t => {
+  const f = fixture();
+  f.target.connectionVersion = 'a'.repeat(64);
+  f.target.hubUrl = f.state.hub.url;
+  const candidates = Promise.withResolvers();
+  f.actions.candidates = () => candidates.promise;
+  await withPage(t, f, async (page, base) => {
+    await page.goto(base + `#/${targetId}/overview`);
+    const location = page.getByRole('combobox', { name: 'codex-app-server executable' });
+    const path = page.getByRole('textbox', { name: /Absolute path to executable/ });
+    assert.equal(await location.inputValue(), f.target.executable);
+    assert.equal(await path.count(), 0);
+    candidates.resolve([{ path: f.target.executable, label: 'Synthetic Codex' }]);
+    await location.locator('option:checked').filter({ hasText: 'Synthetic Codex' }).waitFor({ state: 'attached' });
+    assert.equal(await path.count(), 0);
+    f.actions.candidates = async () => [];
+    await page.reload();
+    assert.equal(await path.inputValue(), f.target.executable);
+    assert.equal(await location.inputValue(), 'custom');
+  });
+});
+
 test('the combined catalog edits shared rates and reasoning levels without dropping price-only entries', options, async t => {
   const f = fixture();
   f.state.integrations[0].native.push('models');
-  f.actions.nativeModels = async () => ({ ok: true, models: [
-    { model_id: 'alpha', reasoning_efforts: ['medium', 'high', 'persistent'] },
-    { model_id: 'alpha', provider: 'second', reasoning_efforts: ['low', 'high'] },
-    { model_id: 'beta', reasoning_efforts: [] },
-  ] });
+  let reads = 0;
+  f.actions.nativeModels = async () => {
+    reads++;
+    return { ok: true, models: [
+      { model_id: 'alpha', reasoning_efforts: ['medium', 'high', 'persistent'] },
+      { model_id: 'alpha', provider: 'second', reasoning_efforts: ['low', 'high'] },
+      { model_id: 'beta', reasoning_efforts: [] },
+    ] };
+  };
   f.target.settings = { section: 'codex', version: '1'.repeat(64), model: null, reasoning_effort: null,
     models: [{ model_id: 'alpha', reasoning_efforts: ['medium'] },
       { model_id: 'alpha', provider: 'second', reasoning_efforts: ['high'] },
@@ -205,17 +231,40 @@ test('the combined catalog edits shared rates and reasoning levels without dropp
     const picker = page.getByRole('button', { name: 'alpha reasoning levels' }).first();
     await picker.click();
     const menu = page.locator('.effort-popup');
+    assert.deepEqual(await menu.locator('label').allTextContents(), ['medium']);
+    await page.keyboard.press('Escape');
+    assert.equal(reads, 0);
+    const importModels = page.getByRole('button', { name: 'Import from Codex' });
+    await importModels.click();
+    await page.getByRole('textbox', { name: 'Filter models' }).waitFor();
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByRole('tab', { name: 'Overview' }).click();
+    await page.getByRole('tab', { name: 'Models & Pricing' }).click();
+    await picker.click();
+    assert.equal(reads, 1);
     assert.deepEqual(await menu.locator('label').allTextContents(), ['medium', 'high', 'persistent']);
+    assert.ok(await menu.evaluate(el => el.children[2].getBoundingClientRect().top - el.children[0].getBoundingClientRect().bottom >= 6));
     assert.equal(await page.getByRole('button', { name: 'Bulk reasoning levels' }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'beta reasoning levels' }).isDisabled(), true);
-    await menu.getByLabel('high', { exact: true }).check();
+    await menu.locator('label').filter({ hasText: 'high' }).click({ position: { x: 125, y: 8 } });
+    assert.ok(await menu.getByLabel('high', { exact: true }).isChecked());
     await menu.getByLabel('persistent', { exact: true }).check();
     const bounds = await menu.boundingBox();
     assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 420 && bounds.y >= 0 && bounds.y + bounds.height <= 900);
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'hidden' });
     assert.equal(await picker.evaluate(el => el === document.activeElement), true);
-    assert.match(await picker.innerText(), /3 selected/);
+    assert.equal(await picker.innerText(), 'medium, high, persistent');
+    await page.emulateMedia({ reducedMotion: 'no-preference', colorScheme: 'dark' });
+    const line = picker.locator('.effort-summary .scrolling');
+    await line.waitFor();
+    assert.equal(await line.evaluate(el => getComputedStyle(el).animationName), 'effort-scroll');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    assert.equal(await line.evaluate(el => getComputedStyle(el).animationName), 'none');
+    await importModels.click();
+    await page.getByRole('textbox', { name: 'Filter models' }).waitFor();
+    assert.equal(reads, 2);
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.getByRole('button', { name: 'alpha reasoning levels' }).last().click();
     assert.deepEqual(await menu.locator('label').allTextContents(), ['low', 'high']);
     await menu.getByLabel('low', { exact: true }).check();
@@ -426,6 +475,9 @@ for (const batch of [false, true]) {
       if (batch) {
         await page.getByText('1 program update(s) did not finish', { exact: true }).waitFor();
         await page.locator('[data-program="minimax-code"]').getByText(/minimax-code restart failed/).waitFor();
+        assert.equal(await page.getByRole('button', { name: 'View Logs' }).count(), 0);
+        await page.locator('[data-program="minimax-code"]').getByRole('button', { name: / Logs$/ }).click();
+        await page.getByRole('log', { name: 'Operation log' }).waitFor();
         assert.equal(f.calls[1].upgrade.targets[0].target, 'minimax-code');
       }
       assert.equal(f.calls.length, batch ? 2 : 1);
@@ -604,6 +656,7 @@ test('compact navigation, constant drawer width, themed select and one log scrol
         await page.emulateMedia({ colorScheme });
         await model.click();
         assert.ok(await model.evaluate(el => el.matches(':open') &&
+          el.options[1].getBoundingClientRect().top - el.options[0].getBoundingClientRect().bottom >= 4 &&
           getComputedStyle(el, '::picker(select)').borderRadius !== '0px' &&
           getComputedStyle(el.querySelector('option:checked')).backgroundColor !== getComputedStyle(el.querySelector('option:not(:checked)')).backgroundColor));
         await page.keyboard.press('Escape');

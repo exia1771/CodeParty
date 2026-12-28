@@ -1,18 +1,34 @@
+import { useLayoutEffect, useRef } from 'preact/hooks';
 import { usePicker } from './Picker.tsx';
 import { effortLabel } from '../lib/settings.ts';
 import { resolvedLang, t } from '../i18n.ts';
 import { Icon } from './icons.tsx';
 
-export function EffortPicker({ choices, selected, onChange, label, loading }: {
-  choices: string[]; selected: string[]; onChange: (values: string[]) => void; label: string; loading: boolean;
+function EffortSummary({ text }: { text: string }) {
+  const viewport = useRef<HTMLSpanElement>(null);
+  const content = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const box = viewport.current!;
+    const line = content.current!;
+    const resize = new ResizeObserver(() => {
+      line.classList.toggle('scrolling', line.offsetWidth > box.clientWidth);
+      line.style.setProperty('--duration', Math.max(6, line.offsetWidth / 32) + 's');
+    });
+    resize.observe(box);
+    resize.observe(line);
+    return () => resize.disconnect();
+  }, []);
+  return <span class="effort-summary" ref={viewport}><span ref={content} data-text={text}>{text}</span></span>;
+}
+
+export function EffortPicker({ choices, selected, onChange, label }: {
+  choices: string[]; selected: string[]; onChange: (values: string[]) => void; label: string;
 }) {
   const { trigger, popup, open, setOpen } = usePicker<HTMLButtonElement>();
   const lang = resolvedLang.value;
   const names = selected.map(level => effortLabel(level, lang));
-  const summary = loading ? t('读取中…', 'Loading…')
-    : !choices.length ? t('无可调级别', 'Not adjustable')
-    : !names.length ? t('未选择', 'None selected')
-    : names.length <= 2 ? names.join(', ') : t(`已选 ${names.length} 项`, `${names.length} selected`);
+  const summary = !choices.length ? t('无可调级别', 'Not adjustable')
+    : names.join(', ') || t('未选择', 'None selected');
 
   return <div class="effort-picker" onKeyDown={event => {
     if (open && event.key === 'Escape') {
@@ -22,16 +38,16 @@ export function EffortPicker({ choices, selected, onChange, label, loading }: {
     }
   }}>
     <button ref={trigger} type="button" class="input effort-trigger"
-      aria-label={label} aria-expanded={open} aria-haspopup="dialog" disabled={loading || !choices.length}
-      title={names.join(', ') || summary} onClick={() => setOpen(!open)}>
-      <span>{summary}</span>{choices.length > 0 && !loading && <Icon name="down" size={15} />}
+      aria-label={label} aria-expanded={open} aria-haspopup="dialog" disabled={!choices.length}
+      title={summary} onClick={() => setOpen(!open)}>
+      <EffortSummary text={summary} />{choices.length > 0 && <Icon name="down" size={15} />}
     </button>
     {open && <div ref={popup} role="dialog" aria-label={label} class="effort-popup">
       {choices.map(level => <label key={level}>
         <input type="checkbox" checked={selected.includes(level)}
           onChange={event => onChange(event.currentTarget.checked
             ? [...selected, level] : selected.filter(value => value !== level))} />
-        {effortLabel(level, lang)}
+        <Icon name="check" size={16} />{effortLabel(level, lang)}
       </label>)}
     </div>}
   </div>;
