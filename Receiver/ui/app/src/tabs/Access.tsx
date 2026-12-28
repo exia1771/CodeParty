@@ -115,9 +115,9 @@ function Login({ integration, target }: { integration: Integration; target: Targ
 
   return (
     <Section title={t('Harness 登录', 'Harness Sign-In')} icon="user"
-      description={t(
-        `${target.target} 的登录进程${target.proxy ? '使用实例代理 ' + target.proxy.url : '未设置代理，将直接连接'}。可在本页「代理」中修改。浏览器授权页面使用浏览器自己的网络设置。`,
-        `Sign-in for ${target.target} ${target.proxy ? 'uses instance proxy ' + target.proxy.url : 'has no proxy set and connects directly'}. Change it under Proxy on this tab. Your browser’s authorization tab uses your browser network settings.`,
+      description={!signedIn && t(
+        `登录${target.proxy ? '使用实例代理' : '直连'}，浏览器授权使用浏览器的网络设置。`,
+        `Sign-in ${target.proxy ? 'uses the instance proxy' : 'connects directly'}. Browser authorization uses your browser’s network settings.`,
       )}
       actions={signedIn && !running ? <Button size="sm" variant="ghost" icon="logout" onClick={() => logout(target)}>{t('退出登录', 'Sign Out')}</Button> : null}>
       {signedIn && !running ? (
@@ -184,8 +184,8 @@ function Proxy({ target }: { target: Target }) {
   return (
     <Section title={t('代理', 'Proxy')} icon="globe"
       description={t(
-        '代理只给这个实例用（服务和登录都用），不沿用终端里的代理变量；本机地址和 Hub 自动不走代理。保存后需手动重启接收端。端口填错是最常见的问题：Hub 上会一直显示“思考中”。',
-        'Applies only to this instance (runtime and sign-in); ignores terminal proxy env vars. Loopback and Hub bypass automatically. Restart the receiver manually to apply. A wrong proxy port commonly shows as permanent “Thinking” on Hub.',
+        '仅用于本实例运行和登录，不继承终端代理。本机和 Hub 直连，重启后生效。',
+        'Applies to this instance and sign-in. Terminal proxy settings are ignored. Local and Hub traffic bypass the proxy. Restart to apply.',
       )}
       actions={target.proxy ? <Button size="sm" variant="ghost" onClick={() => run(t(`${target.target} 清除代理`, `Clear proxy for ${target.target}`), '/api/proxy', { target: target.target, clear: true })}>{t('清除代理', 'Clear Proxy')}</Button> : null}>
       <div class="kv-line"><span>{t('当前', 'Current')}</span><strong class="mono">{target.proxy ? target.proxy.url : t('没有设置', 'Not set')}</strong></div>
@@ -249,8 +249,8 @@ function Token({ target }: { target: Target }) {
   return (
     <Section title={t('接入方式', 'Connection Auth')} icon="link"
       description={target.mode === 'token'
-        ? t('现在是手动模式：用一位已有好友的接入 Token 连接 Hub。', 'Manual mode: connecting to Hub using an existing friend’s access token.')
-        : t('现在用接收端凭证向 Hub 报到（发现好友）。也可以改用一位已有好友的接入 Token。', 'Currently registering via the receiver credential (Friend Discovery). You can also switch to an existing friend’s access token.')}
+        ? t('已使用好友的接入 Token。', 'Using a friend’s access token.')
+        : t('当前使用发现好友，可改用好友的接入 Token。', 'Using Friend Discovery. Enter a friend’s access token to switch.')}
       actions={target.mode === 'token' && credentialSaved ? <Button size="sm" variant="ghost" onClick={() => switchToDiscovery(target)}>{t('改用发现好友', 'Switch to Discovery')}</Button> : null}>
       <div class="inline-form labeled">
         <Field label={t('接入 Token', 'Access Token')} hint={t('Hub 好友资料页 → 设置接入凭据 → 生成接入 Token', 'Hub Friend Profile → Connection Credentials → Generate Access Token')}>
@@ -465,8 +465,8 @@ function GlobalEnv({ target }: { target: Target }) {
       title={t('全局环境变量', 'Global Environment')}
       icon="globe"
       description={t(
-        '对所有接收端生效的默认值。优先级从低到高：全局环境变量 → 实例环境变量 → 实例密钥文件 → 接入 Token/接收端凭据 → 实例代理；保留的系统变量不可覆盖。敏感值只注入声明了该名称的接收端（例如 DEEPSEEK_API_KEY 只给 DSH），不会串到其他实例。保存后各接收端需手动重启。',
-        'Defaults for every receiver. Precedence, low to high: global environment → instance environment → instance key file → access token/receiver credential → instance proxy; reserved product/system names cannot be overridden. A secret is only injected into receivers that declare that name (for example DEEPSEEK_API_KEY reaches only DSH), never into unrelated instances. Restart each receiver manually to apply.',
+        '所有实例的默认值，可由实例覆盖。敏感值仅提供给声明了该变量的接收端。重启各实例后生效。',
+        'Defaults for all instances. Instance settings take priority. Only receivers that declare a secret receive it. Restart each instance to apply.',
       )}
       actions={(
         <Button size="sm" variant="soft" icon="plus" disabled={saving || rows.length >= CUSTOM_ENV_LIMIT} onClick={addRow}>
@@ -587,8 +587,8 @@ function CustomEnv({ integration, target }: { integration: Integration; target: 
       title={t('环境变量', 'Environment Variables')}
       icon="terminal"
       description={t(
-        '作用于此接收端及其 Harness 子进程，同名变量会覆盖「全局环境变量」。密钥名也可在这里保存，保存后会同步移除旧密钥文件中的同名副本。区分普通值与敏感值；敏感值仅存于本机私有配置文件（Linux 0600 / Windows 目录权限，非保险库加密），不回显、不进日志。保存后需手动重启接收端。',
-        'Applies to this receiver and its Harness child processes; same-name entries override Global Environment. Key names can be saved here too and the old key-file copy is removed. Supports plain and secret values; secrets stay in the local private env file (Linux 0600 / Windows directory ACLs, not vault-encrypted) and are never displayed or logged. Restart the receiver manually to apply.',
+        '覆盖同名全局变量，重启后生效。敏感值仅靠本机文件权限保护，未加密，不回显或记录到日志。',
+        'Overrides global values after restart. Secrets are protected by local file permissions, stored unencrypted and never displayed or logged.',
       )}
       actions={(
         <Button size="sm" variant="soft" icon="plus" disabled={disabled || draft.form.length >= CUSTOM_ENV_LIMIT} onClick={addRow}>
@@ -665,7 +665,7 @@ export function Access({ integration, target }: { integration: Integration; targ
         <div class="access-stack">
           {integration.login.length > 0 && !followsDirectory && <div data-access-focus="login"><Login integration={integration} target={target} /></div>}
           {names.length > 0 && (
-            <Section title={t('密钥', 'Keys')} icon="key" description={t('保存到本机（0600），不显示、不回传 Hub；与「环境变量」中的同名敏感项是同一份值。保存后需手动重启接收端。', 'Stored locally (0600), never displayed or sent to Hub; the same value as a same-name secret under Environment Variables. Restart the receiver manually to apply.')}>
+            <Section title={t('密钥', 'Keys')} icon="key" description={t('与同名环境变量共用，仅存本机，不回传 Hub。重启后生效。', 'Shared with the matching environment variable. Stored locally and never sent to Hub. Restart to apply.')}>
               <div class="secret-list">{names.map(name => <SecretRow target={target} name={name} saved={target.secrets[name]} />)}</div>
             </Section>
           )}
@@ -675,8 +675,7 @@ export function Access({ integration, target }: { integration: Integration; targ
         <CustomEnv integration={integration} target={target} />
       </div>
       {(target.configDir || target.dataDir) && (
-        <Section title={t('实例目录', 'Instance Directories')} icon="folder"
-          description={t('专用配置和数据目录；排查配置、密钥或登录状态时按这里的实际路径查看。', 'Dedicated configuration and data locations; use these actual paths when checking settings, keys, or sign-in state.')}>
+        <Section title={t('实例目录', 'Instance Directories')} icon="folder">
           {target.configDir && <div class="kv-line"><span>{t('配置目录', 'Config directory')}</span><code class="mono">{target.configDir}</code></div>}
           {target.dataDir && <div class="kv-line"><span>{t('数据目录', 'Data directory')}</span><code class="mono">{target.dataDir}</code></div>}
           {target.workspace && <div class="kv-line"><span>{t('工作区', 'Workspace')}</span><code class="mono">{target.workspace}</code></div>}

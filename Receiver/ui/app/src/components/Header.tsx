@@ -1,4 +1,4 @@
-import { isExternalManaged, isRunning, restart, restartLabel, start, startLabel, stop, stopLabel } from '../actions.tsx';
+import { isExternalManaged, isRunning, restart, restartLabel, start, startLabel, stop, stopLabel, uninstall } from '../actions.tsx';
 import { t } from '../i18n.ts';
 import { busy, run, select, selectTab, state, TABS } from '../store.ts';
 import { readinessOf } from '../lib/readiness.ts';
@@ -60,6 +60,7 @@ export function Header({ integration, target, active, expanded, onExpand }: {
             ? <Button icon="stop" disabled={externalManaged || !!busy.value} title={externalManaged ? (target.managementHint ?? undefined) : undefined} onClick={() => stop(target)} busy={busy.value === stopLabel(target)}>{t('停止', 'Stop')}</Button>
             : <Button icon="play" variant="primary" disabled={externalManaged || !!busy.value} title={externalManaged ? (target.managementHint ?? undefined) : undefined} onClick={() => start(target)} busy={busy.value === startLabel(target)}>{t('启动', 'Start')}</Button>}
           <Button icon="restart" disabled={externalManaged || !!busy.value} title={externalManaged ? (target.managementHint ?? undefined) : undefined} onClick={() => restart(target)} busy={busy.value === restartLabel(target)}>{t('重启', 'Restart')}</Button>
+          <Button variant="danger" icon="trash" disabled={externalManaged || !!busy.value} title={externalManaged ? (target.managementHint ?? undefined) : undefined} onClick={() => uninstall(target)}>{t('卸载', 'Uninstall')}</Button>
         </div>
       </div>
       <nav class="tabs" role="tablist" aria-label={t('实例页面', 'Instance tabs')}>

@@ -135,15 +135,12 @@ export function BrowseRootsSettings({ target }: { target: Target }) {
       <form class="form-stack" noValidate onSubmit={event => { event.preventDefault(); void save(); }}>
         <div class="browse-roots-head">
           <div>
-            <strong>{t('配置文件目录（hub.browse_roots）', 'Configured Directories (hub.browse_roots)')}</strong>
-            <span class="field-hint">{t(`默认工作区会自动包含；这里可追加额外允许 Hub 远程目录选择器浏览的绝对路径（最多 ${info.limit} 个）。`, `The default workspace is included automatically; append extra absolute paths accessible to Hub’s remote directory picker (up to ${info.limit}).`)}</span>
+            <strong>{t('额外目录（绝对路径）', 'Extra directories (absolute paths)')}</strong>
           </div>
           <span class="browse-roots-count mono">{t('已配置', 'Configured')} {draft.form.length}/{info.limit}</span>
         </div>
 
-        {draft.form.length === 0 ? (
-          <p class="field-hint">{t('未配置额外根目录，当前只对外发布默认工作区及其他来源的有效目录。', 'No extra roots configured; only valid directories from the default workspace and other sources are published.')}</p>
-        ) : (
+        {draft.form.length > 0 && (
           <div class="browse-roots-list">
             {draft.form.map((row, index) => {
               const rowError = validation.rowErrors[row.key];
@@ -187,7 +184,7 @@ export function BrowseRootsSettings({ target }: { target: Target }) {
           <div>
             <strong>{browseRootsPublishedTitle(info, running, lang)}</strong>
             <span class="field-hint">
-              {t('目录选择器只枚举这些根；建群/邀请手填根外绝对路径时走接收端只读核对和单次确认，不会新增浏览根。实际执行权限仍由接收端和原生 Harness 决定。', 'Directory picker lists only these roots; paths entered manually outside roots use read-only verification and one-time confirmation without adding roots. Actual execution permissions remain enforced by the receiver and Harness.')}
+              {t('手填范围外路径需只读核对和单次确认，不会扩大浏览范围或执行权限。', 'Paths outside these roots require a read-only check and one-time confirmation. Browsing and execution permissions stay unchanged.')}
             </span>
           </div>
           <span class="browse-roots-meta">
@@ -223,7 +220,7 @@ export function BrowseRootsSettings({ target }: { target: Target }) {
         )}
 
         {diagState === 'pending' && info.live && (
-          <p class="field-hint">{t('正在后台检测当前配置文件的候选目录（不会阻塞页面刷新）…', 'Scanning candidate directories from the config file in background…')}</p>
+          <p class="field-hint">{t('正在检测候选目录…', 'Checking candidate directories…')}</p>
         )}
 
         {pendingRestart && effectiveRoots && (

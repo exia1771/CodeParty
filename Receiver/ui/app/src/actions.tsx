@@ -1,6 +1,6 @@
 // Instance operations shared by the header, the overview and the command palette.
 import { t } from './i18n.ts';
-import { ask, busy, run } from './store.ts';
+import { ask, busy, run, state } from './store.ts';
 import type { Target } from './types.ts';
 
 export const isRunning = (target: Target) => target.active === 'active' || target.active === 'activating';
@@ -55,17 +55,21 @@ export async function logout(target: Target) {
 }
 
 export async function uninstall(target: Target) {
+  if (busy.value || isExternalManaged(target)) return;
+  const purgeData = state.value?.manager === 'node';
   const answer = await ask({
     title: t(`卸载 ${target.target}`, `Uninstall ${target.target}`),
     body: t(
-      <p>停止并移除这个接收端实例。已保存的运行数据（会话、费用记录）都会保留。</p>,
-      <p>Stop and remove this receiver instance. Saved runtime data (sessions, usage records) is preserved.</p>,
+      <p>停止并移除此实例，默认保留配置和数据。</p>,
+      <p>Stop and remove this instance. Configuration and data are kept by default.</p>,
     ),
     confirm: t('停止并卸载', 'Stop & Uninstall'),
     danger: true,
     option: {
-      label: t('同时删除它的配置、接入 Token 和 Key', 'Also delete its configuration, access token, and keys'),
-      hint: t('不勾选时保留，以后重新安装可以直接用。', 'Leave unchecked to keep them for reinstallation.'),
+      label: purgeData
+        ? t('同时永久删除配置、凭据和实例数据', 'Permanently delete configuration, credentials and instance data')
+        : t('同时删除配置、接入 Token 和 Key', 'Also delete configuration, access token and keys'),
+      hint: purgeData ? t('包括本地会话和费用记录。', 'Includes local sessions and usage records.') : undefined,
     },
   });
   if (answer.ok) await run(t(`卸载 ${target.target}`, `Uninstall ${target.target}`), '/api/action', { target: target.target, action: answer.option ? 'purge' : 'uninstall' });

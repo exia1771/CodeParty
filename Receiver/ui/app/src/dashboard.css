@@ -126,6 +126,7 @@
   border: 1px solid var(--line); border-radius: 16px; padding: 6px; min-width: 178px; display: grid;
 }
 .popup .btn { justify-content: start; }
+.popup .btn-danger { border-color: transparent; }
 .vendor { display: grid; place-items: center; flex: none; width: 46px; height: 46px; border-radius: 15px; background: #f0f3f4; color: #19292e; }
 .vendor img { width: 65%; height: 65%; }
 .vendor-claude-code { background: #fff0e8; }

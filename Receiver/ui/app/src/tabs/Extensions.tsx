@@ -34,7 +34,7 @@ function SharedBindings({ target }: { target: Target }) {
   const stdio = shared.entries.filter(entry => entry.mcp.transport === 'stdio');
   return (
     <Section title={t('来自 Hub 的共享 MCP', 'Shared MCP from Hub')} icon="link"
-      description={t('在 Hub 设置里统一添加和编辑，这里只为本机程序类 MCP 绑定程序路径。凭据在“凭据与代理”里保存，不会回传 Hub。', 'Manage shared MCP definitions in Hub settings; bind local executable paths here for stdio MCPs. Credentials stay in Credentials & Proxy and are never sent back to Hub.')}
+      description={stdio.length > 0 && t('在此绑定本机程序路径。凭据在「凭据与代理」中保存，不回传 Hub。', 'Bind local executable paths here. Credentials stay in Credentials & Proxy and are never sent to Hub.')}
       actions={(draft.dirty || draft.conflict) ? (
         draft.conflict
           ? <Button size="sm" variant="primary" icon="restart" onClick={reload}>{t('重新载入绑定', 'Reload Bindings')}</Button>
@@ -43,7 +43,7 @@ function SharedBindings({ target }: { target: Target }) {
       {draft.conflict && <Notice tone="warn">{t('共享目录或本机绑定已在别处更新，草稿保留；重新载入后再改。', 'Shared catalog or local bindings updated elsewhere; reload before editing.')}</Notice>}
       {saveError && <Notice tone="error" title={t('保存失败，修改还在', 'Save failed; changes are retained')}>{saveError}</Notice>}
       {shared.entries.length === 0 ? (
-        <p class="muted">{t('暂无已同步的共享 MCP；在 Hub 设置中添加后会出现在这里。', 'No synced shared MCPs yet; entries added in Hub settings appear here.')}</p>
+        <p class="muted">{t('暂无共享 MCP，可在 Hub 设置中添加。', 'No shared MCPs. Add them in Hub settings.')}</p>
       ) : (
         <ul class="shared-list">
           {shared.entries.map(entry => (
@@ -262,7 +262,7 @@ function LocalCatalog({ target }: { target: Target }) {
 
   return (
     <Section title={t('本机 Skill 与 MCP', 'Local Skills & MCPs')} icon="puzzle"
-      description={t('这里登记的目标机扩展会作为本机目录上报。新 Hub 可在聊天里直接 @ 使用；旧 Hub 仍按目标会话导入。凭据只填环境变量名。', 'Extensions registered here are reported as this machine’s catalog. A new Hub can @ them in chat; an old Hub still imports per session. Enter env variable names only for credentials.')}
+      description={t('扩展目录会同步到 Hub。凭据只填环境变量名。', 'The extension catalog syncs to Hub. For credentials, enter environment variable names only.')}
       actions={<>
         <Segmented label={t('编辑方式', 'Editor view')} value={mode} onChange={next => {
           if (next === 'json') { setJsonText(JSON.stringify(formToDefinitions(form), null, 2)); setJsonError(null); lastFromJson.current = null; }

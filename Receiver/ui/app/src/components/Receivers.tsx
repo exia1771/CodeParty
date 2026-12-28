@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { isExternalManaged, isRunning, restart, start, stop } from '../actions.tsx';
+import { isExternalManaged, isRunning, restart, start, stop, uninstall } from '../actions.tsx';
 import codex from '../assets/codex.svg';
 import claude from '../assets/claude.svg';
 import antigravity from '../assets/antigravity.svg';
@@ -45,7 +45,9 @@ function Actions({ target }: { target: Target }) {
     if (!open) return;
     const node = ref.current!;
     const close = (event: Event) => { if (!node.contains(event.target as Node)) setOpen(false); };
-    node.querySelector<HTMLButtonElement>('.popup button')?.focus({ preventScroll: true });
+    const popup = node.querySelector<HTMLElement>('.popup');
+    popup?.scrollIntoView({ block: 'nearest' });
+    popup?.querySelector('button')?.focus({ preventScroll: true });
     document.addEventListener('pointerdown', close);
     document.addEventListener('focusin', close);
     return () => {
@@ -70,6 +72,7 @@ function Actions({ target }: { target: Target }) {
           <Button variant="ghost" icon="restart" disabled={!!busy.value} onClick={() => restart(target)}>{t('重启', 'Restart')}</Button>
           <Button variant="ghost" icon={running ? 'stop' : 'play'} disabled={!!busy.value}
             onClick={() => running ? stop(target) : start(target)}>{running ? t('停止', 'Stop') : t('启动', 'Start')}</Button>
+          <Button variant="danger" icon="trash" disabled={!!busy.value} onClick={() => uninstall(target)}>{t('卸载', 'Uninstall')}</Button>
         </>}
       </div>}
     </div>

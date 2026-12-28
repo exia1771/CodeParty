@@ -256,13 +256,13 @@ export function Models({ integration, target }: { integration: Integration; targ
     <div class="tab-body has-savebar">
       <RestartNotice target={target} />
       <div class="tab-toolbar">
-        {codex && mode === 'table' ? (
+        {codex && mode === 'table' && (
           <div class="model-global">
             <Switch label={t('并发思考摘要', 'Concurrent reasoning summaries')} checked={form.concurrentReasoningSummaries ?? false}
               onChange={checked => update({ ...form, concurrentReasoningSummaries: checked })} />
-            <span class="field-hint">{t('适用于本实例的所有模型。开启后摘要可能延迟或缺失，旧版 Codex 沿用原有方式。', 'Applies to all models on this instance. Summaries may arrive late or be missing when enabled. Older Codex versions keep their original behavior.')}</span>
+            <span class="field-hint">{t('影响所有模型，摘要可能延迟或缺失。旧版 Codex 不受影响。', 'Applies to all models. Summaries may be delayed or missing. Older Codex versions are unaffected.')}</span>
           </div>
-        ) : <p class="muted">{t('导入后请保存设置，接收端会自动把模型目录同步到 Hub。', 'Save after importing; the receiver syncs the model catalog to Hub automatically.')}</p>}
+        )}
         <Segmented label={t('编辑方式', 'Editor view')} value={mode} onChange={next => {
           if (next === 'json') { setJsonText(settingsToJson(form)); setJsonError(null); lastFromJson.current = null; }
           setMode(next);

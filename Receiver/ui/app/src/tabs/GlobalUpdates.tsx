@@ -914,7 +914,7 @@ export function GlobalUpdates() {
       <header class="program-toolbar">
         <div class="program-heading">
           <h1>{t('程序更新', 'Program Updates')}</h1>
-          <p class="program-hint muted">{t('首次使用可直接下载官方程序；安装到管理页独立目录，不改写系统 PATH。', 'Download official programs here on first use; they install into the console\'s private directory without changing the system PATH.')}</p>
+          <p class="program-hint muted">{t('下载的程序独立安装，不修改系统 PATH。', 'Downloads install separately without changing the system PATH.')}</p>
         </div>
         <div class="program-toolbar-actions">
           <Button size="sm" onClick={() => setShowProxy(true)}>Proxy</Button>

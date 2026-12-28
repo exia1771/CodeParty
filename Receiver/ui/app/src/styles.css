@@ -254,10 +254,6 @@ a { color: var(--accent-ink); }
 .fact-copy { flex: none; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 2px; border-radius: 6px; opacity: 0; transition: opacity .15s; }
 .fact:hover .fact-copy, .fact-copy:focus-visible { opacity: 1; }
 .fact-copy:hover { color: var(--accent-ink); }
-.maintenance { display: flex; align-items: center; gap: 16px; margin-top: 8px; }
-.maintenance div { flex: 1; }
-.maintenance strong { display: block; }
-.maintenance div span { color: var(--muted); font-size: 13px; }
 
 /* ----- buttons ----------------------------------------------------------------------------- */
 .btn {
@@ -851,7 +847,6 @@ body:has(.savebar) .toasts { bottom: 104px; }
   .readiness-summary { flex-wrap: wrap; }
   .readiness-copy { flex-basis: calc(100% - 44px); }
   .readiness-summary > .btn { width: 100%; }
-  .maintenance { flex-direction: column; align-items: flex-start; }
   /* Narrow viewport: inline token forms stack; the key card wraps by its own container width. */
   .inline-form { flex-direction: column; align-items: stretch; }
   .inline-form .field { flex: none; width: 100%; }
@@ -875,10 +870,14 @@ body:has(.savebar) .toasts { bottom: 104px; }
 }
 
 /* ----- follow a local Harness setup -------------------------------------------------------- */
-.follow-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; margin-top: 12px; }
-.follow-loading { display: flex; align-items: center; gap: 10px; }
+.follow-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+@container (max-width: 660px) {
+  .follow-list { grid-template-columns: minmax(0, 1fr); }
+}
+.follow-hint { margin-top: 12px; }
 .follow-card {
-  position: relative; display: flex; flex-direction: column; gap: 7px; padding: 12px 14px; border-radius: 14px; cursor: pointer;
+  position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 14px; border-radius: 14px; cursor: pointer;
+  overflow-wrap: anywhere;
   background: var(--surface-2); border: 1.5px solid var(--line); transition: border-color .15s, box-shadow .2s, transform .28s var(--spring);
 }
 .follow-card:hover { border-color: var(--line-strong); }
@@ -886,12 +885,12 @@ body:has(.savebar) .toasts { bottom: 104px; }
 .follow-card input { position: absolute; opacity: 0; }
 .follow-card:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .follow-card.is-active { border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 4px var(--accent-soft); }
-.follow-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.follow-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .follow-title .icon { color: var(--accent); }
-.follow-title strong { overflow-wrap: anywhere; }
+.follow-title strong { flex: 1 1 140px; min-width: 0; }
+.follow-card .tag { max-width: 100%; white-space: normal; }
 .follow-meta { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; font-size: 12.5px; }
 .follow-note { font-size: 12.5px; color: var(--muted); }
-.native-config-path { min-width: 0; overflow-wrap: anywhere; }
 .follow-off .follow-title .icon { color: var(--muted); }
 
 /* ----- import models ------------------------------------------------------------------------ */

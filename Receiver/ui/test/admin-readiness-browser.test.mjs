@@ -536,14 +536,83 @@ test('unconfirmed update receipt leaves maintenance held without local clear, re
   });
 });
 
+test('DSH keeps missing profiles distinct from scan errors and wraps multiple long sources', options, async t => {
+  const f = fixture();
+  f.state.integrations[0].name = 'dsh-acp';
+  f.target.target = 'dsh-acp@acceptance';
+  const saved = { home: '/synthetic/.dsh', profile: 'web' };
+  f.target.nativeFollow.follow = saved;
+  let detected = { sources: [] };
+  f.actions.nativeFollowInfo = async () => ({ ok: true, saved: f.target.nativeFollow, detected });
+  f.actions.nativeFollow = async body => {
+    f.target.nativeFollow = { follow: body.follow, invalid: false, version: nextFollowVersion };
+    return { ok: true };
+  };
+  await withPage(t, f, async (page, base) => {
+    await page.goto(base.replace('lang=en', 'lang=zh-CN') + `#/${f.target.target}/access`);
+    const section = page.locator('[data-access-focus="follow"]');
+    const group = section.getByRole('radiogroup');
+    const cards = group.getByRole('radio');
+    const rescan = section.getByRole('button', { name: '重新查找' });
+    await group.getByText('当前 · 未找到').waitFor();
+    assert.equal(await cards.count(), 2);
+    assert.equal((await section.innerText()).split(saved.home).length, 2);
+    assert.equal(await section.getByRole('button', { name: '保存跟随设置' }).count(), 0);
+    await cards.last().check();
+    await section.getByRole('button', { name: '停止跟随' }).waitFor();
+    await cards.first().check();
+    detected = { sources: [], error: 'SYNTHETIC_SCAN_FAILURE' };
+    await rescan.click();
+    await section.getByText(detected.error).waitFor();
+    assert.doesNotMatch(await section.innerText(), /未找到/);
+    assert.equal(await cards.first().isChecked(), true);
+    const sources = Array.from({ length: 7 }, (_, i) => {
+      const home = i ? '/synthetic/' + 'p'.repeat(90) + '/.dsh' : saved.home;
+      const profile = i ? 'profile-' + i : saved.profile;
+      return { home, profile, label: home + ' / ' + profile, credentials: 'ok',
+        providers: i === 1 ? ['provider'.repeat(12), 'second'] : ['local'] };
+    });
+    detected = { sources };
+    await rescan.click();
+    await group.getByText(sources.at(-1).label, { exact: true }).waitFor();
+    assert.equal(await cards.count(), sources.length + 1);
+    for (const width of [1440, 760, 420, 320]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.emulateMedia({ colorScheme: width > 760 ? 'light' : 'dark' });
+      const columns = await group.evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length);
+      assert.equal(columns, (await group.boundingBox()).width > 660 ? 2 : 1);
+      assert.ok(await section.evaluate(el => [el.closest('.content'), el, ...el.querySelectorAll('.follow-list, .follow-card, .follow-title, .tag')]
+        .every(node => node.scrollWidth <= node.clientWidth)), `overflow at ${width}px`);
+    }
+    await cards.first().focus();
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await cards.nth(1).isChecked(), true);
+    await group.getByText(sources.at(-1).label, { exact: true }).click();
+    await section.getByRole('button', { name: '保存跟随设置' }).click();
+    await section.getByRole('button', { name: '立即重启' }).waitFor();
+    assert.deepEqual(f.target.nativeFollow.follow, { home: sources.at(-1).home, profile: sources.at(-1).profile });
+  });
+});
+
 test('NativeFollow preserves selection after failed CAS, reloads version and only offers explicit restart after successful save', options, async t => {
   const f = fixture();
+  const manual = '/synthetic/' + 'long-directory-'.repeat(8) + '/.codex';
+  f.actions.nativeFollowAddSource = async ({ path }) => ({ ok: true, source: { ...source, home: path, label: path } });
   await withPage(t, f, async (page, base) => {
     await page.goto(base + `#/${targetId}/access`);
     const group = page.getByRole('radiogroup', { name: 'Follow source' });
     // The label is the accessible radio name; use a name match rather than a CSS implementation detail.
     const radio = group.getByRole('radio', { name: /synthetic\/native setup/ });
     await radio.check();
+    assert.equal((await group.innerText()).split(source.home).length, 2);
+    await page.getByRole('button', { name: 'Add Config Path' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add Config Path' });
+    await dialog.getByRole('textbox').fill(manual);
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await group.getByText(manual, { exact: true }).waitFor();
+    assert.equal(await group.getByRole('radio').count(), 3);
+    assert.ok(await group.evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.equal(await radio.isChecked(), true);
     const save = page.getByRole('button', { name: 'Save Follow Setting', exact: true });
     await save.focus();
     await page.keyboard.press('Enter');
@@ -559,7 +628,47 @@ test('NativeFollow preserves selection after failed CAS, reloads version and onl
     assert.deepEqual(f.calls.at(-1).follow, { home: source.home, profile: null });
     assert.equal(f.target.restartRequired, true);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 420);
-    assert.equal(await save.isDisabled(), true);
+    assert.equal(await save.count(), 0);
+    assert.equal(await radio.isChecked(), true);
+  });
+});
+
+test('header and card menu both confirm uninstall for the selected receiver', options, async t => {
+  const f = fixture();
+  f.state.manager = 'node';
+  f.target.autostart = true;
+  await withPage(t, f, async (page, base) => {
+    await page.goto(base + `#/${targetId}/overview`);
+    const actions = page.locator('.instance-actions');
+    const button = actions.getByRole('button', { name: 'Uninstall', exact: true });
+    await button.waitFor();
+    assert.deepEqual((await actions.getByRole('button').allTextContents()).slice(-3), ['Stop', 'Restart', 'Uninstall']);
+    assert.equal(await page.getByText('Uninstall', { exact: true }).count(), 1);
+    assert.equal(await page.getByRole('heading', { name: 'Maintenance' }).count(), 0);
+    for (const width of [1440, 420, 320]) {
+      await page.setViewportSize({ width, height: 700 });
+      assert.ok(await actions.evaluate(el => el.scrollWidth <= el.clientWidth));
+    }
+    const dialog = page.getByRole('dialog', { name: 'Uninstall ' + targetId });
+    const cancelUninstall = async entry => {
+      await entry.click();
+      const purge = dialog.getByRole('checkbox', { name: /instance data/ });
+      assert.equal(await purge.isChecked(), false);
+      await purge.check();
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+    };
+    await cancelUninstall(button);
+    await page.getByRole('button', { name: 'Close receiver details' }).click();
+    await page.setViewportSize({ width: 420, height: 480 });
+    await page.getByRole('button', { name: 'More actions' }).click();
+    const menu = page.locator('.action-menu .popup');
+    await menu.waitFor();
+    await page.waitForFunction(() => document.activeElement?.closest('.action-menu .popup'));
+    assert.ok(await menu.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight + 1));
+    assert.equal(await menu.getByRole('button').last().innerText(), 'Uninstall');
+    await cancelUninstall(menu.getByRole('button', { name: 'Uninstall' }));
+    assert.deepEqual(f.calls, []);
   });
 });
 
@@ -580,7 +689,7 @@ test('dashboard filters, per-instance actions, nested confirmation and focus ret
     assert.equal(await cards.count(), 1);
     assert.equal(await cards.getAttribute('aria-label'), other.target);
     await cards.getByRole('button', { name: 'More actions' }).click();
-    assert.equal(await cards.getByRole('button', { name: /Start|Restart/ }).count(), 0);
+    assert.equal(await cards.getByRole('button', { name: /Start|Restart|Uninstall/ }).count(), 0);
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: /^Running/ }).click();
     assert.equal(await cards.count(), 1);

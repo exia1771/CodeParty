@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
-import { start, switchToDiscovery, uninstall } from '../actions.tsx';
+import { start, switchToDiscovery } from '../actions.tsx';
 import { Icon } from '../components/icons.tsx';
 import { Button, copyText, relativeTime, Field, Notice, Section } from '../components/ui.tsx';
 import { resolvedLang, t } from '../i18n.ts';
@@ -128,7 +128,7 @@ export function Overview({ integration, target }: { integration: Integration; ta
         </Section>
 
         <Section title={t('配置', 'Configuration')} icon="server"
-          description={target.connectionVersion ? t('保存后，启动或重启接收端以应用新设置。', 'Start or restart the receiver after saving to apply changes.') : undefined}>
+          description={target.connectionVersion ? t('下次启动或重启时生效。', 'Changes apply on the next start or restart.') : undefined}>
           {target.connectionVersion && <ConnectionSettings integration={integration} target={target} />}
           <dl class="facts">
             {experimental && <Fact label={t('实验性接入', 'Experimental')} value={experimental} />}
@@ -165,7 +165,7 @@ export function Overview({ integration, target }: { integration: Integration; ta
 
       {target.browseRoots && (
         <Section title={t('可浏览根目录', 'Browsable Roots')} icon="folder"
-          description={t('控制 Hub 建群和邀请的远程目录选择器可枚举哪些根目录；默认从接收端工作区开始，保存后需重启接收端生效。', 'Controls which roots Hub’s remote folder picker can browse during chat creation or invites. Defaults to the receiver workspace; restart to apply changes.')}>
+          description={t('Hub 建群或邀请时可浏览这些目录。默认包含工作区，重启后生效。', 'Hub can browse these directories when creating chats or inviting members. The workspace is included by default. Restart to apply.')}>
           <BrowseRootsSettings target={target} />
         </Section>
       )}
@@ -187,15 +187,6 @@ export function Overview({ integration, target }: { integration: Integration; ta
         </Notice>
       )}
 
-      <Section title={t('维护', 'Maintenance')} icon="terminal">
-        <div class="maintenance">
-          <div>
-            <strong>{t('卸载', 'Uninstall')}</strong>
-            <span>{t('停止并移除接收端实例；可选择是否连同配置和 Key 一起删除。', 'Stop and remove the receiver instance; optionally delete config and keys.')}</span>
-          </div>
-          <Button variant="danger" icon="trash" onClick={() => uninstall(target)}>{t('卸载…', 'Uninstall…')}</Button>
-        </div>
-      </Section>
     </div>
   );
 }
