@@ -1,0 +1,28 @@
+<Grid x:Class="HarnessHub.Client.Views.Chat.PopupResizeEdges"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Half of each hit area lies outside the card, in the margin reserved for its shadow. -->
+    <Grid.Resources>
+        <Style TargetType="Thumb">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border Background="Transparent" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <EventSetter Event="DragStarted" Handler="OnResizeStarted" />
+            <EventSetter Event="DragDelta" Handler="OnResizeDrag" />
+            <EventSetter Event="DragCompleted" Handler="OnResizeCompleted" />
+        </Style>
+    </Grid.Resources>
+    <Thumb Tag="Left" Width="8" Margin="-4,12,0,12" HorizontalAlignment="Left" Cursor="SizeWE" />
+    <Thumb Tag="Right" Width="8" Margin="0,12,-4,12" HorizontalAlignment="Right" Cursor="SizeWE" />
+    <Thumb Tag="Top" Height="8" Margin="12,-4,12,0" VerticalAlignment="Top" Cursor="SizeNS" />
+    <Thumb Tag="Bottom" Height="8" Margin="12,0,12,-4" VerticalAlignment="Bottom" Cursor="SizeNS" />
+    <Thumb Tag="TopLeft" Width="16" Height="16" Margin="-4,-4,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" Cursor="SizeNWSE" />
+    <Thumb Tag="TopRight" Width="16" Height="16" Margin="0,-4,-4,0" HorizontalAlignment="Right" VerticalAlignment="Top" Cursor="SizeNESW" />
+    <Thumb Tag="BottomLeft" Width="16" Height="16" Margin="-4,0,0,-4" HorizontalAlignment="Left" VerticalAlignment="Bottom" Cursor="SizeNESW" />
+    <Thumb Tag="BottomRight" Width="16" Height="16" Margin="0,0,-4,-4" HorizontalAlignment="Right" VerticalAlignment="Bottom" Cursor="SizeNWSE" />
+</Grid>

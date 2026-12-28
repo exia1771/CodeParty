@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Appearance;
@@ -35,14 +34,12 @@ public partial class ActivityFlyoutView : UserControl
     private int handledLocateVersion;
     private bool dragging;
     private Point dragOrigin;
-    private ResizeDrag? resizeDrag;
-    private Rect resizeBounds;
-    private Point pinnedPopupOrigin;
-    private DispatcherOperation? resizeFrame;
 
     public ActivityFlyoutView()
     {
         InitializeComponent();
+        ResizeEdges.Resizing += FitActivityList;
+        ResizeEdges.SizeCommitted += SaveSize;
         if (store?.ActivityFlyoutSize is { } persisted)
         {
             savedWidth = persisted.Width;
@@ -64,9 +61,6 @@ public partial class ActivityFlyoutView : UserControl
         Unloaded += (_, _) =>
         {
             FontAppearance.Applied -= OnFontsApplied;
-            resizeFrame?.Abort();
-            resizeFrame = null;
-            resizeDrag = null;
             dragging = false;
         };
         SyncFlyoutFonts();
@@ -501,84 +495,6 @@ public partial class ActivityFlyoutView : UserControl
         FlyoutHeader.ReleaseMouseCapture();
     }
 
-    private void OnResizeStarted(object sender, DragStartedEventArgs args)
-    {
-        if (sender is Thumb { Tag: string edge })
-            BeginResize(edge, PointToScreen(Mouse.GetPosition(this)));
-    }
-
-    private void OnResizeDrag(object sender, DragDeltaEventArgs args)
-    {
-        if (resizeDrag is not null)
-            ResizeTo(PointToScreen(Mouse.GetPosition(this)));
-    }
-
-    internal void BeginResize(string edge, Point pointer)
-    {
-        if (Parent is not Popup { PlacementTarget: FrameworkElement anchor } popup
-            || PresentationSource.FromVisual(this) is not HwndSource source)
-        {
-            return;
-        }
-
-        var bounds = new Rect(PointToScreen(new Point()), PointToScreen(new Point(ActualWidth, ActualHeight)));
-        var dpi = VisualTreeHelper.GetDpi(this);
-        var padding = new Size(Math.Max(0, ActualWidth - FlyoutRoot.ActualWidth), Math.Max(0, ActualHeight - FlyoutRoot.ActualHeight));
-        var minimum = new Size(
-            Math.Min(bounds.Width, Math.Ceiling((FlyoutRoot.MinWidth + padding.Width) * dpi.DpiScaleX)),
-            Math.Min(bounds.Height, Math.Ceiling((FlyoutRoot.MinHeight + padding.Height) * dpi.DpiScaleY)));
-        var monitor = WindowMonitor.FromHandle(source.Handle);
-        var fallback = SystemParameters.WorkArea;
-        var workArea = monitor?.WorkArea ?? new Rect(fallback.X * dpi.DpiScaleX, fallback.Y * dpi.DpiScaleY,
-            fallback.Width * dpi.DpiScaleX, fallback.Height * dpi.DpiScaleY);
-        workArea.Union(bounds);
-        // WPF also limits popups to 75% of the monitor area. Apply that limit to the moving edges here.
-        var maximumArea = monitor is { Screen: var screen }
-            ? Math.Max(bounds.Width * bounds.Height, Math.Floor(screen.Width * screen.Height * 0.75))
-            : double.PositiveInfinity;
-        var horizontal = edge.EndsWith("Left", StringComparison.Ordinal) ? -1
-            : edge.EndsWith("Right", StringComparison.Ordinal) ? 1 : 0;
-        var vertical = edge.StartsWith("Top", StringComparison.Ordinal) ? -1
-            : edge.StartsWith("Bottom", StringComparison.Ordinal) ? 1 : 0;
-        resizeDrag = new ResizeDrag(bounds, pointer, workArea, minimum, padding, dpi, maximumArea, horizontal, vertical);
-        resizeBounds = bounds;
-        pinnedPopupOrigin = bounds.TopLeft;
-
-        // One placement candidate in screen pixels. WPF calls it after measuring the new size,
-        // so an edge drag never asks the anchored placement algorithm to pick a different side.
-        var dragOffset = new Vector(popup.HorizontalOffset, popup.VerticalOffset);
-        popup.CustomPopupPlacementCallback = (_, _, _) =>
-        {
-            var targetPoint = popup.PlacementRectangle.IsEmpty ? new Point() : popup.PlacementRectangle.Location;
-            var reference = anchor.PointToScreen(targetPoint + dragOffset);
-            var offset = pinnedPopupOrigin - reference;
-            return [new CustomPopupPlacement(new Point(offset.X, offset.Y), PopupPrimaryAxis.None)];
-        };
-        popup.Placement = PlacementMode.Custom;
-        popup.PlacementRectangle = new Rect(anchor.PointFromScreen(bounds.TopLeft) - dragOffset, new Size());
-    }
-
-    internal void ResizeTo(Point pointer)
-    {
-        if (resizeDrag is not { } drag) return;
-        var bounds = drag.BoundsAt(pointer);
-        if (bounds == resizeBounds) return;
-
-        resizeBounds = bounds;
-        resizeFrame ??= Dispatcher.BeginInvoke(DispatcherPriority.Render, ApplyResize);
-    }
-
-    private void ApplyResize()
-    {
-        resizeFrame = null;
-        if (resizeDrag is not { } drag) return;
-
-        pinnedPopupOrigin = resizeBounds.TopLeft;
-        FlyoutRoot.Width = resizeBounds.Width / drag.Dpi.DpiScaleX - drag.Padding.Width;
-        FlyoutRoot.Height = resizeBounds.Height / drag.Dpi.DpiScaleY - drag.Padding.Height;
-        FitActivityList();
-    }
-
     /// <summary>
     /// With a chosen height the activity list fills the flyout; the fixed 380 px cap only applies to an auto-sized flyout.
     /// The cap left a tall empty band under the list (2026-11-08 user: “实际的活动窗口上下的高度边距好大，尽量贴近”).
@@ -586,51 +502,11 @@ public partial class ActivityFlyoutView : UserControl
     private void FitActivityList() =>
         ActivityItems.MaxHeight = double.IsNaN(FlyoutRoot.Height) ? 380 : double.PositiveInfinity;
 
-    /// <summary>Remember the size once, when the drag ends, instead of writing on every mouse move.</summary>
-    private void OnResizeCompleted(object sender, DragCompletedEventArgs args) => CompleteResize();
-
-    internal void CompleteResize()
+    private void SaveSize()
     {
-        if (resizeDrag is not { } drag) return;
-        if (resizeFrame is not null)
-        {
-            resizeFrame.Abort();
-            ApplyResize();
-        }
-        resizeDrag = null;
-        if (resizeBounds == drag.Bounds) return;
-
         savedWidth = FlyoutRoot.Width;
         savedHeight = FlyoutRoot.Height;
         if (store is not null) _ = store.SaveActivityFlyoutSizeAsync(savedWidth, savedHeight);
-    }
-
-    private sealed record ResizeDrag(Rect Bounds, Point Pointer, Rect WorkArea, Size Minimum, Size Padding, DpiScale Dpi,
-        double MaximumArea, int Horizontal, int Vertical)
-    {
-        public Rect BoundsAt(Point pointer)
-        {
-            var delta = pointer - Pointer;
-            var width = Bounds.Width;
-            var height = Bounds.Height;
-            if (Horizontal != 0)
-            {
-                var screenWidth = Horizontal < 0 ? Bounds.Right - WorkArea.Left : WorkArea.Right - Bounds.Left;
-                var maxWidth = Math.Min(screenWidth, MaximumArea / (Vertical == 0 ? height : Minimum.Height));
-                width = ClampExtent(width + delta.X * Horizontal, Minimum.Width, maxWidth);
-            }
-            if (Vertical != 0)
-            {
-                var screenHeight = Vertical < 0 ? Bounds.Bottom - WorkArea.Top : WorkArea.Bottom - Bounds.Top;
-                height = ClampExtent(height + delta.Y * Vertical, Minimum.Height, Math.Min(screenHeight, MaximumArea / width));
-            }
-
-            return new Rect(Horizontal < 0 ? Bounds.Right - width : Bounds.Left,
-                Vertical < 0 ? Bounds.Bottom - height : Bounds.Top, width, height);
-        }
-
-        private static double ClampExtent(double requested, double minimum, double maximum) =>
-            Math.Clamp(Math.Round(requested), minimum, Math.Max(minimum, Math.Floor(maximum)));
     }
 
     private static T? FindAncestor<T>(DependencyObject? source) where T : DependencyObject

@@ -14,8 +14,8 @@ namespace HarnessHub.Client.ViewModels.Chat;
 
 /// <summary>
 /// View model for the unified bottom-left composer model &amp; reasoning-effort popup.
-/// Left pane lists conversation friends (auto-selecting the direct friend); right pane displays search,
-/// provider-grouped model choices, reasoning effort and speed, with per-session drafts committed on dismissal.
+/// Each member shows its own model, reasoning effort and speed. The selected member drives
+/// the shared searchable catalog. Escape discards local edits across all rows. Other dismissals save them.
 /// </summary>
 public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
 {
@@ -246,7 +246,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         && picker.Settings is { Effective.Source: RouteModelSources.NativeDefault } settings
         && settings.Receipt?.State is not ("failed" or "pending" or "applying");
 
-    private RuntimeModel? ResolveBranchRuntimeModel(ModelPickerMemberItem? item) =>
+    internal RuntimeModel? ResolveBranchRuntimeModel(ModelPickerMemberItem? item) =>
         item is null ? null : ResolveBranchRuntimeModel(item.Member, item.Picker);
 
     private RuntimeModel? ResolveBranchRuntimeModel(MemberViewModel member, RouteModelPickerViewModel picker) =>
@@ -290,22 +290,23 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             : actual;
 
     // An inherited native model is a preview, not a draft or a saved override.
-    private RouteModelChoice? InheritedModelChoice
+    private RouteModelChoice? InheritedModelChoice => InheritedChoice(SelectedMember);
+
+    private RouteModelChoice? InheritedChoice(ModelPickerMemberItem? item)
     {
-        get
-        {
-            if (ActivePicker is not { Settings.Effective: { Source: RouteModelSources.NativeDefault, ModelId: null } } picker
-                || PreviewModel(picker, ResolveBranchRuntimeModel(SelectedMember)) is not { } model)
-                return null;
-            return picker.Choices.FirstOrDefault(choice => MatchesRuntimeModel(picker, choice, model, false));
-        }
+        if (item?.Picker is not { Settings.Effective: { Source: RouteModelSources.NativeDefault, ModelId: null } } picker
+            || PreviewModel(picker, ResolveBranchRuntimeModel(item)) is not { } model)
+            return null;
+        return picker.Choices.FirstOrDefault(choice => MatchesRuntimeModel(picker, choice, model, false));
     }
 
     private RouteModelChoice? NativeModelChoice => ActivePicker is { DraftModelId: null } ? InheritedModelChoice : null;
 
-    private string? ResolveNativeEffort(RouteModelChoice choice)
+    private string? ResolveNativeEffort(RouteModelChoice choice) =>
+        SelectedMember is { } item ? ResolveNativeEffort(item, choice) : null;
+
+    private string? ResolveNativeEffort(ModelPickerMemberItem item, RouteModelChoice choice)
     {
-        if (SelectedMember is not { } item) return null;
         var runtime = ResolveBranchRuntime(item.Member, item.Picker);
         var raw = MatchesRuntimeModel(item.Picker, choice, runtime?.Model, false)
             && runtime?.Reasoning is { Basis: ReasoningBasis.Configured or ReasoningBasis.Effective, EffortRaw: { } observed }
@@ -326,15 +327,43 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     }
 
     private string? NativeEffort => NativeModelChoice is { } choice ? ResolveNativeEffort(choice) : null;
-    private IReadOnlyList<RouteEffortChoice> ActiveEffortChoices
+    private IReadOnlyList<RouteEffortChoice> ActiveEffortChoices =>
+        SelectedMember is { } item ? EffortChoices(item, NativeModelChoice) : [];
+
+    private IReadOnlyList<RouteEffortChoice> EffortChoices(ModelPickerMemberItem item, RouteModelChoice? native)
     {
-        get
-        {
-            if (NativeModelChoice is not { } choice) return ActivePicker?.DraftEffortChoices ?? [];
-            var effort = ResolveNativeEffort(choice);
-            return choice.Efforts.Select(e => new RouteEffortChoice(e.Value, e.Value == effort)).ToArray();
-        }
+        if (native is null) return item.Picker.DraftEffortChoices;
+        var effort = ResolveNativeEffort(item, native);
+        return native.Efforts.Select(e => new RouteEffortChoice(e.Value, e.Value == effort)).ToArray();
     }
+
+    internal ModelPickerRowState Describe(ModelPickerMemberItem item)
+    {
+        var picker = item.Picker;
+        var native = picker.DraftModelId is null ? InheritedChoice(item) : null;
+        var speed = picker.GetServiceTierChoices(native).FirstOrDefault(mode => mode.IsSelected);
+        return new ModelPickerRowState(item, native,
+            EffortChoices(item, native), speed, picker.CanPick);
+    }
+
+    private bool ActivateRow(ModelPickerMemberItem item)
+    {
+        if (disposed || !Members.Contains(item)) return false;
+        var before = item.Row;
+        SelectedMember = item; // Can synchronously refresh the receiver and its catalog.
+        return ReferenceEquals(item, SelectedMember) && item.Row.SameScale(before);
+    }
+
+    internal void SelectRowEffort(ModelPickerMemberItem item, string value)
+    {
+        if (ActivateRow(item)) SelectEffort(value);
+    }
+
+    internal void CycleRowSpeed(ModelPickerMemberItem item)
+    {
+        if (ActivateRow(item) && CycleSpeedCommand.CanExecute(null)) CycleSpeed();
+    }
+
     public string EffortText => RouteModelPickerViewModel.EffortName(ActivePicker?.DraftEffort ?? NativeEffort);
     public string EffortTitle => EffortTitleName(ActivePicker?.DraftEffort ?? NativeEffort);
     internal static string EffortTitleName(string? value)
@@ -504,6 +533,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             or nameof(ConversationBranchesViewModel.IsSupported))
         {
             OnPropertyChanged(nameof(BranchTitleText));
+            foreach (var item in trackedItems) item.NotifyRuntimeScopeChanged();
             lastCatalogSignature = null;
             RaiseActiveState(forceRebuild: true);
         }
@@ -583,7 +613,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             }
             else
             {
-                var created = new ModelPickerMemberItem(member, picker, item => ResolveBranchRuntimeModel(item.Member, item.Picker));
+                var created = new ModelPickerMemberItem(member, picker, this);
                 // A receiver replacement is not permission to silently retarget a draft. Keep its old
                 // text visible as a reminder, but require a new explicit selection against the new catalog.
                 if (remaining.FirstOrDefault(item => item.UnappliedTargetSummary is not null && item.Picker.MembershipId == picker.MembershipId
@@ -677,22 +707,31 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         if (!force && string.Equals(signature, lastCatalogSignature, StringComparison.Ordinal)) return;
         lastCatalogSignature = signature;
 
-        var filtered = string.IsNullOrEmpty(query)
-            ? picker.Choices
-            : picker.Choices.Where(choice => MatchesQuery(choice, query)).ToArray();
+        var normalized = SearchKey(query);
+        var groups = picker.Choices.Select(choice =>
+        {
+            var reportedName = MatchesRuntimeModel(picker, choice, runtimeModel, false) ? runtimeModel?.DisplayName?.Trim() : null;
+            var title = !string.IsNullOrWhiteSpace(reportedName) && reportedName != choice.ModelId
+                ? reportedName : ModelLabel.PickerTitle(choice.ModelId);
+            return (Choice: choice, Title: title);
+        }).Where(option => query.Length == 0 || MatchesQuery(option.Choice, option.Title, query, normalized))
+          .GroupBy(option => option.Choice.Provider?.Trim() ?? string.Empty).ToArray();
 
         ProviderGroups.Clear();
-        foreach (var grouping in filtered.GroupBy(choice => choice.Provider?.Trim() ?? string.Empty))
+        foreach (var group in groups)
         {
-            var header = grouping.Key;
-            var options = grouping.Select(choice => new ModelOptionItem(
-                choice,
-                !applying && picker.CanPick,
-                !choice.IsCurrentModel && IsDraftModel(picker, choice.Provider, choice.ModelId),
-                IsAppliedModel(picker, choice, runtimeModel),
-                IsHighlightedModel(picker, choice, preview),
-                new RelayCommand(() => SelectModel(choice), () => !applying && ActivePicker is { CanPick: true }))).ToArray();
-            ProviderGroups.Add(new ModelProviderGroup(header, hasHeader: !string.IsNullOrEmpty(header), options));
+            var options = group.Select(option =>
+            {
+                var choice = option.Choice;
+                return new ModelOptionItem(choice, option.Title,
+                    ModelPickerRowState.ResolveBrand(choice.Provider, choice.ModelId, SelectedMember?.Member.HarnessName),
+                    !applying && picker.CanPick,
+                    !choice.IsCurrentModel && IsDraftModel(picker, choice.Provider, choice.ModelId),
+                    IsAppliedModel(picker, choice, runtimeModel),
+                    IsHighlightedModel(picker, choice, preview),
+                    new RelayCommand(() => SelectModel(choice), () => !applying && ActivePicker is { CanPick: true }));
+            }).ToArray();
+            ProviderGroups.Add(new ModelProviderGroup(group.Key, groups.Length > 1 && group.Key.Length > 0, options));
         }
     }
 
@@ -798,10 +837,14 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         return $"{picker.MembershipId:N}|{picker.BranchId:N}|{picker.Settings?.ConnectorId:N}|{picker.CanPick}|{query}|{eff?.Source}|{eff?.Provider}|{eff?.ModelId}|{picker.DraftProvider}|{picker.DraftModelId}|{picker.Settings?.Receipt?.State}|{applied?.Provider}|{applied?.ModelId}|{rt}|{choices}";
     }
 
-    private static bool MatchesQuery(RouteModelChoice choice, string query) =>
-        choice.ModelId.Contains(query, StringComparison.OrdinalIgnoreCase)
-        || (choice.Provider?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)
-        || choice.Label.Contains(query, StringComparison.OrdinalIgnoreCase);
+    private static string SearchKey(string text) =>
+        new(text.Where(c => c is not (' ' or '-' or '_' or '.')).ToArray());
+
+    private static bool MatchesQuery(RouteModelChoice choice, string title, string query, string normalized) =>
+        choice.Label.Contains(query, StringComparison.OrdinalIgnoreCase)
+        || title.Contains(query, StringComparison.OrdinalIgnoreCase)
+        || normalized.Length > 0 && (SearchKey(choice.ModelId).Contains(normalized, StringComparison.OrdinalIgnoreCase)
+            || SearchKey(title).Contains(normalized, StringComparison.OrdinalIgnoreCase));
 
     private void RefreshEffortSteps()
     {
@@ -951,32 +994,38 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     }
 }
 
-/// <summary>One friend row in the left pane of <see cref="ModelPickerPopupViewModel"/>.</summary>
+/// <summary>One independently editable friend in the model picker.</summary>
 public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
 {
-    private readonly Func<ModelPickerMemberItem, RuntimeModel?>? resolveRuntimeModel;
+    internal ModelPickerPopupViewModel Owner { get; }
+    private ModelPickerRowState? row;
+    public ModelPickerRowState Row => row ??= Owner.Describe(this);
+
+    private void RefreshRow()
+    {
+        row = null;
+        OnPropertyChanged(nameof(Row));
+    }
     private bool isSelected;
     private RouteModelDraftSnapshot? savingDraft;
     private RouteModelDraftSnapshot? savedDraft;
     private long? savedRevision;
     private (Guid? Membership, Guid? Branch, long Generation, string Summary)? invalidatedDraft;
 
-    public ModelPickerMemberItem(MemberViewModel member, RouteModelPickerViewModel picker,
-        Func<ModelPickerMemberItem, RuntimeModel?>? resolveRuntimeModel = null)
+    internal ModelPickerMemberItem(MemberViewModel member, RouteModelPickerViewModel picker, ModelPickerPopupViewModel owner)
     {
-        this.resolveRuntimeModel = resolveRuntimeModel;
+        Owner = owner;
         Member = member;
         Picker = picker;
         Picker.PropertyChanged += OnPickerChanged;
         Member.PropertyChanged += OnMemberChanged;
     }
 
-    private RuntimeModel? CurrentRuntimeModel => resolveRuntimeModel is not null
-        ? resolveRuntimeModel(this)
-        : Picker.SessionInactive ? null : (Member.Receiver.IsLive ? Member.Receiver.Runtime?.Model : null);
+    private RuntimeModel? CurrentRuntimeModel => Owner.ResolveBranchRuntimeModel(this);
 
     internal void NotifyRuntimeScopeChanged()
     {
+        RefreshRow();
         OnPropertyChanged(nameof(Subtitle));
         OnPropertyChanged(nameof(MemberToolTip));
         OnPropertyChanged(nameof(AccessibleName));
@@ -995,34 +1044,35 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
         set => SetProperty(ref isSelected, value);
     }
 
-    public string Subtitle
+    public string Subtitle => FormatModel(includeEffort: true);
+    internal string ModelName => FormatModel(includeEffort: false);
+
+    private string FormatModel(bool includeEffort)
     {
-        get
+        var model = Picker.HasDraft ? Picker.DraftModelId : Picker.Settings?.Effective.ModelId;
+        var effort = Picker.HasDraft ? Picker.DraftEffort : Picker.Settings?.Effective.ReasoningEffort;
+        if (model is null && CurrentRuntimeModel is { } actual && ReportedModelLabel(actual) is not null)
         {
-            var model = Picker.HasDraft ? Picker.DraftModelId : Picker.Settings?.Effective.ModelId;
-            var effort = Picker.HasDraft ? Picker.DraftEffort : Picker.Settings?.Effective.ReasoningEffort;
-            if (model is null && CurrentRuntimeModel is { } actual && ReportedModelLabel(actual) is not null)
-            {
-                model = string.IsNullOrWhiteSpace(actual.Id) ? actual.DisplayName : actual.Id;
-                if (Member.Receiver.Runtime?.Reasoning is { Basis: ReasoningBasis.Effective or ReasoningBasis.Configured } reasoning)
-                    effort = reasoning.EffortRaw;
-            }
-            if (model is null && CachedDefault(Picker) is { } cached)
-            {
-                model = cached.ModelId;
-                effort = cached.ReasoningEffort;
-            }
-            if (model is null) return IsOffline ? Loc.T("Settings.0220") : ModelStatus;
-            // Preserve the provider when two catalog entries share a model ID.
-            if (Picker.Settings?.Catalog?.Models.Count(option => option.ModelId == model) > 1)
-            {
-                var provider = Picker.DraftModelId is not null ? Picker.DraftProvider
-                    : CurrentRuntimeModel?.Provider ?? CachedDefault(Picker)?.Provider;
-                model = ModelLabel.Of(provider, model);
-            }
-            var suffix = effort is null ? string.Empty : $" · {RouteModelPickerViewModel.EffortName(effort)}";
-            return (IsOffline ? Loc.T("Chat.0393") : string.Empty) + model + suffix;
+            model = string.IsNullOrWhiteSpace(actual.Id) ? actual.DisplayName : actual.Id;
+            if (Member.Receiver.Runtime?.Reasoning is { Basis: ReasoningBasis.Effective or ReasoningBasis.Configured } reasoning)
+                effort = reasoning.EffortRaw;
         }
+        if (model is null && CachedDefault(Picker) is { } cached)
+        {
+            model = cached.ModelId;
+            effort = cached.ReasoningEffort;
+        }
+        if (model is null) return IsOffline ? Loc.T("Settings.0220") : ModelStatus;
+        // Preserve the provider when two catalog entries share a model ID.
+        if (Picker.Settings?.Catalog?.Models.Count(option => option.ModelId == model) > 1)
+        {
+            var provider = Picker.DraftModelId is not null ? Picker.DraftProvider
+                : CurrentRuntimeModel?.Provider ?? CachedDefault(Picker)?.Provider;
+            model = ModelLabel.Of(provider, model);
+        }
+        if (!includeEffort) return model;
+        var suffix = effort is null ? string.Empty : $" · {RouteModelPickerViewModel.EffortName(effort)}";
+        return (IsOffline ? Loc.T("Chat.0393") : string.Empty) + model + suffix;
     }
 
     private string? SelectedSpeed => Picker.DraftServiceTier ?? (Picker.HasDraft ? null : Picker.ConfirmedServiceTier);
@@ -1179,6 +1229,8 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
 
     private void OnPickerChanged(object? sender, PropertyChangedEventArgs args)
     {
+        if (args.PropertyName is null or "" or nameof(RouteModelPickerViewModel.DraftEffortChoices))
+            RefreshRow();
         if (args.PropertyName is null or "" or nameof(RouteModelPickerViewModel.Settings)
             or nameof(RouteModelPickerViewModel.IsWaitingForIdle)
             or nameof(RouteModelPickerViewModel.DraftGeneration)
@@ -1204,9 +1256,10 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
 
     private void OnMemberChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is nameof(MemberViewModel.Name) or nameof(MemberViewModel.ConnectionText)
+        if (args.PropertyName is nameof(MemberViewModel.Name) or nameof(MemberViewModel.HarnessName) or nameof(MemberViewModel.ConnectionText)
             or nameof(MemberViewModel.Receiver) or nameof(MemberViewModel.ChatRuntime) or null or "")
         {
+            RefreshRow();
             OnPropertyChanged(nameof(Name));
             OnPropertyChanged(nameof(Subtitle));
             OnPropertyChanged(nameof(MemberToolTip));
@@ -1233,9 +1286,12 @@ public sealed class ModelProviderGroup(string header, bool hasHeader, IReadOnlyL
 }
 
 /// <summary>One selectable model row inside a provider section.</summary>
-public sealed class ModelOptionItem(RouteModelChoice choice, bool isEnabled, bool isSelected, bool isApplied, bool isHighlighted, ICommand selectCommand)
+public sealed class ModelOptionItem(RouteModelChoice choice, string title, string brand, bool isEnabled, bool isSelected, bool isApplied, bool isHighlighted, ICommand selectCommand)
 {
     public RouteModelChoice Choice { get; } = choice;
+    public string Title { get; } = title;
+    public bool HasSubtitle => Title != ModelId;
+    public string Brand { get; } = brand;
     public string ModelId => Choice.ModelId;
     public string Label => Choice.Label;
     /// <summary>Draft pre-selection (in-window, not yet submitted).</summary>

@@ -5,7 +5,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
 using System.Windows.Threading;
-using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
@@ -16,7 +15,7 @@ namespace HarnessHub.Client.Views.Chat;
 /// Hosts <see cref="ModelPickerPopupView"/> in a lightweight in-window <see cref="Popup"/>.
 /// The same host serves the chat composer / avatar entries and non-chat member menus:
 /// opening retargets an already-open popup, clicking outside or deactivating the host window closes it,
-/// and every dismissal commits the edited routes once, independently of the popup lifetime.
+/// and dismissal commits the edited routes once unless the user cancels with Escape.
 /// </summary>
 public sealed class ModelPickerPopupHost : IDisposable
 {
@@ -28,7 +27,6 @@ public sealed class ModelPickerPopupHost : IDisposable
 
     private readonly Popup popup;
     private readonly ModelPickerPopupView content;
-    private ShellLayoutStore? store;
     private Window? hostWindow;
     private GroupViewModel? group;
     private FrameworkElement? anchor;
@@ -39,14 +37,12 @@ public sealed class ModelPickerPopupHost : IDisposable
     private bool sessionActive;
     private bool suppressNextAnchorClick;
 
-    public ModelPickerPopupHost(Popup popup, ModelPickerPopupView content, ShellLayoutStore? store = null)
+    public ModelPickerPopupHost(Popup popup, ModelPickerPopupView content)
     {
         this.popup = popup ?? throw new ArgumentNullException(nameof(popup));
         this.content = content ?? throw new ArgumentNullException(nameof(content));
-        this.store = store;
-        content.CloseRequested += OnContentCloseRequested;
+        content.CancelRequested += OnCancelRequested;
         content.LostKeyboardFocus += OnContentLostFocus;
-        content.LeftPaneWidthCommitted += OnLeftPaneWidthCommitted;
         popup.Closed += OnPopupClosed;
     }
 
@@ -86,7 +82,7 @@ public sealed class ModelPickerPopupHost : IDisposable
             if (anchor is not null)
             {
                 this.anchor = anchor;
-                popup.PlacementTarget = anchor;
+                PlaceAt(anchor);
             }
             this.anchorToggles = anchorToggles;
             if (member is not null) SelectMember(member);
@@ -99,7 +95,6 @@ public sealed class ModelPickerPopupHost : IDisposable
         hostWindow = host;
         this.anchor = anchor;
         this.anchorToggles = anchorToggles;
-        store ??= ShellLayoutStore.Shared;
 
         viewModel = new ModelPickerPopupViewModel(group);
         content.DataContext = viewModel;
@@ -111,16 +106,8 @@ public sealed class ModelPickerPopupHost : IDisposable
         var hostWidth = host.ActualWidth > 0 ? host.ActualWidth : host.Width;
         var hostHeight = host.ActualHeight > 0 ? host.ActualHeight : host.Height;
         content.ApplyHostBounds(hostWidth, hostHeight);
-        var cardWidth = content.PopupCard.Width;
-        var cardBorder = content.PopupCard is Border cardBorderHost ? cardBorderHost.BorderThickness : new Thickness(0);
-        content.RestoreLeftColumnWidth(store?.ModelPickerLeftWidth,
-            double.IsFinite(cardWidth) ? cardWidth - cardBorder.Left - cardBorder.Right : null);
 
-        popup.PlacementTarget = anchor ?? host;
-        popup.Placement = PlacementMode.Custom;
-        popup.CustomPopupPlacementCallback = PlacePopup;
-        popup.HorizontalOffset = 0;
-        popup.VerticalOffset = 0;
+        PlaceAt(anchor ?? host);
         popup.StaysOpen = false;
         if (member is not null) SelectMember(member);
         sessionActive = true;
@@ -138,7 +125,9 @@ public sealed class ModelPickerPopupHost : IDisposable
         return suppress;
     }
 
-    public void Close(bool restoreFocus)
+    public void Close(bool restoreFocus) => Dismiss(restoreFocus, saveChanges: true);
+
+    private void Dismiss(bool restoreFocus, bool saveChanges)
     {
         if (!sessionActive)
         {
@@ -152,7 +141,7 @@ public sealed class ModelPickerPopupHost : IDisposable
         try
         {
             if (popup.IsOpen) popup.IsOpen = false;
-            CleanupActive();
+            CleanupActive(saveChanges);
         }
         finally
         {
@@ -205,9 +194,8 @@ public sealed class ModelPickerPopupHost : IDisposable
     {
         if (disposed) return;
         disposed = true;
-        content.CloseRequested -= OnContentCloseRequested;
+        content.CancelRequested -= OnCancelRequested;
         content.LostKeyboardFocus -= OnContentLostFocus;
-        content.LeftPaneWidthCommitted -= OnLeftPaneWidthCommitted;
         popup.Closed -= OnPopupClosed;
         if (sessionActive) CleanupActive();
         if (ReferenceEquals(popup.Child, content)) popup.Child = null;
@@ -241,6 +229,17 @@ public sealed class ModelPickerPopupHost : IDisposable
         if (hostWindow is { IsActive: true } && anchor is { IsVisible: true } target) target.Focus();
     }
 
+    private void PlaceAt(FrameworkElement target)
+    {
+        // Resizing pins the popup to screen coordinates until the next opening or retarget.
+        popup.CustomPopupPlacementCallback = PlacePopup;
+        popup.PlacementRectangle = Rect.Empty;
+        popup.PlacementTarget = target;
+        popup.Placement = PlacementMode.Custom;
+        popup.HorizontalOffset = 0;
+        popup.VerticalOffset = 0;
+    }
+
     private CustomPopupPlacement[] PlacePopup(Size popupSize, Size targetSize, Point offset)
     {
         if (hostWindow is not { } host)
@@ -248,6 +247,10 @@ public sealed class ModelPickerPopupHost : IDisposable
 
         var hostWidth = host.ActualWidth > 0 ? host.ActualWidth : host.Width;
         var hostHeight = host.ActualHeight > 0 ? host.ActualHeight : host.Height;
+        // WPF's custom placement callback receives and returns device pixels.
+        var dpi = VisualTreeHelper.GetDpi(host);
+        popupSize = new Size(popupSize.Width / dpi.DpiScaleX, popupSize.Height / dpi.DpiScaleY);
+        targetSize = new Size(targetSize.Width / dpi.DpiScaleX, targetSize.Height / dpi.DpiScaleY);
         double windowLeft;
         double windowTop;
         double anchorX;
@@ -288,10 +291,10 @@ public sealed class ModelPickerPopupHost : IDisposable
             windowTop = Math.Clamp(windowTop, ScreenEdge, maxTop);
         }
 
-        return [new CustomPopupPlacement(new Point(windowLeft - anchorX, windowTop - anchorY), PopupPrimaryAxis.Horizontal)];
+        return [new CustomPopupPlacement(new Point((windowLeft - anchorX) * dpi.DpiScaleX, (windowTop - anchorY) * dpi.DpiScaleY), PopupPrimaryAxis.Horizontal)];
     }
 
-    private void OnContentCloseRequested() => Close(restoreFocus: true);
+    private void OnCancelRequested() => Dismiss(restoreFocus: true, saveChanges: false);
 
     private void OnContentLostFocus(object sender, KeyboardFocusChangedEventArgs args)
     {
@@ -303,13 +306,6 @@ public sealed class ModelPickerPopupHost : IDisposable
                 && Keyboard.FocusedElement is DependencyObject focused && !IsWithin(content, focused))
                 Close(restoreFocus: false);
         });
-    }
-
-    private void OnLeftPaneWidthCommitted(double width)
-    {
-        var target = store ?? ShellLayoutStore.Shared;
-        if (!double.IsFinite(width) || width <= 0) return;
-        _ = target?.SaveModelPickerLeftWidthAsync(Math.Round(width));
     }
 
     private void OnHostDeactivated(object? sender, EventArgs args)
@@ -358,7 +354,7 @@ public sealed class ModelPickerPopupHost : IDisposable
         if (sessionActive) CleanupActive();
     }
 
-    private void CleanupActive()
+    private void CleanupActive(bool saveChanges = true)
     {
         if (!sessionActive) return;
         sessionActive = false;
@@ -378,9 +374,9 @@ public sealed class ModelPickerPopupHost : IDisposable
         anchorToggles = false;
         if (model is not null)
         {
-            // Start each request before disposing the transient presentation. Route pickers belong to
-            // the conversation and publish failures there even if this host has already disappeared.
-            _ = model.SaveAsync();
+            // Dispose drops local edits. On a normal dismissal, first hand them to
+            // the conversation-owned pickers, which can finish after the popup closes.
+            if (saveChanges) _ = model.SaveAsync();
             model.Dispose();
         }
         Closed?.Invoke();

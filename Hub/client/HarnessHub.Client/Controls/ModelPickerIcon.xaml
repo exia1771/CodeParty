@@ -1,0 +1,19 @@
+<UserControl x:Class="HarnessHub.Client.Controls.ModelPickerIcon"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Focusable="False" IsHitTestVisible="False">
+    <Viewbox>
+        <Canvas Width="32" Height="32">
+            <Path Fill="#075743" Data="M4 19L16 13 28 19Q31 20.5 28 22.2L18 27.6Q16 28.7 14 27.6L4 22.2Q1 20.5 4 19Z"/>
+            <Path Fill="#0E9973" Data="M4 13.6L16 7.6 28 13.6Q31 15.1 28 16.8L18 22.2Q16 23.3 14 22.2L4 16.8Q1 15.1 4 13.6Z"/>
+            <Path Data="M4 8.1L14 2.7Q16 1.6 18 2.7L28 8.1Q31 9.7 28 11.3L18 16.8Q16 17.9 14 16.8L4 11.3Q1 9.7 4 8.1Z">
+                <Path.Fill>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0.9,1">
+                        <GradientStop Color="#44D9AB" Offset="0"/>
+                        <GradientStop Color="#04926F" Offset="1"/>
+                    </LinearGradientBrush>
+                </Path.Fill>
+            </Path>
+        </Canvas>
+    </Viewbox>
+</UserControl>

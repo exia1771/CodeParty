@@ -2345,9 +2345,7 @@ internal static partial class ConversationBranchChecks
                 var dictionary = new ResourceDictionary { Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{palette}.xaml") };
                 Application.Current.Resources.MergedDictionaries.Add(dictionary);
                 Drain();
-                var card = (FrameworkElement)popupContent.FindName("CardRoot");
-                Assert(Equals(card.GetValue(Control.BackgroundProperty), Application.Current.FindResource("Brush.Liquid.Floating"))
-                    || card is LiquidBorder { Background: { } bg } && bg is not null,
+                Assert(Equals(popupContent.Paper.Background, Application.Current.FindResource("Brush.Surface.Card")),
                     "popup card did not resolve theme background resource");
                 SaveElement(popupContent, screenshots, name);
                 Application.Current.Resources.MergedDictionaries.Remove(dictionary);
@@ -2461,7 +2459,7 @@ internal static partial class ConversationBranchChecks
                 && popup.EffortText == "low", "group member catalog/effort did not populate");
 
             var steps = popup.EffortSteps.ToArray();
-            var effortHost = (FrameworkElement)popupContent.FindName("EffortBarHost");
+            var effortHost = Descendants<ModelEffortTrack>(popupContent).Single(track => ReferenceEquals(track.DataContext, targetFriend));
             var source = PresentationSource.FromVisual(effortHost) ?? PresentationSource.FromVisual(window)!;
             effortHost.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Right) { RoutedEvent = UIElement.PreviewKeyDownEvent });
             WaitFor(() => popup.EffortText == "medium" && popup.HasDraft, "keyboard Right effort draft");

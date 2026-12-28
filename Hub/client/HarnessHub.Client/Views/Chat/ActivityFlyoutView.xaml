@@ -9,6 +9,7 @@
              xmlns:sys="clr-namespace:System;assembly=System.Runtime"
              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:chat="clr-namespace:HarnessHub.Client.Views.Chat"
              xmlns:work="clr-namespace:HarnessHub.Client.ViewModels.Overview.Work"
              Focusable="False">
     <UserControl.Resources>
@@ -254,32 +255,6 @@
                 </DockPanel>
             </DockPanel>
         </controls:LiquidBorder>
-        <!-- 像普通窗口一样从四边和四角拉伸（2026-11-08 用户：“不要使用右下角的按钮进行拉伸，太难用了，就改成普通窗口那样鼠标移动到边上进行拉伸”）。
-             隐形的边缘条一半压在边框内、一半伸到阴影边距里，指针移上去显示对应的缩放光标；标题空白处仍可拖动。Tag = 拉伸的边。 -->
-        <Grid x:Name="ResizeEdges" Panel.ZIndex="5">
-            <Grid.Resources>
-                <Style TargetType="Thumb">
-                    <Setter Property="Focusable" Value="False" />
-                    <Setter Property="Template">
-                        <Setter.Value>
-                            <ControlTemplate TargetType="Thumb">
-                                <Border Background="Transparent" />
-                            </ControlTemplate>
-                        </Setter.Value>
-                    </Setter>
-                    <EventSetter Event="DragStarted" Handler="OnResizeStarted" />
-                    <EventSetter Event="DragDelta" Handler="OnResizeDrag" />
-                    <EventSetter Event="DragCompleted" Handler="OnResizeCompleted" />
-                </Style>
-            </Grid.Resources>
-            <Thumb Tag="Left" Width="8" Margin="-4,12,0,12" HorizontalAlignment="Left" Cursor="SizeWE" />
-            <Thumb Tag="Right" Width="8" Margin="0,12,-4,12" HorizontalAlignment="Right" Cursor="SizeWE" />
-            <Thumb Tag="Top" Height="8" Margin="12,-4,12,0" VerticalAlignment="Top" Cursor="SizeNS" />
-            <Thumb Tag="Bottom" Height="8" Margin="12,0,12,-4" VerticalAlignment="Bottom" Cursor="SizeNS" />
-            <Thumb Tag="TopLeft" Width="16" Height="16" Margin="-4,-4,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" Cursor="SizeNWSE" />
-            <Thumb Tag="TopRight" Width="16" Height="16" Margin="0,-4,-4,0" HorizontalAlignment="Right" VerticalAlignment="Top" Cursor="SizeNESW" />
-            <Thumb Tag="BottomLeft" Width="16" Height="16" Margin="-4,0,0,-4" HorizontalAlignment="Left" VerticalAlignment="Bottom" Cursor="SizeNESW" />
-            <Thumb Tag="BottomRight" Width="16" Height="16" Margin="0,0,-4,-4" HorizontalAlignment="Right" VerticalAlignment="Bottom" Cursor="SizeNWSE" />
-        </Grid>
+        <chat:PopupResizeEdges x:Name="ResizeEdges" Panel.ZIndex="5" />
     </Grid>
 </UserControl>

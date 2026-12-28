@@ -1576,19 +1576,19 @@ internal static partial class WorkPanelChecks
             var start = ScreenBounds();
             var startPointer = new Point(horizontal < 0 ? start.Left : horizontal > 0 ? start.Right : start.Left + start.Width / 2,
                 vertical < 0 ? start.Top : vertical > 0 ? start.Bottom : start.Top + start.Height / 2);
-            flyout.BeginResize(edge, startPointer);
+            flyout.ResizeEdges.BeginResize(edge, startPointer);
             Drain();
             AssertBounds(start, $"{edge} jumped when the drag began");
             foreach (var inset in new[] { 12, 24, 24, 12, 0 })
             {
-                flyout.ResizeTo(startPointer + new Vector(-horizontal * inset, -vertical * inset));
+                flyout.ResizeEdges.ResizeTo(startPointer + new Vector(-horizontal * inset, -vertical * inset));
                 Drain();
                 var width = start.Width - (horizontal == 0 ? 0 : inset);
                 var height = start.Height - (vertical == 0 ? 0 : inset);
                 AssertBounds(new Rect(horizontal < 0 ? start.Right - width : start.Left,
                     vertical < 0 ? start.Bottom - height : start.Top, width, height), $"{edge} moved an edge beyond the pointer");
             }
-            flyout.CompleteResize();
+            flyout.ResizeEdges.CompleteResize();
         }
 
         var bounds = ScreenBounds();
@@ -1597,15 +1597,15 @@ internal static partial class WorkPanelChecks
         var pointer = new Point(bounds.Right, bounds.Top + bounds.Height / 2);
         var areaLimit = Math.Max(bounds.Width * bounds.Height, Math.Floor(monitor.Screen.Width * monitor.Screen.Height * 0.75));
         var limitedWidth = Math.Min(Math.Max(monitor.WorkArea.Right, bounds.Right) - bounds.Left, Math.Floor(areaLimit / bounds.Height));
-        flyout.BeginResize("Right", pointer);
-        flyout.ResizeTo(pointer + new Vector(10000, 0));
+        flyout.ResizeEdges.BeginResize("Right", pointer);
+        flyout.ResizeEdges.ResizeTo(pointer + new Vector(10000, 0));
         Drain();
         AssertBounds(new Rect(bounds.Left, bounds.Top, limitedWidth, bounds.Height), "a right drag past the screen boundary pushed the opposite edge");
-        flyout.ResizeTo(pointer + new Vector(-16, 0));
+        flyout.ResizeEdges.ResizeTo(pointer + new Vector(-16, 0));
         Drain();
         AssertBounds(new Rect(bounds.Left, bounds.Top, bounds.Width - 16, bounds.Height), "reversing the right drag after hitting the screen boundary jumped");
-        flyout.ResizeTo(pointer);
-        flyout.CompleteResize();
+        flyout.ResizeEdges.ResizeTo(pointer);
+        flyout.ResizeEdges.CompleteResize();
         Drain();
         AssertBounds(bounds, "the final drag update was lost on release");
         Console.WriteLine("PASS: physical screen bounds follow all eight flyout resize handles, including repeated coordinates, reversal and screen limits");

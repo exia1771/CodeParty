@@ -2692,9 +2692,8 @@
                                             </Style>
                                         </Button.Style>
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <controls:HubIcon Kind="Settings" Width="13" Height="13" VerticalAlignment="Center" />
+                                            <controls:ModelPickerIcon Width="17" Height="17" VerticalAlignment="Center" />
                                             <TextBlock Text="{loc:T Chat.0433}" FontSize="12" FontWeight="Medium" Margin="5,0,0,0" VerticalAlignment="Center" />
-                                            <controls:HubIcon Kind="ChevronDown" Width="10" Height="10" Margin="4,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
                                         </StackPanel>
                                     </Button>
                                     <Button x:Name="SessionPermissionsButton" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="0,0,4,0"

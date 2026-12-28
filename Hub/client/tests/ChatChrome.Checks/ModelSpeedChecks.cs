@@ -127,25 +127,15 @@ internal static class ModelSpeedChecks
         try
         {
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            var row = (Grid)view.FindName("EffortHeaderRow");
-            var button = (Button)view.FindName("ModelSpeedButton");
-            var titleText = (TextBlock)view.FindName("EffortHeaderTitleText");
-            var effortHost = (FrameworkElement)view.FindName("EffortBarHost");
-            var sweep = (Border)view.FindName("SpeedSweep");
-            var buttonIcon = (HubIcon)view.FindName("SpeedBolt");
-            var speedLabel = (TextBlock)view.FindName("SpeedLabel");
+            var track = ModelPickerWindowChecks.Track(view);
+            var button = track.ModelSpeedButton;
+            var buttonIcon = track.SpeedBolt;
             var allowMotion = !Motion.IsReduced && !SystemParameters.HighContrast;
-            var badge = FindSpeedIcon(view, "FriendSpeedIcon") ?? throw new InvalidOperationException("Friend speed icon missing");
             ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
             var overflowBadge = FindSpeedIcon(overflow, "OverflowModelSpeed") ?? throw new InvalidOperationException("Overflow speed icon missing");
-            var speedPoint = button.TranslatePoint(new Point(0, 0), view);
-            var trackPoint = effortHost.TranslatePoint(new Point(0, 0), view);
-            Assert(row.Children.Count == 2 && row.Children.Contains(button)
-                && titleText.Text == Loc.T("Chat.0728") && speedLabel.Text == Loc.T("Chat.ModelPicker.Fast")
-                && button.IsVisible && button.Focusable && AutomationProperties.GetName(button).Contains("Standard")
-                && speedPoint.Y + button.ActualHeight <= trackPoint.Y && speedPoint.X > trackPoint.X
-                && !view.IsSpeedFlowActive && sweep.Background is null,
-                "the labeled speed switch should be above the segments, across from the effort title");
+            Assert(button.IsVisible && button.Focusable && AutomationProperties.GetName(button).Contains("Standard")
+                && track.State?.HasSpeed == true && !track.IsSpeedFlowActive,
+                "the member's standard speed option should be visible beside its effort thumb");
             var tooltip = (ToolTip)button.ToolTip;
             tooltip.PlacementTarget = button;
             var tooltipContent = (StackPanel)tooltip.Content;
@@ -153,20 +143,20 @@ internal static class ModelSpeedChecks
             var description = (TextBlock)tooltipContent.Children[1];
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Assert(title.Text == "Standard" && description.Text.Contains("1x usage")
-                && buttonIcon.Kind == "Lightning" && !badge.IsVisible && !overflowBadge.IsVisible,
+                && buttonIcon.Kind == "Lightning" && !model.SelectedMember!.IsAccelerated && !overflowBadge.IsVisible,
                 "Standard should show the outline selector icon and no friend speed badges");
 
             Assert(picker.ServiceTierChoices.Select(choice => choice.Value).SequenceEqual(
                 [ModelServiceTiers.Standard, ModelServiceTiers.Fast, ModelServiceTiers.Ultrafast]), "cycle order must follow speed");
             await InvokeSpeedAsync();
             Assert(writes == 0 && model.CanApply && picker.DraftServiceTier == ModelServiceTiers.Fast
-                && picker.ConfirmedServiceTier == ModelServiceTiers.Standard && badge.IsVisible
+                && picker.ConfirmedServiceTier == ModelServiceTiers.Standard && model.SelectedMember!.IsAccelerated
                 && !overflowBadge.IsVisible && buttonIcon.Kind == "LightningFast"
                 && title.Text == "Fast" && description.Text.Contains("1.5x speed, 2x usage"), "Fast cycle should update only preview and its tooltip");
             await CheckSpeedMotion(TimeSpan.FromMilliseconds(1800));
             await InvokeSpeedAsync();
             Assert(title.Text == "Ultrafast" && description.Text.Contains("4.5x speed, 6x usage") && description.Text.Contains("2027-02-28")
-                && buttonIcon.Kind == "LightningUltrafast" && speedLabel.Text == Loc.T("Chat.ModelPicker.Ultrafast") && badge.IsVisible && writes == 0,
+                && buttonIcon.Kind == "LightningUltrafast" && model.SelectedMember!.IsAccelerated && writes == 0,
                 "Ultrafast needs its own label, icon and usage tooltip");
             await CheckSpeedMotion(TimeSpan.FromMilliseconds(720));
 
@@ -174,13 +164,13 @@ internal static class ModelSpeedChecks
             {
                 if (!allowMotion)
                 {
-                    Assert(!view.IsSpeedFlowActive && sweep.Background is null, "motion is disabled but speed animation still runs");
+                    Assert(!track.IsSpeedFlowActive, "motion is disabled but speed animation still runs");
                     return;
                 }
-                var offset = view.SpeedFlowOffset;
+                var offset = track.SpeedFlowOffset;
                 var selected = model.SelectedEffortIndex;
-                await UntilAsync(() => Math.Abs(view.SpeedFlowOffset - offset) > 0.05);
-                Assert(view.IsSpeedFlowActive && view.SpeedFlowPeriod == period && sweep.Background is LinearGradientBrush
+                await UntilAsync(() => Math.Abs(track.SpeedFlowOffset - offset) > 0.05);
+                Assert(track.IsSpeedFlowActive && track.SpeedFlowPeriod == period
                     && selected == model.SelectedEffortIndex, "speed animation period or selection changed unexpectedly");
             }
 
@@ -189,20 +179,20 @@ internal static class ModelSpeedChecks
             closeWindow.Content = closeView;
             closeWindow.Show();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            Assert(closeView.IsSpeedFlowActive == allowMotion && (!allowMotion || closeView.SpeedFlowPeriod == TimeSpan.FromMilliseconds(720)),
+            var closeTrack = ModelPickerWindowChecks.Track(closeView);
+            Assert(closeTrack.IsSpeedFlowActive == allowMotion && (!allowMotion || closeTrack.SpeedFlowPeriod == TimeSpan.FromMilliseconds(720)),
                 "a reopened picker did not respect motion settings");
             closeView.DataContext = null;
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            Assert(!closeView.IsSpeedFlowActive && closeView.SpeedFlowPeriod == TimeSpan.Zero
-                && Math.Abs(closeView.SpeedFlowOffset) < 0.01,
+            Assert(!closeTrack.IsSpeedFlowActive && closeTrack.SpeedFlowPeriod == TimeSpan.Zero
+                && Math.Abs(closeTrack.SpeedFlowOffset) < 0.01,
                 "Closing the picker popup did not stop and clear the speed animation");
             closeWindow.Close();
             await InvokeSpeedAsync();
             Assert(title.Text == "Standard" && !model.HasDraft && !model.CanApply && writes == 0,
                 "a full cycle back to inherited Standard should leave nothing to apply");
-            Assert(!view.IsSpeedFlowActive && view.SpeedFlowPeriod == TimeSpan.Zero
-                && sweep.Background is null
-                && Math.Abs(view.SpeedFlowOffset) < 0.01,
+            Assert(!track.IsSpeedFlowActive && track.SpeedFlowPeriod == TimeSpan.Zero
+                && Math.Abs(track.SpeedFlowOffset) < 0.01,
                 "Returning to Standard did not stop and clear the speed animation");
             await InvokeSpeedAsync();
 
@@ -213,7 +203,7 @@ internal static class ModelSpeedChecks
             await model.SaveAsync();
             Assert(writes == 1 && submitted is { Provider: "openai", ModelId: astra, ReasoningEffort: "high",
                     ServiceTier: ModelServiceTiers.Fast } && submitted.BranchId == branch
-                && picker.ConfirmedServiceTier is null && badge.IsVisible && !model.SelectedMember!.HasConfirmedAcceleration
+                && picker.ConfirmedServiceTier is null && model.SelectedMember!.IsAccelerated && !model.SelectedMember!.HasConfirmedAcceleration
                 && !overflowBadge.IsVisible && picker.StateText.Contains("空闲"),
                 "Save must submit one branch-scoped intent and wait for the busy receiver");
 
@@ -239,9 +229,9 @@ internal static class ModelSpeedChecks
             state = state with { Receipt = state.Receipt! with { ServiceTier = ModelServiceTiers.Fast } };
             await picker.RefreshAsync();
             Assert(!rowModel.IsSwitchingModel && !rowModel.HasPendingModelSwitch
-                && picker.ConfirmedServiceTier == ModelServiceTiers.Fast && badge is { IsVisible: true, Kind: "LightningFast" }
+                && picker.ConfirmedServiceTier == ModelServiceTiers.Fast && buttonIcon is { IsVisible: true, Kind: "LightningFast" }
                 && model.SelectedMember!.AccessibleName.Contains("Fast"),
-                $"matching applied receipt must confirm Fast (confirmed={picker.ConfirmedServiceTier ?? "null"}, badge={badge?.Kind}/{badge?.IsVisible}, state='{picker.StateText}', accessible='{model.SelectedMember?.AccessibleName}')");
+                $"matching applied receipt must confirm Fast (confirmed={picker.ConfirmedServiceTier ?? "null"}, badge={buttonIcon.Kind}/{buttonIcon.IsVisible}, state='{picker.StateText}', accessible='{model.SelectedMember?.AccessibleName}')");
             Assert(overflowBadge is { IsVisible: true, Kind: "LightningFast" } &&
                 AutomationProperties.GetName(overflowBadge) == "Fast",
                 "confirmed Fast should appear in the message metrics and activity overflow");
@@ -253,7 +243,7 @@ internal static class ModelSpeedChecks
                 Receipt = state.Receipt! with { ServiceTier = ModelServiceTiers.Ultrafast }
             };
             await picker.RefreshAsync();
-            Assert(badge is { IsVisible: true, Kind: "LightningUltrafast" }, "a confirmed Ultrafast receipt needs the double bolt");
+            Assert(buttonIcon is { IsVisible: true, Kind: "LightningUltrafast" }, "a confirmed Ultrafast receipt needs the double bolt");
             Assert(overflowBadge.Kind == "LightningUltrafast",
                 "Ultrafast should update the activity badge");
             ModelPickerWindowChecks.Save(window, screenshots, "model-speed-ultrafast.png");
@@ -336,17 +326,17 @@ internal static class ModelSpeedChecks
             await picker.RefreshAsync();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Assert(button is { IsVisible: true, IsEnabled: true, Focusable: true }
-                && buttonIcon.Kind == "Lightning" && title.Text == "Standard" && titleText.Text == Loc.T("Chat.0728")
+                && buttonIcon.Kind == "Lightning" && title.Text == "Standard"
                 && model.ActiveStateText == "会话尚未启动" && model.EffortSteps.Single(step => step.IsCurrent).Value == "high"
                 && !model.HasDraft && !model.CanApply && picker.ConfirmedServiceTier is null
-                && !badge!.IsVisible && !overflowBadge.IsVisible,
+                && !model.SelectedMember!.IsAccelerated && !overflowBadge.IsVisible,
                 "the first-session preview must expose speed without creating or confirming an override");
             ModelPickerWindowChecks.Save(window, screenshots, "model-speed-first-session.png");
 
             await InvokeSpeedAsync();
             Assert(buttonIcon.Kind == "LightningFast" && title.Text == "Fast" && model.CanApply
                 && picker.DraftModelId == sol && picker.DraftProvider is null && picker.DraftEffort == "high"
-                && picker.DraftServiceTier == ModelServiceTiers.Fast && writes == 1 && badge!.IsVisible,
+                && picker.DraftServiceTier == ModelServiceTiers.Fast && writes == 1 && model.SelectedMember!.IsAccelerated,
                 "cycling the first-session speed must stage the same model and effort without submitting");
             await InvokeSpeedAsync();
             Assert(buttonIcon.Kind == "Lightning" && !model.HasDraft && !model.CanApply && writes == 1,
@@ -362,7 +352,7 @@ internal static class ModelSpeedChecks
             };
             await picker.RefreshAsync();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            Assert(buttonIcon.Kind == "LightningFast" && title.Text == "Fast" && !model.HasDraft && !badge!.IsVisible,
+            Assert(buttonIcon.Kind == "LightningFast" && title.Text == "Fast" && !model.HasDraft && !model.SelectedMember!.IsAccelerated,
                 "the native default speed must be previewed, not mistaken for confirmed acceleration");
             await InvokeSpeedAsync();
             Assert(buttonIcon.Kind == "Lightning" && picker.DraftServiceTier == ModelServiceTiers.Standard && model.CanApply,

@@ -10,38 +10,43 @@
              Focusable="False"
              KeyboardNavigation.TabNavigation="Cycle"
              KeyboardNavigation.ControlTabNavigation="Cycle"
-             PreviewKeyDown="OnPopupPreviewKeyDown">
+             PreviewKeyDown="OnPopupPreviewKeyDown" PreviewMouseDown="OnPreviewPress">
     <UserControl.Resources>
+      <ResourceDictionary>
+        <ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary Source="ModelBrandIcons.xaml"/>
+        </ResourceDictionary.MergedDictionaries>
         <Style x:Key="ModelFriendRowContainer" TargetType="ListBoxItem">
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
-            <Setter Property="ToolTip" Value="{Binding MemberToolTip}" />
-            <Setter Property="ToolTipService.ShowsToolTipOnKeyboardFocus" Value="True" />
-            <Setter Property="Margin" Value="0,1" />
-            <Setter Property="Padding" Value="10,4" />
-            <Setter Property="MinHeight" Value="48" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
-                        <Grid Background="Transparent">
-                            <Border x:Name="Shadow" CornerRadius="10" Background="{DynamicResource Brush.Surface.Card}"
-                                    Effect="{DynamicResource Effect.Raised}" Visibility="Collapsed" />
-                            <Border x:Name="RowSurface" CornerRadius="10" BorderThickness="1" BorderBrush="Transparent" />
-                            <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" />
-                        </Grid>
+                        <Border x:Name="RowSurface" Background="Transparent" Padding="12,4" MinHeight="76"
+                                BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,0,0,1">
+                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="FlatChoice" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="Padding" Value="4,1"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Face" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="RowSurface" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Surface.SelectedRow}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}"/>
                             </Trigger>
-                            <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="Shadow" Property="Visibility" Value="Visible" />
-                                <Setter TargetName="RowSurface" Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-                                <Setter TargetName="RowSurface" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
-                            </Trigger>
-                            <DataTrigger Binding="{Binding IsCompactLeftRail, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
-                                <Setter Property="Padding" Value="0,4" />
-                            </DataTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -50,29 +55,42 @@
         <Style x:Key="ModelChoiceRowButton" TargetType="Button">
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="MinHeight" Value="36" />
+            <Setter Property="MinHeight" Value="53" />
+            <Setter Property="Margin" Value="0,0,0,1" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
             <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Row" CornerRadius="8" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" Padding="9,5">
-                            <DockPanel>
-                                <controls:HubIcon x:Name="SelectionCheck" DockPanel.Dock="Right" Kind="Check" Width="16" Height="16" Margin="8,0,0,0"
+                        <Border x:Name="Row" CornerRadius="10" Background="Transparent" Padding="10,7">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="30"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="24"/>
+                                </Grid.ColumnDefinitions>
+                                <ContentControl x:Name="OptionBrand" Style="{StaticResource ModelBrand}" Content="{Binding Brand}"
+                                                Width="19" Height="19" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <TextBlock x:Name="ModelTitle" Text="{Binding Title}" FontSize="{DynamicResource Size.MenuMedium}"
+                                               FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="ModelId" Text="{Binding ModelId}" Foreground="{DynamicResource Brush.TextMuted}"
+                                               FontSize="{DynamicResource Size.MenuSub}" Margin="0,1,0,0" TextWrapping="Wrap"
+                                               Visibility="{Binding HasSubtitle, Converter={StaticResource VisibleWhen}}"/>
+                                </StackPanel>
+                                <controls:HubIcon x:Name="SelectionCheck" Grid.Column="2" Kind="Check" Width="17" Height="17"
+                                                  HorizontalAlignment="Right" VerticalAlignment="Center"
                                                   Foreground="{DynamicResource Brush.AccentStrong}" Visibility="Collapsed" />
-                                <TextBlock Text="{Binding ModelId}" FontSize="{DynamicResource Size.Menu}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                            </DockPanel>
+                            </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Hover}" />
                             </Trigger>
                             <DataTrigger Binding="{Binding IsHighlighted}" Value="True">
-                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Surface.SelectedRow}" />
-                                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
                                 <Setter TargetName="SelectionCheck" Property="Visibility" Value="Visible" />
                                 <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-                                <Setter Property="FontWeight" Value="SemiBold" />
                             </DataTrigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Cursor" Value="Arrow" />
@@ -83,125 +101,6 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <!-- 分段沿用 Secondary.SegmentedListItem 的留白与选中面，保留目录项自带的选择命令。 -->
-        <Style x:Key="EffortStepButton" TargetType="Button">
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FontSize" Value="{DynamicResource Size.MenuSub}" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-            <Setter Property="Margin" Value="1" />
-            <Setter Property="MinHeight" Value="28" />
-            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Grid Background="Transparent">
-                            <Border x:Name="Shadow" CornerRadius="6" Background="{DynamicResource Brush.Surface.Card}"
-                                    Visibility="Collapsed" Effect="{DynamicResource Effect.Raised}" />
-                            <Border x:Name="Pill" CornerRadius="6" BorderThickness="1.5" BorderBrush="Transparent" />
-                            <TextBlock Text="{Binding DisplayName}" Margin="7,2" TextTrimming="CharacterEllipsis"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            <Ellipse x:Name="SpeedDot" Width="5" Height="5" HorizontalAlignment="Right" VerticalAlignment="Top"
-                                     Margin="0,4,4,0" Fill="{DynamicResource Brush.Presence.Waiting}" Visibility="Collapsed" />
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                            </Trigger>
-                            <DataTrigger Binding="{Binding IsCurrent}" Value="True">
-                                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-                                <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
-                                <Setter TargetName="Shadow" Property="Visibility" Value="Visible" />
-                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                                <Setter Property="FontWeight" Value="SemiBold" />
-                            </DataTrigger>
-                            <MultiDataTrigger>
-                                <MultiDataTrigger.Conditions>
-                                    <Condition Binding="{Binding IsCurrent}" Value="True" />
-                                    <Condition Binding="{Binding DataContext.IsAccelerated, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True" />
-                                </MultiDataTrigger.Conditions>
-                                <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource Brush.Presence.Waiting}" />
-                                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-                            </MultiDataTrigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Cursor" Value="Arrow" />
-                                <Setter Property="Opacity" Value="0.68" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style x:Key="SpeedToggle" TargetType="Button">
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-            <Setter Property="FontSize" Value="{DynamicResource Size.MenuSub}" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border CornerRadius="7" MinHeight="26" Padding="9,2" Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
-                            <ContentPresenter VerticalAlignment="Center" />
-                        </Border>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsAccelerated}" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
-                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Presence.Waiting}" />
-                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                    <Setter Property="FontWeight" Value="SemiBold" />
-                </DataTrigger>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                </Trigger>
-                <Trigger Property="IsEnabled" Value="False">
-                    <Setter Property="Cursor" Value="Arrow" />
-                    <Setter Property="Opacity" Value="0.68" />
-                </Trigger>
-            </Style.Triggers>
-        </Style>
-        <Style x:Key="ModelPickerSplitter" TargetType="GridSplitter">
-            <Setter Property="Width" Value="6" />
-            <Setter Property="HorizontalAlignment" Value="Center" />
-            <Setter Property="VerticalAlignment" Value="Stretch" />
-            <Setter Property="Margin" Value="-3,0" />
-            <Setter Property="ResizeBehavior" Value="PreviousAndNext" />
-            <Setter Property="ResizeDirection" Value="Columns" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Focusable" Value="True" />
-            <Setter Property="Cursor" Value="SizeWE" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="GridSplitter">
-                        <Grid Background="Transparent">
-                            <Border Width="1" Background="{DynamicResource Brush.Border}" />
-                            <Border x:Name="Grip" Width="3" Height="32" CornerRadius="1.5" Background="{DynamicResource Brush.Accent}" Opacity="0" />
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Grip" Property="Opacity" Value="1" />
-                            </Trigger>
-                            <Trigger Property="IsDragging" Value="True">
-                                <Setter TargetName="Grip" Property="Opacity" Value="1" />
-                            </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Grip" Property="Opacity" Value="1" />
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Cursor" Value="Arrow" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
         <Style x:Key="SearchInputBox" TargetType="TextBox">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
@@ -215,7 +114,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
                         <Grid Background="Transparent">
-                            <TextBlock x:Name="Placeholder" Text="{loc:T Chat.0723}" VerticalAlignment="Center" Margin="2,0,0,0"
+                            <TextBlock x:Name="Placeholder" Text="{TemplateBinding Tag}" VerticalAlignment="Center" Margin="2,0,0,0"
                                        Foreground="{DynamicResource Brush.TextSubtle}" IsHitTestVisible="False" Visibility="Collapsed"
                                        TextTrimming="CharacterEllipsis" />
                             <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="Center" />
@@ -229,183 +128,158 @@
                 </Setter.Value>
             </Setter>
         </Style>
+      </ResourceDictionary>
     </UserControl.Resources>
-
-    <controls:LiquidBorder x:Name="CardRoot" Style="{StaticResource MemberPanelSurface}" Background="{DynamicResource Brush.Surface.Card}" CornerRadius="12"
-                           Margin="12" Width="640" Height="400"
-                           Effect="{DynamicResource Effect.Floating}">
-        <Grid>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-            </Grid.RowDefinitions>
-
-            <!-- 弹窗里不再有顶部标题行（2026-12-18 Exia：“移除红框标题吧，没啥用也不好看”）：搜索和选项直接从卡片顶部开始。
-                 只有独立窗口宿主（FillsHost）保留一条无标题的拖拽区，用来移动窗口和最小化。 -->
-            <Border x:Name="PickerHeader" Grid.Row="0" Padding="16,6,10,6" Background="Transparent"
-                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1"
-                    PreviewMouseLeftButtonDown="OnHeaderMouseDown"
-                    Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource VisibleWhen}}">
-                <DockPanel LastChildFill="False">
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button x:Name="MinimizeButton" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="8,0,0,0"
-                                VerticalAlignment="Center" Command="{x:Static SystemCommands.MinimizeWindowCommand}"
-                                Content="&#xE921;" FontFamily="{DynamicResource Font.Icon}" FontSize="12" ToolTip="{loc:T Ui.0123}"
-                                AutomationProperties.Name="{loc:T Ui.0123}" Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
-                    </StackPanel>
+    <Grid x:Name="CardRoot" Margin="12">
+      <Border x:Name="Paper" Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}"
+              BorderThickness="1" CornerRadius="19" Effect="{DynamicResource Effect.Floating}"/>
+      <Grid x:Name="LayoutRoot" Margin="14,12" ClipToBounds="True">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <DockPanel x:Name="PickerHeader" Margin="10,5,10,13" Background="Transparent" PreviewMouseLeftButtonDown="OnHeaderMouseDown">
+            <controls:ModelPickerIcon Width="29" Height="29" VerticalAlignment="Center"/>
+            <TextBlock Text="{loc:T Chat.ModelPicker.Title}" Margin="6,0,8,0" FontWeight="SemiBold" FontSize="19"
+                       Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center"/>
+            <Button x:Name="MinimizeButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="6,0,0,0"
+                    Command="{x:Static SystemCommands.MinimizeWindowCommand}" Content="&#xE921;" FontFamily="{DynamicResource Font.Icon}"
+                    FontSize="12" ToolTip="{loc:T Ui.0123}" AutomationProperties.Name="{loc:T Ui.0123}"
+                    Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource VisibleWhen}}"/>
+            <Border HorizontalAlignment="Right" Width="{Binding SearchWidth, ElementName=Root}" Height="35" CornerRadius="10"
+                    Padding="10,0,4,0" Background="{DynamicResource Brush.Surface.Sunken}">
+                <DockPanel>
+                    <controls:HubIcon Kind="Search" Width="15" Height="15" Margin="0,0,6,0" Foreground="{DynamicResource Brush.TextMuted}"/>
+                    <Button x:Name="ClearFriend" DockPanel.Dock="Right" Visibility="Collapsed" Width="23" Height="24" Click="ClearFriendClick"
+                            Style="{StaticResource IconButton}" AutomationProperties.Name="{loc:T Chat.0726}">
+                        <controls:HubIcon Kind="Close" Width="12" Height="12"/>
+                    </Button>
+                    <TextBox x:Name="FriendSearch" Style="{StaticResource SearchInputBox}" Tag="{loc:T Chat.ModelPicker.Find}"
+                             AutomationProperties.Name="{loc:T Chat.ModelPicker.Find}" TextChanged="FilterChanged" PreviewKeyDown="OnFriendKeyDown"/>
                 </DockPanel>
             </Border>
-
-            <!-- 双栏主体：左选好友 + 可拖动分隔线 + 右侧滚动目录与思考级别 -->
-            <Grid x:Name="SplitBody" Grid.Row="1" SizeChanged="OnSplitBodySizeChanged">
+        </DockPanel>
+        <Border Grid.Row="1" CornerRadius="10" Padding="12,8" Background="{DynamicResource Brush.Surface.Sunken}"
+                Visibility="{Binding IsNarrow, ElementName=Root, Converter={StaticResource CollapsedWhen}}">
+            <Grid TextElement.FontSize="{DynamicResource Size.Menu}" TextElement.Foreground="{DynamicResource Brush.TextMuted}">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="LeftColumn" Width="216" MinWidth="60" MaxWidth="480" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition x:Name="RightColumn" Width="*" MinWidth="216" />
+                    <ColumnDefinition Width="18*"/><ColumnDefinition Width="28*"/><ColumnDefinition Width="54*"/>
                 </Grid.ColumnDefinitions>
-
-                <Border x:Name="LeftPaneBorder" Background="{DynamicResource Brush.Glass.FillSolid}" CornerRadius="11,0,0,11"
-                        Padding="8" SizeChanged="OnLeftPaneSizeChanged">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="{loc:T Ui.0046}"/>
+                    <Border CornerRadius="5" Background="{DynamicResource Brush.BorderHairline}" Margin="6,0,0,0" MinWidth="18" Padding="3,0">
+                        <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="{DynamicResource Size.MenuCompact}"
+                                   Text="{Binding Items.Count, ElementName=MemberList}"/>
+                    </Border>
+                </StackPanel>
+                <TextBlock Grid.Column="1" Text="{loc:T Chat.0433}"/>
+                <TextBlock Grid.Column="2" Text="{loc:T Chat.0728}" Margin="6,0,0,0"/>
+            </Grid>
+        </Border>
+        <ListBox x:Name="MemberList" Grid.Row="2" Background="Transparent" BorderThickness="0" Padding="0"
+                 ItemContainerStyle="{StaticResource ModelFriendRowContainer}" SelectionChanged="OnRowSelected"
+                 SelectedItem="{Binding SelectedMember, Mode=OneWay}"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                 ScrollViewer.CanContentScroll="False" AutomationProperties.Name="{loc:T Chat.0724}">
+            <ListBox.ItemTemplate>
+                <DataTemplate>
                     <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="*" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <ListBox x:Name="MemberList" Background="Transparent" BorderThickness="0" Padding="0"
-                                 ItemsSource="{Binding Members}" SelectedItem="{Binding SelectedMember, Mode=TwoWay}"
-                                 ItemContainerStyle="{StaticResource ModelFriendRowContainer}"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                                 ScrollViewer.CanContentScroll="False" AutomationProperties.Name="{loc:T Chat.0724}">
-                            <ListBox.ItemTemplate>
-                                <DataTemplate>
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <controls:Avatar Size="30" VerticalAlignment="Center" Initial="{Binding Member.Initial}"
-                                                         StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
-                                                         ImageSource="{Binding Member.AvatarImage}" Connection="{Binding Member.ConnectionDot}"
-                                                         ConnectionText="{Binding AvatarConnectionText}" HasPendingModelSwitch="{Binding HasPendingModelSwitch}">
-                                            <controls:Avatar.Style>
-                                                <Style TargetType="controls:Avatar" BasedOn="{StaticResource {x:Type controls:Avatar}}">
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding IsOffline}" Value="True">
-                                                            <Setter Property="Opacity" Value="0.55" />
-                                                        </DataTrigger>
-                                                        <DataTrigger Binding="{Binding IsCompactLeftRail, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
-                                                            <Setter Property="Grid.ColumnSpan" Value="2" />
-                                                            <Setter Property="HorizontalAlignment" Value="Center" />
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </controls:Avatar.Style>
-                                        </controls:Avatar>
-                                        <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center"
-                                                    Visibility="{Binding IsCompactLeftRail, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource CollapsedWhen}}">
-                                            <TextBlock Text="{Binding Name}" FontSize="{DynamicResource Size.Menu}" TextTrimming="CharacterEllipsis">
-                                                <TextBlock.Style>
-                                                    <Style TargetType="TextBlock">
-                                                        <Setter Property="FontWeight" Value="SemiBold" />
-                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding IsOffline}" Value="True">
-                                                                <Setter Property="FontWeight" Value="Normal" />
-                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </TextBlock.Style>
-                                            </TextBlock>
-                                            <DockPanel Margin="0,1,0,0">
-                                                <controls:HubIcon x:Name="FriendSpeedIcon" Kind="{Binding SpeedIcon}" Width="12" Height="12"
-                                                                  Margin="0,0,4,0" Foreground="{DynamicResource Brush.Presence.Waiting}"
-                                                                  Visibility="{Binding IsAccelerated, Converter={StaticResource VisibleWhen}}" />
-                                                <controls:MarqueeText>
-                                                    <controls:MarqueeText.Style>
-                                                        <Style TargetType="controls:MarqueeText">
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
-                                                                    <Setter Property="IsActive" Value="True" />
-                                                                </DataTrigger>
-                                                                <DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
-                                                                    <Setter Property="IsActive" Value="True" />
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </controls:MarqueeText.Style>
-                                                    <TextBlock Text="{Binding Subtitle}" FontSize="{DynamicResource Size.MenuCompact}" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                                </controls:MarqueeText>
-                                            </DockPanel>
-                                        </StackPanel>
-                                    </Grid>
-                                </DataTemplate>
-                            </ListBox.ItemTemplate>
-                        </ListBox>
-                        <Button x:Name="ToggleMemberRail" Grid.Row="1" Width="28" Height="28" Margin="4,2,0,0" Click="OnToggleMemberRail">
-                            <StackPanel Orientation="Horizontal">
-                                <StackPanel.Style>
-                                    <Style TargetType="StackPanel">
-                                        <Setter Property="FlowDirection" Value="LeftToRight" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsCompactLeftRail, ElementName=Root}" Value="True">
-                                                <Setter Property="FlowDirection" Value="RightToLeft" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </StackPanel.Style>
-                                <controls:HubIcon Kind="ChevronLeft" Width="13" Height="13" Margin="0,0,-6,0" />
-                                <controls:HubIcon Kind="ChevronLeft" Width="13" Height="13" />
-                            </StackPanel>
-                            <Button.Style>
-                                <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
-                                    <Setter Property="HorizontalAlignment" Value="Left" />
-                                    <Setter Property="ToolTip" Value="{loc:T Chat.ModelPicker.Collapse}" />
-                                    <Setter Property="AutomationProperties.Name" Value="{loc:T Chat.ModelPicker.Collapse}" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsCompactLeftRail, ElementName=Root}" Value="True">
-                                            <Setter Property="HorizontalAlignment" Value="Center" />
-                                            <Setter Property="ToolTip" Value="{loc:T Chat.ModelPicker.Expand}" />
-                                            <Setter Property="AutomationProperties.Name" Value="{loc:T Chat.ModelPicker.Expand}" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Button.Style>
-                        </Button>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition x:Name="FriendColumn" Width="18*"/>
+                            <ColumnDefinition x:Name="ModelColumn" Width="28*"/>
+                            <ColumnDefinition x:Name="TrackColumn" Width="54*"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <Grid Margin="0,0,4,0" ToolTip="{Binding MemberToolTip}" VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <controls:Avatar x:Name="Portrait" Size="37" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
+                                             ImageSource="{Binding Member.AvatarImage}" Connection="{Binding Member.ConnectionDot}"
+                                             ConnectionText="{Binding AvatarConnectionText}" HasPendingModelSwitch="{Binding HasPendingModelSwitch}"/>
+                            <controls:MarqueeText Grid.Column="1" Margin="9,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="{DynamicResource Size.MenuSubtitle}" Foreground="{DynamicResource Brush.Text}"/>
+                            </controls:MarqueeText>
+                        </Grid>
+                        <StackPanel Grid.Column="1" Margin="-4,0,1,0" VerticalAlignment="Center">
+                            <Button x:Name="PickModel" Style="{StaticResource FlatChoice}" Click="ChangeModelClick" ToolTip="{Binding MemberToolTip}"
+                                    AutomationProperties.Name="{Binding AccessibleName}" MinHeight="26">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="22"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <ContentControl x:Name="Brand" Content="{Binding Row.Brand}" Style="{StaticResource ModelBrand}" HorizontalAlignment="Left"/>
+                                    <controls:MarqueeText Grid.Column="1" VerticalAlignment="Center" IsActive="{Binding IsKeyboardFocused, ElementName=PickModel}">
+                                        <TextBlock Text="{Binding Row.DisplayName}" FontSize="{DynamicResource Size.MenuSubtitle}" FontWeight="SemiBold"/>
+                                    </controls:MarqueeText>
+                                </Grid>
+                            </Button>
+                            <Button x:Name="PlayNote" Style="{StaticResource FlatChoice}" Click="PlayClick" Tag="{Binding ElementName=EffortBarHost}"
+                                    AutomationProperties.Name="{Binding Tone.Description, ElementName=EffortBarHost}"
+                                    ToolTip="{Binding Tone.Description, ElementName=EffortBarHost}" MinHeight="23">
+                                <Grid TextElement.FontSize="{DynamicResource Size.MenuCompact}" TextElement.Foreground="{DynamicResource Brush.TextMuted}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="22"/>
+                                        <ColumnDefinition Width="23"/>
+                                        <ColumnDefinition Width="61"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Canvas x:Name="NoteGlyph" Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                            RenderTransformOrigin=".5,.89" RenderTransform="{Binding Note.Transform, ElementName=EffortBarHost}">
+                                        <Ellipse Canvas.Left="3" Canvas.Top="10.3" Width="7" Height="5" RenderTransformOrigin=".5,.5"
+                                                 Fill="{Binding Note.Fill, ElementName=EffortBarHost}">
+                                            <Ellipse.RenderTransform><RotateTransform Angle="-20"/></Ellipse.RenderTransform>
+                                        </Ellipse>
+                                        <Path Data="M9.5 12V2.5L13.5 4" Stroke="{Binding Note.Fill, ElementName=EffortBarHost}"
+                                              StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                    </Canvas>
+                                    <TextBlock x:Name="NoteName" Grid.Column="1" Text="{Binding Tone.Note, ElementName=EffortBarHost}"
+                                               Foreground="{Binding Note.Ink, ElementName=EffortBarHost}" FontSize="12" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="TempoName" Grid.Column="2" FontStyle="Italic" FontFamily="Georgia" FontSize="12"
+                                               VerticalAlignment="Center" Text="{Binding Tone.Tempo, ElementName=EffortBarHost}"/>
+                                    <TextBlock x:Name="TempoBpm" Grid.Column="3" VerticalAlignment="Center" FontSize="10.5"
+                                               Text="{Binding Tone.Bpm, ElementName=EffortBarHost, StringFormat={}{0} BPM}"/>
+                                </Grid>
+                            </Button>
+                        </StackPanel>
+                        <chat:ModelEffortTrack x:Name="EffortBarHost" Grid.Column="2" State="{Binding Row}" VerticalAlignment="Center" Margin="3,0,0,0"/>
                     </Grid>
-                </Border>
-                <!-- 可拖动左右栏分隔线 -->
-                <GridSplitter x:Name="PaneSplitter" Grid.Column="1" Panel.ZIndex="2"
-                              Style="{StaticResource ModelPickerSplitter}"
-                              DragStarted="OnSplitterDragStarted"
-                              DragDelta="OnSplitterDragDelta"
-                              DragCompleted="OnSplitterDragCompleted"
-                              PreviewKeyDown="OnSplitterPreviewKeyDown"
-                              KeyUp="OnSplitterKeyUp"
-                              LostKeyboardFocus="OnSplitterLostKeyboardFocus"
-                              AutomationProperties.Name="{loc:T Chat.0725}" />
-
-                <!-- 右栏：搜索 + 可滚动模型目录 + 思考级别 -->
-                <Grid Grid.Column="2">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-
-                    <!-- 搜索框 -->
-                    <Border x:Name="SearchBoxFrame" Grid.Row="0" Margin="12,12,12,6" CornerRadius="9" Padding="10,2,3,2"
-                            Background="{DynamicResource Brush.Surface.Sunken}" BorderThickness="1">
-                        <Border.Style>
-                            <Style TargetType="Border">
-                                <Setter Property="BorderBrush" Value="Transparent" />
-                                <Style.Triggers>
-                                    <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                                        <Setter Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
-                                    </Trigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Border.Style>
+                    <DataTemplate.Triggers>
+                        <DataTrigger Binding="{Binding IsOffline}" Value="True">
+                            <Setter TargetName="PickModel" Property="Opacity" Value=".7"/>
+                            <Setter TargetName="Portrait" Property="Opacity" Value=".55"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding Tone, ElementName=EffortBarHost}" Value="{x:Null}">
+                            <Setter Property="Visibility" TargetName="PlayNote" Value="Collapsed"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding IsNarrow, RelativeSource={RelativeSource AncestorType=chat:ModelPickerPopupView}}" Value="True">
+                            <Setter TargetName="FriendColumn" Property="Width" Value="40*"/>
+                            <Setter TargetName="ModelColumn" Property="Width" Value="60*"/>
+                            <Setter TargetName="TrackColumn" Property="Width" Value="0"/>
+                            <Setter TargetName="EffortBarHost" Property="Grid.Row" Value="1"/>
+                            <Setter TargetName="EffortBarHost" Property="Grid.Column" Value="0"/>
+                            <Setter TargetName="EffortBarHost" Property="Grid.ColumnSpan" Value="3"/>
+                            <Setter TargetName="EffortBarHost" Property="Margin" Value="0,3,0,0"/>
+                        </DataTrigger>
+                    </DataTemplate.Triggers>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+        <TextBlock Grid.Row="2" Text="{loc:T Chat.ModelPicker.Empty}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center"
+                   VerticalAlignment="Center" Visibility="{Binding HasItems, ElementName=MemberList, Converter={StaticResource CollapsedWhen}}"/>
+        <StackPanel Grid.Row="3">
+            <TextBlock x:Name="OperationErrorText" Text="{Binding OperationErrorText}" FontSize="{DynamicResource Size.MenuSub}" TextWrapping="Wrap"
+                       Foreground="{DynamicResource Brush.Danger}" Margin="10,3" behaviors:LiveRegion.IsLive="True"
+                       Visibility="{Binding HasOperationError, Converter={StaticResource VisibleWhen}}"/>
+            <TextBlock x:Name="AudioError" Foreground="{DynamicResource Brush.Warning}" Visibility="Collapsed" Margin="10,3" behaviors:LiveRegion.IsLive="True"/>
+        </StackPanel>
+        <!-- Keep the menus inside the popup so moving keyboard focus doesn't dismiss the host. -->
+        <Canvas Grid.RowSpan="4" Panel.ZIndex="2">
+            <Border x:Name="CatalogCard" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+                <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <Border Grid.RowSpan="2" Background="{DynamicResource Brush.Surface.Card}" CornerRadius="14"
+                            BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}" Effect="{DynamicResource Effect.Floating}"/>
+                    <Border x:Name="SearchBoxFrame" Grid.Row="0" Margin="10,0,10,5" Padding="6,5,0,5" MinHeight="43"
+                            BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,0,0,1">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
@@ -413,9 +287,9 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <controls:HubIcon Grid.Column="0" Kind="Search" Width="13" Height="13" Margin="0,0,7,0" VerticalAlignment="Center"
+                            <controls:HubIcon Grid.Column="0" Kind="Search" Width="15" Height="15" Margin="0,0,7,0" VerticalAlignment="Center"
                                               Foreground="{DynamicResource Brush.TextSubtle}" />
-                            <TextBox x:Name="SearchBox" Grid.Column="1" Style="{StaticResource SearchInputBox}"
+                            <TextBox x:Name="SearchBox" Tag="{loc:T Chat.0723}" Grid.Column="1" Style="{StaticResource SearchInputBox}"
                                      Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}"
                                      PreviewKeyDown="OnSearchBoxKeyDown"
                                      AutomationProperties.Name="{loc:T Chat.0723}" />
@@ -435,10 +309,25 @@
                         </Grid>
                     </Border>
 
-                    <!-- 可滚动目录（固定右栏内滚动，不撑开窗口高度） -->
                     <ScrollViewer x:Name="CatalogScroll" Grid.Row="1" Style="{StaticResource DialogScrollViewer}"
-                                  Padding="8,0,8,6" Focusable="False">
+                                  Padding="7,0,7,7" Focusable="False">
                         <StackPanel>
+                            <TextBlock Text="{Binding ActivePicker.DisabledReason}" Margin="6,0,6,3" TextWrapping="Wrap">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <MultiDataTrigger>
+                                                <MultiDataTrigger.Conditions>
+                                                    <Condition Binding="{Binding HasDisabledReason}" Value="True"/>
+                                                    <Condition Binding="{Binding HasCatalogRefreshError}" Value="False"/>
+                                                </MultiDataTrigger.Conditions>
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </MultiDataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
                             <TextBlock x:Name="CatalogRefreshErrorText" Text="{Binding CatalogRefreshError}" FontSize="{DynamicResource Size.MenuCompact}"
                                        Margin="6,0,6,6" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}"
                                        behaviors:LiveRegion.IsLive="True"
@@ -447,13 +336,13 @@
                                           KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.DirectionalNavigation="Contained">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <StackPanel Margin="0,2,0,6">
+                                        <StackPanel>
                                             <TextBlock Text="{Binding Header}" FontSize="{DynamicResource Size.MenuCompact}" Foreground="{DynamicResource Brush.TextSubtle}"
                                                        Margin="10,6,10,3" Visibility="{Binding HasHeader, Converter={StaticResource VisibleWhen}}" />
                                             <ItemsControl ItemsSource="{Binding Models}" Focusable="False">
                                                 <ItemsControl.ItemTemplate>
                                                     <DataTemplate>
-                                                        <Button Style="{StaticResource ModelChoiceRowButton}" Command="{Binding SelectCommand}"
+                                                        <Button Click="ModelOptionClick" Style="{StaticResource ModelChoiceRowButton}" Command="{Binding SelectCommand}"
                                                                 IsEnabled="{Binding IsEnabled}" ToolTip="{Binding Label}"
                                                                 AutomationProperties.Name="{Binding AccessibleName}" />
                                                     </DataTemplate>
@@ -467,100 +356,18 @@
                                        Margin="10,12" TextWrapping="Wrap" Visibility="{Binding HasVisibleGroups, Converter={StaticResource CollapsedWhen}}" />
                         </StackPanel>
                     </ScrollViewer>
-
-                    <StackPanel Grid.Row="2">
-                        <TextBlock x:Name="OperationErrorText" Text="{Binding OperationErrorText}" FontSize="{DynamicResource Size.MenuSub}" TextWrapping="Wrap"
-                                   Foreground="{DynamicResource Brush.Danger}" Margin="14,4,14,8" behaviors:LiveRegion.IsLive="True"
-                                   Visibility="{Binding HasOperationError, Converter={StaticResource VisibleWhen}}" />
-                        <Border Padding="14,10,14,12" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Brush.BorderHairline}">
-                            <Border.Style>
-                                <Style TargetType="Border">
-                                    <Style.Triggers>
-                                        <MultiDataTrigger>
-                                            <MultiDataTrigger.Conditions>
-                                                <Condition Binding="{Binding HasEfforts}" Value="False" />
-                                                <Condition Binding="{Binding HasServiceTiers}" Value="False" />
-                                            </MultiDataTrigger.Conditions>
-                                            <Setter Property="Visibility" Value="Collapsed" />
-                                        </MultiDataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Border.Style>
-                            <StackPanel>
-                                <Grid x:Name="EffortHeaderRow">
-                                    <TextBlock x:Name="EffortHeaderTitleText" Text="{loc:T Chat.0728}" FontSize="{DynamicResource Size.MenuSub}"
-                                               VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}"
-                                               Visibility="{Binding HasEfforts, Converter={StaticResource VisibleWhen}}" />
-                                    <Button x:Name="ModelSpeedButton" Style="{StaticResource SpeedToggle}" HorizontalAlignment="Right"
-                                            Command="{Binding CycleSpeedCommand}" Visibility="{Binding HasServiceTiers, Converter={StaticResource VisibleWhen}}"
-                                            AutomationProperties.Name="{Binding SpeedButtonName}" AutomationProperties.HelpText="{Binding SpeedToolTip}"
-                                            ToolTipService.ShowOnDisabled="True" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                            ToolTipService.ShowDuration="20000">
-                                        <Button.ToolTip>
-                                            <ToolTip DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
-                                                <StackPanel MaxWidth="300">
-                                                    <TextBlock Text="{Binding SpeedTitle}" FontWeight="SemiBold" />
-                                                    <TextBlock Text="{Binding SpeedToolTip}" Margin="0,3,0,0" TextWrapping="Wrap"
-                                                               Foreground="{DynamicResource Brush.TextMuted}" />
-                                                </StackPanel>
-                                            </ToolTip>
-                                        </Button.ToolTip>
-                                        <StackPanel Orientation="Horizontal">
-                                            <controls:HubIcon x:Name="SpeedBolt" Kind="{Binding SpeedIcon}" Width="14" Height="14"
-                                                              RenderTransformOrigin="0.5,0.5" VerticalAlignment="Center" Margin="0,0,5,0">
-                                                <controls:HubIcon.RenderTransform>
-                                                    <ScaleTransform x:Name="BoltScale" />
-                                                </controls:HubIcon.RenderTransform>
-                                                <controls:HubIcon.Style>
-                                                    <Style TargetType="controls:HubIcon">
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding IsAccelerated}" Value="True">
-                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Presence.Waiting}" />
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </controls:HubIcon.Style>
-                                            </controls:HubIcon>
-                                            <TextBlock x:Name="SpeedLabel" VerticalAlignment="Center">
-                                                <TextBlock.Style>
-                                                    <Style TargetType="TextBlock">
-                                                        <Setter Property="Text" Value="{loc:T Chat.ModelPicker.Fast}" />
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding SpeedIcon}" Value="LightningUltrafast">
-                                                                <Setter Property="Text" Value="{loc:T Chat.ModelPicker.Ultrafast}" />
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </TextBlock.Style>
-                                            </TextBlock>
-                                        </StackPanel>
-                                    </Button>
-                                </Grid>
-                                <Grid x:Name="EffortBarHost" Margin="0,8,0,0" PreviewKeyDown="OnEffortBarKeyDown"
-                                      Visibility="{Binding HasEfforts, Converter={StaticResource VisibleWhen}}">
-                                    <Border CornerRadius="9" Background="{DynamicResource Brush.Surface.Sunken}" />
-                                    <Border x:Name="SpeedSweep" CornerRadius="9" Opacity="0.26" IsHitTestVisible="False" />
-                                    <ItemsControl x:Name="EffortStepsList" ItemsSource="{Binding EffortSteps}" Tag="{Binding SelectedEffortIndex}"
-                                                  Focusable="False" Margin="2" KeyboardNavigation.TabNavigation="Once" AutomationProperties.Name="{loc:T Chat.0729}">
-                                        <ItemsControl.ItemsPanel>
-                                            <ItemsPanelTemplate>
-                                                <chat:EffortSegmentPanel />
-                                            </ItemsPanelTemplate>
-                                        </ItemsControl.ItemsPanel>
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Button Style="{StaticResource EffortStepButton}" Command="{Binding SelectCommand}"
-                                                        IsEnabled="{Binding IsEnabled}" ToolTip="{Binding DisplayName}"
-                                                        AutomationProperties.Name="{Binding AccessibleName}" />
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </Grid>
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
                 </Grid>
-            </Grid>
-        </Grid>
-    </controls:LiquidBorder>
+            </Border>
+            <Border x:Name="ChoiceCard" Visibility="Collapsed" Background="{DynamicResource Brush.Surface.Card}"
+                    BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}" CornerRadius="10" Padding="5"
+                    KeyboardNavigation.TabNavigation="Cycle" Effect="{DynamicResource Effect.Floating}">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <WrapPanel x:Name="ChoicePanel"/>
+                </ScrollViewer>
+            </Border>
+        </Canvas>
+      </Grid>
+      <chat:PopupResizeEdges x:Name="ResizeEdges" Panel.ZIndex="5"
+                             Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource CollapsedWhen}}"/>
+    </Grid>
 </UserControl>

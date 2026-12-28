@@ -1,0 +1,87 @@
+<UserControl x:Class="HarnessHub.Client.Views.Chat.ModelEffortTrack"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:chat="clr-namespace:HarnessHub.Client.Views.Chat"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
+             Focusable="False" x:Name="Root" PreviewKeyDown="OnTrackKey"
+             Foreground="{DynamicResource Brush.Text}">
+    <UserControl.Resources>
+        <Style x:Key="TrackButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value=".65"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+    <ScrollViewer x:Name="TrackScroll" Focusable="False" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                  Padding="0" BorderThickness="0" HorizontalContentAlignment="Stretch">
+        <Grid x:Name="Surface" Background="Transparent" SizeChanged="OnSurfaceSizeChanged">
+            <Grid.Style>
+                <Style TargetType="Grid">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding ComputedHorizontalScrollBarVisibility, ElementName=TrackScroll}" Value="Visible">
+                            <Setter Property="Margin" Value="0,0,0,10"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Grid.Style>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="30"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <TextBlock x:Name="NoEffort" Text="{loc:T Chat.0823}" Margin="6,0,42,0"
+                       Foreground="{DynamicResource Brush.TextSubtle}" FontSize="{DynamicResource Size.MenuCompact}"
+                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+            <Canvas x:Name="Rail" Background="Transparent" PreviewMouseLeftButtonDown="BeginDrag"
+                    PreviewMouseLeftButtonUp="EndDrag" MouseMove="MovePointer" MouseLeave="LeaveRail"
+                    LostMouseCapture="LostCapture">
+                <chat:EffortWave x:Name="Wave" SizeChanged="OnSurfaceSizeChanged" Width="{Binding ActualWidth, ElementName=Rail}"
+                                 Height="{Binding ActualHeight, ElementName=Rail}" IsHitTestVisible="False"/>
+                <Border x:Name="Handle" Canvas.Top="3" Height="24" CornerRadius="12" Background="Transparent">
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="EffortThumb" Width="24" Height="24" Style="{StaticResource TrackButton}"
+                                Background="Transparent" Click="ShowLevels" AutomationProperties.Name="{loc:T Chat.ModelPicker.Choose}">
+                            <Ellipse x:Name="Dot" Width="18" Height="18" StrokeThickness="2.5" Stroke="{DynamicResource Brush.Surface.Card}"/>
+                        </Button>
+                        <Button x:Name="ModelSpeedButton" Style="{StaticResource TrackButton}" Background="Transparent"
+                                Width="22" Height="24" Padding="0,0,3,0" Click="OnSpeed"
+                                AutomationProperties.Name="{Binding Row.SpeedButtonName}" AutomationProperties.HelpText="{Binding Row.Speed.Description}"
+                                ToolTipService.ShowsToolTipOnKeyboardFocus="True" ToolTipService.ShowDuration="20000">
+                            <Button.ToolTip>
+                                <ToolTip DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                    <StackPanel MaxWidth="300">
+                                        <TextBlock Text="{Binding Row.Speed.DisplayName}" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{Binding Row.Speed.Description}" TextWrapping="Wrap" Margin="0,3,0,0"
+                                                   Foreground="{DynamicResource Brush.TextMuted}"/>
+                                    </StackPanel>
+                                </ToolTip>
+                            </Button.ToolTip>
+                            <controls:HubIcon x:Name="SpeedBolt" Kind="{Binding Row.SpeedIcon}" Width="14" Height="14"/>
+                        </Button>
+                    </StackPanel>
+                </Border>
+            </Canvas>
+            <chat:EffortMarkPanel x:Name="EffortStepsList" Grid.Row="1" KeyboardNavigation.TabNavigation="Once"
+                         AutomationProperties.Name="{loc:T Chat.0729}"/>
+        </Grid>
+    </ScrollViewer>
+</UserControl>

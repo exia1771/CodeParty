@@ -1,0 +1,370 @@
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using HarnessHub.Client.Behaviors;
+using HarnessHub.Client.Localization;
+using HarnessHub.Client.ViewModels.Chat;
+
+namespace HarnessHub.Client.Views.Chat;
+
+public partial class ModelEffortTrack : UserControl
+{
+    public static readonly DependencyProperty StateProperty = DependencyProperty.Register(
+        nameof(State), typeof(ModelPickerRowState), typeof(ModelEffortTrack),
+        new PropertyMetadata(null, (d, e) => ((ModelEffortTrack)d).Update((ModelPickerRowState?)e.OldValue)));
+
+    public static readonly DependencyProperty ToneProperty = DependencyProperty.Register(
+        nameof(Tone), typeof(EffortTone?), typeof(ModelEffortTrack));
+    public ModelPickerRowState? State
+    {
+        get => (ModelPickerRowState?)GetValue(StateProperty);
+        set => SetValue(StateProperty, value);
+    }
+    public EffortTone? Tone
+    {
+        get => (EffortTone?)GetValue(ToneProperty);
+        private set => SetValue(ToneProperty, value);
+    }
+    public EffortNoteVisual Note { get; } = new();
+    private ModelPickerMemberItem? Item => DataContext as ModelPickerMemberItem;
+    private readonly DispatcherTimer clock;
+    private Window? window;
+    private bool inactive;
+    private bool pressing;
+    private IInputElement? previousCapture;
+    private bool tapThumb;
+    private double downX;
+    private double offset;
+    private int preview = -1;
+    private double position = -1;
+    private double destination = -1;
+    private long lastFrame;
+    private long pulseStart;
+    private bool Animations => IsLoaded && IsVisible && !inactive && !Motion.IsReduced && !SystemParameters.HighContrast;
+    internal bool IsSpeedFlowActive => clock.IsEnabled && Wave.Period > 0;
+    internal TimeSpan SpeedFlowPeriod => TimeSpan.FromMilliseconds(Wave.Period);
+    internal double SpeedFlowOffset => Wave.Phase;
+
+    public ModelEffortTrack()
+    {
+        InitializeComponent();
+        clock = new DispatcherTimer(TimeSpan.FromMilliseconds(25), DispatcherPriority.Render, Tick, Dispatcher);
+        clock.Stop();
+        EffortStepsList.LayoutChanged += () =>
+        {
+            Wave.Centers = EffortStepsList.Centers;
+            PositionHandle();
+        };
+        IsVisibleChanged += (_, _) => UpdateClock();
+        Loaded += (_, _) =>
+        {
+            window = Window.GetWindow(this);
+            if (window is not null)
+            {
+                window.Activated += Activated;
+                window.Deactivated += Deactivated;
+            }
+            inactive = false;
+            AppLocalization.Current.LanguageChanged += LanguageChanged;
+            Motion.ReducedMotionChanged += UpdateClock;
+            UpdateClock();
+        };
+        Unloaded += (_, _) =>
+        {
+            CancelDrag();
+            if (window is not null)
+            {
+                window.Activated -= Activated;
+                window.Deactivated -= Deactivated;
+                window = null;
+            }
+            AppLocalization.Current.LanguageChanged -= LanguageChanged;
+            Motion.ReducedMotionChanged -= UpdateClock;
+            inactive = true;
+            UpdateClock();
+        };
+    }
+
+    private void LanguageChanged(object? sender, EventArgs args)
+    {
+        foreach (Button mark in EffortStepsList.Children)
+            mark.Content = ModelPickerRowState.Label((string)mark.Tag);
+        Preview(preview);
+    }
+
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (e.Property == ForegroundProperty && IsLoaded && State is not null)
+        {
+            Preview(preview);
+            UpdateClock();
+        }
+    }
+
+    private void Activated(object? sender, EventArgs args) { inactive = false; UpdateClock(); }
+    private void Deactivated(object? sender, EventArgs args) { inactive = true; CancelDrag(); UpdateClock(); }
+
+    private void Update(ModelPickerRowState? old)
+    {
+        var state = State;
+        if (state is null)
+        {
+            CancelDrag();
+            EffortStepsList.Children.Clear();
+            Tone = null;
+            UpdateClock();
+            return;
+        }
+
+        var sameScale = state.SameScale(old);
+        if (pressing && (!sameScale || !state.CanPick || old?.SelectedIndex != state.SelectedIndex))
+        {
+            // The new catalog can contain more labels than the old panel. Rebuild before previewing.
+            pressing = false;
+            ReleaseRail();
+        }
+        if (!sameScale)
+        {
+            EffortStepsList.Children.Clear();
+            foreach (var option in state.Efforts)
+            {
+                var mark = new Button
+                {
+                    Content = ModelPickerRowState.Label(option.Value), Tag = option.Value, ToolTip = option.DisplayName,
+                    Style = (Style)FindResource("TrackButton"), MinHeight = 21,
+                    Padding = new Thickness(2, 0, 2, 0), DataContext = option
+                };
+                mark.SetResourceReference(FontSizeProperty, "Size.MenuCompact");
+                mark.Click += SelectMark;
+                EffortStepsList.Children.Add(mark);
+            }
+        }
+        if (!sameScale && ModelSpeedButton.IsMouseCaptured) ModelSpeedButton.ReleaseMouseCapture();
+        // The dot is centered on its tick. The 22 DIP speed target extends 34 DIP to its right.
+        foreach (Button button in EffortStepsList.Children) button.MinWidth = state.HasSpeed ? 36 : 28;
+        EffortStepsList.IsEnabled = state.CanPick;
+        NoEffort.Visibility = state.HasEfforts ? Visibility.Collapsed : Visibility.Visible;
+        ModelSpeedButton.Visibility = state.HasSpeed ? Visibility.Visible : Visibility.Collapsed;
+        ModelSpeedButton.IsEnabled = state.CanPick;
+        EffortThumb.IsEnabled = state.CanPick;
+        Rail.Cursor = state.HasEfforts && state.CanPick ? Cursors.Hand : Cursors.Arrow;
+        if (!pressing)
+        {
+            destination = state.SelectedIndex;
+            if (!sameScale || position < 0 || destination < 0 || !Animations) position = destination;
+            if (sameScale && old?.SelectedIndex != state.SelectedIndex) pulseStart = Environment.TickCount64;
+            Preview(state.SelectedIndex);
+        }
+        UpdateClock();
+    }
+
+    private void Preview(int index)
+    {
+        if (State is not { } state) return;
+        var changed = preview >= 0 && preview != index;
+        preview = index;
+        Tone = index < 0 ? null : EffortTone.At(index, state.Efforts.Count);
+        for (var j = 0; j < state.Efforts.Count; j++)
+        {
+            var button = (Button)EffortStepsList.Children[j];
+            var current = j == index;
+            button.FontWeight = current ? FontWeights.SemiBold : FontWeights.Normal;
+            if (current) button.SetResourceReference(BackgroundProperty, "Brush.Surface.SelectedRow");
+            else button.Background = Brushes.Transparent;
+            button.SetResourceReference(ForegroundProperty, current ? "Brush.AccentStrong" : "Brush.TextMuted");
+            AutomationProperties.SetName(button, Loc.F("Chat.0412", state.Efforts[j].DisplayName)
+                + (current ? Loc.T("Chat.0413") : string.Empty));
+        }
+        var named = index >= 0;
+        Handle.Visibility = named || state.HasSpeed ? Visibility.Visible : Visibility.Collapsed;
+        EffortThumb.Visibility = named ? Visibility.Visible : Visibility.Collapsed;
+        var active = state.SpeedIcon is "LightningFast" or "LightningUltrafast";
+        var color = SystemParameters.HighContrast ? SystemColors.HighlightBrush : EffortWave.ColorAt(index, state.Efforts.Count);
+        var paper = (Brush)FindResource("Brush.Surface.Card");
+        Note.SetColors(color, Foreground);
+        Note.SetTempo(Animations ? Tone?.Bpm ?? 0 : 0);
+        if (changed) Note.Pulse();
+        Dot.Fill = active ? SystemColors.HighlightTextBrush : color;
+        Dot.Stroke = active ? color : paper;
+        Handle.Background = !state.HasSpeed ? Brushes.Transparent : active ? color : (Brush)FindResource("Brush.Surface.Sunken");
+        SpeedBolt.Foreground = active ? SystemColors.HighlightTextBrush : (Brush)FindResource("Brush.TextMuted");
+        AutomationProperties.SetName(EffortThumb, named ? state.Efforts[index].DisplayName : Loc.T("Chat.ModelPicker.Choose"));
+        PositionHandle();
+    }
+
+    private void OnSurfaceSizeChanged(object sender, SizeChangedEventArgs args) => PositionHandle();
+    private void PositionHandle()
+    {
+        Wave.Position = position;
+        Canvas.SetLeft(Handle, Math.Max(0, (position < 0 ? Rail.ActualWidth - 12 : Wave.X(position)) - 12));
+        Wave.InvalidateVisual();
+    }
+
+    private void UpdateClock()
+    {
+        Note.SetTempo(Animations ? Tone?.Bpm ?? 0 : 0);
+        var period = Animations ? State?.SpeedIcon switch
+        {
+            "LightningFast" => 1800,
+            "LightningUltrafast" => 720,
+            _ => 0
+        } : 0;
+        Wave.Period = period;
+        if (period == 0) Wave.Phase = 0;
+        if (Animations && State is not null && (period > 0 || Wave.Hover >= 0 || position != destination
+            || Environment.TickCount64 - pulseStart < 430))
+        {
+            if (!clock.IsEnabled)
+            {
+                lastFrame = Environment.TickCount64;
+                clock.Start();
+            }
+        }
+        else
+        {
+            clock.Stop();
+            position = destination;
+            Wave.Pulse = 0;
+            Wave.Lift = 0;
+        }
+        PositionHandle();
+    }
+
+    private void Tick(object? sender, EventArgs args)
+    {
+        var now = Environment.TickCount64;
+        var elapsed = now - lastFrame;
+        lastFrame = now;
+        if (Wave.Period > 0) Wave.Phase = (Wave.Phase + (double)elapsed / Wave.Period) % 1;
+        position += (destination - position) * (1 - Math.Exp(-elapsed / 46d));
+        if (Math.Abs(position - destination) < .005) position = destination;
+        Wave.Pulse = Math.Max(0, 1 - (now - pulseStart) / 420d);
+        Wave.Lift = .5 + .5 * Math.Cos(Math.Tau * (now % 60000) * (Tone?.Bpm ?? 100) / 60000);
+        UpdateClock();
+    }
+
+    private void SelectMark(object sender, RoutedEventArgs args)
+    {
+        if (Item is { } item && sender is Button { Tag: string value })
+            item.Owner.SelectRowEffort(item, value);
+    }
+    private void OnSpeed(object sender, RoutedEventArgs args)
+    {
+        if (Item is { } item) item.Owner.CycleRowSpeed(item);
+    }
+    private void ShowLevels(object sender, RoutedEventArgs args)
+    {
+        if (Item is { } item) ParentPicker()?.ShowLevels(item, EffortThumb);
+    }
+    private ModelPickerPopupView? ParentPicker()
+    {
+        for (DependencyObject? p = this; p is not null; p = VisualTreeHelper.GetParent(p))
+            if (p is ModelPickerPopupView picker) return picker;
+        return null;
+    }
+
+    private void OnTrackKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && pressing) { CancelDrag(); e.Handled = true; return; }
+        if (Item is not { } item || State is not { CanPick: true, HasEfforts: true } state) return;
+        var count = state.Efforts.Count;
+        var next = e.Key switch
+        {
+            Key.Home => 0, Key.End => count - 1,
+            Key.Left => preview < 0 ? count - 1 : Math.Max(0, preview - 1),
+            Key.Right => Math.Min(count - 1, preview + 1),
+            _ => -1
+        };
+        if (next < 0) return;
+        e.Handled = true;
+        if (next == preview) return;
+        ((Button)EffortStepsList.Children[next]).Focus();
+        item.Owner.SelectRowEffort(item, state.Efforts[next].Value);
+    }
+
+    private void BeginDrag(object sender, MouseButtonEventArgs e)
+    {
+        if (State is not { CanPick: true, HasEfforts: true }
+            || ModelPickerPopupHost.IsWithin(ModelSpeedButton, e.OriginalSource as DependencyObject)) return;
+        tapThumb = ModelPickerPopupHost.IsWithin(EffortThumb, e.OriginalSource as DependencyObject);
+        downX = e.GetPosition(Rail).X;
+        offset = tapThumb ? downX - Wave.X(position) : 0;
+        var prior = Mouse.Captured;
+        if (!Rail.CaptureMouse()) return;
+        previousCapture = prior is DependencyObject root && ModelPickerPopupHost.IsWithin(root, Rail) ? prior : null;
+        pressing = true;
+        e.Handled = true;
+        if (!tapThumb) MoveTo(downX);
+    }
+
+    private void MovePointer(object sender, MouseEventArgs e)
+    {
+        if (State is not { CanPick: true, HasEfforts: true }) return;
+        var x = e.GetPosition(Rail).X;
+        if (pressing)
+        {
+            if (tapThumb && Math.Abs(x - downX) < SystemParameters.MinimumHorizontalDragDistance) return;
+            tapThumb = false;
+            MoveTo(x);
+        }
+        Wave.Hover = x;
+        UpdateClock();
+    }
+
+    private void MoveTo(double x)
+    {
+        var target = Wave.ValueAt(x - offset);
+        var index = (int)Math.Round(target);
+        destination = position = target;
+        if (index != preview) Preview(index);
+        PositionHandle();
+    }
+
+    private void LeaveRail(object sender, MouseEventArgs e) { Wave.Hover = -1; UpdateClock(); }
+
+    private void EndDrag(object sender, MouseButtonEventArgs e)
+    {
+        if (!pressing || Item is not { } item || State is not { } state) return;
+        e.Handled = true;
+        if (!tapThumb) MoveTo(e.GetPosition(Rail).X);
+        var index = preview;
+        pressing = false;
+        ReleaseRail();
+        if (tapThumb) ShowLevels(sender, e);
+        else
+        {
+            if (state.SelectedIndex != index) item.Owner.SelectRowEffort(item, state.Efforts[index].Value);
+            destination = State?.SelectedIndex ?? -1;
+            Preview((int)destination);
+            pulseStart = Environment.TickCount64;
+            UpdateClock();
+        }
+    }
+
+    private void ReleaseRail()
+    {
+        // A StaysOpen=false Popup owns subtree capture. Releasing to null can dismiss
+        // it on Escape or when the pointer ends a drag beyond the popup edge.
+        var prior = previousCapture;
+        previousCapture = null;
+        if (Rail.IsMouseCaptured && (prior is null || !Mouse.Capture(prior, CaptureMode.SubTree)))
+            Rail.ReleaseMouseCapture();
+    }
+
+    private void LostCapture(object sender, MouseEventArgs e) => CancelDrag();
+
+    internal bool CancelDrag()
+    {
+        if (!pressing) return false;
+        pressing = false;
+        ReleaseRail();
+        destination = position = State?.SelectedIndex ?? -1;
+        Preview((int)destination);
+        UpdateClock();
+        return true;
+    }
+}

@@ -38,7 +38,7 @@
 
 好友模型设置用 `ChatChrome.Checks -- --friend-model-only` 检查资料保存、取消、部分失败重试、外部改名冲突、接收端选择、空目录、级别联动和延后回执。加 `--screenshots <绝对目录>` 导出合成数据的编辑窗口和模型面板。
 
-会话模型选择器用 `--model-picker-save-only` 检查多好友自动保存、忙碌延期、失败回退和分支隔离。用 `--model-picker-window-only` 检查实窗焦点、拖动、搜索、头像栏和分段选择。用 `--model-picker-track-only` 和 `--model-speed-only` 验证快速模式动效、减少动态效果和原生速度回执。均可加 `--screenshots <绝对目录>` 导出合成截图。
+会话模型选择器用 `--model-picker-save-only` 检查多好友自动保存、Esc 放弃本次修改、忙碌延期、失败回退和分支隔离。用 `--model-picker-window-only` 检查弹层焦点、窗口拉伸与尺寸记忆、好友筛选、逐行模型菜单、拖动取消和键盘操作。`--model-picker-track-only` 验证头像与模型图标、各行刻度、音名和速度文字对齐、单音波形、窄窗及主题。`--model-speed-only` 验证快速模式动效、减少动态效果和原生速度回执。均可加 `--screenshots <绝对目录>` 导出合成截图。
 
 客户端 Agent 在此添加 ViewModel、交互与原生 UI 检查；新增项目由集成负责人加入解决方案，依赖版本集中管理。
 
