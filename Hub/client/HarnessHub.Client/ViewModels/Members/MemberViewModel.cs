@@ -55,6 +55,8 @@ public sealed class MemberViewModel : ObservableObject
     private string? cloneStartState;
     private string? cloneStartDetail;
     private ReceiverWorkspaceView? workspace;
+    private string? workspaceFailureKey;
+    private string? turnStatusKey;
 
     public MemberViewModel(
         string name,
@@ -117,6 +119,79 @@ public sealed class MemberViewModel : ObservableObject
     /// <summary>Compact direct-chat header: the current route's receiver state, else known connection state.</summary>
     public ReceiverWorkspaceView? Workspace => workspace;
 
+    internal bool HasWorkspaceFailure => workspaceFailureKey is not null || workspace is { State: "failed" };
+
+    /// <summary>
+    /// Single canonical short member status label shared by member list rows and hover cards.
+    /// </summary>
+    public string MemberStatusText => ResolveMemberStatusText(fallbackState: null);
+
+    internal string ResolveMemberStatusText(string? fallbackState = null)
+    {
+        if (workspaceFailureKey is not null)
+            return Loc.T(workspaceFailureKey);
+        if (workspace is { State: "failed" })
+            return Loc.T(WorkspaceFailureRow.ShortStatusKeyFor(
+                WorkspaceMemberViewModel.Confirmed(workspace)?.ErrorCode ?? workspace.Applied?.ErrorCode,
+                requiresSelection: false));
+
+        if (Receiver.HasReport)
+        {
+            if (Receiver.IsStopped) return Loc.T("Chat.0083");
+            if (!Receiver.IsLive || Receiver.Tone == ReceiverTone.Lost) return Loc.T("Member.0212");
+            if (Receiver.Tone == ReceiverTone.Problem) return Receiver.Headline;
+            if (turnStatusKey is not null) return Loc.T(turnStatusKey);
+            if (Receiver.IsPaused) return Loc.T("Member.0063");
+            if (Receiver.Tone is ReceiverTone.Attention or ReceiverTone.Active)
+                return Receiver.Headline;
+            if (Receiver.IsLive && Receiver.Tone is ReceiverTone.Ready or ReceiverTone.Quiet)
+                return Loc.T("Member.0246");
+            return !string.IsNullOrWhiteSpace(fallbackState) ? fallbackState : CompactStatusLine;
+        }
+
+        if (IsUnavailable)
+            return !string.IsNullOrWhiteSpace(fallbackState) ? fallbackState : CompactStatusLine;
+        if (string.Equals(CloneStartState, "failed", StringComparison.OrdinalIgnoreCase))
+            return CloneBadgeText ?? CompactStatusLine;
+        if (ConnectionDot is ConnectionState.NotConnected or ConnectionState.NotSeen
+            or ConnectionState.Lost or ConnectionState.Blocked)
+            return ConnectionText ?? CompactStatusLine;
+        if (string.Equals(ParticipationState, "blocked", StringComparison.OrdinalIgnoreCase))
+            return Loc.T("Branch.0008");
+        if (turnStatusKey is not null)
+            return Loc.T(turnStatusKey);
+        if (IsAutoParticipating && ConnectionDot == ConnectionState.Ready)
+            return Loc.T("Member.0246");
+        if (ConnectionDot is ConnectionState.Busy or ConnectionState.WaitingUser)
+            return ChatStatusText;
+
+        if (!string.IsNullOrWhiteSpace(StatusText))
+            return StatusText;
+
+        return !string.IsNullOrWhiteSpace(fallbackState) ? fallbackState
+            : !string.IsNullOrWhiteSpace(ChatStatusText) ? ChatStatusText
+            : !string.IsNullOrWhiteSpace(CompactStatusLine) ? CompactStatusLine
+            : Loc.T("Usage.0030");
+    }
+
+    internal void UpdateWorkspaceFailureKey(string? key)
+    {
+        if (string.Equals(workspaceFailureKey, key, StringComparison.Ordinal)) return;
+        workspaceFailureKey = key;
+        runtimeCard = null;
+        OnPropertyChanged(nameof(MemberStatusText));
+        OnPropertyChanged(nameof(RuntimeCard));
+    }
+
+    internal void UpdateTurnStatusKey(string? key)
+    {
+        if (string.Equals(turnStatusKey, key, StringComparison.Ordinal)) return;
+        turnStatusKey = key;
+        runtimeCard = null;
+        OnPropertyChanged(nameof(MemberStatusText));
+        OnPropertyChanged(nameof(RuntimeCard));
+    }
+
     public string ChatStatusText => workspace is { State: "failed" }
         ? WorkspaceMemberViewModel.FailureText(WorkspaceMemberViewModel.Confirmed(workspace)?.ErrorCode ?? workspace.Applied?.ErrorCode)
         : AgentId is not null && Receiver.HasReport
@@ -156,11 +231,14 @@ public sealed class MemberViewModel : ObservableObject
     internal void UpdateWorkspace(ReceiverWorkspaceView? value)
     {
         if (Equals(workspace, value)) return;
+        if (workspace is { State: "failed" } && value is not null && !string.Equals(value.State, "failed", StringComparison.OrdinalIgnoreCase))
+            workspaceFailureKey = null;
         workspace = value;
         runtimeCard = null;
         OnPropertyChanged(nameof(Workspace));
         OnPropertyChanged(nameof(CompactStatusLine));
         OnPropertyChanged(nameof(ChatStatusText));
+        OnPropertyChanged(nameof(MemberStatusText));
         OnPropertyChanged(nameof(ChatStatusDetail));
         OnPropertyChanged(nameof(ChatStatusState));
         OnPropertyChanged(nameof(RuntimeCard));
@@ -195,6 +273,7 @@ public sealed class MemberViewModel : ObservableObject
         OnPropertyChanged(nameof(ConnectionAccessibleText));
         OnPropertyChanged(nameof(CompactStatusLine));
         OnPropertyChanged(nameof(ChatStatusText));
+        OnPropertyChanged(nameof(MemberStatusText));
         OnPropertyChanged(nameof(ChatStatusState));
         OnPropertyChanged(nameof(ChatStatusDetail));
         OnPropertyChanged(nameof(RailSubtitle));
@@ -316,12 +395,15 @@ public sealed class MemberViewModel : ObservableObject
         sourceAgentId = sourceAgent;
         cloneStartState = startState;
         cloneStartDetail = startDetail;
+        runtimeCard = null;
         OnPropertyChanged(nameof(ScopeBranchId));
         OnPropertyChanged(nameof(SourceAgentId));
         OnPropertyChanged(nameof(IsClone));
         OnPropertyChanged(nameof(CloneStartState));
         OnPropertyChanged(nameof(CloneStartDetail));
         OnPropertyChanged(nameof(CloneBadgeText));
+        OnPropertyChanged(nameof(MemberStatusText));
+        OnPropertyChanged(nameof(RuntimeCard));
     }
 
     /// <summary>Selected automatic-participation connector; null means manual.</summary>

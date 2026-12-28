@@ -165,7 +165,7 @@
                                           Visibility="{Binding Context.HasWindowUsage, Converter={StaticResource HoverCard.VisibleWhen}}" />
                     <controls:Avatar Size="40" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
                                      ImageSource="{Binding Member.AvatarImage}"
-                                     Connection="{Binding Member.ConnectionDot}" ConnectionText="{Binding Member.ConnectionText}"
+                                     Connection="{Binding Connection}" ConnectionText="{Binding ConnectionText}"
                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Grid>
                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Stretch">

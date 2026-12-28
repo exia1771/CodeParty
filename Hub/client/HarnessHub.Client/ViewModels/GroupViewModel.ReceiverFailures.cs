@@ -133,7 +133,11 @@ public sealed partial class GroupViewModel
             var workspace = WorkspaceFor(member);
             var hasReceiptFailure = workspace is { State: "failed" };
             var hasPreflight = TryTakeOrUpdatePreflight(membershipId, viewedBranchId, workspace, out var preflight);
-            if (!hasReceiptFailure && !hasPreflight) continue;
+            if (!hasReceiptFailure && !hasPreflight)
+            {
+                member.UpdateWorkspaceFailureKey(null);
+                continue;
+            }
 
             var branchRow = Branches?.Members.FirstOrDefault(item => item.MembershipId == membershipId);
             var errorCode = workspace is null ? null : WorkspaceMemberViewModel.Confirmed(workspace)?.ErrorCode ?? workspace.Applied?.ErrorCode;
@@ -141,11 +145,9 @@ public sealed partial class GroupViewModel
             var errorText = hasReceiptFailure
                 ? WorkspaceMemberViewModel.FailureText(errorCode)
                 : preflight!.Error;
-            var shortStatus = hasPreflight || WorkspaceFailureRow.IsSelectionErrorCode(errorCode)
-                ? Loc.T("Chat.0796")
-                : string.Equals(errorCode, "directory_unavailable", StringComparison.OrdinalIgnoreCase)
-                    ? Loc.T("Chat.0797")
-                    : Loc.T("Chat.0795");
+            var shortStatusKey = WorkspaceFailureRow.ShortStatusKeyFor(errorCode, hasPreflight);
+            member.UpdateWorkspaceFailureKey(shortStatusKey);
+            var shortStatus = Loc.T(shortStatusKey);
             var effectiveWorkspace = workspace ?? new ReceiverWorkspaceView
             {
                 Generation = 0,
@@ -169,13 +171,13 @@ public sealed partial class GroupViewModel
             if (existing is not null)
             {
                 existing.Refresh(member, branchRow, effectiveWorkspace, errorText, canRetry, canChoose, canSwitch,
-                    hasReceiptFailure, requiresSelection, shortStatus);
+                    hasReceiptFailure, requiresSelection, shortStatus, shortStatusKey);
                 items.Add(existing);
             }
             else
             {
                 items.Add(new WorkspaceFailureRow(this, member, branchRow, effectiveWorkspace, errorText, canRetry, canChoose, canSwitch,
-                    hasReceiptFailure, requiresSelection, shortStatus));
+                    hasReceiptFailure, requiresSelection, shortStatus, shortStatusKey));
             }
         }
 
@@ -201,6 +203,7 @@ public sealed class WorkspaceFailureRow : ObservableObject
     private ReceiverWorkspaceView workspace;
     private string errorText;
     private string shortStatusText;
+    private string? shortStatusKey;
     private bool canRetry;
     private bool canChooseFolder;
     private bool canSwitchReceiver;
@@ -222,7 +225,8 @@ public sealed class WorkspaceFailureRow : ObservableObject
         bool canSwitchReceiver,
         bool hasReceiptFailure = true,
         bool requiresDirectorySelection = false,
-        string? shortStatusText = null)
+        string? shortStatusText = null,
+        string? shortStatusKey = null)
     {
         this.group = group;
         this.member = member;
@@ -234,6 +238,7 @@ public sealed class WorkspaceFailureRow : ObservableObject
         this.canSwitchReceiver = canSwitchReceiver;
         this.hasReceiptFailure = hasReceiptFailure;
         this.requiresDirectorySelection = requiresDirectorySelection;
+        this.shortStatusKey = shortStatusKey;
         this.shortStatusText = string.IsNullOrWhiteSpace(shortStatusText)
             ? requiresDirectorySelection ? Loc.T("Chat.0796") : Loc.T("Chat.0795")
             : shortStatusText;
@@ -242,6 +247,11 @@ public sealed class WorkspaceFailureRow : ObservableObject
 
     internal static bool IsSelectionErrorCode(string? errorCode) => errorCode is
         "workspace_selection_required" or "workspace_required" or "invalid_workspace_path";
+
+    internal static string ShortStatusKeyFor(string? errorCode, bool requiresSelection) =>
+        requiresSelection || IsSelectionErrorCode(errorCode) ? "Chat.0796"
+        : string.Equals(errorCode, "directory_unavailable", StringComparison.OrdinalIgnoreCase) ? "Chat.0797"
+        : "Chat.0795";
 
     public Guid MembershipId => member.MembershipId ?? Guid.Empty;
     public Guid? ConnectorId => member.ParticipationConnectorId;
@@ -253,7 +263,7 @@ public sealed class WorkspaceFailureRow : ObservableObject
     public MemberViewModel Member => member;
     public bool HasReceiptFailure => hasReceiptFailure;
     public bool RequiresDirectorySelection => requiresDirectorySelection;
-    public string ShortStatusText => shortStatusText;
+    public string ShortStatusText => shortStatusKey is not null ? Loc.T(shortStatusKey) : shortStatusText;
     public string ErrorSummary => errorText;
     public string PrimaryActionLabel => CanChooseFolder || CanSwitchReceiver ? Loc.T("Chat.0799") : Loc.T("Chat.0790");
     public string Title => Loc.F("Chat.0787", member.Name, errorText);
@@ -287,7 +297,8 @@ public sealed class WorkspaceFailureRow : ObservableObject
         bool nextCanSwitch,
         bool nextHasReceiptFailure = true,
         bool nextRequiresDirectorySelection = false,
-        string? nextShortStatusText = null)
+        string? nextShortStatusText = null,
+        string? nextShortStatusKey = null)
     {
         var expectedState = nextHasReceiptFailure ? "failed" : nextWorkspace.State;
         var targetChanged = (nextMember.MembershipId ?? Guid.Empty) != MembershipId
@@ -307,6 +318,7 @@ public sealed class WorkspaceFailureRow : ObservableObject
         canSwitchReceiver = nextCanSwitch;
         hasReceiptFailure = nextHasReceiptFailure;
         requiresDirectorySelection = nextRequiresDirectorySelection;
+        shortStatusKey = nextShortStatusKey;
         shortStatusText = string.IsNullOrWhiteSpace(nextShortStatusText)
             ? nextRequiresDirectorySelection ? Loc.T("Chat.0796") : Loc.T("Chat.0795")
             : nextShortStatusText;

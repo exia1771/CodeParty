@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels.Overview;
 using HarnessHub.Client.ViewModels.Overview.Work;
@@ -51,6 +52,38 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
 
         CurrentStep = plan?.Current is { IsActive: true } step ? step : null;
         SummaryMetrics = BuildSummaryMetrics();
+        PropertyChangedEventManager.AddHandler(member, OnMemberPropertyChanged, string.Empty);
+    }
+
+    private void OnMemberPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is not (null or "" or nameof(MemberViewModel.Name)
+            or nameof(MemberViewModel.MemberStatusText) or nameof(MemberViewModel.ChatStatusText)
+            or nameof(MemberViewModel.CompactStatusLine) or nameof(MemberViewModel.ConnectionDot)
+            or nameof(MemberViewModel.ConnectionText) or nameof(MemberViewModel.Workspace)
+            or nameof(MemberViewModel.Receiver) or nameof(MemberViewModel.Presence)
+            or nameof(MemberViewModel.StatusText) or nameof(MemberViewModel.CloneStartState)
+            or nameof(MemberViewModel.CloneBadgeText) or nameof(MemberViewModel.ParticipationState)))
+            return;
+
+        OnPropertyChanged(nameof(Name));
+        OnPropertyChanged(nameof(Connection));
+        OnPropertyChanged(nameof(ConnectionText));
+        OnPropertyChanged(nameof(StatusLine));
+        OnPropertyChanged(nameof(HasStatusLine));
+        OnPropertyChanged(nameof(HoverStatusLine));
+        OnPropertyChanged(nameof(HasHoverStatusLine));
+        OnPropertyChanged(nameof(IsOffline));
+        OnPropertyChanged(nameof(QualityText));
+        OnPropertyChanged(nameof(HasQuality));
+        OnPropertyChanged(nameof(ShowStaleNotice));
+        OnPropertyChanged(nameof(NumbersOpacity));
+        OnPropertyChanged(nameof(FreshnessText));
+        OnPropertyChanged(nameof(HasHoverFooterWarning));
+        OnPropertyChanged(nameof(HoverFooterWarningText));
+        OnPropertyChanged(nameof(HoverFooterWarningTime));
+        OnPropertyChanged(nameof(HoverFooterWarningTip));
+        OnPropertyChanged(nameof(AccessibleText));
     }
 
     public MemberViewModel Member { get; }
@@ -81,7 +114,7 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
 
     public string? ConnectionText => Member.ConnectionText;
 
-    public ConnectionState? Connection => Member.ConnectionDot;
+    public ConnectionState? Connection => Member.HasWorkspaceFailure ? ConnectionState.Blocked : Member.ConnectionDot;
 
     public string StatusLine => Member.CompactStatusLine;
 
@@ -101,17 +134,7 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
 
     public bool HasHoverStatusLine => HoverStatusLine.Length > 0;
 
-    private string? HoverStateToken
-    {
-        get
-        {
-            if (IsOffline) return ConnectionText;
-            if (Member.IsBusy) return Member.ChatStatusText;
-            return !string.IsNullOrWhiteSpace(Member.ChatStatusText)
-                ? Member.ChatStatusText
-                : Member.CompactStatusLine;
-        }
-    }
+    private string? HoverStateToken => Member.MemberStatusText;
 
     /// <summary>Raw effort value without "（配置）" / "未提供" / "默认"; null when not available.</summary>
     public string? CleanReasoningEffort

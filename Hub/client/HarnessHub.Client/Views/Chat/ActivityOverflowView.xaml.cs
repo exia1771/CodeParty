@@ -89,49 +89,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             KeyboardNavigation.SetDirectionalNavigation(root, embedded ? KeyboardNavigationMode.Continue : KeyboardNavigationMode.Contained);
         }));
 
-    public static readonly DependencyProperty IdleHoverSummaryProperty = DependencyProperty.RegisterAttached(
-        "IdleHoverSummary", typeof(bool), typeof(ActivityOverflowView),
-        new PropertyMetadata(false, OnIdleHoverSummaryChanged));
-
-    public static bool GetIdleHoverSummary(DependencyObject target) => (bool)target.GetValue(IdleHoverSummaryProperty);
-
-    public static void SetIdleHoverSummary(DependencyObject target, bool value) => target.SetValue(IdleHoverSummaryProperty, value);
-
-    private static void OnIdleHoverSummaryChanged(DependencyObject target, DependencyPropertyChangedEventArgs args)
-    {
-        if (target is not FrameworkElement surface) return;
-        if ((bool)args.NewValue)
-        {
-            if (surface.ToolTip is not System.Windows.Controls.ToolTip)
-            {
-                var tip = new System.Windows.Controls.ToolTip
-                {
-                    Placement = PlacementMode.Top,
-                    HasDropShadow = false,
-                    Background = Brushes.Transparent,
-                    BorderThickness = new Thickness(0),
-                    Padding = new Thickness(0),
-                    MaxWidth = 380
-                };
-                tip.SetResourceReference(Control.TemplateProperty, "RuntimeCardTemplate");
-                tip.SetResourceReference(ContentControl.ContentTemplateProperty, "MemberRuntimeCardTemplate");
-                tip.SetBinding(ContentControl.ContentProperty, new Binding("PlacementTarget.DataContext.Member.RuntimeCard")
-                {
-                    RelativeSource = new RelativeSource(RelativeSourceMode.Self)
-                });
-                surface.ToolTip = tip;
-            }
-            ToolTipService.SetInitialShowDelay(surface, 250);
-            ToolTipService.SetIsEnabled(surface, true);
-            return;
-        }
-
-        if (surface.ToolTip is System.Windows.Controls.ToolTip existing) existing.IsOpen = false;
-        surface.ClearValue(ToolTipProperty);
-        surface.ClearValue(ToolTipService.InitialShowDelayProperty);
-        surface.ClearValue(ToolTipService.IsEnabledProperty);
-    }
-
     private INotifyPropertyChanged? observedHost;
     private INotifyPropertyChanged? observedLayout;
     private INotifyPropertyChanged? observedGroup;
@@ -918,6 +875,8 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
     private static void DetachCardPresenter(ContentPresenter presenter)
     {
+        if (FindDescendant<Button>(presenter, button => button.Name == "OverflowWho")?.ToolTip is System.Windows.Controls.ToolTip tip)
+            tip.IsOpen = false;
         if (VisualTreeHelper.GetParent(presenter) is Decorator visualHost)
             visualHost.Child = null;
         else if (presenter.Parent is Decorator logicalHost)
