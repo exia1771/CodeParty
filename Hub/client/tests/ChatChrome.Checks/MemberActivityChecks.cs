@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -6,6 +7,7 @@ using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
@@ -495,7 +497,8 @@ internal static partial class ConversationBranchChecks
         CheckItem6GroupedMembersSubagentsAndStopFeedback(output);
         CheckUiV13HeaderAvatarAndSections(output);
         CheckPersistentMemberStatusBarAndCompaction(output);
-        Console.WriteLine("PASS: member activity, persistent status bar & idle hover/compaction, Item 6 grouped working/idle/abnormal/subagents/stop-feedback, UI v13 header hover-border/trash-only/avatar-only/new-session-online/transitions, current-activity duplicate-text & branch-switch locate, delayed-remove popup isolation, borders/focus/row-height/narrow-wrap, primary metrics, tools, plan, timeline navigation, pending cards, final message and branch reset");
+        CheckAvatarOnlyHoverAndUnifiedStatusSync();
+        Console.WriteLine("PASS: member activity, persistent status bar & avatar-only hover/unified status sync/compaction, Item 6 grouped working/idle/abnormal/subagents/stop-feedback, UI v13 header hover-border/trash-only/avatar-only/new-session-online/transitions, current-activity duplicate-text & branch-switch locate, delayed-remove popup isolation, borders/focus/row-height/narrow-wrap, primary metrics, tools, plan, timeline navigation, pending cards, final message and branch reset");
     }
 
     private static void AssertInlineActionAndFocus(Button button, bool focusOutlineOnly = false)
@@ -846,40 +849,14 @@ internal static partial class ConversationBranchChecks
             {
                 var target = surface.InputHitTest(point) as UIElement;
                 Assert(target != null, $"{label} had no hit at {area}");
-                ToolTip? resolvedSummaryTip = null;
+                Assert(surface.ToolTip is null, $"{label} attached a row-level tooltip to {surfaceName}");
                 for (DependencyObject? node = target; node is not null && node != panel; node = VisualTreeHelper.GetParent(node))
                 {
                     if (node is FrameworkElement element)
                     {
                         Assert(element != avatar && element.Cursor != Cursors.Hand,
                             $"{label} exposed the avatar action or hand cursor at {area}");
-                        if (row.ListSection == MemberListSection.Idle)
-                        {
-                            if (ReferenceEquals(element, surface))
-                                resolvedSummaryTip = element.ToolTip as ToolTip;
-                            else
-                                Assert(element.ToolTip is null, $"{label} exposed unexpected inner tooltip at {area}");
-                        }
-                        else
-                        {
-                            Assert(element.ToolTip is null, $"{label} exposed the avatar tooltip at {area}");
-                        }
-                    }
-                }
-                if (row.ListSection == MemberListSection.Idle)
-                {
-                    Assert(resolvedSummaryTip is not null, $"{label} missing idle full-row hover summary at {area}");
-                    resolvedSummaryTip!.PlacementTarget = surface;
-                    resolvedSummaryTip.IsOpen = true;
-                    try
-                    {
-                        WaitFor(() => resolvedSummaryTip.IsOpen && ReferenceEquals(resolvedSummaryTip.Content, member.RuntimeCard),
-                            $"{label} idle row hover card at {area}");
-                    }
-                    finally
-                    {
-                        resolvedSummaryTip.IsOpen = false;
-                        resolvedSummaryTip.ClearValue(ToolTip.PlacementTargetProperty);
+                        Assert(element.ToolTip is null, $"{label} exposed a hover card tooltip outside avatar at {area}");
                     }
                 }
                 foreach (var routedEvent in new[] { Mouse.PreviewMouseDownEvent, Mouse.MouseDownEvent, Mouse.MouseUpEvent })
@@ -896,10 +873,15 @@ internal static partial class ConversationBranchChecks
             var whitespace = new Point(surface.ActualWidth - 4, surface.ActualHeight / 2);
             CheckPassiveHit(whitespace, "whitespace");
 
+            var rowStatusText = Descendants<TextBlock>(surface).Single(t => t.Name == statusName && t.IsVisible).Text;
             var tip = (ToolTip)avatar.ToolTip;
             tip.PlacementTarget = avatar;
             tip.IsOpen = true;
             WaitFor(() => tip.IsOpen && ReferenceEquals(tip.Content, member.RuntimeCard), $"{label} hover card");
+            Phase1MainWindowFixture.Drain();
+            var hoverStatus = Descendants<TextBlock>(tip).Single(t => t.Name == "StatusLineText");
+            Assert(hoverStatus.Text == rowStatusText || hoverStatus.Text.StartsWith(rowStatusText + " · ", StringComparison.Ordinal),
+                $"{label} hover card status '{hoverStatus.Text}' diverged from member row status '{rowStatusText}'");
             tip.IsOpen = false;
             tip.ClearValue(ToolTip.PlacementTargetProperty);
             Invoke(avatar);
@@ -2245,7 +2227,7 @@ internal static partial class ConversationBranchChecks
             FriendActivityBubbleView StatusBarOf(Border surface) =>
                 Descendants<FriendActivityBubbleView>(surface).Single();
 
-            // 1. Initial no-metrics idle: status bar collapsed, active task/activity rows collapsed, full-row hover active with normal arrow.
+            // 1. Initial no-metrics idle: status bar collapsed, active task/activity rows collapsed, avatar-only hover with normal arrow on row.
             var surfaceAlpha0 = SurfaceOf(rowAlpha);
             var statusBarAlpha0 = StatusBarOf(surfaceAlpha0);
             var roundMetricsAlpha0 = (WrapPanel)statusBarAlpha0.FindName("RoundMetrics");
@@ -2257,11 +2239,11 @@ internal static partial class ConversationBranchChecks
                 && Descendants<TextBlock>(surfaceAlpha0).Single(t => t.Name == "IdleStatus").IsVisible,
                 "initial no-metrics idle card did not collapse status bar or task/activity rows");
 
-            void AssertIdleRowHover(Border surface, MemberViewModel member, string stage)
+            void AssertAvatarOnlyHover(Border surface, MemberViewModel member, string stage)
             {
                 var avatar = Descendants<Button>(surface).Single(b => b.Name == "OverflowWho");
-                Assert(surface.Cursor != Cursors.Hand && surface.ToolTip is ToolTip,
-                    $"{stage}: idle MemberSurface lost tooltip or switched to hand cursor");
+                Assert(surface.Cursor != Cursors.Hand && surface.ToolTip is null && avatar.ToolTip is ToolTip,
+                    $"{stage}: idle MemberSurface kept a row tooltip, switched to hand cursor, or avatar lost tooltip");
                 foreach (var area in new[] { "OverflowName", "IdleStatus", "whitespace" })
                 {
                     var point = area == "whitespace"
@@ -2273,19 +2255,25 @@ internal static partial class ConversationBranchChecks
                         $"{stage}: invalid hit test at {area}");
                     for (DependencyObject? n = hit; n is not null && n != panel; n = VisualTreeHelper.GetParent(n))
                         if (n is FrameworkElement fe)
-                            Assert(fe.Cursor != Cursors.Hand, $"{stage}: unexpected hand cursor at {area}");
+                            Assert(fe.Cursor != Cursors.Hand && fe.ToolTip is null,
+                                $"{stage}: unexpected hand cursor or tooltip at {area}");
                     foreach (var ev in new[] { Mouse.PreviewMouseDownEvent, Mouse.MouseDownEvent, Mouse.MouseUpEvent })
                         hit!.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = ev });
                     Assert(!panel.MemberDetailPopup.IsOpen, $"{stage}: clicking {area} opened member detail popup");
                 }
-                var tip = (ToolTip)surface.ToolTip;
-                tip.PlacementTarget = surface;
+                var idleStatusText = Descendants<TextBlock>(surface).Single(t => t.Name == "IdleStatus" && t.IsVisible).Text;
+                var tip = (ToolTip)avatar.ToolTip;
+                Assert(!tip.IsOpen, $"{stage}: avatar tooltip was already open before hovering avatar");
+                tip.PlacementTarget = avatar;
                 tip.IsOpen = true;
                 try
                 {
                     WaitFor(() => tip.IsOpen && ReferenceEquals(tip.Content, member.RuntimeCard)
                         && Descendants<FrameworkElement>(tip).Any(e => e.Name == "RuntimeCardRoot"),
-                        $"{stage}: idle row summary tooltip content");
+                        $"{stage}: avatar hover tooltip content");
+                    var hoverLine = Descendants<TextBlock>(tip).Single(t => t.Name == "StatusLineText").Text;
+                    Assert(hoverLine == idleStatusText || hoverLine.StartsWith(idleStatusText + " · ", StringComparison.Ordinal),
+                        $"{stage}: avatar hover status '{hoverLine}' disagreed with row status '{idleStatusText}'");
                 }
                 finally
                 {
@@ -2294,7 +2282,7 @@ internal static partial class ConversationBranchChecks
                 }
             }
 
-            AssertIdleRowHover(surfaceAlpha0, alpha, "initial-idle");
+            AssertAvatarOnlyHover(surfaceAlpha0, alpha, "initial-idle");
 
             // 2. Alpha starts Round 1 (unknown compaction -> 0 -> 1) with plan, command, tools and running+completed subagents.
             var owners = new Dictionary<Guid, WorkOwner>
@@ -2427,7 +2415,7 @@ internal static partial class ConversationBranchChecks
                 && ((Button)statusBarAlphaIdle.FindName("LiveThroughputMetric")).IsVisible,
                 "idle member card failed to collapse active rows or lost persistent status bar metrics");
 
-            AssertIdleRowHover(surfaceAlphaIdle, alpha, "post-work-idle");
+            AssertAvatarOnlyHover(surfaceAlphaIdle, alpha, "post-work-idle");
             Phase1MainWindowFixture.SaveElement(panel, output, "persistent-status-bar-idle.png");
 
             // In-place update while idle (new context, compaction count omitted -> context updates in place, compaction stays 1).
@@ -2591,7 +2579,585 @@ internal static partial class ConversationBranchChecks
         {
             branchWin.Close();
         }
-        Console.WriteLine("PASS: persistent member status bar reuse, multi-member swap, idle hover/collapse, compaction 0/1/unknown/history, zero reads and session/branch isolation");
+        Console.WriteLine("PASS: persistent member status bar reuse, multi-member swap, avatar-only hover/collapse, compaction 0/1/unknown/history, zero reads and session/branch isolation");
+    }
+
+    private static void CheckAvatarOnlyHoverAndUnifiedStatusSync()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+
+        // 1. New branch member with live route report projected through BranchReceiverProjection (Activity = UnknownActivity, Tone = Quiet).
+        var rawBranchOnline = new HarnessHub.Contracts.Queries.MemberView
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = Guid.NewGuid(),
+            Name = "新分支在线甲",
+            Role = "developer",
+            Responsibilities = "",
+            Permissions = [],
+            Archived = false,
+            Version = 1,
+            ActiveRunCount = 0,
+            ActiveConnectorCount = 1,
+            ConnectorLastSeenAt = now.AddSeconds(-4),
+            Receiver = new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.None,
+                Activity = ReceiverActivities.Idle,
+                ReportedAt = now.AddSeconds(-4),
+                ExpiresAt = now.AddMinutes(5)
+            }
+        };
+        var memberBranchOnline = ContractMapping.ToMember(
+            BranchReceiverProjection.Member(rawBranchOnline, new BranchSessionListView { ProjectId = projectId, Items = [], UnsupportedMembershipIds = [] }, branchId, now),
+            []);
+        memberBranchOnline.UpdateRouteModelSettings(new RouteModelSettingsView
+        {
+            ProjectId = projectId,
+            MembershipId = memberBranchOnline.MembershipId!.Value,
+            AgentId = memberBranchOnline.AgentId!.Value,
+            Supported = true,
+            Online = true,
+            RouteRevision = 1,
+            Effective = new RouteModelEffectiveSelection { Source = RouteModelSources.Override, ModelId = "gpt-5.4", ReasoningEffort = "high" }
+        });
+
+        // 2. New conversation member before first per-project ReceiverReport (NoInformation, auto-participating, connector Ready).
+        var memberNoReportOnline = new MemberViewModel("新会话在线乙", "developer", Colors.SteelBlue, Colors.CadetBlue, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = Guid.NewGuid(),
+            Receiver = ReceiverStatusViewModel.NoInformation
+        };
+        memberNoReportOnline.UpdateConnection(1, now.AddSeconds(-6), false);
+
+        // 3. Turn-ended live member (IsCurrentTurnEnded = true, Tone = Ready).
+        var endedActionId = "act-ended-1";
+        var endedExecId = Guid.NewGuid();
+        var endedInstanceId = Guid.NewGuid();
+        var memberTurnEnded = new MemberViewModel("刚结束在线丙", "developer", Colors.SeaGreen, Colors.MediumSeaGreen, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = Guid.NewGuid()
+        };
+        memberTurnEnded.UpdateConnection(1, now.AddSeconds(-3), false);
+        memberTurnEnded.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            ReceiverInstanceId = endedInstanceId,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = endedExecId, ActionId = endedActionId, StartedAt = now.AddSeconds(-20) },
+            TurnStop = new ReceiverTurnStopView
+            {
+                RequestId = Guid.NewGuid(),
+                MembershipId = memberTurnEnded.MembershipId!.Value,
+                ConnectorId = memberTurnEnded.ParticipationConnectorId!.Value,
+                ReceiverInstanceId = endedInstanceId,
+                Generation = 1,
+                ExecutionId = endedExecId,
+                ActionId = endedActionId,
+                State = "already_finished",
+                RequestedAt = now.AddSeconds(-5),
+                CompletedAt = now.AddSeconds(-2)
+            },
+            LastOutcome = new ReceiverOutcome { EventId = Guid.NewGuid(), ActionId = endedActionId, Outcome = ReceiverOutcomes.Replied, At = now.AddSeconds(-2) },
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+        Assert(memberTurnEnded.Receiver.IsCurrentTurnEnded, "test fixture for turn-ended member did not activate IsCurrentTurnEnded");
+
+        // 4. Stopped member with old connector (row shows 已停止; hover card must also show 已停止, NOT 没连上).
+        var memberStopped = new MemberViewModel("已停止丁", "developer", Colors.SlateGray, Colors.DimGray, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = Guid.NewGuid()
+        };
+        memberStopped.UpdateConnection(1, now.AddMinutes(-20), false);
+        memberStopped.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Stopped,
+            Session = ReceiverSessionStates.None,
+            Activity = ReceiverActivities.Idle,
+            StoppedAt = now.AddMinutes(-2),
+            ReportedAt = now.AddMinutes(-2),
+            ExpiresAt = now.AddMinutes(-1)
+        }, true, now));
+
+        var group = new GroupViewModel("悬浮卡一致性检查", "", [Colors.Teal],
+            [memberBranchOnline, memberNoReportOnline, memberTurnEnded, memberStopped], new Channel())
+        {
+            ProjectId = projectId
+        };
+        group.Thinking.Update(group.Members);
+
+        var panel = new ActivityOverflowView { Host = new SimpleChatHost(group), Group = group, FillsHost = true, ShowsClose = true, Width = 440 };
+        var win = new Window { Content = panel, Width = 468, Height = 680, ShowActivated = true, ShowInTaskbar = false, Title = "Hover card status sync check" };
+        win.Show();
+        win.Activate();
+        try
+        {
+            Phase1MainWindowFixture.Drain();
+
+            ActivityRowViewModel RowOf(MemberViewModel m) => group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, m));
+            Border SurfaceOf(ActivityRowViewModel row) => Descendants<Border>(panel)
+                .Single(b => (b.Name == "MemberSurface" || b.Name == "AbnormalMemberSurface") && ReferenceEquals(b.DataContext, row));
+
+            void AssertRowMatchesHoverCard(MemberViewModel target, string expectedStatus, string statusElementName, string stage)
+            {
+                Phase1MainWindowFixture.Drain();
+                var row = RowOf(target);
+                var surface = SurfaceOf(row);
+                var avatar = Descendants<Button>(surface).Single(b => b.Name == "OverflowWho");
+                Assert(surface.ToolTip is null && avatar.ToolTip is ToolTip,
+                    $"{stage}: expected avatar-only tooltip on {target.Name}");
+
+                var visibleStatus = Descendants<TextBlock>(surface).Single(t => t.Name == statusElementName && t.IsVisible).Text;
+                Assert(visibleStatus == expectedStatus,
+                    $"{stage}: member row status mismatch for {target.Name}: expected '{expectedStatus}', got '{visibleStatus}'");
+
+                // Hovering name, status text, or whitespace never finds a tooltip anywhere in the ancestor chain.
+                var statusText = Descendants<TextBlock>(surface).Single(t => t.Name == statusElementName && t.IsVisible);
+                var statusRight = statusText.TranslatePoint(new Point(statusText.ActualWidth, 0), surface).X;
+                var recoverBtn = Descendants<Button>(surface).FirstOrDefault(b => b.Name == "RecoverWorkspace" && b.IsVisible);
+                var whitespaceRight = recoverBtn is not null
+                    ? recoverBtn.TranslatePoint(new Point(0, 0), surface).X - 6
+                    : surface.ActualWidth - 6;
+                var whitespaceX = Math.Max(statusRight + 8, Math.Min(whitespaceRight, (statusRight + whitespaceRight) / 2));
+                foreach (var area in new[] { "OverflowName", statusElementName, "whitespace" })
+                {
+                    var point = area == "whitespace"
+                        ? new Point(whitespaceX, surface.ActualHeight / 2)
+                        : Descendants<TextBlock>(surface).Single(t => t.Name == area && t.IsVisible)
+                            .TranslatePoint(new Point(4, 6), surface);
+                    var hit = surface.InputHitTest(point) as DependencyObject;
+                    Assert(hit is not null && !ReferenceEquals(hit, avatar) && !avatar.IsAncestorOf(hit),
+                        $"{stage}: hit at {area} unexpectedly landed on avatar");
+                    for (var n = hit; n is not null && n != panel; n = VisualTreeHelper.GetParent(n))
+                        if (n is FrameworkElement fe)
+                            Assert(fe.ToolTip is null, $"{stage}: non-avatar area {area} exposed a tooltip on {fe.GetType().Name}({fe.Name})");
+                }
+
+                var tip = (ToolTip)avatar.ToolTip;
+                tip.PlacementTarget = avatar;
+                tip.IsOpen = true;
+                try
+                {
+                    WaitFor(() => tip.IsOpen && ReferenceEquals(tip.Content, target.RuntimeCard)
+                        && Descendants<TextBlock>(tip).Any(t => t.Name == "StatusLineText"),
+                        $"{stage}: open avatar hover card for {target.Name}");
+                    var hoverLine = Descendants<TextBlock>(tip).Single(t => t.Name == "StatusLineText").Text;
+                    Assert(hoverLine == expectedStatus || hoverLine.StartsWith(expectedStatus + " · ", StringComparison.Ordinal),
+                        $"{stage}: hover card '{hoverLine}' disagreed with row status '{expectedStatus}' for {target.Name}");
+                }
+                finally
+                {
+                    tip.IsOpen = false;
+                    tip.ClearValue(ToolTip.PlacementTargetProperty);
+                }
+            }
+
+            // Verify all three "在线" cases and the "已停止" case match between row and hover card.
+            AssertRowMatchesHoverCard(memberBranchOnline, Loc.T("Member.0246"), "IdleStatus", "new-branch-online");
+            AssertRowMatchesHoverCard(memberNoReportOnline, Loc.T("Member.0246"), "IdleStatus", "no-report-online");
+            AssertRowMatchesHoverCard(memberTurnEnded, Loc.T("Member.0246"), "IdleStatus", "turn-ended-online");
+            AssertRowMatchesHoverCard(memberStopped, Loc.T("Chat.0083"), "AbnormalStatus", "stopped-abnormal");
+
+            // Keep the hover card OPEN on memberBranchOnline and transition through Working -> Paused -> Resuming -> Online -> en-US -> zh-CN -> Preflight workspace failure.
+            var rowOnline = RowOf(memberBranchOnline);
+            var surfaceOnline = SurfaceOf(rowOnline);
+            var avatarOnline = Descendants<Button>(surfaceOnline).Single(b => b.Name == "OverflowWho");
+            var openTip = (ToolTip)avatarOnline.ToolTip;
+            openTip.PlacementTarget = avatarOnline;
+            openTip.IsOpen = true;
+            try
+            {
+                WaitFor(() => openTip.IsOpen && Descendants<TextBlock>(openTip).Any(t => t.Name == "StatusLineText"),
+                    "keep avatar hover card open");
+                string OpenHoverStatus()
+                {
+                    Phase1MainWindowFixture.Drain();
+                    return Descendants<TextBlock>(openTip).Single(t => t.Name == "StatusLineText").Text;
+                }
+
+                Assert(OpenHoverStatus() == "在线 · gpt-5.4 · high", $"initial open hover card mismatch: '{OpenHoverStatus()}'");
+
+                // Idle -> Processing (unconfirmed) -> Working (E5 confirmed)
+                var activeTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "sync-1", StartedAt = now, NativeProgressAt = null };
+                memberBranchOnline.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+                {
+                    Status = ReceiverStatuses.Live,
+                    Session = ReceiverSessionStates.Ready,
+                    Activity = ReceiverActivities.Responding,
+                    ActivitySince = now,
+                    ActiveTurn = activeTurn,
+                    ReportedAt = now,
+                    ExpiresAt = now.AddMinutes(5)
+                }, true, now));
+                group.Thinking.Update(group.Members);
+                Phase1MainWindowFixture.Drain();
+                Assert(Descendants<TextBlock>(surfaceOnline).Single(t => t.Name == "OverflowStateFallback" && t.IsVisible).Text == Loc.T("Member.TurnProcessingUnconfirmed")
+                    && OpenHoverStatus() == $"{Loc.T("Member.TurnProcessingUnconfirmed")} · gpt-5.4 · high",
+                    $"open card did not sync to unconfirmed processing: '{OpenHoverStatus()}'");
+
+                memberBranchOnline.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+                {
+                    Status = ReceiverStatuses.Live,
+                    Session = ReceiverSessionStates.Ready,
+                    Activity = ReceiverActivities.Responding,
+                    ActivitySince = now,
+                    ActiveTurn = activeTurn with { NativeProgressAt = now.AddSeconds(1) },
+                    ReportedAt = now.AddSeconds(1),
+                    ExpiresAt = now.AddMinutes(5)
+                }, true, now.AddSeconds(1)));
+                group.Thinking.Update(group.Members);
+                Phase1MainWindowFixture.Drain();
+                Assert(Descendants<TextBlock>(surfaceOnline).Single(t => t.Name == "OverflowStateFallback" && t.IsVisible).Text == Loc.T("Usage.0033")
+                    && OpenHoverStatus() == $"{Loc.T("Usage.0033")} · gpt-5.4 · high",
+                    $"open card did not sync to working: '{OpenHoverStatus()}'");
+
+                // Working -> Upstream retry (AgentUpstreamUnavailable) -> Working: both member row and open hover card keep "重试中".
+                memberBranchOnline.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+                {
+                    Status = ReceiverStatuses.Live,
+                    Session = ReceiverSessionStates.Ready,
+                    Activity = ReceiverActivities.Responding,
+                    ActivitySince = now,
+                    ActiveTurn = activeTurn with { NativeProgressAt = now.AddSeconds(1) },
+                    Error = new ReceiverError { Code = ReceiverErrorCodes.AgentUpstreamUnavailable, At = now.AddSeconds(2) },
+                    ReportedAt = now.AddSeconds(2),
+                    ExpiresAt = now.AddMinutes(5)
+                }, true, now.AddSeconds(2)));
+                group.Thinking.Update(group.Members);
+                Phase1MainWindowFixture.Drain();
+                Assert(Descendants<TextBlock>(surfaceOnline).Single(t => t.Name == "OverflowStateFallback" && t.IsVisible).Text == Loc.T("Member.0077")
+                    && OpenHoverStatus() == $"{Loc.T("Member.0077")} · gpt-5.4 · high",
+                    $"open card upstream retry status disagreed with row: row='{Descendants<TextBlock>(surfaceOnline).Single(t => t.Name == "OverflowStateFallback" && t.IsVisible).Text}', card='{OpenHoverStatus()}'");
+
+                var prevRetryLang = AppLocalization.Current.Choice;
+                try
+                {
+                    AppLocalization.Current.Apply(LanguageChoice.EnUs);
+                    Phase1MainWindowFixture.Drain();
+                    Assert(Descendants<TextBlock>(surfaceOnline).Single(t => t.Name == "OverflowStateFallback" && t.IsVisible).Text == "Server unreachable, retrying"
+                        && OpenHoverStatus() == "Server unreachable, retrying · gpt-5.4 · high",
+                        $"en-US upstream retry status disagreed between row and open card: '{OpenHoverStatus()}'");
+                }
+                finally
+                {
+                    AppLocalization.Current.Apply(prevRetryLang);
+                    Phase1MainWindowFixture.Drain();
+                }
+
+                memberBranchOnline.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+                {
+                    Status = ReceiverStatuses.Live,
+                    Session = ReceiverSessionStates.Ready,
+                    Activity = ReceiverActivities.Responding,
+                    ActivitySince = now,
+                    ActiveTurn = activeTurn with { NativeProgressAt = now.AddSeconds(1) },
+                    ReportedAt = now.AddSeconds(2.5),
+                    ExpiresAt = now.AddMinutes(5)
+                }, true, now.AddSeconds(2.5)));
+                group.Thinking.Update(group.Members);
+                Phase1MainWindowFixture.Drain();
+                Assert(Descendants<TextBlock>(surfaceOnline).Single(t => t.Name == "OverflowStateFallback" && t.IsVisible).Text == Loc.T("Usage.0033")
+                    && OpenHoverStatus() == $"{Loc.T("Usage.0033")} · gpt-5.4 · high",
+                    $"open card did not recover from upstream retry to working: '{OpenHoverStatus()}'");
+
+                // Working -> Paused -> Resuming
+                var pausedInstanceId = Guid.NewGuid();
+                memberBranchOnline.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+                {
+                    Status = ReceiverStatuses.Live,
+                    ReceiverInstanceId = pausedInstanceId,
+                    Session = ReceiverSessionStates.Ready,
+                    Activity = ReceiverActivities.Idle,
+                    TurnStop = new ReceiverTurnStopView
+                    {
+                        RequestId = Guid.NewGuid(),
+                        MembershipId = memberBranchOnline.MembershipId!.Value,
+                        ConnectorId = memberBranchOnline.ParticipationConnectorId!.Value,
+                        ReceiverInstanceId = pausedInstanceId,
+                        Generation = 1,
+                        ExecutionId = activeTurn.ExecutionId,
+                        ActionId = activeTurn.ActionId,
+                        State = "interrupted",
+                        RequestedAt = now.AddSeconds(2),
+                        CompletedAt = now.AddSeconds(3),
+                        CanResume = true
+                    },
+                    ReportedAt = now.AddSeconds(3),
+                    ExpiresAt = now.AddMinutes(5)
+                }, true, now.AddSeconds(3)));
+                Assert(memberBranchOnline.Receiver.IsPaused, "test fixture for paused member did not activate Receiver.IsPaused");
+                group.Thinking.Update(group.Members);
+                rowOnline.SetTurn((MemberTurnAction.Resume, true));
+                Phase1MainWindowFixture.Drain();
+                Assert(rowOnline.ListSection == MemberListSection.Paused
+                    && Descendants<TextBlock>(surfaceOnline).Single(t => t.Name == "OverflowStateFallback" && t.IsVisible).Text == Loc.T("Member.0063")
+                    && OpenHoverStatus() == $"{Loc.T("Member.0063")} · gpt-5.4 · high",
+                    $"open card did not sync to paused: '{OpenHoverStatus()}'");
+
+                rowOnline.SetTurn((MemberTurnAction.Resuming, false));
+                Phase1MainWindowFixture.Drain();
+                Assert(Descendants<TextBlock>(surfaceOnline).Single(t => t.Name == "ResumePendingText" && t.IsVisible).Text == Loc.T("Members.Turn.Resuming")
+                    && OpenHoverStatus() == $"{Loc.T("Members.Turn.Resuming")} · gpt-5.4 · high",
+                    $"open card did not sync to resuming: '{OpenHoverStatus()}'");
+
+                // Back to Online + live language switch while card stays open
+                rowOnline.SetTurn((MemberTurnAction.None, false));
+                memberBranchOnline.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+                {
+                    Status = ReceiverStatuses.Live,
+                    Session = ReceiverSessionStates.Ready,
+                    Activity = ReceiverActivities.Idle,
+                    ReportedAt = now.AddSeconds(5),
+                    ExpiresAt = now.AddMinutes(5)
+                }, true, now.AddSeconds(5)));
+                group.Thinking.Update(group.Members);
+                WaitFor(() => rowOnline.ListSection == MemberListSection.Idle, "paused member settles back to idle");
+                Phase1MainWindowFixture.Drain();
+                Assert(Descendants<TextBlock>(surfaceOnline).Single(t => t.Name == "IdleStatus" && t.IsVisible).Text == Loc.T("Member.0246")
+                    && OpenHoverStatus() == $"{Loc.T("Member.0246")} · gpt-5.4 · high",
+                    $"open card did not settle back to online: '{OpenHoverStatus()}'");
+
+                var prevLang = AppLocalization.Current.Choice;
+                try
+                {
+                    AppLocalization.Current.Apply(LanguageChoice.EnUs);
+                    Phase1MainWindowFixture.Drain();
+                    Assert(Descendants<TextBlock>(surfaceOnline).Single(t => t.Name == "IdleStatus" && t.IsVisible).Text == "Online"
+                        && OpenHoverStatus() == "Online · gpt-5.4 · high",
+                        $"open card did not localize to Online on language switch: '{OpenHoverStatus()}'");
+                }
+                finally
+                {
+                    AppLocalization.Current.Apply(prevLang);
+                    Phase1MainWindowFixture.Drain();
+                }
+
+                // Moving to Abnormal (preflight workspace selection failure) closes the detached working/idle tooltip and aligns Abnormal status + Blocked dot.
+                group.RecordPreflightWorkspaceSelection(memberBranchOnline.MembershipId!.Value, branchId, "请选择工作目录");
+                Phase1MainWindowFixture.Drain();
+                Assert(!openTip.IsOpen, "detaching member card on transition to Abnormal left stale tooltip open");
+            }
+            finally
+            {
+                openTip.IsOpen = false;
+                openTip.ClearValue(ToolTip.PlacementTargetProperty);
+            }
+
+            AssertRowMatchesHoverCard(memberBranchOnline, Loc.T("Chat.0796"), "WorkspaceWarningLine", "preflight-workspace-failure");
+            Assert(memberBranchOnline.RuntimeCard.Connection == ConnectionState.Blocked,
+                $"workspace failure hover card avatar dot expected Blocked, got {memberBranchOnline.RuntimeCard.Connection}");
+
+            group.ClearPreflightWorkspaceFailure(memberBranchOnline.MembershipId!.Value, branchId);
+            AssertRowMatchesHoverCard(memberBranchOnline, Loc.T("Member.0246"), "IdleStatus", "preflight-cleared-online");
+        }
+        finally
+        {
+            win.Close();
+        }
+        Console.WriteLine("PASS: member list hover card opens on avatar only, stays closed on name/status/whitespace, and shares live status copy across all transitions and locales");
+        CheckAvatarHoverLeaveWithSystemCursor();
+    }
+
+    internal static void RunMemberHoverOnly()
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckAvatarOnlyHoverAndUnifiedStatusSync();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HoverCursorPoint { public int X; public int Y; }
+
+    [DllImport("user32.dll", EntryPoint = "SetCursorPos")] private static extern bool SetHoverCursorPos(int x, int y);
+    [DllImport("user32.dll", EntryPoint = "GetCursorPos")] private static extern bool GetHoverCursorPos(out HoverCursorPoint point);
+    [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")] private static extern bool SetHoverForegroundWindow(IntPtr hwnd);
+
+    private static void CheckAvatarHoverLeaveWithSystemCursor()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var projectId = Guid.NewGuid();
+        var idleMember = new MemberViewModel("空闲成员甲", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = Guid.NewGuid()
+        };
+        idleMember.UpdateConnection(1, now, false);
+        idleMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Idle,
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+
+        var abnormalMember = new MemberViewModel("异常成员乙", "developer", Colors.SlateGray, Colors.DimGray, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = Guid.NewGuid()
+        };
+        abnormalMember.UpdateConnection(1, now.AddMinutes(-20), false);
+        abnormalMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Stopped,
+            Session = ReceiverSessionStates.None,
+            Activity = ReceiverActivities.Idle,
+            StoppedAt = now.AddMinutes(-2),
+            ReportedAt = now.AddMinutes(-2),
+            ExpiresAt = now.AddMinutes(-1)
+        }, true, now));
+
+        var workingMember = new MemberViewModel("工作中丙", "developer", Colors.SeaGreen, Colors.MediumSeaGreen, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = Guid.NewGuid()
+        };
+        workingMember.UpdateConnection(1, now, false);
+        workingMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActivitySince = now,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "cursor-work", StartedAt = now, NativeProgressAt = now },
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+
+        var group = new GroupViewModel("真实光标悬浮测试", "", [Colors.Teal], [workingMember, idleMember, abnormalMember], new Channel())
+        {
+            ProjectId = projectId
+        };
+        group.Thinking.Update(group.Members);
+
+        var work = SystemParameters.WorkArea;
+        var panel = new ActivityOverflowView { Host = new SimpleChatHost(group), Group = group, FillsHost = true, ShowsClose = true, Width = 440 };
+        var win = new Window
+        {
+            Content = panel,
+            Width = 468,
+            Height = 620,
+            Left = work.Left + 120,
+            Top = work.Top + 180,
+            Topmost = true,
+            ShowActivated = true,
+            ShowInTaskbar = false,
+            Title = "Real cursor avatar hover leave check"
+        };
+        GetHoverCursorPos(out var origin);
+        win.Show();
+        win.Activate();
+        var hwnd = new WindowInteropHelper(win).Handle;
+        SetHoverForegroundWindow(hwnd);
+        try
+        {
+            static void PumpMs(int ms)
+            {
+                var end = DateTime.UtcNow.AddMilliseconds(ms);
+                while (DateTime.UtcNow < end)
+                {
+                    Phase1MainWindowFixture.Drain();
+                    Thread.Sleep(15);
+                }
+            }
+
+            static void MoveCursorTo(FrameworkElement element, double relX, double relY)
+            {
+                var pt = element.PointToScreen(new Point(relX, relY));
+                SetHoverCursorPos((int)Math.Round(pt.X), (int)Math.Round(pt.Y));
+                PumpMs(40);
+            }
+
+            PumpMs(120);
+
+            foreach (var (target, surfaceName, statusName, label) in new[]
+            {
+                (workingMember, "MemberSurface", "OverflowStateFallback", "working"),
+                (idleMember, "MemberSurface", "IdleStatus", "idle"),
+                (abnormalMember, "AbnormalMemberSurface", "AbnormalStatus", "abnormal")
+            })
+            {
+                var row = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, target));
+                var surface = Descendants<Border>(panel).Single(b => b.Name == surfaceName && ReferenceEquals(b.DataContext, row));
+                var avatar = Descendants<Button>(surface).Single(b => b.Name == "OverflowWho");
+                var name = Descendants<TextBlock>(surface).Single(t => t.Name == "OverflowName" && t.IsVisible);
+                var status = Descendants<TextBlock>(surface).Single(t => t.Name == statusName && t.IsVisible);
+                var tip = (ToolTip)avatar.ToolTip;
+
+                // Start away from avatar on row whitespace: tooltip must remain closed.
+                MoveCursorTo(surface, surface.ActualWidth - 16, surface.ActualHeight / 2);
+                PumpMs(350);
+                Assert(!tip.IsOpen, $"{label}: tooltip opened while resting on row whitespace");
+
+                // Hover directly on name and status text: tooltip must remain closed.
+                MoveCursorTo(name, Math.Min(12, name.ActualWidth / 2), name.ActualHeight / 2);
+                PumpMs(350);
+                Assert(!tip.IsOpen, $"{label}: tooltip opened while resting on name");
+
+                MoveCursorTo(status, Math.Min(12, status.ActualWidth / 2), status.ActualHeight / 2);
+                PumpMs(350);
+                Assert(!tip.IsOpen, $"{label}: tooltip opened while resting on status");
+
+                // Brief pass across avatar (< InitialShowDelay) onto name must not pop open later while on name.
+                MoveCursorTo(avatar, avatar.ActualWidth / 2, avatar.ActualHeight / 2);
+                MoveCursorTo(name, Math.Min(12, name.ActualWidth / 2), name.ActualHeight / 2);
+                PumpMs(400);
+                Assert(!avatar.IsMouseOver && !tip.IsOpen,
+                    $"{label}: brief pass over avatar opened delayed hover card while resting on name");
+
+                // Hover avatar until hover card opens via real cursor enter.
+                MoveCursorTo(avatar, avatar.ActualWidth / 2, avatar.ActualHeight / 2);
+                WaitFor(() => tip.IsOpen, $"{label}: system cursor on avatar opens hover card", 2000);
+                Assert(avatar.IsMouseOver, $"{label}: avatar IsMouseOver expected true");
+
+                // Move directly from avatar to name: card must close immediately when leaving avatar!
+                MoveCursorTo(name, Math.Min(12, name.ActualWidth / 2), name.ActualHeight / 2);
+                PumpMs(80);
+                var directlyOver = Mouse.DirectlyOver as DependencyObject;
+                var overDesc = directlyOver is FrameworkElement fe ? $"{fe.GetType().Name}({fe.Name})" : directlyOver?.GetType().Name ?? "null";
+                Assert(!avatar.IsMouseOver && !tip.IsOpen,
+                    $"{label}: hover card stayed open after moving cursor from avatar to name (avatarOver={avatar.IsMouseOver}, directlyOver={overDesc}, tipOpen={tip.IsOpen})");
+                PumpMs(450);
+                Assert(!tip.IsOpen, $"{label}: hover card reopened while resting on name");
+
+                // Re-open on avatar, then move directly to status text -> must close immediately.
+                MoveCursorTo(avatar, avatar.ActualWidth / 2, avatar.ActualHeight / 2);
+                WaitFor(() => tip.IsOpen, $"{label}: system cursor re-opens hover card on avatar", 2000);
+                MoveCursorTo(status, Math.Min(12, status.ActualWidth / 2), status.ActualHeight / 2);
+                PumpMs(80);
+                Assert(!avatar.IsMouseOver && !tip.IsOpen,
+                    $"{label}: hover card stayed open after moving cursor from avatar to status");
+
+                // Re-open on avatar, then move directly to whitespace -> must close immediately.
+                MoveCursorTo(avatar, avatar.ActualWidth / 2, avatar.ActualHeight / 2);
+                WaitFor(() => tip.IsOpen, $"{label}: system cursor re-opens hover card on avatar (whitespace)", 2000);
+                MoveCursorTo(surface, surface.ActualWidth - 16, surface.ActualHeight / 2);
+                PumpMs(80);
+                Assert(!avatar.IsMouseOver && !tip.IsOpen,
+                    $"{label}: hover card stayed open after moving cursor from avatar to whitespace");
+            }
+            Console.WriteLine("PASS: system cursor hover opens card on avatar only (working/idle/abnormal), closes immediately on leaving avatar to name/status/whitespace, and re-opens cleanly");
+        }
+        finally
+        {
+            win.Topmost = false;
+            win.Close();
+            SetHoverCursorPos(origin.X, origin.Y);
+        }
     }
 
     private sealed class V13ChatHost(GroupViewModel selectedGroup, Action onEdit) : IChatHost

@@ -165,8 +165,8 @@ public sealed class ReceiverStatusViewModel
             return NoInformation;
         }
 
-        var (headline, tone, reason) = MainState(view);
-        return new ReceiverStatusViewModel(headline, tone)
+        var (headlineKey, tone, reason) = MainState(view);
+        return new ReceiverStatusViewModel(string.Empty, tone, headlineKey: headlineKey)
         {
             Reason = reason,
             Note = NoteOf(view),
@@ -201,50 +201,50 @@ public sealed class ReceiverStatusViewModel
         };
     }
 
-    private static (string Headline, ReceiverTone Tone, string? Reason) MainState(ReceiverStatusView view)
+    private static (string HeadlineKey, ReceiverTone Tone, string? Reason) MainState(ReceiverStatusView view)
     {
         if (view.Status == ReceiverStatuses.Stopped || view.Session == ReceiverSessionStates.Closed)
         {
-            return (Loc.T("Chat.0083"), ReceiverTone.Quiet, Loc.T("Member.0414"));
+            return ("Chat.0083", ReceiverTone.Quiet, Loc.T("Member.0414"));
         }
 
         if (view.Status == ReceiverStatuses.Expired)
         {
-            return (Loc.T("Member.0212"), ReceiverTone.Lost, Loc.T("Member.0415"));
+            return ("Member.0212", ReceiverTone.Lost, Loc.T("Member.0415"));
         }
 
-        if (ReceiverTurnFacts.IsPauseCurrent(view)) return (Loc.T("Member.0063"), ReceiverTone.Ready, null);
+        if (ReceiverTurnFacts.IsPauseCurrent(view)) return ("Member.0063", ReceiverTone.Ready, null);
         if (ReceiverTurnFacts.IsConfirmedEnded(view))
-            return (view.TurnStop!.ResumeMessageId is not null ? Loc.T("Member.0327") : Loc.T("Branch.0004"), ReceiverTone.Ready, null);
+            return (view.TurnStop!.ResumeMessageId is not null ? "Member.0327" : "Branch.0004", ReceiverTone.Ready, null);
 
         if (view.Activity == ReceiverActivities.WaitingUser)
         {
             var count = view.WaitingInteractionIds?.Count ?? 0;
-            return (Loc.T("Member.0059"), ReceiverTone.Attention,
+            return ("Member.0059", ReceiverTone.Attention,
                 count > 1 ? Loc.F("Member.0416", count) : Loc.T("Member.0417"));
         }
 
         if (view.Error?.Code == ReceiverErrorCodes.ChainLimitReached)
         {
-            return (Loc.T("Member.0059"), ReceiverTone.Attention, ErrorText(ReceiverErrorCodes.ChainLimitReached));
+            return ("Member.0059", ReceiverTone.Attention, ErrorText(ReceiverErrorCodes.ChainLimitReached));
         }
 
         // Not blocked: the turn is still running and the Harness retries it by itself.
         if (IsUpstreamRetry(view))
         {
-            return (Loc.T("Conn.0077"), ReceiverTone.Attention, ErrorText(ReceiverErrorCodes.AgentUpstreamUnavailable));
+            return ("Member.0077", ReceiverTone.Attention, ErrorText(ReceiverErrorCodes.AgentUpstreamUnavailable));
         }
 
         if (view.Error is { } error)
         {
-            return (error.Code == BranchSessionView.ModelUnavailableErrorCode ? Loc.T("Member.0418") : Loc.T("Branch.0008"),
+            return (error.Code == BranchSessionView.ModelUnavailableErrorCode ? "Member.0418" : "Branch.0008",
                 ReceiverTone.Problem, ErrorText(error.Code));
         }
 
         if (view.Activity == ReceiverActivities.Blocked ||
             view.Session is ReceiverSessionStates.NeedsAuth or ReceiverSessionStates.NeedsNewSession or ReceiverSessionStates.Failed)
         {
-            return (Loc.T("Branch.0008"), ReceiverTone.Problem, view.Session switch
+            return ("Branch.0008", ReceiverTone.Problem, view.Session switch
             {
                 ReceiverSessionStates.NeedsAuth => ErrorText(ReceiverErrorCodes.AuthRequired),
                 ReceiverSessionStates.NeedsNewSession => ErrorText(ReceiverErrorCodes.SessionResumeUnsupported),
@@ -254,13 +254,13 @@ public sealed class ReceiverStatusViewModel
 
         return view.Activity switch
         {
-            BranchReceiverProjection.UnknownActivity => (Loc.T("Branch.0009"), ReceiverTone.Quiet, Loc.T("Member.0420")),
+            BranchReceiverProjection.UnknownActivity => ("Branch.0009", ReceiverTone.Quiet, Loc.T("Member.0420")),
             ReceiverActivities.Responding => view.ActiveTurn?.NativeProgressAt is not null
-                ? (Loc.T("Usage.0033"), ReceiverTone.Active, null)
-                : (Loc.T("Member.TurnProcessingUnconfirmed"), ReceiverTone.Active, Loc.T("Member.TurnProcessingUnconfirmedDetail")),
-            ReceiverActivities.Queued => (Loc.T("Branch.0006"), ReceiverTone.Active, QueueText(view.Queue)),
-            _ when view.Session == ReceiverSessionStates.Starting => (Loc.T("Member.0421"), ReceiverTone.Active, null),
-            _ => (Loc.T("Member.0327"), ReceiverTone.Ready, null)
+                ? ("Usage.0033", ReceiverTone.Active, null)
+                : ("Member.TurnProcessingUnconfirmed", ReceiverTone.Active, Loc.T("Member.TurnProcessingUnconfirmedDetail")),
+            ReceiverActivities.Queued => ("Branch.0006", ReceiverTone.Active, QueueText(view.Queue)),
+            _ when view.Session == ReceiverSessionStates.Starting => ("Member.0421", ReceiverTone.Active, null),
+            _ => ("Member.0327", ReceiverTone.Ready, null)
         };
     }
 

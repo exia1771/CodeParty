@@ -1,7 +1,7 @@
 <!-- 成员活动列表：分成「工作中」「已暂停」「空闲」「异常」分组并带人数；
      工作中/已暂停/空闲成员共用同一套卡片模板与常驻底部状态栏，切换工作与空闲时就地更新并复用控件：
-     空闲时收起任务进度、当前活动与内联子代理行，整行悬停（姓名/状态/留白）展示成员摘要且保持普通箭头，
-     仅头像打开成员详情，行内按钮各自独立。 -->
+     空闲时收起任务进度、当前活动与内联子代理行，仅头像悬停展示悬浮卡、点击打开成员详情，
+     姓名/状态/留白保持普通箭头且不弹出卡片，行内按钮各自独立。 -->
 <UserControl FontFamily="{DynamicResource Font.Menu}"
              x:Class="HarnessHub.Client.Views.Chat.ActivityOverflowView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -248,8 +248,7 @@
         <DataTemplate x:Key="MemberCardContentTemplate" DataType="{x:Type chat:ActivityRowViewModel}">
             <Border x:Name="MemberSurface" Margin="2,4" CornerRadius="12" Padding="10,10"
                     Background="{DynamicResource Brush.Surface.Card}"
-                    BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}" BorderThickness="1"
-                    local:ActivityOverflowView.IdleHoverSummary="{Binding IsIdleSection}">
+                    BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}" BorderThickness="1">
                 <DockPanel ContextMenu="{StaticResource OverflowMemberMenu}">
                     <Grid DockPanel.Dock="Left" Width="44" Margin="-2,0,8,0" VerticalAlignment="Top">
                         <Grid.RowDefinitions>
@@ -260,12 +259,15 @@
                         <Button x:Name="OverflowWho" Grid.Row="0" Style="{StaticResource OverflowAvatarButton}"
                                 Margin="0,-2,0,0" HorizontalAlignment="Center"
                                 Click="OnAvatarClick"
+                                MouseEnter="OnAvatarMouseEnter"
+                                MouseLeave="OnAvatarMouseLeave"
+                                PreviewMouseDown="OnAvatarPreviewMouseDown"
                                 behaviors:DoubleClick.Command="{Binding PopOutMemberCommand, RelativeSource={RelativeSource AncestorType=local:ActivityOverflowView}}"
                                 behaviors:DoubleClick.Parameter="{Binding Member}"
                                 ContextMenu="{StaticResource OverflowMemberMenu}"
                                 AutomationProperties.Name="{Binding AccessibleName}"
                                 AutomationProperties.HelpText="{loc:T Chat.0517}"
-                                ToolTipService.InitialShowDelay="250">
+                                ToolTipService.IsEnabled="False">
                             <Button.ToolTip>
                                 <ToolTip Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0" MaxWidth="380"
                                          Template="{StaticResource RuntimeCardTemplate}"
@@ -434,12 +436,15 @@
                     <DockPanel x:Name="AbnormalMemberRow" VerticalAlignment="Center" LastChildFill="True" Margin="0,0,10,0">
                         <Button x:Name="OverflowWho" DockPanel.Dock="Left" Style="{StaticResource OverflowCompactAvatarButton}"
                                 Click="OnAvatarClick"
+                                MouseEnter="OnAvatarMouseEnter"
+                                MouseLeave="OnAvatarMouseLeave"
+                                PreviewMouseDown="OnAvatarPreviewMouseDown"
                                 behaviors:DoubleClick.Command="{Binding PopOutMemberCommand, ElementName=Root}"
                                 behaviors:DoubleClick.Parameter="{Binding Member}"
                                 ContextMenu="{StaticResource OverflowMemberMenu}"
                                 AutomationProperties.Name="{Binding AccessibleName}"
                                 AutomationProperties.HelpText="{loc:T Chat.0517}"
-                                ToolTipService.InitialShowDelay="250">
+                                ToolTipService.IsEnabled="False">
                             <Button.ToolTip>
                                 <ToolTip Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0" MaxWidth="380"
                                          Template="{StaticResource RuntimeCardTemplate}"
@@ -579,7 +584,8 @@
                         </Border>
                     </StackPanel>
 
-                    <ScrollViewer x:Name="OverflowScroll" Style="{StaticResource DialogScrollViewer}" MaxHeight="360" Margin="8,4,6,8">
+                    <ScrollViewer x:Name="OverflowScroll" Style="{StaticResource DialogScrollViewer}" MaxHeight="360" Margin="8,4,6,8"
+                                  ScrollChanged="OnOverflowScrollChanged">
                         <ItemsControl x:Name="OverflowItems" ItemsSource="{Binding GroupedMemberItems, ElementName=Root}"
                                       ItemTemplateSelector="{StaticResource MemberSectionSelector}"
                                       Focusable="False" AutomationProperties.Name="{loc:Fallback Value={Binding HeadingText, ElementName=Root}, FallbackKey=Chat.0522}" />

@@ -60,6 +60,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--member-hover-only"))
+            {
+                ConversationBranchChecks.RunMemberHoverOnly();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--running-indicator-only"))
             {
                 ConversationBranchChecks.RunRunningIndicator(output);
@@ -933,7 +939,7 @@ internal static class Program
                 (ReceiverActivities.Responding, (string?)null, ReceiverStatuses.Live, (ReceiverActiveTurn?)null, "处理中 · 原生进展未确认", ConnectionState.Busy),
                 (ReceiverActivities.Responding, (string?)null, ReceiverStatuses.Live, new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "e" + new string('0', 32), StartedAt = DateTimeOffset.UtcNow.AddSeconds(-5), NativeProgressAt = DateTimeOffset.UtcNow.AddSeconds(-2) }, "工作中", ConnectionState.Busy),
                 (ReceiverActivities.WaitingUser, (string?)null, ReceiverStatuses.Live, (ReceiverActiveTurn?)null, "等你决定", ConnectionState.WaitingUser),
-                (ReceiverActivities.Responding, ReceiverErrorCodes.AgentUpstreamUnavailable, ReceiverStatuses.Live, (ReceiverActiveTurn?)null, "连不上服务", ConnectionState.WaitingUser),
+                (ReceiverActivities.Responding, ReceiverErrorCodes.AgentUpstreamUnavailable, ReceiverStatuses.Live, (ReceiverActiveTurn?)null, "连不上服务，重试中", ConnectionState.WaitingUser),
                 (ReceiverActivities.Blocked, ReceiverErrorCodes.AgentStartFailed, ReceiverStatuses.Live, (ReceiverActiveTurn?)null, "接入受阻", ConnectionState.Blocked),
                 (ReceiverActivities.Idle, (string?)null, ReceiverStatuses.Expired, (ReceiverActiveTurn?)null, "失联", ConnectionState.Lost),
                 (ReceiverActivities.Idle, (string?)null, ReceiverStatuses.Live, (ReceiverActiveTurn?)null, "在线", ConnectionState.Ready)

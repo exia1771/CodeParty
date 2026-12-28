@@ -36,7 +36,8 @@ internal static class MemberRuntimeCardChecks
         CheckCurrentStepBlock();
         CheckStatusLineDedupCapAndLeftAlignment();
         CheckHoverCardRefreshLayoutAndLocale();
-        Console.WriteLine("PASS: shared member runtime card adapter keeps cache 0/100/99.9/unknown/zero-input distinct, hides missing stats on hover card, omits （配置）, left-aligns hover status line and derives output throughput only from a complete sample");
+        CheckUnifiedMemberStatusAndLiveSync();
+        Console.WriteLine("PASS: shared member runtime card adapter keeps cache 0/100/99.9/unknown/zero-input distinct, hides missing stats on hover card, omits （配置）, left-aligns hover status line, syncs member status live and derives output throughput only from a complete sample");
     }
 
     private static void CheckStatusLineDedupCapAndLeftAlignment()
@@ -234,6 +235,115 @@ internal static class MemberRuntimeCardChecks
             AppLocalization.Current.Apply(prevChoice);
         }
         Console.WriteLine("PASS: redesigned hover card omits （配置）, hides missing sections, rounds quota %, shows refresh failure footer and supports zh-CN/en-US");
+    }
+
+    private static void CheckUnifiedMemberStatusAndLiveSync()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+
+        // 1. New branch member with live lease and UnknownActivity -> 在线 (NOT 运行状态未知).
+        var rawBranch = new MemberView
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = Guid.NewGuid(),
+            Name = "分支成员",
+            Role = "developer",
+            Responsibilities = "",
+            Permissions = [],
+            Archived = false,
+            Version = 1,
+            ActiveRunCount = 0,
+            ActiveConnectorCount = 1,
+            ConnectorLastSeenAt = now,
+            Receiver = new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.None,
+                Activity = ReceiverActivities.Idle,
+                ReportedAt = now,
+                ExpiresAt = now.AddMinutes(5)
+            }
+        };
+        var branchMember = ContractMapping.ToMember(
+            BranchReceiverProjection.Member(rawBranch, new BranchSessionListView { ProjectId = projectId, Items = [], UnsupportedMembershipIds = [] }, branchId, now),
+            []);
+        Assert(branchMember.MemberStatusText == Loc.T("Member.0246")
+            && branchMember.RuntimeCard.HoverStatusLine == Loc.T("Member.0246"),
+            $"new-branch live member hover status mismatch: '{branchMember.RuntimeCard.HoverStatusLine}'");
+
+        // 2. Auto-participating member before first ReceiverReport with Ready connector -> 在线 (NOT 已连上).
+        var noReportMember = new MemberViewModel("未上报成员", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = Guid.NewGuid(),
+            Receiver = ReceiverStatusViewModel.NoInformation
+        };
+        noReportMember.UpdateConnection(1, now, false);
+        Assert(noReportMember.MemberStatusText == Loc.T("Member.0246")
+            && noReportMember.RuntimeCard.HoverStatusLine == Loc.T("Member.0246"),
+            $"no-report ready member hover status mismatch: '{noReportMember.RuntimeCard.HoverStatusLine}'");
+
+        // 3. Existing MemberRuntimeCardViewModel instance raises PropertyChanged live when member status changes.
+        var observedCard = noReportMember.RuntimeCard;
+        var hoverLineChanges = 0;
+        observedCard.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(MemberRuntimeCardViewModel.HoverStatusLine))
+                hoverLineChanges++;
+        };
+        noReportMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Stopped,
+            Session = ReceiverSessionStates.None,
+            Activity = ReceiverActivities.Idle,
+            StoppedAt = now.AddMinutes(-2),
+            ReportedAt = now.AddMinutes(-2),
+            ExpiresAt = now.AddMinutes(-1)
+        }, true, now));
+        noReportMember.UpdateConnection(1, now.AddMinutes(-20), false);
+        Assert(hoverLineChanges > 0
+            && observedCard.HoverStatusLine == Loc.T("Chat.0083")
+            && noReportMember.RuntimeCard.HoverStatusLine == Loc.T("Chat.0083"),
+            $"stopped member hover status mismatch or did not notify live: changes={hoverLineChanges}, card='{observedCard.HoverStatusLine}'");
+
+        // 4. Clone start failure invalidates RuntimeCard and shows clone failure badge text.
+        var cloneMember = new MemberViewModel("分身成员", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = Guid.NewGuid(),
+            Receiver = ReceiverStatusViewModel.NoInformation
+        };
+        cloneMember.UpdateConnection(1, now, false);
+        var beforeCloneCard = cloneMember.RuntimeCard;
+        Assert(beforeCloneCard.HoverStatusLine == Loc.T("Member.0246"),
+            $"clone member initial status mismatch: '{beforeCloneCard.HoverStatusLine}'");
+        cloneMember.UpdateCloneState(branchId, Guid.NewGuid(), "failed", "start failed");
+        Assert(!ReferenceEquals(cloneMember.RuntimeCard, beforeCloneCard)
+            && cloneMember.RuntimeCard.HoverStatusLine == Loc.T("Member.0305"),
+            $"clone start failure did not refresh hover card: '{cloneMember.RuntimeCard.HoverStatusLine}'");
+
+        // 5. Upstream retry keeps the "retrying" wording aligned with the member row (Member.0077).
+        noReportMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "retry-1", StartedAt = now },
+            Error = new ReceiverError { Code = ReceiverErrorCodes.AgentUpstreamUnavailable, At = now },
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+        Assert(noReportMember.Receiver.IsRetrying
+            && noReportMember.MemberStatusText == Loc.T("Member.0077")
+            && noReportMember.RuntimeCard.HoverStatusLine == Loc.T("Member.0077"),
+            $"upstream retry hover status mismatch: '{noReportMember.RuntimeCard.HoverStatusLine}'");
+
+        Console.WriteLine("PASS: hover card shares canonical MemberStatusText (在线/已停止/分身失败/上游重试) and notifies live on state changes");
     }
 
     private static T? FindNamed<T>(DependencyObject root, string name) where T : FrameworkElement

@@ -258,14 +258,15 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
     /// <summary>A friend not thinking but with a turn to stop / continue: its plan's step (if any) and the turn's state for the tip.</summary>
     private void FillTurn(ActivityRowViewModel row, MemberViewModel member)
     {
-        var membership = member.MembershipId!.Value;
         var (action, _) = TurnOf(member);
         var (state, statusKind) = action switch
         {
             MemberTurnAction.Resume => (Loc.T("Member.0063"), "paused"),
             MemberTurnAction.Resuming => (Loc.T("Chat.0071"), "paused"),
             MemberTurnAction.Stopping => (Loc.T("Member.0066"), "waiting"),
-            _ => controls?.IsWaitingMember(membership) == true ? (Loc.T("Member.0059"), "waiting") : (Loc.T("Member.0061"), "waiting")
+            _ when member.Receiver.IsPaused => (Loc.T("Member.0063"), "paused"),
+            _ => member.MembershipId is { } membership && controls?.IsWaitingMember(membership) == true
+                ? (Loc.T("Member.0059"), "waiting") : (Loc.T("Member.0061"), "waiting")
         };
         var plan = member.AgentId is { } id ? group.Work.FindPlan(id) : null;
         var step = plan is { HasPlan: true, Current: { } current } ? current : null;
@@ -316,8 +317,10 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         {
             var key = entry.AgentId.ToString("N");
             // Only active members of ConversationMembers may occupy a pill or +N slot; ignore stale thinking entries
-            // when group.Members removes a friend before Thinking.Entries catches up.
+            // when group.Members removes a friend before Thinking.Entries catches up, or after a confirmed pause.
             if (!memberByKey.TryGetValue(key, out var currentMember)) continue;
+            if (currentMember.Receiver.IsPaused || TurnOf(currentMember).Action is MemberTurnAction.Resume or MemberTurnAction.Resuming)
+                continue;
             working[key] = row => Fill(row, entry, currentMember, now);
         }
 
@@ -326,7 +329,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         foreach (var member in members)
         {
             var key = MemberKey(member);
-            if (!working.ContainsKey(key) && TurnOf(member).Action != MemberTurnAction.None)
+            if (!working.ContainsKey(key) && (TurnOf(member).Action != MemberTurnAction.None || member.Receiver.IsPaused))
                 working[key] = row => FillTurn(row, member);
         }
 
@@ -339,7 +342,10 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         var nextKeys = new HashSet<string>(memberByKey.Keys, StringComparer.Ordinal);
 
         foreach (var staleKey in rowPool.Keys.Where(key => !nextKeys.Contains(key)).ToArray())
+        {
+            rowPool[staleKey].Member?.UpdateTurnStatusKey(null);
             rowPool.Remove(staleKey);
+        }
 
         var nextRows = new List<ActivityRowViewModel>(nextKeys.Count);
         foreach (var key in nextKeys)
@@ -488,6 +494,8 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
 
     private void ClearRows()
     {
+        foreach (var row in rowPool.Values)
+            row.Member?.UpdateTurnStatusKey(null);
         rowPool.Clear();
         AllRows.Clear();
         Rows.Clear();
@@ -584,6 +592,8 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         foreach (var member in watchedMembers)
             PropertyChangedEventManager.RemoveHandler(member, OnMemberPropertyChanged, string.Empty);
         watchedMembers.Clear();
+        foreach (var row in rowPool.Values)
+            row.Member?.UpdateTurnStatusKey(null);
         rowPool.Clear();
         viewers.Clear();
         UpdateWatch();
@@ -677,7 +687,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     public bool HasWorkspaceSelectionRequired => HasWorkspaceWarning && workspaceFailure!.RequiresDirectorySelection;
     public bool HasWorkspaceSelectionIssue => workspaceFailure?.RequiresDirectorySelection == true;
     public string? WorkspaceFailureText => workspaceFailure?.ShortStatusText
-        ?? (member?.Workspace is { State: "failed" } ? member.ChatStatusText : null);
+        ?? (member?.Workspace is { State: "failed" } ? member.MemberStatusText : null);
     public ConnectionState? AvatarConnection => HasWorkspaceWarning ? ConnectionState.Blocked : member?.ConnectionDot;
     public bool IsSwitchingModel => switchingModel;
     public string ModelSwitchStatus => IsSwitchingModel ? Loc.T("Chat.0072") : string.Empty;
@@ -707,6 +717,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
 
     internal void NotifyMemberStateChanged()
     {
+        SyncMemberTurnStatus();
         OnPropertyChanged(nameof(AvatarConnection));
         OnPropertyChanged(nameof(AvatarConnectionText));
         OnPropertyChanged(nameof(IsOfflineDot));
@@ -800,11 +811,30 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         if (turn == value.Action && turnEnabled == value.Enabled) return;
         turn = value.Action;
         turnEnabled = value.Enabled;
+        SyncMemberTurnStatus();
         OnPropertyChanged(nameof(TurnAction));
         OnPropertyChanged(nameof(HasTurn));
         OnPropertyChanged(nameof(TurnEnabled));
         OnPropertyChanged(nameof(TurnTip));
         NotifySectionDisplayChanged();
+    }
+
+    private void SetMemberReference(MemberViewModel? next)
+    {
+        if (ReferenceEquals(member, next)) return;
+        member?.UpdateTurnStatusKey(null);
+        member = next;
+    }
+
+    private void SyncMemberTurnStatus()
+    {
+        if (member is null) return;
+        string? key = IsAbnormalSection ? null
+            : turn == MemberTurnAction.Resuming ? "Members.Turn.Resuming"
+            : turn == MemberTurnAction.Resume ? "Member.0063"
+            : turn == MemberTurnAction.Stopping && activeStatus == "waiting" ? "Member.0066"
+            : null;
+        member.UpdateTurnStatusKey(key);
     }
     public bool IsRetrying => retrying;
     /// <summary>The friend stopped: the row stays in place (no layout change) until another friend takes the slot.</summary>
@@ -848,47 +878,15 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         : turn is MemberTurnAction.Resume or MemberTurnAction.Resuming || member?.Receiver.IsPaused == true ? MemberListSection.Paused
         : IsWorking || HasTurn || LiveActivity is { HasPendingInteractions: true } ? MemberListSection.Working
         : MemberListSection.Idle;
-    /// <summary>Compact single-line status label for the "空闲" and "异常" sections, resolved dynamically so language switches update immediately.</summary>
-    public string IdleStatusText
-    {
-        get
-        {
-            if (HasWorkspaceWarning || HasWorkspaceFailure) return workspaceFailure!.ShortStatusText;
-            if (member?.Workspace is { State: "failed" }) return member.ChatStatusText;
-            if (member?.Receiver is { HasReport: true } receiver)
-            {
-                if (receiver.IsStopped) return Loc.T("Chat.0083");
-                if (!receiver.IsLive || receiver.Tone == ReceiverTone.Lost) return Loc.T("Member.0212");
-                if (receiver.Tone is ReceiverTone.Problem or ReceiverTone.Attention or ReceiverTone.Active)
-                    return receiver.Headline;
-                if (receiver.IsLive && receiver.Tone is ReceiverTone.Ready or ReceiverTone.Quiet)
-                    return Loc.T("Member.0246");
-                return !string.IsNullOrWhiteSpace(state) ? state : member.CompactStatusLine;
-            }
-
-            if (member is not null)
-            {
-                if (member.IsUnavailable)
-                    return !string.IsNullOrWhiteSpace(state) ? state : member.CompactStatusLine;
-                if (string.Equals(member.CloneStartState, "failed", StringComparison.OrdinalIgnoreCase))
-                    return member.CloneBadgeText ?? member.CompactStatusLine;
-                if (member.ConnectionDot is ConnectionState.NotConnected or ConnectionState.NotSeen
-                    or ConnectionState.Lost or ConnectionState.Blocked)
-                    return member.ConnectionText ?? member.CompactStatusLine;
-                if (string.Equals(member.ParticipationState, "blocked", StringComparison.OrdinalIgnoreCase))
-                    return Loc.T("Branch.0008");
-                if (member.IsAutoParticipating && member.ConnectionDot == ConnectionState.Ready)
-                    return Loc.T("Member.0246");
-            }
-
-            return !string.IsNullOrWhiteSpace(state) ? state
-                : !string.IsNullOrWhiteSpace(member?.CompactStatusLine) ? member.CompactStatusLine
-                : Loc.T("Usage.0030");
-        }
-    }
+    /// <summary>Compact single-line status label for the "空闲" and "异常" sections, sharing the member's canonical status text.</summary>
+    public string IdleStatusText => HasWorkspaceWarning || HasWorkspaceFailure
+        ? workspaceFailure!.ShortStatusText
+        : member?.ResolveMemberStatusText(state)
+            ?? (!string.IsNullOrWhiteSpace(state) ? state : Loc.T("Usage.0030"));
 
     internal void NotifyLocalizationChanged()
     {
+        OnPropertyChanged(nameof(WorkspaceFailureText));
         OnPropertyChanged(nameof(IdleStatusText));
         OnPropertyChanged(nameof(TurnTip));
         OnPropertyChanged(nameof(StepTip));
@@ -989,6 +987,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     {
         if (ReferenceEquals(workspaceFailure, failure) && !workspaceBlocked) return;
         workspaceFailure = failure;
+        SyncMemberTurnStatus();
         OnPropertyChanged(nameof(WorkspaceFailure));
         OnPropertyChanged(nameof(HasWorkspaceFailure));
         OnPropertyChanged(nameof(HasWorkspaceWarning));
@@ -1022,13 +1021,14 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         stoppedAt = null;
         retrying = false;
         activeStatus = "blocked";
-        this.member = member;
+        SetMemberReference(member);
         workspaceFailure = failure;
         name = nextName;
         state = nextState;
         stepBadge = stepShort = stepText = stepFraction = activityIcon = activityText = activityDetail = activityElapsed = null;
         activityTarget = null;
         elapsed = string.Empty;
+        SyncMemberTurnStatus();
         if (changed) OnPropertyChanged(string.Empty);
         else
         {
@@ -1041,8 +1041,9 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     internal void RefreshMember(MemberViewModel member)
     {
         if (ReferenceEquals(this.member, member) && name == member.Name) return;
-        this.member = member;
+        SetMemberReference(member);
         name = member.Name;
+        SyncMemberTurnStatus();
         OnPropertyChanged(string.Empty);
     }
 
@@ -1055,7 +1056,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     internal void ShowMember(MemberViewModel member)
     {
         var nextName = member.Name;
-        var nextState = member.VisibleStatusText is { Length: > 0 } visible ? visible : member.ChatStatusText;
+        var nextState = member.MemberStatusText;
         var changed = !idle || workspaceBlocked || stopped || record || retrying || !ReferenceEquals(this.member, member)
             || name != nextName || state != nextState
             || stepBadge is not null || stepShort is not null || stepText is not null
@@ -1069,12 +1070,13 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         record = false;
         stoppedAt = null;
         retrying = false;
-        this.member = member;
+        SetMemberReference(member);
         name = nextName;
         state = nextState;
         stepBadge = stepShort = stepText = stepFraction = activityIcon = activityText = activityDetail = activityElapsed = null;
         activityTarget = null;
         elapsed = string.Empty;
+        SyncMemberTurnStatus();
         OnPropertyChanged(string.Empty);
     }
 
@@ -1099,7 +1101,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         record = true;
         recordIsLastKnown = plan.IsLastKnown;
         stoppedAt = plan.UpdatedAt;
-        this.member = member;
+        SetMemberReference(member);
         name = nextName;
         state = nextState;
         retrying = false;
@@ -1110,6 +1112,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         activityText = activityDetail = null;
         activityTarget = null;
         elapsed = nextElapsed;
+        SyncMemberTurnStatus();
         if (changed) OnPropertyChanged(string.Empty);
         else if (ticked)
         {
@@ -1181,12 +1184,14 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         stopped = true;
         record = false;
         stoppedAt = at;
+        SetMemberReference(member);
         state = Loc.T("Chat.0083");
         retrying = false;
         stepBadge = stepShort = stepText = activityDetail = null;
         activityTarget = null;
         activityIcon = "Check";
         activityText = Loc.T("Chat.0084") + at.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        SyncMemberTurnStatus();
         OnPropertyChanged(string.Empty);
     }
 
@@ -1227,7 +1232,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         recordIsLastKnown = false;
         activeStatus = status;
         stoppedAt = null;
-        this.member = member;
+        SetMemberReference(member);
         this.name = name;
         this.state = state;
         this.retrying = retrying;
@@ -1242,6 +1247,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         var ticked = this.elapsed != elapsed || this.activityElapsed != activityElapsed;
         this.elapsed = elapsed;
         this.activityElapsed = activityElapsed;
+        SyncMemberTurnStatus();
         if (changed) OnPropertyChanged(string.Empty);
         else if (ticked)
         {

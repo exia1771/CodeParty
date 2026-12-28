@@ -89,49 +89,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             KeyboardNavigation.SetDirectionalNavigation(root, embedded ? KeyboardNavigationMode.Continue : KeyboardNavigationMode.Contained);
         }));
 
-    public static readonly DependencyProperty IdleHoverSummaryProperty = DependencyProperty.RegisterAttached(
-        "IdleHoverSummary", typeof(bool), typeof(ActivityOverflowView),
-        new PropertyMetadata(false, OnIdleHoverSummaryChanged));
-
-    public static bool GetIdleHoverSummary(DependencyObject target) => (bool)target.GetValue(IdleHoverSummaryProperty);
-
-    public static void SetIdleHoverSummary(DependencyObject target, bool value) => target.SetValue(IdleHoverSummaryProperty, value);
-
-    private static void OnIdleHoverSummaryChanged(DependencyObject target, DependencyPropertyChangedEventArgs args)
-    {
-        if (target is not FrameworkElement surface) return;
-        if ((bool)args.NewValue)
-        {
-            if (surface.ToolTip is not System.Windows.Controls.ToolTip)
-            {
-                var tip = new System.Windows.Controls.ToolTip
-                {
-                    Placement = PlacementMode.Top,
-                    HasDropShadow = false,
-                    Background = Brushes.Transparent,
-                    BorderThickness = new Thickness(0),
-                    Padding = new Thickness(0),
-                    MaxWidth = 380
-                };
-                tip.SetResourceReference(Control.TemplateProperty, "RuntimeCardTemplate");
-                tip.SetResourceReference(ContentControl.ContentTemplateProperty, "MemberRuntimeCardTemplate");
-                tip.SetBinding(ContentControl.ContentProperty, new Binding("PlacementTarget.DataContext.Member.RuntimeCard")
-                {
-                    RelativeSource = new RelativeSource(RelativeSourceMode.Self)
-                });
-                surface.ToolTip = tip;
-            }
-            ToolTipService.SetInitialShowDelay(surface, 250);
-            ToolTipService.SetIsEnabled(surface, true);
-            return;
-        }
-
-        if (surface.ToolTip is System.Windows.Controls.ToolTip existing) existing.IsOpen = false;
-        surface.ClearValue(ToolTipProperty);
-        surface.ClearValue(ToolTipService.InitialShowDelayProperty);
-        surface.ClearValue(ToolTipService.IsEnabledProperty);
-    }
-
     private INotifyPropertyChanged? observedHost;
     private INotifyPropertyChanged? observedLayout;
     private INotifyPropertyChanged? observedGroup;
@@ -153,6 +110,9 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     private bool isShowingBackgroundTasks;
     private int transitionGeneration;
     private readonly DispatcherTimer backgroundClock;
+    private readonly DispatcherTimer avatarHoverTimer;
+    private Button? pendingHoverAvatar;
+    private Button? activeHoverAvatar;
     private readonly BackgroundTaskDetailPopupHost taskDetailHost = new();
     private readonly MemberDetailPopupHost memberDetailHost = new();
     private bool dragging;
@@ -176,6 +136,8 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             new EventHandler<MessageIdRoutedEventArgs>((_, args) => LocateMessage(args.MessageId)));
         backgroundClock = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromSeconds(1) };
         backgroundClock.Tick += (_, _) => observedBackground?.Tick(DateTimeOffset.UtcNow);
+        avatarHoverTimer = new DispatcherTimer(DispatcherPriority.Input, Dispatcher) { Interval = TimeSpan.FromMilliseconds(250) };
+        avatarHoverTimer.Tick += OnAvatarHoverTick;
         HookHeaderDrag(OverflowHeader);
         HookHeaderDrag(BackgroundTasksView.HeaderBar);
         BackgroundTasksView.BackRequested += () => ShowMembers(restoreFocus: true);
@@ -192,6 +154,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         Unloaded += (_, _) =>
         {
             AppLocalization.Current.LanguageChanged -= OnLanguageChanged;
+            CloseAvatarHoverCard();
             CloseTaskDetailPopup(restoreFocus: false);
             CloseMemberDetailPopup(restoreFocus: false);
             ShowMembers(restoreFocus: false, animate: false);
@@ -413,6 +376,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         if (observedBackground is not { IsAvailable: true } background) return;
         BackgroundTasksView.DataContext = background;
         BackgroundTasksView.FilterByFriend(agentId);
+        CloseAvatarHoverCard();
         CloseMemberDetailPopup(restoreFocus: false);
         if (isShowingBackgroundTasks)
         {
@@ -689,6 +653,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             return;
         }
 
+        CloseAvatarHoverCard();
         CloseTaskDetailPopup(restoreFocus: false);
         CloseMemberDetailPopup(restoreFocus: false);
         if (isShowingBackgroundTasks)
@@ -822,6 +787,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
         if (!ReferenceEquals(EffectiveGroup, group))
         {
+            CloseAvatarHoverCard();
             CloseTaskDetailPopup(restoreFocus: false);
             CloseMemberDetailPopup(restoreFocus: false);
             ShowMembers(restoreFocus: false, animate: false);
@@ -916,8 +882,10 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         memberCardCache.Clear();
     }
 
-    private static void DetachCardPresenter(ContentPresenter presenter)
+    private void DetachCardPresenter(ContentPresenter presenter)
     {
+        if (FindDescendant<Button>(presenter, button => button.Name == "OverflowWho") is { } avatar)
+            CloseAvatarHoverCard(avatar);
         if (VisualTreeHelper.GetParent(presenter) is Decorator visualHost)
             visualHost.Child = null;
         else if (presenter.Parent is Decorator logicalHost)
@@ -1257,6 +1225,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
     private void OnCloseClick(object sender, RoutedEventArgs args)
     {
+        CloseAvatarHoverCard();
         CloseTaskDetailPopup(restoreFocus: false);
         CloseMemberDetailPopup(restoreFocus: false);
         CloseRequested?.Invoke();
@@ -1272,11 +1241,81 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
     private void OnAvatarClick(object sender, RoutedEventArgs args)
     {
+        CloseAvatarHoverCard(sender as Button);
         if (sender is Button { DataContext: ActivityRowViewModel { Member: { } member } } avatar)
         {
             CloseTaskDetailPopup(restoreFocus: false);
             memberDetailHost.Open(HostWindow(), EffectiveHost, EffectiveGroup, member, avatar);
         }
+    }
+
+    private void OnAvatarMouseEnter(object sender, MouseEventArgs args)
+    {
+        if (sender is not Button { ToolTip: System.Windows.Controls.ToolTip } avatar) return;
+        if (!ReferenceEquals(activeHoverAvatar, avatar)) CloseAvatarHoverCard();
+        pendingHoverAvatar = avatar;
+        avatarHoverTimer.Stop();
+        avatarHoverTimer.Start();
+    }
+
+    private void OnAvatarMouseLeave(object sender, MouseEventArgs args)
+    {
+        if (sender is not Button avatar || avatar.IsMouseOver) return;
+        if (ReferenceEquals(pendingHoverAvatar, avatar))
+        {
+            pendingHoverAvatar = null;
+            avatarHoverTimer.Stop();
+        }
+        if (ReferenceEquals(activeHoverAvatar, avatar) || avatar.ToolTip is System.Windows.Controls.ToolTip { IsOpen: true })
+            CloseAvatarHoverCard(avatar);
+    }
+
+    private void OnAvatarPreviewMouseDown(object sender, MouseButtonEventArgs args)
+    {
+        CloseAvatarHoverCard(sender as Button);
+    }
+
+    private void OnAvatarHoverTick(object? sender, EventArgs args)
+    {
+        avatarHoverTimer.Stop();
+        var avatar = pendingHoverAvatar;
+        pendingHoverAvatar = null;
+        if (avatar is null || !IsVisible || !avatar.IsLoaded || !avatar.IsVisible || !avatar.IsMouseOver
+            || memberDetailHost.IsOpen || taskDetailHost.IsOpen
+            || avatar.ToolTip is not System.Windows.Controls.ToolTip tip)
+            return;
+
+        if (!ReferenceEquals(activeHoverAvatar, avatar)) CloseAvatarHoverCard();
+        tip.PlacementTarget = avatar;
+        tip.IsOpen = true;
+        activeHoverAvatar = avatar;
+    }
+
+    private void CloseAvatarHoverCard(Button? specific = null)
+    {
+        if (specific is null || ReferenceEquals(pendingHoverAvatar, specific))
+        {
+            pendingHoverAvatar = null;
+            avatarHoverTimer.Stop();
+        }
+        if (activeHoverAvatar is { ToolTip: System.Windows.Controls.ToolTip activeTip }
+            && (specific is null || ReferenceEquals(activeHoverAvatar, specific)))
+        {
+            if (activeTip.IsOpen) activeTip.IsOpen = false;
+            activeTip.ClearValue(System.Windows.Controls.ToolTip.PlacementTargetProperty);
+            activeHoverAvatar = null;
+        }
+        if (specific?.ToolTip is System.Windows.Controls.ToolTip specificTip && specificTip.IsOpen)
+        {
+            specificTip.IsOpen = false;
+            specificTip.ClearValue(System.Windows.Controls.ToolTip.PlacementTargetProperty);
+        }
+    }
+
+    private void OnOverflowScrollChanged(object sender, ScrollChangedEventArgs args)
+    {
+        if (Math.Abs(args.VerticalChange) > 0.1 || Math.Abs(args.HorizontalChange) > 0.1)
+            CloseAvatarHoverCard();
     }
 
     private void OnInviteClick(object sender, RoutedEventArgs args)
@@ -1320,6 +1359,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
     private void OnRowMenuOpened(object sender, RoutedEventArgs args)
     {
+        CloseAvatarHoverCard();
         if (sender is not ContextMenu { PlacementTarget: FrameworkElement { DataContext: ActivityRowViewModel { Member: { } member } } } menu)
         {
             return;
@@ -1339,6 +1379,13 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     {
         if (args.Key != Key.Escape)
         {
+            return;
+        }
+
+        if (activeHoverAvatar is { ToolTip: System.Windows.Controls.ToolTip { IsOpen: true } })
+        {
+            CloseAvatarHoverCard();
+            args.Handled = true;
             return;
         }
 
