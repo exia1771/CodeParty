@@ -327,7 +327,23 @@ internal static class MemberRuntimeCardChecks
             && cloneMember.RuntimeCard.HoverStatusLine == Loc.T("Member.0305"),
             $"clone start failure did not refresh hover card: '{cloneMember.RuntimeCard.HoverStatusLine}'");
 
-        Console.WriteLine("PASS: hover card shares canonical MemberStatusText (在线/已停止/分身失败) and notifies live on state changes");
+        // 5. Upstream retry keeps the "retrying" wording aligned with the member row (Member.0077).
+        noReportMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "retry-1", StartedAt = now },
+            Error = new ReceiverError { Code = ReceiverErrorCodes.AgentUpstreamUnavailable, At = now },
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+        Assert(noReportMember.Receiver.IsRetrying
+            && noReportMember.MemberStatusText == Loc.T("Member.0077")
+            && noReportMember.RuntimeCard.HoverStatusLine == Loc.T("Member.0077"),
+            $"upstream retry hover status mismatch: '{noReportMember.RuntimeCard.HoverStatusLine}'");
+
+        Console.WriteLine("PASS: hover card shares canonical MemberStatusText (在线/已停止/分身失败/上游重试) and notifies live on state changes");
     }
 
     private static T? FindNamed<T>(DependencyObject root, string name) where T : FrameworkElement

@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -6,6 +7,7 @@ using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
@@ -2821,6 +2823,55 @@ internal static partial class ConversationBranchChecks
                     && OpenHoverStatus() == $"{Loc.T("Usage.0033")} · gpt-5.4 · high",
                     $"open card did not sync to working: '{OpenHoverStatus()}'");
 
+                // Working -> Upstream retry (AgentUpstreamUnavailable) -> Working: both member row and open hover card keep "重试中".
+                memberBranchOnline.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+                {
+                    Status = ReceiverStatuses.Live,
+                    Session = ReceiverSessionStates.Ready,
+                    Activity = ReceiverActivities.Responding,
+                    ActivitySince = now,
+                    ActiveTurn = activeTurn with { NativeProgressAt = now.AddSeconds(1) },
+                    Error = new ReceiverError { Code = ReceiverErrorCodes.AgentUpstreamUnavailable, At = now.AddSeconds(2) },
+                    ReportedAt = now.AddSeconds(2),
+                    ExpiresAt = now.AddMinutes(5)
+                }, true, now.AddSeconds(2)));
+                group.Thinking.Update(group.Members);
+                Phase1MainWindowFixture.Drain();
+                Assert(Descendants<TextBlock>(surfaceOnline).Single(t => t.Name == "OverflowStateFallback" && t.IsVisible).Text == Loc.T("Member.0077")
+                    && OpenHoverStatus() == $"{Loc.T("Member.0077")} · gpt-5.4 · high",
+                    $"open card upstream retry status disagreed with row: row='{Descendants<TextBlock>(surfaceOnline).Single(t => t.Name == "OverflowStateFallback" && t.IsVisible).Text}', card='{OpenHoverStatus()}'");
+
+                var prevRetryLang = AppLocalization.Current.Choice;
+                try
+                {
+                    AppLocalization.Current.Apply(LanguageChoice.EnUs);
+                    Phase1MainWindowFixture.Drain();
+                    Assert(Descendants<TextBlock>(surfaceOnline).Single(t => t.Name == "OverflowStateFallback" && t.IsVisible).Text == "Server unreachable, retrying"
+                        && OpenHoverStatus() == "Server unreachable, retrying · gpt-5.4 · high",
+                        $"en-US upstream retry status disagreed between row and open card: '{OpenHoverStatus()}'");
+                }
+                finally
+                {
+                    AppLocalization.Current.Apply(prevRetryLang);
+                    Phase1MainWindowFixture.Drain();
+                }
+
+                memberBranchOnline.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+                {
+                    Status = ReceiverStatuses.Live,
+                    Session = ReceiverSessionStates.Ready,
+                    Activity = ReceiverActivities.Responding,
+                    ActivitySince = now,
+                    ActiveTurn = activeTurn with { NativeProgressAt = now.AddSeconds(1) },
+                    ReportedAt = now.AddSeconds(2.5),
+                    ExpiresAt = now.AddMinutes(5)
+                }, true, now.AddSeconds(2.5)));
+                group.Thinking.Update(group.Members);
+                Phase1MainWindowFixture.Drain();
+                Assert(Descendants<TextBlock>(surfaceOnline).Single(t => t.Name == "OverflowStateFallback" && t.IsVisible).Text == Loc.T("Usage.0033")
+                    && OpenHoverStatus() == $"{Loc.T("Usage.0033")} · gpt-5.4 · high",
+                    $"open card did not recover from upstream retry to working: '{OpenHoverStatus()}'");
+
                 // Working -> Paused -> Resuming
                 var pausedInstanceId = Guid.NewGuid();
                 memberBranchOnline.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
@@ -2916,6 +2967,197 @@ internal static partial class ConversationBranchChecks
             win.Close();
         }
         Console.WriteLine("PASS: member list hover card opens on avatar only, stays closed on name/status/whitespace, and shares live status copy across all transitions and locales");
+        CheckAvatarHoverLeaveWithSystemCursor();
+    }
+
+    internal static void RunMemberHoverOnly()
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckAvatarOnlyHoverAndUnifiedStatusSync();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HoverCursorPoint { public int X; public int Y; }
+
+    [DllImport("user32.dll", EntryPoint = "SetCursorPos")] private static extern bool SetHoverCursorPos(int x, int y);
+    [DllImport("user32.dll", EntryPoint = "GetCursorPos")] private static extern bool GetHoverCursorPos(out HoverCursorPoint point);
+    [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")] private static extern bool SetHoverForegroundWindow(IntPtr hwnd);
+
+    private static void CheckAvatarHoverLeaveWithSystemCursor()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var projectId = Guid.NewGuid();
+        var idleMember = new MemberViewModel("空闲成员甲", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = Guid.NewGuid()
+        };
+        idleMember.UpdateConnection(1, now, false);
+        idleMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Idle,
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+
+        var abnormalMember = new MemberViewModel("异常成员乙", "developer", Colors.SlateGray, Colors.DimGray, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = Guid.NewGuid()
+        };
+        abnormalMember.UpdateConnection(1, now.AddMinutes(-20), false);
+        abnormalMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Stopped,
+            Session = ReceiverSessionStates.None,
+            Activity = ReceiverActivities.Idle,
+            StoppedAt = now.AddMinutes(-2),
+            ReportedAt = now.AddMinutes(-2),
+            ExpiresAt = now.AddMinutes(-1)
+        }, true, now));
+
+        var workingMember = new MemberViewModel("工作中丙", "developer", Colors.SeaGreen, Colors.MediumSeaGreen, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = Guid.NewGuid()
+        };
+        workingMember.UpdateConnection(1, now, false);
+        workingMember.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActivitySince = now,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "cursor-work", StartedAt = now, NativeProgressAt = now },
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+
+        var group = new GroupViewModel("真实光标悬浮测试", "", [Colors.Teal], [workingMember, idleMember, abnormalMember], new Channel())
+        {
+            ProjectId = projectId
+        };
+        group.Thinking.Update(group.Members);
+
+        var work = SystemParameters.WorkArea;
+        var panel = new ActivityOverflowView { Host = new SimpleChatHost(group), Group = group, FillsHost = true, ShowsClose = true, Width = 440 };
+        var win = new Window
+        {
+            Content = panel,
+            Width = 468,
+            Height = 620,
+            Left = work.Left + 120,
+            Top = work.Top + 180,
+            Topmost = true,
+            ShowActivated = true,
+            ShowInTaskbar = false,
+            Title = "Real cursor avatar hover leave check"
+        };
+        GetHoverCursorPos(out var origin);
+        win.Show();
+        win.Activate();
+        var hwnd = new WindowInteropHelper(win).Handle;
+        SetHoverForegroundWindow(hwnd);
+        try
+        {
+            static void PumpMs(int ms)
+            {
+                var end = DateTime.UtcNow.AddMilliseconds(ms);
+                while (DateTime.UtcNow < end)
+                {
+                    Phase1MainWindowFixture.Drain();
+                    Thread.Sleep(15);
+                }
+            }
+
+            static void MoveCursorTo(FrameworkElement element, double relX, double relY)
+            {
+                var pt = element.PointToScreen(new Point(relX, relY));
+                SetHoverCursorPos((int)Math.Round(pt.X), (int)Math.Round(pt.Y));
+                PumpMs(40);
+            }
+
+            PumpMs(120);
+
+            foreach (var (target, surfaceName, statusName, label) in new[]
+            {
+                (workingMember, "MemberSurface", "OverflowStateFallback", "working"),
+                (idleMember, "MemberSurface", "IdleStatus", "idle"),
+                (abnormalMember, "AbnormalMemberSurface", "AbnormalStatus", "abnormal")
+            })
+            {
+                var row = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, target));
+                var surface = Descendants<Border>(panel).Single(b => b.Name == surfaceName && ReferenceEquals(b.DataContext, row));
+                var avatar = Descendants<Button>(surface).Single(b => b.Name == "OverflowWho");
+                var name = Descendants<TextBlock>(surface).Single(t => t.Name == "OverflowName" && t.IsVisible);
+                var status = Descendants<TextBlock>(surface).Single(t => t.Name == statusName && t.IsVisible);
+                var tip = (ToolTip)avatar.ToolTip;
+
+                // Start away from avatar on row whitespace: tooltip must remain closed.
+                MoveCursorTo(surface, surface.ActualWidth - 16, surface.ActualHeight / 2);
+                PumpMs(350);
+                Assert(!tip.IsOpen, $"{label}: tooltip opened while resting on row whitespace");
+
+                // Hover directly on name and status text: tooltip must remain closed.
+                MoveCursorTo(name, Math.Min(12, name.ActualWidth / 2), name.ActualHeight / 2);
+                PumpMs(350);
+                Assert(!tip.IsOpen, $"{label}: tooltip opened while resting on name");
+
+                MoveCursorTo(status, Math.Min(12, status.ActualWidth / 2), status.ActualHeight / 2);
+                PumpMs(350);
+                Assert(!tip.IsOpen, $"{label}: tooltip opened while resting on status");
+
+                // Brief pass across avatar (< InitialShowDelay) onto name must not pop open later while on name.
+                MoveCursorTo(avatar, avatar.ActualWidth / 2, avatar.ActualHeight / 2);
+                MoveCursorTo(name, Math.Min(12, name.ActualWidth / 2), name.ActualHeight / 2);
+                PumpMs(400);
+                Assert(!avatar.IsMouseOver && !tip.IsOpen,
+                    $"{label}: brief pass over avatar opened delayed hover card while resting on name");
+
+                // Hover avatar until hover card opens via real cursor enter.
+                MoveCursorTo(avatar, avatar.ActualWidth / 2, avatar.ActualHeight / 2);
+                WaitFor(() => tip.IsOpen, $"{label}: system cursor on avatar opens hover card", 2000);
+                Assert(avatar.IsMouseOver, $"{label}: avatar IsMouseOver expected true");
+
+                // Move directly from avatar to name: card must close immediately when leaving avatar!
+                MoveCursorTo(name, Math.Min(12, name.ActualWidth / 2), name.ActualHeight / 2);
+                PumpMs(80);
+                var directlyOver = Mouse.DirectlyOver as DependencyObject;
+                var overDesc = directlyOver is FrameworkElement fe ? $"{fe.GetType().Name}({fe.Name})" : directlyOver?.GetType().Name ?? "null";
+                Assert(!avatar.IsMouseOver && !tip.IsOpen,
+                    $"{label}: hover card stayed open after moving cursor from avatar to name (avatarOver={avatar.IsMouseOver}, directlyOver={overDesc}, tipOpen={tip.IsOpen})");
+                PumpMs(450);
+                Assert(!tip.IsOpen, $"{label}: hover card reopened while resting on name");
+
+                // Re-open on avatar, then move directly to status text -> must close immediately.
+                MoveCursorTo(avatar, avatar.ActualWidth / 2, avatar.ActualHeight / 2);
+                WaitFor(() => tip.IsOpen, $"{label}: system cursor re-opens hover card on avatar", 2000);
+                MoveCursorTo(status, Math.Min(12, status.ActualWidth / 2), status.ActualHeight / 2);
+                PumpMs(80);
+                Assert(!avatar.IsMouseOver && !tip.IsOpen,
+                    $"{label}: hover card stayed open after moving cursor from avatar to status");
+
+                // Re-open on avatar, then move directly to whitespace -> must close immediately.
+                MoveCursorTo(avatar, avatar.ActualWidth / 2, avatar.ActualHeight / 2);
+                WaitFor(() => tip.IsOpen, $"{label}: system cursor re-opens hover card on avatar (whitespace)", 2000);
+                MoveCursorTo(surface, surface.ActualWidth - 16, surface.ActualHeight / 2);
+                PumpMs(80);
+                Assert(!avatar.IsMouseOver && !tip.IsOpen,
+                    $"{label}: hover card stayed open after moving cursor from avatar to whitespace");
+            }
+            Console.WriteLine("PASS: system cursor hover opens card on avatar only (working/idle/abnormal), closes immediately on leaving avatar to name/status/whitespace, and re-opens cleanly");
+        }
+        finally
+        {
+            win.Topmost = false;
+            win.Close();
+            SetHoverCursorPos(origin.X, origin.Y);
+        }
     }
 
     private sealed class V13ChatHost(GroupViewModel selectedGroup, Action onEdit) : IChatHost

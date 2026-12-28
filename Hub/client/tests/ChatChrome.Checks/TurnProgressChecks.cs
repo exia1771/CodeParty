@@ -120,7 +120,7 @@ internal static class TurnProgressChecks
         // 5. Higher-priority states win over NativeProgressAt (retry, waiting, blocked, expired, queued, paused).
         ApplyReport(member, clock.GetUtcNow(), ReceiverActivities.Responding, e5Turn, error: ReceiverErrorCodes.AgentUpstreamUnavailable);
         Assert(member.Receiver.IsRetrying && !member.Receiver.IsResponding && !member.Receiver.IsProgressConfirmed
-            && member.ChatStatusText == "连不上服务", $"upstream retry lost priority: headline='{member.Receiver.Headline}', chat='{member.ChatStatusText}'");
+            && member.ChatStatusText == "连不上服务，重试中", $"upstream retry lost priority: headline='{member.Receiver.Headline}', chat='{member.ChatStatusText}'");
         ApplyReport(member, clock.GetUtcNow(), ReceiverActivities.WaitingUser, e5Turn);
         Assert(member.Receiver.Headline == "等你决定" && member.ChatStatusText == "等你决定", $"waiting_user lost priority: '{member.ChatStatusText}'");
         ApplyReport(member, clock.GetUtcNow(), ReceiverActivities.Blocked, null, error: ReceiverErrorCodes.AgentStartFailed);
@@ -379,13 +379,13 @@ internal static class TurnProgressChecks
 
                 Push(ReceiverActivities.Responding, turn, error: ReceiverErrorCodes.AgentUpstreamUnavailable, offsetSeconds: 2);
                 var disconnected = ReadOpenCard();
-                Assert(disconnected.Line == "连不上服务 · openai · gpt-6.3-astra · ultra" && disconnected.Dot == ConnectionState.WaitingUser,
+                Assert(disconnected.Line == "连不上服务，重试中 · openai · gpt-6.3-astra · ultra" && disconnected.Dot == ConnectionState.WaitingUser,
                     $"open card disconnect mismatch (liveRuntime={withLiveRuntime}): '{disconnected.Line}' dot={disconnected.Dot}");
 
                 // Persistent disconnect keeps showing the real error.
                 Push(ReceiverActivities.Responding, turn, error: ReceiverErrorCodes.AgentUpstreamUnavailable, offsetSeconds: 3);
                 var stillDisconnected = ReadOpenCard();
-                Assert(stillDisconnected.Line == "连不上服务 · openai · gpt-6.3-astra · ultra" && stillDisconnected.Dot == ConnectionState.WaitingUser,
+                Assert(stillDisconnected.Line == "连不上服务，重试中 · openai · gpt-6.3-astra · ultra" && stillDisconnected.Dot == ConnectionState.WaitingUser,
                     $"open card persistent disconnect mismatch (liveRuntime={withLiveRuntime}): '{stillDisconnected.Line}' dot={stillDisconnected.Dot}");
 
                 // Mid-turn recovery clears old status immediately on the open card without reopening.
@@ -469,15 +469,15 @@ internal static class TurnProgressChecks
             hub.PublishBaseReport("小岚", ReceiverActivities.Responding, liveTurn,
                 error: new ReceiverError { Code = ReceiverErrorCodes.AgentUpstreamUnavailable, At = t0.AddSeconds(2) },
                 reportedAt: t0.AddSeconds(2));
-            WaitUntil(() => LiveCardLine() == "连不上服务 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.WaitingUser,
+            WaitUntil(() => LiveCardLine() == "连不上服务，重试中 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.WaitingUser,
                 "live open card disconnect on base branch");
 
-            // Persistent outage keeps showing 连不上服务.
+            // Persistent outage keeps showing 连不上服务，重试中.
             hub.PublishBaseReport("小岚", ReceiverActivities.Responding, liveTurn,
                 error: new ReceiverError { Code = ReceiverErrorCodes.AgentUpstreamUnavailable, At = t0.AddSeconds(2) },
                 reportedAt: t0.AddSeconds(3));
             Phase1MainWindowFixture.Drain();
-            Assert(LiveCardLine() == "连不上服务 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.WaitingUser,
+            Assert(LiveCardLine() == "连不上服务，重试中 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.WaitingUser,
                 $"live persistent disconnect regressed: '{LiveCardLine()}' dot={LiveCardDot()}");
 
             // Hold GetBranchSessionsAsync while mid-turn recovery arrives: open card must recover immediately from fresher snapshot,
@@ -516,7 +516,7 @@ internal static class TurnProgressChecks
             hub.PublishBranchReport(hub.B2, "小岚", ReceiverActivities.Responding, b2Turn,
                 error: new ReceiverError { Code = ReceiverErrorCodes.AgentUpstreamUnavailable, At = t0.AddSeconds(9) },
                 reportedAt: t0.AddSeconds(9));
-            WaitUntil(() => LiveCardLine() == "连不上服务 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.WaitingUser,
+            WaitUntil(() => LiveCardLine() == "连不上服务，重试中 · openai · gpt-6.3-astra · ultra" && LiveCardDot() == ConnectionState.WaitingUser,
                 "live open card disconnect on non-base branch B2");
 
             hub.PublishBranchReport(hub.B2, "小岚", ReceiverActivities.Responding, b2Turn, error: null, reportedAt: t0.AddSeconds(10));
