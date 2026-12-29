@@ -235,6 +235,7 @@ public sealed partial class ProjectConnection : IDisposable
     private readonly SemaphoreSlim historyGate = new(1, 1);
     private readonly ConcurrentQueue<(ProjectEventView Event, long Generation)> pendingEvents = new();
     private readonly Dictionary<Guid, MemberViewModel> members = [];
+    private readonly Dictionary<Guid, Dictionary<string, MemberViewModel>> historicalAuthors = [];
     private readonly Dictionary<Guid, InteractionCardViewModel> interactionCards = [];
     private readonly Dictionary<Guid, long> interactionReads = [];
     private long interactionReadSerial;
@@ -806,6 +807,7 @@ public sealed partial class ProjectConnection : IDisposable
         group.Thread = null;
         group.OverviewScopeChanged = null;
         if (group.RemoveMemberHandler?.Target == this) group.RemoveMemberHandler = null;
+        historicalAuthors.Clear();
         DisposeBranches();
         group.Thinking.Reset();
         runtimeTimer.Stop();
@@ -887,6 +889,7 @@ public sealed partial class ProjectConnection : IDisposable
             foreach (var message in page.Items) ConfirmLocalMessage(unsent, message);
             timelineBranchId = ShownBranchId;
 
+            historicalAuthors.Clear();
             group.ResetTimeline(timelineBranchId);
             contiguousRootIds.Clear();
             fastRootSeqs.Clear();
@@ -1996,7 +1999,7 @@ public sealed partial class ProjectConnection : IDisposable
             }
         }
 
-        var root = ContractMapping.ToMessage(message, FindMember, attachments);
+        var root = MapMessage(message);
         ApplyReferences(root, message);
         ApplyTally(root);
         return root;
@@ -2524,9 +2527,23 @@ public sealed partial class ProjectConnection : IDisposable
     private static List<MessageView> Replies(PageResult<MessageView> page) =>
         page.Items.Where(message => message.ParentMessageId is not null).OrderBy(message => message.CreatedAt).ToList();
 
+    private MessageItemViewModel MapMessage(MessageView message)
+    {
+        if (message.AuthorAgentId is not { } id || members.ContainsKey(id))
+            return ContractMapping.ToMessage(message, FindMember, attachments);
+
+        // History can precede branch members. Reuse placeholders only within one agent and stored name.
+        if (!historicalAuthors.TryGetValue(id, out var authors)) historicalAuthors[id] = authors = [];
+        var name = message.AuthorName ?? string.Empty;
+        var author = authors.GetValueOrDefault(name);
+        var item = ContractMapping.ToMessage(message, _ => author, attachments);
+        if (author is null) authors[name] = item.Author!;
+        return item;
+    }
+
     private MessageItemViewModel ToReply(MessageView reply)
     {
-        var item = ContractMapping.ToMessage(reply, FindMember, attachments);
+        var item = MapMessage(reply);
         ApplyReferences(item, reply);
         return item;
     }
@@ -2903,7 +2920,9 @@ public sealed partial class ProjectConnection : IDisposable
         foreach (var member in scoped.Where(member => !member.Archived))
         {
             var runs = runsByAgent.GetValueOrDefault(member.AgentId) ?? [];
-            if (members.TryGetValue(member.AgentId, out var existing))
+            var existing = FindMember(member.AgentId);
+            var previousAvatar = existing?.AvatarRef;
+            if (existing is not null)
             {
                 existing.UpdateProfile(
                     member.Name,
@@ -2934,6 +2953,8 @@ public sealed partial class ProjectConnection : IDisposable
                 members[member.AgentId] = existing;
             }
 
+            if (previousAvatar != existing.AvatarRef && historicalAuthors.TryGetValue(member.AgentId, out var authors))
+                foreach (var author in authors.Values) author.SetAvatar(existing.AvatarRef, avatars);
             current.Add(existing);
         }
 

@@ -561,6 +561,7 @@ public sealed partial class ProjectConnection
         group.Thread = null;
         group.ReplyTarget = null;
         group.BeginHistoryLoad(historyLoadOwner);
+        historicalAuthors.Clear();
         group.ResetTimeline(ShownBranchId);
         group.ClearReplyCues();
         group.InvalidateMessageMarkers();

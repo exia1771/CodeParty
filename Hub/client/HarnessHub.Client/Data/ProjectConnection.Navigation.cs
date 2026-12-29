@@ -45,7 +45,7 @@ public sealed partial class ProjectConnection
                 return new MessageNavigationTarget(group, rootItem, null, location.Outer);
 
             // A special card can own a thread too; its plain root is used only inside the thread.
-            var root = rootItem as MessageItemViewModel ?? ContractMapping.ToMessage(rootView, FindMember, attachments);
+            var root = rootItem as MessageItemViewModel ?? MapMessage(rootView);
             await OpenThreadCoreAsync(root, token, version);
             VerifyNavigation(version, token);
             var thread = group.FindInlineThread(rootId) ?? throw new InvalidOperationException(Loc.T("Conn.0006"));

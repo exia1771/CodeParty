@@ -880,6 +880,8 @@ internal static class FriendCloneChecks
                 var cloneAvatar = Descendants<Button>(chat).First(b => b.CommandParameter is MemberViewModel author
                     && author.AgentId == clone.AgentId && b.ContextMenu is not null);
                 var stranger = (MemberViewModel)cloneAvatar.CommandParameter!;
+                Assert(stranger.AvatarRef is not null && stranger.AvatarRef == clone.AvatarRef,
+                    "historical clone avatar did not follow late branch members");
                 Assert(stranger.MembershipId is null && !group.Members.Contains(stranger),
                     "test fixture did not exercise a ContractMapping.Stranger historical avatar");
 
@@ -960,6 +962,8 @@ internal static class FriendCloneChecks
                 {
                     var otherAvatar = Descendants<Button>(chat).First(b => b.CommandParameter is MemberViewModel author
                         && author.AgentId == nonMemberId && b.ContextMenu is not null);
+                    Assert(((MemberViewModel)otherAvatar.CommandParameter!).AvatarRef is null,
+                        "departed or same-name non-member inherited a clone avatar");
                     var items = OpenAndRead(otherAvatar, out var otherMenu);
                     var retryItem = items.Single(i => Equals(i.Header, MemberSessionAction.RetryResumeTitle));
                     Assert(!retryItem.IsEnabled
@@ -1250,7 +1254,11 @@ internal static class FriendCloneChecks
 
         public MemberView AddOfflineCloneOnBranch(Guid branchId, string name, ReceiverWorkspaceView workspace)
         {
-            var clone = AddServerSideClone(branchId, name) with { Workspace = workspace, CloneStartState = FriendCloneStartStates.Ready };
+            var clone = AddServerSideClone(branchId, name) with
+            {
+                Workspace = workspace, CloneStartState = FriendCloneStartStates.Ready,
+                AvatarRef = "avatar:0123456789abcdef0123456789abcdef.png"
+            };
             cloneMembers[^1] = clone;
             AddBranchMessage(branchId, clone.AgentId, clone.Name, "离线分身在此分支留下的历史回复。");
             return clone;
