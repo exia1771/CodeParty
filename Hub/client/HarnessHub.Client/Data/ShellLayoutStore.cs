@@ -29,7 +29,8 @@ public sealed class ShellLayoutStore(string dataDirectory)
         [property: JsonPropertyName("model_picker_left_width")] double? ModelPickerLeftWidth = null,
         [property: JsonPropertyName("trace_shade_width")] double? TraceShadeWidth = null,
         [property: JsonPropertyName("trace_shade_height")] double? TraceShadeHeight = null,
-        [property: JsonPropertyName("window_sizes")] IReadOnlyDictionary<string, WindowSize>? WindowSizes = null);
+        [property: JsonPropertyName("window_sizes")] IReadOnlyDictionary<string, WindowSize>? WindowSizes = null,
+        [property: JsonPropertyName("model_picker_horizontal_offset")] double ModelPickerHorizontalOffset = 0);
 
     public sealed record WindowSize(
         [property: JsonPropertyName("width")] double Width,

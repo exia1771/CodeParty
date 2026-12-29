@@ -5,6 +5,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
 using System.Windows.Threading;
+using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
@@ -36,6 +37,7 @@ public sealed class ModelPickerPopupHost : IDisposable
     private bool disposed;
     private bool sessionActive;
     private bool suppressNextAnchorClick;
+    private double? dragStartLeft;
 
     public ModelPickerPopupHost(Popup popup, ModelPickerPopupView content)
     {
@@ -43,6 +45,9 @@ public sealed class ModelPickerPopupHost : IDisposable
         this.content = content ?? throw new ArgumentNullException(nameof(content));
         content.CancelRequested += OnCancelRequested;
         content.LostKeyboardFocus += OnContentLostFocus;
+        content.MoveHandle.DragStarted += OnMoveStarted;
+        content.MoveHandle.DragDelta += OnMoveDelta;
+        content.MoveHandle.DragCompleted += OnMoveCompleted;
         popup.Closed += OnPopupClosed;
     }
 
@@ -108,7 +113,9 @@ public sealed class ModelPickerPopupHost : IDisposable
         content.ApplyHostBounds(hostWidth, hostHeight);
 
         PlaceAt(anchor ?? host);
-        popup.StaysOpen = false;
+        // Native outside-click capture would dismiss the entire popup before the
+        // host can give an open model or effort menu the first press.
+        popup.StaysOpen = true;
         if (member is not null) SelectMember(member);
         sessionActive = true;
         popup.IsOpen = true;
@@ -169,8 +176,7 @@ public sealed class ModelPickerPopupHost : IDisposable
         {
             AllowsTransparency = true,
             PopupAnimation = PopupAnimation.None,
-            Placement = PlacementMode.Custom,
-            StaysOpen = false
+            Placement = PlacementMode.Custom
         };
         var view = new ModelPickerPopupView();
         popup.Child = view;
@@ -196,6 +202,9 @@ public sealed class ModelPickerPopupHost : IDisposable
         disposed = true;
         content.CancelRequested -= OnCancelRequested;
         content.LostKeyboardFocus -= OnContentLostFocus;
+        content.MoveHandle.DragStarted -= OnMoveStarted;
+        content.MoveHandle.DragDelta -= OnMoveDelta;
+        content.MoveHandle.DragCompleted -= OnMoveCompleted;
         popup.Closed -= OnPopupClosed;
         if (sessionActive) CleanupActive();
         if (ReferenceEquals(popup.Child, content)) popup.Child = null;
@@ -251,39 +260,30 @@ public sealed class ModelPickerPopupHost : IDisposable
         var dpi = VisualTreeHelper.GetDpi(host);
         popupSize = new Size(popupSize.Width / dpi.DpiScaleX, popupSize.Height / dpi.DpiScaleY);
         targetSize = new Size(targetSize.Width / dpi.DpiScaleX, targetSize.Height / dpi.DpiScaleY);
-        double windowLeft;
         double windowTop;
         double anchorX;
         double anchorY;
-        double targetWidth;
         double targetHeight;
         if (anchor is { } target && !ReferenceEquals(target, host))
         {
             var origin = target.TranslatePoint(new Point(0, 0), host);
             anchorX = origin.X;
             anchorY = origin.Y;
-            targetWidth = target.ActualWidth > 0 ? target.ActualWidth : targetSize.Width;
             targetHeight = target.ActualHeight > 0 ? target.ActualHeight : targetSize.Height;
         }
         else
         {
             anchorX = 0;
             anchorY = 0;
-            targetWidth = hostWidth;
             targetHeight = hostHeight;
         }
 
         if (anchor is null || ReferenceEquals(anchor, host))
         {
-            windowLeft = Math.Max(ScreenEdge, (hostWidth - popupSize.Width) / 2);
             windowTop = Math.Max(ScreenEdge, (hostHeight - popupSize.Height) / 2);
         }
         else
         {
-            var desiredLeft = anchorX - CardMargin;
-            var maxLeft = Math.Max(ScreenEdge, hostWidth - popupSize.Width - ScreenEdge);
-            windowLeft = Math.Clamp(desiredLeft, ScreenEdge, maxLeft);
-
             var aboveTop = anchorY - popupSize.Height + CardMargin - AnchorGap;
             var belowTop = anchorY + targetHeight - CardMargin + AnchorGap;
             windowTop = aboveTop >= ScreenEdge ? aboveTop : belowTop;
@@ -291,7 +291,52 @@ public sealed class ModelPickerPopupHost : IDisposable
             windowTop = Math.Clamp(windowTop, ScreenEdge, maxTop);
         }
 
+        var shift = ShellLayoutStore.Shared?.Current.ModelPickerHorizontalOffset ?? 0;
+        var windowLeft = ClampLeft(DefaultLeft(anchorX, hostWidth, popupSize.Width) + shift, hostWidth, popupSize.Width);
         return [new CustomPopupPlacement(new Point((windowLeft - anchorX) * dpi.DpiScaleX, (windowTop - anchorY) * dpi.DpiScaleY), PopupPrimaryAxis.Horizontal)];
+    }
+
+    private double DefaultLeft(double anchorX, double hostWidth, double width) =>
+        anchor is null || ReferenceEquals(anchor, hostWindow) ? (hostWidth - width) / 2 : anchorX - CardMargin;
+
+    private static double ClampLeft(double left, double hostWidth, double width) =>
+        Math.Clamp(left, ScreenEdge, Math.Max(ScreenEdge, hostWidth - width - ScreenEdge));
+
+    private void OnMoveStarted(object sender, DragStartedEventArgs args)
+    {
+        if (hostWindow is { } host)
+            dragStartLeft = host.PointFromScreen(content.PointToScreen(new Point())).X;
+    }
+
+    private void OnMoveDelta(object sender, DragDeltaEventArgs args)
+    {
+        if (dragStartLeft is null || hostWindow is not { } host) return;
+        var origin = host.PointFromScreen(content.PointToScreen(new Point()));
+        MoveTo(host, ClampLeft(origin.X + args.HorizontalChange, host.ActualWidth, content.ActualWidth));
+    }
+
+    private void MoveTo(Window host, double left)
+    {
+        // A resize may have pinned the popup to the screen. Keep its current Y and
+        // move the placement rectangle itself, in the placement target's coordinates.
+        var target = anchor ?? host;
+        var origin = content.PointToScreen(new Point());
+        origin.X = host.PointToScreen(new Point(left, 0)).X;
+        popup.CustomPopupPlacementCallback = static (_, _, _) =>
+            [new CustomPopupPlacement(new Point(), PopupPrimaryAxis.None)];
+        popup.PlacementRectangle = new Rect(target.PointFromScreen(origin), new Size());
+    }
+
+    private void OnMoveCompleted(object sender, DragCompletedEventArgs args)
+    {
+        if (dragStartLeft is not { } start || hostWindow is not { } host) return;
+        dragStartLeft = null;
+        if (args.Canceled) { MoveTo(host, start); return; }
+        var left = host.PointFromScreen(content.PointToScreen(new Point())).X;
+        if (Math.Abs(left - start) < 1 || ShellLayoutStore.Shared is not { } store) return;
+        var anchorX = anchor?.TranslatePoint(new Point(), host).X ?? 0;
+        var shift = left - DefaultLeft(anchorX, host.ActualWidth, content.ActualWidth);
+        _ = store.UpdateAsync(p => p with { ModelPickerHorizontalOffset = shift });
     }
 
     private void OnCancelRequested() => Dismiss(restoreFocus: true, saveChanges: false);
@@ -315,16 +360,32 @@ public sealed class ModelPickerPopupHost : IDisposable
 
     private void OnHostPreviewMouseDown(object sender, MouseButtonEventArgs args)
     {
-        if (!sessionActive || args.ChangedButton != MouseButton.Left) return;
+        if (!sessionActive || args.ChangedButton is not (MouseButton.Left or MouseButton.Right)) return;
         var source = args.OriginalSource as DependencyObject;
+        if (args.ChangedButton == MouseButton.Right && hostWindow is { } host)
+            host.PreviewMouseRightButtonUp -= ConsumeContextClick;
         if (IsWithin(content, source)) return;
-        if (anchorToggles && anchor is { } toggle && IsWithin(toggle, source))
+        if (content.TryDismissMenu())
+        {
+            // WPF opens context menus on release, even if the press was handled.
+            if (args.ChangedButton == MouseButton.Right && hostWindow is { } owner)
+                owner.PreviewMouseRightButtonUp += ConsumeContextClick;
+            args.Handled = true;
+            return;
+        }
+        if (args.ChangedButton == MouseButton.Left && anchorToggles && anchor is { } toggle && IsWithin(toggle, source))
         {
             suppressNextAnchorClick = true;
             Close(restoreFocus: false);
             return;
         }
         Close(restoreFocus: false);
+    }
+
+    private void ConsumeContextClick(object sender, MouseButtonEventArgs args)
+    {
+        ((Window)sender).PreviewMouseRightButtonUp -= ConsumeContextClick;
+        args.Handled = true;
     }
 
     private void OnHostClosed(object? sender, EventArgs args)
@@ -358,16 +419,17 @@ public sealed class ModelPickerPopupHost : IDisposable
     {
         if (!sessionActive) return;
         sessionActive = false;
+        dragStartLeft = null;
         if (hostWindow is { } host)
         {
             host.Deactivated -= OnHostDeactivated;
             host.RemoveHandler(UIElement.PreviewMouseDownEvent, new MouseButtonEventHandler(OnHostPreviewMouseDown));
+            host.PreviewMouseRightButtonUp -= ConsumeContextClick;
             host.Closed -= OnHostClosed;
         }
         var model = viewModel;
         viewModel = null;
         content.DataContext = null;
-        popup.StaysOpen = false;
         group = null;
         hostWindow = null;
         anchor = null;

@@ -39,8 +39,12 @@ public partial class ModelEffortTrack : UserControl
     private double downX;
     private double offset;
     private int preview = -1;
-    private double position = -1;
     private double destination = -1;
+    private double startX;
+    private double startSpeed;
+    private double progress = 1;
+    private long moveStarted;
+    private bool changingScale;
     private long lastFrame;
     private long pulseStart;
     private bool Animations => IsLoaded && IsVisible && !inactive && !Motion.IsReduced && !SystemParameters.HighContrast;
@@ -115,6 +119,7 @@ public partial class ModelEffortTrack : UserControl
         {
             CancelDrag();
             EffortStepsList.Children.Clear();
+            destination = -1;
             Tone = null;
             UpdateClock();
             return;
@@ -154,8 +159,8 @@ public partial class ModelEffortTrack : UserControl
         Rail.Cursor = state.HasEfforts && state.CanPick ? Cursors.Hand : Cursors.Arrow;
         if (!pressing)
         {
-            destination = state.SelectedIndex;
-            if (!sameScale || position < 0 || destination < 0 || !Animations) position = destination;
+            if (!sameScale || destination != state.SelectedIndex)
+                SetDestination(state.SelectedIndex, old is not null && state.SameTarget(old), !sameScale);
             if (sameScale && old?.SelectedIndex != state.SelectedIndex) pulseStart = Environment.TickCount64;
             Preview(state.SelectedIndex);
         }
@@ -190,17 +195,37 @@ public partial class ModelEffortTrack : UserControl
         if (changed) Note.Pulse();
         Dot.Fill = active ? SystemColors.HighlightTextBrush : color;
         Dot.Stroke = active ? color : paper;
-        Handle.Background = !state.HasSpeed ? Brushes.Transparent : active ? color : (Brush)FindResource("Brush.Surface.Sunken");
+        if (state.HasSpeed)
+            SpeedBackground.Background = active ? color : (Brush)FindResource("Brush.Surface.Sunken");
         SpeedBolt.Foreground = active ? SystemColors.HighlightTextBrush : (Brush)FindResource("Brush.TextMuted");
         AutomationProperties.SetName(EffortThumb, named ? state.Efforts[index].DisplayName : Loc.T("Chat.ModelPicker.Choose"));
         PositionHandle();
     }
 
     private void OnSurfaceSizeChanged(object sender, SizeChangedEventArgs args) => PositionHandle();
+
+    private void SetDestination(int index, bool animate, bool scaleChanged = false)
+    {
+        // Keep the painted coordinate, since the same index can land at a
+        // different point once the next model's labels have been arranged.
+        startX = Wave.CurrentX;
+        startSpeed = SpeedBackground.Opacity;
+        progress = animate && Animations && destination >= 0 && index >= 0 && startX > 0 ? 0 : 1;
+        moveStarted = Environment.TickCount64;
+        changingScale = scaleChanged;
+        destination = index;
+    }
+
     private void PositionHandle()
     {
-        Wave.Position = position;
-        Canvas.SetLeft(Handle, Math.Max(0, (position < 0 ? Rail.ActualWidth - 12 : Wave.X(position)) - 12));
+        var eased = Motion.EaseOut.Ease(progress);
+        var x = destination < 0 ? 0 : double.Lerp(startX, Wave.X(destination), eased);
+        Wave.CurrentX = x;
+        Canvas.SetLeft(Handle, Math.Max(0, (destination < 0 ? Rail.ActualWidth - 12 : x) - 12));
+        EffortStepsList.Opacity = changingScale ? .5 + .5 * eased : 1;
+        var speed = double.Lerp(startSpeed, State?.HasSpeed == true ? 1 : 0, eased);
+        ModelSpeedButton.Opacity = SpeedBackground.Opacity = speed;
+        SpeedBackground.Width = (destination < 0 ? 0 : EffortThumb.Width) + speed * ModelSpeedButton.Width;
         Wave.InvalidateVisual();
     }
 
@@ -215,7 +240,7 @@ public partial class ModelEffortTrack : UserControl
         } : 0;
         Wave.Period = period;
         if (period == 0) Wave.Phase = 0;
-        if (Animations && State is not null && (period > 0 || Wave.Hover >= 0 || position != destination
+        if (Animations && State is not null && (period > 0 || Wave.Hover >= 0 || progress < 1
             || Environment.TickCount64 - pulseStart < 430))
         {
             if (!clock.IsEnabled)
@@ -227,7 +252,7 @@ public partial class ModelEffortTrack : UserControl
         else
         {
             clock.Stop();
-            position = destination;
+            progress = 1;
             Wave.Pulse = 0;
             Wave.Lift = 0;
         }
@@ -239,9 +264,8 @@ public partial class ModelEffortTrack : UserControl
         var now = Environment.TickCount64;
         var elapsed = now - lastFrame;
         lastFrame = now;
-        if (Wave.Period > 0) Wave.Phase = (Wave.Phase + (double)elapsed / Wave.Period) % 1;
-        position += (destination - position) * (1 - Math.Exp(-elapsed / 46d));
-        if (Math.Abs(position - destination) < .005) position = destination;
+        if (Wave.Period > 0) Wave.Phase += (double)elapsed / Wave.Period;
+        if (progress < 1) progress = Math.Min(1, (now - moveStarted) / Motion.Expand.TotalMilliseconds);
         Wave.Pulse = Math.Max(0, 1 - (now - pulseStart) / 420d);
         Wave.Lift = .5 + .5 * Math.Cos(Math.Tau * (now % 60000) * (Tone?.Bpm ?? 100) / 60000);
         UpdateClock();
@@ -292,7 +316,7 @@ public partial class ModelEffortTrack : UserControl
             || ModelPickerPopupHost.IsWithin(ModelSpeedButton, e.OriginalSource as DependencyObject)) return;
         tapThumb = ModelPickerPopupHost.IsWithin(EffortThumb, e.OriginalSource as DependencyObject);
         downX = e.GetPosition(Rail).X;
-        offset = tapThumb ? downX - Wave.X(position) : 0;
+        offset = tapThumb ? downX - Wave.CurrentX : 0;
         var prior = Mouse.Captured;
         if (!Rail.CaptureMouse()) return;
         previousCapture = prior is DependencyObject root && ModelPickerPopupHost.IsWithin(root, Rail) ? prior : null;
@@ -319,7 +343,8 @@ public partial class ModelEffortTrack : UserControl
     {
         var target = Wave.ValueAt(x - offset);
         var index = (int)Math.Round(target);
-        destination = position = target;
+        progress = 1;
+        destination = target;
         if (index != preview) Preview(index);
         PositionHandle();
     }
@@ -338,7 +363,8 @@ public partial class ModelEffortTrack : UserControl
         else
         {
             if (state.SelectedIndex != index) item.Owner.SelectRowEffort(item, state.Efforts[index].Value);
-            destination = State?.SelectedIndex ?? -1;
+            if (destination != State?.SelectedIndex)
+                SetDestination(State?.SelectedIndex ?? -1, animate: true);
             Preview((int)destination);
             pulseStart = Environment.TickCount64;
             UpdateClock();
@@ -362,7 +388,7 @@ public partial class ModelEffortTrack : UserControl
         if (!pressing) return false;
         pressing = false;
         ReleaseRail();
-        destination = position = State?.SelectedIndex ?? -1;
+        SetDestination(State?.SelectedIndex ?? -1, animate: false);
         Preview((int)destination);
         UpdateClock();
         return true;

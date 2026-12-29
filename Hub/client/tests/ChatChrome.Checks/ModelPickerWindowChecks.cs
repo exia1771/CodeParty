@@ -449,6 +449,16 @@ internal static partial class ModelPickerWindowChecks
                 "model, effort and speed edits should remain local while the popup stays open");
 
             // A second close notification must not start a second save while the first one is in flight.
+            Invoke(Descendants<Button>(view.MemberList).Single(b => b.Name == "PickModel"));
+            Assert(view.CatalogCard.IsVisible, "catalog missing before outside press");
+            var outside = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = Mouse.PreviewMouseDownEvent };
+            directHost.RaiseEvent(outside);
+            directHost.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = Mouse.PreviewMouseUpEvent });
+            Drain();
+            Assert(outside.Handled && !view.CatalogCard.IsVisible && directChat.ModelPickerPopupModel == popup
+                && directPicker.HasDraft && writes.IsEmpty, "the first outside click submitted the draft or closed the picker");
             finishApply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             ClickOutsidePopup(directHost);
             WaitForCondition(() => !directChat.IsModelPickerOpen && writes.Count == 1 && directPicker.IsSubmitting,
@@ -1543,7 +1553,7 @@ internal static partial class ModelPickerWindowChecks
             var popupModel = chat.ModelPickerPopupModel ?? throw new InvalidOperationException("model picker popup model missing");
             Assert(chat.IsModelPickerOpen && popup.IsOpen && ReferenceEquals(popup.Child, view)
                 && ReferenceEquals(popup.PlacementTarget, modelButton) && !view.FillsHost
-                && popup.AllowsTransparency && !popup.StaysOpen,
+                && popup.AllowsTransparency && popup.StaysOpen,
                 "ModelButton did not open the model picker as an anchored in-chat popup");
             Assert(view.FindName("MinimizeButton") is Button { IsVisible: false },
                 "popup host still exposed the old minimize window button");
@@ -1592,6 +1602,26 @@ internal static partial class ModelPickerWindowChecks
             PressEscape(searchBox, hostWindow);
             Drain();
             Assert(!view.CatalogCard.IsVisible && chat.IsModelPickerOpen, "first Esc should close just the catalog");
+            var pick = Descendants<Button>(view.MemberList).First(b => b.Name == "PickModel");
+            InvokePickerAction(pick);
+            PressMouseInside(view.Paper, "outside the model list");
+            Assert(!view.CatalogCard.IsVisible && pick.IsKeyboardFocusWithin,
+                "a press on the card did not return focus to the row before hiding the menu");
+            InvokePickerAction(Track(view).EffortThumb);
+            Assert(view.ChoiceCard.IsVisible, "effort list did not open");
+            ClickOutsidePopup(hostWindow);
+            Drain();
+            Assert(!view.ChoiceCard.IsVisible && chat.IsModelPickerOpen && Track(view).EffortThumb.IsKeyboardFocusWithin,
+                "an outside press dismissed the entire picker instead of the effort list");
+            InvokePickerAction(pick);
+            hostWindow.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
+                { RoutedEvent = Mouse.PreviewMouseDownEvent });
+            var rightUp = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
+                { RoutedEvent = Mouse.PreviewMouseUpEvent };
+            hostWindow.RaiseEvent(rightUp);
+            Drain();
+            Assert(rightUp.Handled && !view.CatalogCard.IsVisible && chat.IsModelPickerOpen,
+                "the outside right click could open a second context menu");
             PressMouseInside(friendRow, "friend row");
             var effortListControl = Track(view).EffortStepsList;
             var effortChoice = Descendants<Button>(effortListControl).FirstOrDefault()
@@ -1848,6 +1878,30 @@ internal static partial class ModelPickerWindowChecks
             edges.ResizeTo(pointer + new Vector(-48 * dpi.DpiScaleX, -60 * dpi.DpiScaleY));
             edges.CompleteResize();
             Drain();
+            var resized = Bounds();
+            var handle = view.MoveHandle;
+            Assert(handle.IsVisible && handle.Cursor == Cursors.SizeWE && !handle.Focusable
+                && handle.TranslatePoint(new Point(handle.ActualWidth, 0), view).X <= view.FriendSearch.TranslatePoint(new Point(), view).X,
+                "the title drag area covered the friend search");
+            handle.RaiseEvent(new DragStartedEventArgs(0, 0));
+            handle.RaiseEvent(new DragDeltaEventArgs(72, 114));
+            Drain();
+            var moved = Bounds();
+            Assert(host.IsOpen && Math.Abs(moved.Left - resized.Left - 72 * dpi.DpiScaleX) <= 1
+                && Math.Abs(moved.Top - resized.Top) <= 1 && store.Current.ModelPickerHorizontalOffset == 0,
+                $"horizontal drag after resize moved the wrong axis or saved early: {resized} to {moved}");
+            handle.RaiseEvent(new DragCompletedEventArgs(72, 114, false));
+            handle.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = UIElement.MouseLeftButtonDownEvent });
+            Assert(handle.IsDragging, "the header did not capture the drag");
+            handle.RaiseEvent(new DragDeltaEventArgs(-10000, 0));
+            Drain();
+            Assert(Math.Abs(hostWindow.PointFromScreen(Bounds().TopLeft).X - 16) <= 1,
+                "drag exceeded the left side of the host");
+            PressEscape(view.FriendSearch, hostWindow);
+            Drain();
+            Assert(host.IsOpen && !handle.IsDragging && Math.Abs(Bounds().Left - moved.Left) <= 1,
+                "Esc during a title drag dismissed the picker or changed the anchor");
             PressEscape(view, hostWindow);
             Drain();
             PumpTask(store.WaitForPendingSavesAsync());
@@ -1865,6 +1919,10 @@ internal static partial class ModelPickerWindowChecks
                 Assert(host.IsOpen && card.ActualWidth <= hostWindow.ActualWidth && card.ActualHeight <= hostWindow.ActualHeight
                     && view.IsNarrow == (width < 620) && popup.PlacementRectangle.IsEmpty,
                     "card did not adapt to a resized host");
+                var shift = (Bounds().Left - anchor.PointToScreen(new Point()).X) / dpi.DpiScaleX;
+                Assert(Math.Abs(store.Current.ModelPickerHorizontalOffset - 72) <= 1
+                    && Math.Abs(shift - (width == 960 ? 72 : -4)) <= 2,
+                    $"offset after reload or temporary width {width} was {shift}");
                 if (width == 960)
                     Assert(Math.Abs(card.ActualWidth - 792) <= 1 && Math.Abs(card.ActualHeight - 440) <= 1,
                         "temporary host limits overwrote the preferred size");

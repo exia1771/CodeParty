@@ -56,8 +56,9 @@
                     LostMouseCapture="LostCapture">
                 <chat:EffortWave x:Name="Wave" SizeChanged="OnSurfaceSizeChanged" Width="{Binding ActualWidth, ElementName=Rail}"
                                  Height="{Binding ActualHeight, ElementName=Rail}" IsHitTestVisible="False"/>
-                <Border x:Name="Handle" Canvas.Top="3" Height="24" CornerRadius="12" Background="Transparent">
-                    <StackPanel Orientation="Horizontal">
+                <Grid x:Name="Handle" Canvas.Top="3" Height="24">
+                    <Border x:Name="SpeedBackground" CornerRadius="12" HorizontalAlignment="Left" IsHitTestVisible="False"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
                         <Button x:Name="EffortThumb" Width="24" Height="24" Style="{StaticResource TrackButton}"
                                 Background="Transparent" Click="ShowLevels" AutomationProperties.Name="{loc:T Chat.ModelPicker.Choose}">
                             <Ellipse x:Name="Dot" Width="18" Height="18" StrokeThickness="2.5" Stroke="{DynamicResource Brush.Surface.Card}"/>
@@ -78,7 +79,7 @@
                             <controls:HubIcon x:Name="SpeedBolt" Kind="{Binding Row.SpeedIcon}" Width="14" Height="14"/>
                         </Button>
                     </StackPanel>
-                </Border>
+                </Grid>
             </Canvas>
             <chat:EffortMarkPanel x:Name="EffortStepsList" Grid.Row="1" KeyboardNavigation.TabNavigation="Once"
                          AutomationProperties.Name="{loc:T Chat.0729}"/>

@@ -57,7 +57,7 @@ public sealed class EffortMarkPanel : Panel
     }
 }
 
-/// <summary>A single drawing surface for the marks, drag feedback and optional service-tier sweep.</summary>
+/// <summary>A single drawing surface for the marks, drag feedback and optional speed waveform.</summary>
 public sealed class EffortWave : FrameworkElement
 {
     private static readonly SolidColorBrush[] Colors = MakePalette();
@@ -71,12 +71,34 @@ public sealed class EffortWave : FrameworkElement
 
     internal double[] Centers { get; set; } = [];
     private int Count => Centers.Length;
-    internal double Position { get; set; } = -1;
+    internal double CurrentX { get; set; }
     internal double Hover { get; set; } = -1;
     internal double Pulse { get; set; }
     internal double Lift { get; set; }
     internal int Period { get; set; }
     internal double Phase { get; set; }
+    private readonly int seed = Random.Shared.Next();
+
+    // Adjacent bars share an envelope, with finer peaks between them. Sample by
+    // time so a repaint alone never changes the shape or synchronizes two rows.
+    internal double Amplitude(int bar)
+    {
+        if (Period == 0) return 0;
+        var sample = Phase * 8;
+        var frame = (int)sample;
+        var blend = sample - frame;
+        blend *= blend * (3 - 2 * blend);
+        return double.Lerp(HeightAt(frame), HeightAt(frame + 1), blend);
+
+        double HeightAt(int time)
+        {
+            var group = bar / 4;
+            var envelope = double.Lerp(Noise(group, time), Noise(group + 1, time), bar % 4 / 4d);
+            return envelope * (.35 + .65 * Noise(bar, ~time));
+        }
+
+        double Noise(int index, int time) => unchecked((uint)HashCode.Combine(seed, index, time)) / (double)uint.MaxValue;
+    }
 
     internal static Brush ColorAt(double index, int count) =>
         Colors[Math.Clamp((int)Math.Round(index * 6 / Math.Max(1, count - 1)), 0, 6)];
@@ -100,14 +122,13 @@ public sealed class EffortWave : FrameworkElement
     {
         if (Count == 0 || ActualWidth < 1) return;
         var center = ActualHeight / 2;
-        var current = Position < 0 ? 0 : X(Position);
+        var current = CurrentX;
         var step = Count < 2 ? 30 : Math.Max(1, (Centers[^1] - Centers[0]) / (Count - 1));
         var divisions = Math.Max(1, (int)Math.Round(step / 7));
         var spacing = step / divisions;
         var muted = (Brush)FindResource("Brush.Border");
         var strong = (Brush)FindResource("Brush.TextSubtle");
-        var active = SystemParameters.HighContrast ? SystemColors.HighlightBrush : ColorAt(Position, Count);
-        var front = Phase * (current + 65) - 30;
+        var active = SystemParameters.HighContrast ? SystemColors.HighlightBrush : ColorAt(ValueAt(current), Count);
         dc.DrawRectangle(muted, null, new Rect(0, center - 1, ActualWidth, 2));
         if (current > 0) dc.DrawRectangle(active, null, new Rect(0, center - 1, current, 2));
         var extra = (int)(X(0) / spacing);
@@ -120,11 +141,12 @@ public sealed class EffortWave : FrameworkElement
             var distance = Math.Abs(current - x);
             var lens = Hover < 0 ? 0 : Math.Max(0, 1 - Math.Abs(Hover - x) / 26);
             var surge = Pulse * Math.Max(0, 1 - Math.Abs(distance - (1 - Pulse) * 150) / 24);
-            var flash = Period == 0 || x > current ? 0 : Math.Max(0, 1 - Math.Abs(x - front) / 30);
-            var height = Math.Min(ActualHeight - 2, (major ? 13 : 6) + lens * (9 + 4 * Lift) + surge * 13 + flash * 14);
+            var wave = Amplitude(k + extra);
+            var height = Math.Min(ActualHeight - 2, (major ? 13 : 6) + lens * (9 + 4 * Lift) + surge * 13
+                + wave * (x > current ? 11 : 21));
             var color = x > current ? (major ? strong : muted)
                 : SystemParameters.HighContrast ? active
-                : flash > .5 ? Brushes.MediumTurquoise : ColorAt((double)k / divisions, Count);
+                : wave > .55 ? Brushes.MediumTurquoise : ColorAt(value, Count);
             dc.DrawRoundedRectangle(color, null, new Rect(x - 1.6, center - height / 2, 3.2, height), 1.6, 1.6);
         }
     }

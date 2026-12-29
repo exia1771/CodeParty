@@ -280,9 +280,16 @@ public partial class ModelPickerPopupView : UserControl
         if (menuItem is not null) menuItem.PropertyChanged -= ChoiceChanged;
         choiceScale = null;
         menuItem = null;
+        if (restore && anchor is { IsVisible: true }) anchor.Focus();
         ChoiceCard.Visibility = CatalogCard.Visibility = Visibility.Collapsed;
         ChoicePanel.Children.Clear();
-        if (restore && anchor is { IsVisible: true }) anchor.Focus();
+    }
+
+    internal bool TryDismissMenu()
+    {
+        if (menuAnchor is null) return false;
+        CloseMenu(true);
+        return true;
     }
 
     private void OnPreviewPress(object sender, MouseButtonEventArgs args)
@@ -290,7 +297,7 @@ public partial class ModelPickerPopupView : UserControl
         var source = args.OriginalSource as DependencyObject;
         if (menuAnchor is not null && !ModelPickerPopupHost.IsWithin(CatalogCard, source)
             && !ModelPickerPopupHost.IsWithin(ChoiceCard, source) && !ModelPickerPopupHost.IsWithin(menuAnchor, source))
-            CloseMenu(false);
+            args.Handled = TryDismissMenu();
     }
 
     private void PlayClick(object sender, RoutedEventArgs args)
@@ -320,9 +327,9 @@ public partial class ModelPickerPopupView : UserControl
         }
         if (e.Key != Key.Escape) return;
         e.Handled = true;
+        if (MoveHandle.IsDragging) { MoveHandle.CancelDrag(); return; }
         if (Mouse.Captured is DependencyObject captured && FindAncestor<ModelEffortTrack>(captured)?.CancelDrag() == true) return;
-        if (menuAnchor is not null) CloseMenu(true);
-        else CancelRequested?.Invoke();
+        if (!TryDismissMenu()) CancelRequested?.Invoke();
     }
 
     private void OnHeaderMouseDown(object sender, MouseButtonEventArgs e)

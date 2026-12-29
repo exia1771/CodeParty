@@ -141,14 +141,11 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <DockPanel x:Name="PickerHeader" Margin="10,5,10,13" Background="Transparent" PreviewMouseLeftButtonDown="OnHeaderMouseDown">
-            <controls:ModelPickerIcon Width="29" Height="29" VerticalAlignment="Center"/>
-            <TextBlock Text="{loc:T Chat.ModelPicker.Title}" Margin="6,0,8,0" FontWeight="SemiBold" FontSize="19"
-                       Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center"/>
             <Button x:Name="MinimizeButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="6,0,0,0"
                     Command="{x:Static SystemCommands.MinimizeWindowCommand}" Content="&#xE921;" FontFamily="{DynamicResource Font.Icon}"
                     FontSize="12" ToolTip="{loc:T Ui.0123}" AutomationProperties.Name="{loc:T Ui.0123}"
                     Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource VisibleWhen}}"/>
-            <Border HorizontalAlignment="Right" Width="{Binding SearchWidth, ElementName=Root}" Height="35" CornerRadius="10"
+            <Border DockPanel.Dock="Right" Width="{Binding SearchWidth, ElementName=Root}" Height="35" CornerRadius="10"
                     Padding="10,0,4,0" Background="{DynamicResource Brush.Surface.Sunken}">
                 <DockPanel>
                     <controls:HubIcon Kind="Search" Width="15" Height="15" Margin="0,0,6,0" Foreground="{DynamicResource Brush.TextMuted}"/>
@@ -160,6 +157,19 @@
                              AutomationProperties.Name="{loc:T Chat.ModelPicker.Find}" TextChanged="FilterChanged" PreviewKeyDown="OnFriendKeyDown"/>
                 </DockPanel>
             </Border>
+            <Grid>
+                <StackPanel Orientation="Horizontal">
+                    <controls:ModelPickerIcon Width="29" Height="29" VerticalAlignment="Center"/>
+                    <TextBlock Text="{loc:T Chat.ModelPicker.Title}" Margin="6,0,8,0" FontWeight="SemiBold" FontSize="19"
+                               Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center"/>
+                </StackPanel>
+                <Thumb x:Name="MoveHandle" Cursor="SizeWE" Focusable="False"
+                       Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource CollapsedWhen}}">
+                    <Thumb.Template>
+                        <ControlTemplate TargetType="Thumb"><Border Background="Transparent"/></ControlTemplate>
+                    </Thumb.Template>
+                </Thumb>
+            </Grid>
         </DockPanel>
         <Border Grid.Row="1" CornerRadius="10" Padding="12,8" Background="{DynamicResource Brush.Surface.Sunken}"
                 Visibility="{Binding IsNarrow, ElementName=Root, Converter={StaticResource CollapsedWhen}}">

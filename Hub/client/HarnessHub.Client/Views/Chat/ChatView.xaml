@@ -2787,7 +2787,7 @@
             </Popup>
 
             <!-- 模型与思考级别选择 Popup：从现有模型按钮 / 头像菜单 / 成员菜单打开，点击外部或宿主失焦即关闭 -->
-            <Popup x:Name="ModelPickerPopup" Placement="Custom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="None">
+            <Popup x:Name="ModelPickerPopup" Placement="Custom" StaysOpen="True" AllowsTransparency="True" PopupAnimation="None">
                 <chatViews:ModelPickerPopupView x:Name="ModelPickerPopupContent" />
             </Popup>
 

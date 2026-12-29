@@ -223,7 +223,44 @@ internal static partial class ModelPickerWindowChecks
                 first.Note.Pulse();
                 Assert(first.Note.Transform.Children[2].HasAnimatedProperties, "audition did not accent the note");
                 var before = first.SpeedFlowOffset;
-                WaitForCondition(() => first.IsSpeedFlowActive && Math.Abs(first.SpeedFlowOffset - before) > .05, "flowing row");
+                var bars = Enumerable.Range(0, 56).Select(first.Wave.Amplitude).ToArray();
+                WaitForCondition(() => first.IsSpeedFlowActive && first.SpeedFlowOffset - before > .1, "speed waveform");
+                foreach (var range in Enumerable.Range(0, bars.Length).Chunk(14))
+                    Assert(range.Count(i => Math.Abs(first.Wave.Amplitude(i) - bars[i]) > .001) > 7,
+                        "the speed waveform only moved in part of the track");
+                Assert(tracks[4].Wave.Amplitude(10) == 0, "standard speed should not oscillate");
+                SaveElement(view, screenshots, "model-picker-wave.png");
+
+                // Change both the number of levels and the availability of the speed button.
+                var from = first.Wave.CurrentX;
+                InvokePickerAction(modelButton);
+                InvokePickerAction(Descendants<Button>(view.ProviderGroupsList)
+                    .Single(b => b.DataContext is ModelOptionItem { ModelId: "alternate" }));
+                var to = first.Wave.X(1);
+                Assert(first.State is { SelectedIndex: 1, HasSpeed: false } && first.Wave.Centers.Length == 3 && from > to,
+                    "model choice did not switch to a shorter scale");
+                WaitForCondition(() => first.Wave.CurrentX < from && first.Wave.CurrentX > to
+                    && first.SpeedBackground.Width is > 24 and < 46, "intermediate model-switch frame");
+                Assert(Math.Abs(Canvas.GetLeft(first.Handle) + 12 - first.Wave.CurrentX) < .1,
+                    "the effort thumb and highlighted rail travelled separately");
+                WaitForCondition(() => first.Wave.CurrentX == to && first.SpeedBackground.Opacity == 0,
+                    "shorter scale endpoint");
+                pickers[firstId].ResetDraft();
+                Drain();
+                WaitForCondition(() => first.Wave.CurrentX > to && first.Wave.CurrentX < from,
+                    "return to the longer scale");
+                var intermediate = first.Wave.CurrentX;
+                pickers[firstId].SetDraftModel("openai", "alternate", "low");
+                Assert(Math.Abs(first.Wave.CurrentX - intermediate) < .1, "quick model changes jumped to a stale endpoint");
+                Motion.SetUserReduced(true);
+                Drain();
+                Assert(first.Wave.CurrentX == first.Wave.X(0) && first.EffortStepsList.Opacity == 1
+                    && first.SpeedBackground.Opacity == 0, "reduced motion left an incomplete model transition");
+                pickers[firstId].ResetDraft();
+                Drain();
+                Assert(first.Wave.CurrentX == first.Wave.X(5) && first.SpeedBackground.Width == 46,
+                    "reduced motion did not immediately restore the full speed switch");
+                Motion.SetUserReduced(false);
                 window.SetActivated(false);
                 Drain();
                 Assert(!first.IsSpeedFlowActive && !tilt.HasAnimatedProperties, "inactive window still animating");
@@ -232,7 +269,8 @@ internal static partial class ModelPickerWindowChecks
             }
             Motion.SetUserReduced(true);
             Drain();
-            Assert(!first.IsSpeedFlowActive && tracks.All(t => t.Note.Transform.Children.All(c => !c.HasAnimatedProperties)),
+            Assert(!first.IsSpeedFlowActive && first.Wave.Amplitude(10) == 0
+                && tracks.All(t => t.Note.Transform.Children.All(c => !c.HasAnimatedProperties)),
                 "reduced motion ignored");
             SaveElement(view, screenshots, "model-picker-reduced.png");
             InvokePickerAction((Button)tracks[2].EffortStepsList.Children[1]);

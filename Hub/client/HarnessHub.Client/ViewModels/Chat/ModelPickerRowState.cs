@@ -38,8 +38,10 @@ public sealed class ModelPickerRowState
             if (efforts[i].IsCurrent) { SelectedIndex = i; break; }
     }
 
+    internal bool SameTarget(ModelPickerRowState other) => target == other.target;
+
     internal bool SameScale(ModelPickerRowState? other) =>
-        other is not null && target == other.target && ModelName == other.ModelName && Provider == other.Provider
+        other is not null && SameTarget(other) && ModelName == other.ModelName && Provider == other.Provider
         && Efforts.Select(e => e.Value).SequenceEqual(other.Efforts.Select(e => e.Value));
 
     internal static string ResolveBrand(string? provider, string model, string? harness)
