@@ -35,6 +35,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? readCancellation;
     private (Guid? Connector, long Connection, Task<string?> Task)? catalogRead;
     private RouteModelSettingsView? view;
+    private IReadOnlyList<RouteModelChoice>? cachedChoices;
     private (bool? Active, bool HasStarted) branchSession;
     private bool isLoading;
     private bool isSubmitting;
@@ -129,7 +130,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     /// The catalog; the model and effort in effect are marked (2026-11-07 user: “点开的界面里高亮现在使用的模型和思考级别”),
     /// whether they come from this conversation's override or the friend's setting.
     /// </summary>
-    public IReadOnlyList<RouteModelChoice> Choices => view?.Catalog?.Models.Select(model => new RouteModelChoice(
+    public IReadOnlyList<RouteModelChoice> Choices => cachedChoices ??= view?.Catalog?.Models.Select(model => new RouteModelChoice(
         model.Provider,
         model.ModelId,
         OrderEfforts(model.ReasoningEfforts, effort => effort)
@@ -695,6 +696,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         lastApplied = null;
         branchSession = default;
         view = null;
+        cachedChoices = null;
         IsSubmitting = false;
         Error = null;
         ResetDraft();
@@ -717,6 +719,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         lastApplied = null;
         branchSession = default;
         view = null;
+        cachedChoices = null;
         IsSubmitting = false;
         Error = null;
         ResetDraft();
@@ -915,6 +918,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
             queuedSwitch = null;
         }
         view = read;
+        cachedChoices = null;
         if (read.AppliedReceipt is { State: "applied" } serverApplied)
             lastApplied = (read.ConnectorId, serverApplied);
         else if (read.Receipt is { State: "applied" } currentApplied)

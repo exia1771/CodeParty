@@ -366,6 +366,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--model-picker-perf-only"))
+            {
+                ModelPickerWindowChecks.RunTrackVisualAcceptance(null, measure: true);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--model-picker-track-only"))
             {
                 ModelPickerWindowChecks.RunTrackVisualAcceptance(output);

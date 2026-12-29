@@ -188,12 +188,13 @@
                 <TextBlock Grid.Column="2" Text="{loc:T Chat.0728}" Margin="6,0,0,0"/>
             </Grid>
         </Border>
-        <ListBox x:Name="MemberList" Grid.Row="2" Background="Transparent" BorderThickness="0" Padding="0"
+        <chat:ModelPickerList x:Name="MemberList" Grid.Row="2" Background="Transparent" BorderThickness="0" Padding="0"
                  ItemContainerStyle="{StaticResource ModelFriendRowContainer}" SelectionChanged="OnRowSelected"
                  SelectedItem="{Binding SelectedMember, Mode=OneWay}"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                 ScrollViewer.CanContentScroll="False" AutomationProperties.Name="{loc:T Chat.0724}">
-            <ListBox.ItemTemplate>
+                 ScrollViewer.CanContentScroll="True" AutomationProperties.Name="{loc:T Chat.0724}"
+                 VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0">
+            <chat:ModelPickerList.ItemTemplate>
                 <DataTemplate>
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -271,8 +272,8 @@
                         </DataTrigger>
                     </DataTemplate.Triggers>
                 </DataTemplate>
-            </ListBox.ItemTemplate>
-        </ListBox>
+            </chat:ModelPickerList.ItemTemplate>
+        </chat:ModelPickerList>
         <TextBlock Grid.Row="2" Text="{loc:T Chat.ModelPicker.Empty}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center"
                    VerticalAlignment="Center" Visibility="{Binding HasItems, ElementName=MemberList, Converter={StaticResource CollapsedWhen}}"/>
         <StackPanel Grid.Row="3">

@@ -17,7 +17,7 @@ using HarnessHub.Contracts.Receivers;
 
 internal static partial class ModelPickerWindowChecks
 {
-    internal static void RunTrackVisualAcceptance(string? screenshots)
+    internal static void RunTrackVisualAcceptance(string? screenshots, bool measure = false)
     {
         SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
         var project = Guid.NewGuid();
@@ -71,10 +71,17 @@ internal static partial class ModelPickerWindowChecks
         Add("大肥鱼", Colors.DodgerBlue, "deepseek", "deepseek-v4-flash", "standard", ["standard", "deep"]);
         Add("小海螺", Colors.Coral, "minimax", "MiniMax-M4", "balanced", ["light", "balanced", "deep"]);
         Add("龙娘", Colors.Teal, "openai", "gpt-6.2-sol", "xhigh", ["low", "medium", "high", "xhigh", "max"], ModelServiceTiers.Standard);
+        if (measure) friends.RemoveRange(3, friends.Count - 3);
         var group = new GroupViewModel("Synthetic rows", "", [Colors.CadetBlue, Colors.SteelBlue], friends, new NullChannel())
         {
             ProjectId = project, MemberModelPickerProvider = m => pickers[m.MembershipId!.Value]
         };
+        if (measure)
+        {
+            try { MeasureOpen(group); }
+            finally { foreach (var picker in pickers.Values) picker.Dispose(); }
+            return;
+        }
         using var model = new ModelPickerPopupViewModel(group);
         var view = new ModelPickerPopupView { DataContext = model };
         var window = ShowPicker(view);
@@ -377,6 +384,73 @@ internal static partial class ModelPickerWindowChecks
             temp.Delete(recursive: true);
         }
         Console.WriteLine("PASS: multi-member picker, catalog and filter, linked controls, tone synthesis, adaptive layout and motion");
+    }
+
+    private static void MeasureOpen(GroupViewModel group)
+    {
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window { Width = 1024, Height = 715, ShowInTaskbar = false, Content = chat };
+        window.Show();
+        try
+        {
+            Drain();
+            var button = (Button)chat.FindName("ModelButton");
+            var opens = new List<double>();
+            var ready = new List<double>();
+            var realized = new List<int>();
+            var tracks = new HashSet<ModelEffortTrack>();
+            var timer = new System.Diagnostics.Stopwatch();
+            for (int i = 0; i < 9; ++i)
+            {
+                timer.Restart();
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                opens.Add(timer.Elapsed.TotalMilliseconds);
+                realized.Add(Descendants<ModelEffortTrack>(chat.ModelPickerView!).Count(t => t.IsVisible));
+                Assert(realized[^1] == 3, "opening returned before all three rows were ready");
+                tracks.UnionWith(Descendants<ModelEffortTrack>(chat.ModelPickerView!));
+                Drain();
+                var picker = chat.ModelPickerView ?? throw new InvalidOperationException("picker not visible");
+                ready.Add(timer.Elapsed.TotalMilliseconds);
+                Assert(Descendants<ModelEffortTrack>(picker).Count(t => t.IsVisible) == 3, "missing realized rows");
+                if (i == 8) break;
+                chat.CloseModelPickerPopup(false);
+                Drain();
+            }
+            Assert(tracks.Count == 3, "the picker recreated rows on reopen");
+            Console.WriteLine("tracks: " + tracks.Count + ", visible rows at return: " + string.Join(",", realized));
+            var track = Track(chat.ModelPickerView!);
+            var idle = Track(chat.ModelPickerView!, 1);
+            Assert(track.IsSpeedFlowActive == (!Motion.IsReduced && !SystemParameters.HighContrast),
+                "accelerated row did not respect motion settings");
+            var phase = track.SpeedFlowOffset;
+            var frames = 0;
+            var updates = 0;
+            var previous = TimeSpan.MinValue;
+            void Frame(object? sender, EventArgs args)
+            {
+                var time = ((RenderingEventArgs)args).RenderingTime;
+                if (time == previous) return;
+                previous = time;
+                frames++;
+                if (track.SpeedFlowOffset != phase) updates++;
+                phase = track.SpeedFlowOffset;
+            }
+            timer.Restart();
+            CompositionTarget.Rendering += Frame;
+            try { WaitForCondition(() => timer.ElapsedMilliseconds >= 1200, "frame sample"); }
+            finally { CompositionTarget.Rendering -= Frame; }
+            var seconds = timer.Elapsed.TotalSeconds;
+            static double ReopenMedian(List<double> samples) => samples.Skip(1).Order().Skip(3).Take(2).Average();
+            Console.WriteLine($"picker first {opens[0]:F1}ms / idle {ready[0]:F1}ms, " +
+                $"reopen {ReopenMedian(opens):F1}ms / idle {ReopenMedian(ready):F1}ms, tier {RenderCapability.Tier >> 16}, " +
+                $"rendering {frames/seconds:F1}/s wave {updates/seconds:F1}/s");
+            Assert(!track.IsSpeedFlowActive || updates > 0, "active rail did not advance");
+            Assert(!idle.IsAnimating || idle.Rail.IsMouseOver, "a standard-speed rail refreshed when idle");
+            chat.CloseModelPickerPopup(false);
+            Drain();
+            Assert(!track.IsAnimating && !idle.IsAnimating, "closed picker kept rendering");
+        }
+        finally { window.Close(); }
     }
 
     private static void CheckNotes()

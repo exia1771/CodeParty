@@ -14,6 +14,24 @@ using HarnessHub.Client.ViewModels.Chat;
 
 namespace HarnessHub.Client.Views.Chat;
 
+// The normal recycling panel discards its pool when the picker replaces
+// ItemsSource on every open. Retain only detached containers, never the old items.
+public sealed class ModelPickerList : ListBox
+{
+    private readonly Queue<ListBoxItem> rows = new();
+
+    protected override DependencyObject GetContainerForItemOverride() =>
+        rows.TryDequeue(out var row) ? row : base.GetContainerForItemOverride();
+
+    protected override void ClearContainerForItemOverride(DependencyObject element, object item)
+    {
+        base.ClearContainerForItemOverride(element, item);
+        var row = (ListBoxItem)element;
+        row.Content = null;
+        rows.Enqueue(row);
+    }
+}
+
 public partial class ModelPickerPopupView : UserControl
 {
     public static readonly DependencyProperty FillsHostProperty = DependencyProperty.Register(

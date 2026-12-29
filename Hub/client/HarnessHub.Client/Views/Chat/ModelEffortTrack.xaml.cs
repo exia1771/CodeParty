@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -30,7 +31,9 @@ public partial class ModelEffortTrack : UserControl
     }
     public EffortNoteVisual Note { get; } = new();
     private ModelPickerMemberItem? Item => DataContext as ModelPickerMemberItem;
-    private readonly DispatcherTimer clock;
+    private DispatcherTimer? softwareClock;
+    private bool rendering;
+    private TimeSpan previousRender;
     private Window? window;
     private bool inactive;
     private bool pressing;
@@ -43,20 +46,20 @@ public partial class ModelEffortTrack : UserControl
     private double startX;
     private double startSpeed;
     private double progress = 1;
-    private long moveStarted;
+    private static double NowMs => Stopwatch.GetTimestamp() * (1000d / Stopwatch.Frequency);
+    private double moveStarted;
     private bool changingScale;
-    private long lastFrame;
-    private long pulseStart;
+    private double lastFrame;
+    private double pulseStart = double.NegativeInfinity;
     private bool Animations => IsLoaded && IsVisible && !inactive && !Motion.IsReduced && !SystemParameters.HighContrast;
-    internal bool IsSpeedFlowActive => clock.IsEnabled && Wave.Period > 0;
+    internal bool IsAnimating => rendering || softwareClock?.IsEnabled == true;
+    internal bool IsSpeedFlowActive => IsAnimating && Wave.Period > 0;
     internal TimeSpan SpeedFlowPeriod => TimeSpan.FromMilliseconds(Wave.Period);
     internal double SpeedFlowOffset => Wave.Phase;
 
     public ModelEffortTrack()
     {
         InitializeComponent();
-        clock = new DispatcherTimer(TimeSpan.FromMilliseconds(25), DispatcherPriority.Render, Tick, Dispatcher);
-        clock.Stop();
         EffortStepsList.LayoutChanged += () =>
         {
             Wave.Centers = EffortStepsList.Centers;
@@ -126,6 +129,8 @@ public partial class ModelEffortTrack : UserControl
         }
 
         var sameScale = state.SameScale(old);
+        if (sameScale && old!.CanPick == state.CanPick && old.SelectedIndex == state.SelectedIndex
+            && old.HasSpeed == state.HasSpeed && old.SpeedIcon == state.SpeedIcon) return;
         if (pressing && (!sameScale || !state.CanPick || old?.SelectedIndex != state.SelectedIndex))
         {
             // The new catalog can contain more labels than the old panel. Rebuild before previewing.
@@ -161,7 +166,7 @@ public partial class ModelEffortTrack : UserControl
         {
             if (!sameScale || destination != state.SelectedIndex)
                 SetDestination(state.SelectedIndex, old is not null && state.SameTarget(old), !sameScale);
-            if (sameScale && old?.SelectedIndex != state.SelectedIndex) pulseStart = Environment.TickCount64;
+            if (sameScale && old?.SelectedIndex != state.SelectedIndex) pulseStart = NowMs;
             Preview(state.SelectedIndex);
         }
         UpdateClock();
@@ -211,7 +216,7 @@ public partial class ModelEffortTrack : UserControl
         startX = Wave.CurrentX;
         startSpeed = SpeedBackground.Opacity;
         progress = animate && Animations && destination >= 0 && index >= 0 && startX > 0 ? 0 : 1;
-        moveStarted = Environment.TickCount64;
+        moveStarted = NowMs;
         changingScale = scaleChanged;
         destination = index;
     }
@@ -241,17 +246,32 @@ public partial class ModelEffortTrack : UserControl
         Wave.Period = period;
         if (period == 0) Wave.Phase = 0;
         if (Animations && State is not null && (period > 0 || Wave.Hover >= 0 || progress < 1
-            || Environment.TickCount64 - pulseStart < 430))
+            || NowMs - pulseStart < 430))
         {
-            if (!clock.IsEnabled)
+            if (!IsAnimating)
             {
-                lastFrame = Environment.TickCount64;
-                clock.Start();
+                lastFrame = NowMs;
+                if (RenderCapability.Tier == 0 || RenderOptions.ProcessRenderMode == System.Windows.Interop.RenderMode.SoftwareOnly)
+                {
+                    softwareClock ??= new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Render, Tick, Dispatcher);
+                    softwareClock.Start();
+                }
+                else
+                {
+                    previousRender = TimeSpan.MinValue;
+                    rendering = true;
+                    CompositionTarget.Rendering += Tick;
+                }
             }
         }
         else
         {
-            clock.Stop();
+            if (rendering)
+            {
+                CompositionTarget.Rendering -= Tick;
+                rendering = false;
+            }
+            softwareClock?.Stop();
             progress = 1;
             Wave.Pulse = 0;
             Wave.Lift = 0;
@@ -261,14 +281,23 @@ public partial class ModelEffortTrack : UserControl
 
     private void Tick(object? sender, EventArgs args)
     {
-        var now = Environment.TickCount64;
+        if (args is RenderingEventArgs frame)
+        {
+            if (!rendering || frame.RenderingTime == previousRender) return;
+            previousRender = frame.RenderingTime;
+        }
+        var now = NowMs;
         var elapsed = now - lastFrame;
         lastFrame = now;
-        if (Wave.Period > 0) Wave.Phase += (double)elapsed / Wave.Period;
-        if (progress < 1) progress = Math.Min(1, (now - moveStarted) / Motion.Expand.TotalMilliseconds);
+        if (Wave.Period > 0) Wave.Phase += elapsed / Wave.Period;
+        var moving = progress < 1;
+        if (moving) progress = Math.Min(1, (now - moveStarted) / Motion.Expand.TotalMilliseconds);
         Wave.Pulse = Math.Max(0, 1 - (now - pulseStart) / 420d);
-        Wave.Lift = .5 + .5 * Math.Cos(Math.Tau * (now % 60000) * (Tone?.Bpm ?? 100) / 60000);
-        UpdateClock();
+        if (Wave.Hover >= 0)
+            Wave.Lift = .5 + .5 * Math.Cos(Math.Tau * (now % 60000) * (Tone?.Bpm ?? 100) / 60000);
+        if (progress == 1 && Wave.Pulse <= 0 && Wave.Hover < 0 && Wave.Period == 0) UpdateClock();
+        else if (moving) PositionHandle();
+        else Wave.InvalidateVisual();
     }
 
     private void SelectMark(object sender, RoutedEventArgs args)
@@ -366,7 +395,7 @@ public partial class ModelEffortTrack : UserControl
             if (destination != State?.SelectedIndex)
                 SetDestination(State?.SelectedIndex ?? -1, animate: true);
             Preview((int)destination);
-            pulseStart = Environment.TickCount64;
+            pulseStart = NowMs;
             UpdateClock();
         }
     }
