@@ -1,0 +1,183 @@
+<UserControl x:Class="HarnessHub.Client.Views.Shell.UsageQuotaGrid"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:vm="clr-namespace:HarnessHub.Client.ViewModels"
+             FontSize="13" Foreground="{DynamicResource Brush.Text}">
+    <UserControl.Resources>
+        <DataTemplate x:Key="QuotaPeriod">
+            <ToggleButton x:Name="PeriodButton" Margin="0,2" Height="22" Style="{x:Null}" HorizontalAlignment="Stretch"
+                          IsEnabled="{Binding HasReset}" FocusVisualStyle="{StaticResource FocusRing}"
+                          AutomationProperties.Name="{Binding AccessibleText}" Checked="ToggleReset" Unchecked="DismissReset">
+                <ToggleButton.Template>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Fill" Background="Transparent" CornerRadius="7" Padding="6,0">
+                            <Grid VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" MinWidth="42" MaxWidth="88" SharedSizeGroup="PeriodLabel" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" MinWidth="40" SharedSizeGroup="PeriodValue" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}"
+                                           Foreground="{DynamicResource Brush.TextMuted}" FontSize="12.5" />
+                                <controls:QuotaBar x:Name="RemainingBar" Grid.Column="1" Height="5" Margin="12,0" VerticalAlignment="Center"
+                                                   TrackBrush="{DynamicResource Brush.Meter.Track}" FillBrush="{DynamicResource Brush.Meter.Fill}"
+                                                   Ratio="{Binding Ratio}" IsHitTestVisible="False" />
+                                <TextBlock x:Name="Percent" Grid.Column="2" Text="{Binding Value}" HorizontalAlignment="Right"
+                                           Foreground="{DynamicResource Brush.Text}" Typography.NumeralAlignment="Tabular" FontWeight="SemiBold" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="True">
+                                <Setter Property="Cursor" Value="Hand" />
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsEnabled" Value="True" />
+                                    <Condition Property="IsMouseOver" Value="True" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </MultiTrigger>
+                            <DataTrigger Binding="{Binding IsInactive}" Value="True">
+                                <Setter TargetName="RemainingBar" Property="FillBrush" Value="{DynamicResource Brush.TextSubtle}" />
+                                <Setter TargetName="Percent" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                            </DataTrigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                <Setter TargetName="Percent" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </ToggleButton.Template>
+            </ToggleButton>
+        </DataTemplate>
+        <DataTemplate x:Key="QuotaPool">
+            <Border Margin="0,6" Padding="15,0" BorderThickness="1,0,0,0">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding (ItemsControl.AlternationIndex), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" Value="0">
+                                <Setter Property="BorderBrush" Value="Transparent" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <StackPanel>
+                    <WrapPanel Margin="6,0,6,2" ToolTip="{Binding Detail}">
+                        <TextBlock x:Name="PoolName" Text="{Binding DisplayName}" FontSize="14" FontWeight="SemiBold"
+                                   MinHeight="21" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding Status}" Visibility="{Binding HasPeriodStatus, Converter={StaticResource VisibleWhen}}"
+                                   Foreground="{DynamicResource Brush.TextMuted}" Margin="10,1,0,0" VerticalAlignment="Center"
+                                   FontSize="11.5" TextWrapping="Wrap"/>
+                        <ItemsControl ItemsSource="{Binding Balances}" VerticalAlignment="Center">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border BorderThickness="1,0,0,0" BorderBrush="{DynamicResource Brush.Border}" Padding="12,0,0,0" Margin="12,0,0,0">
+                                        <TextBlock TextWrapping="Wrap">
+                                            <Run Text="{Binding Label, Mode=OneWay}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" />
+                                            <Run Text="{Binding Value, Mode=OneWay}" FontWeight="SemiBold" />
+                                        </TextBlock>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </WrapPanel>
+                    <ItemsControl ItemsSource="{Binding Periods}" ItemTemplate="{StaticResource QuotaPeriod}" />
+                    <TextBlock Text="{Binding Status}" Visibility="{Binding HasStandaloneStatus, Converter={StaticResource VisibleWhen}}"
+                               Margin="6,4" FontSize="12.5" Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+    </UserControl.Resources>
+    <Border CornerRadius="16" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}"
+            Background="{DynamicResource Brush.Surface.Card}" Padding="0,10,0,6">
+        <StackPanel>
+            <DockPanel Margin="19,0,19,1">
+                <Button x:Name="SortButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="26"
+                        Click="ShowOrder" ToolTip="{Binding QuotaGridSortText}" AutomationProperties.Name="{loc:T Usage.Quotas.Sort}">
+                    <Button.ContextMenu>
+                        <ContextMenu Placement="Bottom" Opened="OrderOpened" MenuItem.Click="SelectOrder">
+                            <ContextMenu.ItemContainerStyle>
+                                <Style TargetType="MenuItem">
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="MenuItem">
+                                                <Border x:Name="Row" Background="Transparent" Padding="12,7" CornerRadius="6">
+                                                    <ContentPresenter ContentSource="Header" />
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsHighlighted" Value="True">
+                                                        <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                                    </Trigger>
+                                                    <Trigger Property="IsChecked" Value="True">
+                                                        <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </ContextMenu.ItemContainerStyle>
+                            <MenuItem Margin="0,2" Header="{loc:T Usage.Quota.Grid.Default}" Tag="{x:Static vm:UsageQuotaGridOrder.Default}" />
+                            <MenuItem Margin="0,2" Header="{loc:T Usage.Quota.Grid.FiveHours}" Tag="{x:Static vm:UsageQuotaGridOrder.FiveHours}" />
+                            <MenuItem Margin="0,2" Header="{loc:T Usage.Quota.Grid.Weekly}" Tag="{x:Static vm:UsageQuotaGridOrder.Weekly}" />
+                        </ContextMenu>
+                    </Button.ContextMenu>
+                    <Path Data="M4 2V14 M1 11L4 14L7 11 M12 14V2 M9 5L12 2L15 5" Width="16" Height="16"
+                          Stroke="{DynamicResource Brush.TextMuted}" StrokeThickness="1.3" StrokeLineJoin="Round" StrokeEndLineCap="Round" />
+                </Button>
+                <TextBlock Text="{loc:T Usage.Quota.SectionTitle}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+            </DockPanel>
+            <TextBlock Text="{Binding QuotaGridStatus}" Margin="20,6" TextWrapping="Wrap">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding QuotaGridStatus}" Value="">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding HasQuotaError}" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+            <ItemsControl x:Name="Pools" ItemsSource="{Binding QuotaPools}" ItemTemplate="{StaticResource QuotaPool}"
+                          Grid.IsSharedSizeScope="True">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <WrapPanel SizeChanged="FitColumns" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+            </ItemsControl>
+            <Popup x:Name="ResetPopup" DataContext="{x:Null}" AllowsTransparency="True" Placement="Custom" Focusable="False" IsHitTestVisible="False">
+                <Grid Margin="8" TextElement.Foreground="{DynamicResource Brush.Text}">
+                    <Border Background="{DynamicResource Brush.Surface.Card}" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}"
+                            CornerRadius="11" Padding="13,10">
+                        <Border.Effect>
+                            <DropShadowEffect Color="{DynamicResource Color.Shadow}" ShadowDepth="2" BlurRadius="9" Opacity="0.17" />
+                        </Border.Effect>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Path Data="M5 1V4M11 1V4M2 6H14M2 3H14V14H2ZM5 9H6M8 9H9M11 9H12M5 11H6M8 11H9"
+                                  Width="16" Height="16" Stroke="{DynamicResource Brush.AccentStrong}" StrokeThickness="1.2"
+                                  VerticalAlignment="Center" StrokeLineJoin="Round" Margin="0,0,9,0" />
+                            <TextBlock Text="{Binding ResetDate}" FontWeight="SemiBold" Margin="0,0,10,0" />
+                            <TextBlock Text="{Binding ResetTime}" />
+                            <TextBlock Text="UTC" FontSize="11" Margin="4,0,0,0" VerticalAlignment="Bottom" Foreground="{DynamicResource Brush.TextMuted}" />
+                        </StackPanel>
+                    </Border>
+                    <Path x:Name="Tip" Data="M0 0L6 6L12 0" Stroke="{DynamicResource Brush.Border}" Fill="{DynamicResource Brush.Surface.Card}"
+                          VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,-5" />
+                </Grid>
+            </Popup>
+        </StackPanel>
+    </Border>
+</UserControl>

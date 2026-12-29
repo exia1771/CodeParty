@@ -330,7 +330,7 @@ internal static partial class ChatWindowEditChecks
             Click(usageButton, "main usage");
             usage = CurrentUsage();
             Inspect(usage, main);
-            Reactivate(usage, "DetailsTabButton");
+            Reactivate(usage, "LedgerRangeText");
             Close(usage, chat);
             Assert(failures.Count == 0, string.Join(" | ", failures));
             Console.WriteLine("PASS: shared window real mouse paths");

@@ -1,14 +1,15 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
-using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.Views.Shell;
 using HarnessHub.Contracts;
@@ -20,6 +21,7 @@ internal static class UsageOverviewChecks
 {
     public static void Run(string? screenshots)
     {
+        var previousContext = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var hub = new OverviewFixtureHub();
         var fixedRates = new FixedExchangeRateProvider(new ExchangeRateSnapshot(
@@ -35,331 +37,195 @@ internal static class UsageOverviewChecks
             FromCache: false));
 
         var vm = new UsageDashboardViewModel(hub.Gateway, () => hub.TeamId, fixedRates);
-        var overview = new UsageDashboardOverviewView();
-        var overlay = new ChartTooltipOverlay();
-        var overlayCanvas = new Canvas { IsHitTestVisible = false };
-        overlayCanvas.Children.Add(overlay);
-
-        var scroll = new ScrollViewer
+        var window = new UsageDashboardWindow(vm)
         {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Content = new Border
-            {
-                Padding = new Thickness(18, 16, 18, 18),
-                Child = overview
-            }
+            Width = 1140, Height = 890, WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -18000, Top = 30, ShowActivated = false, ShowInTaskbar = false
         };
-
-        // Zero window-local resources: proves UsageDashboardOverviewView is completely self-contained.
-        var root = new Grid();
-        ChartHover.SetIsOverlayHost(root, true);
-        root.Children.Add(scroll);
-        root.Children.Add(overlayCanvas);
-
-        ChartHover.AddHoverChangedHandler(root, (_, e) =>
-        {
-            if (e.Tooltip is null)
-            {
-                overlay.Hide(e.AnchorElement);
-                return;
-            }
-            overlay.Show(e.Tooltip, e.AnchorElement, e.Anchor, overlayCanvas, 6d, e.Placement);
-        });
-        scroll.ScrollChanged += (_, e) =>
-        {
-            if (Math.Abs(e.VerticalChange) > 0.1 || Math.Abs(e.HorizontalChange) > 0.1)
-                overlay.Hide();
-        };
-
-        var window = new Window
-        {
-            Title = "UsageDashboardOverviewView Checks",
-            Width = 1120,
-            Height = 860,
-            Content = root,
-            DataContext = vm,
-            ShowActivated = false,
-            ShowInTaskbar = false
-        };
-        window.SetResourceReference(Control.BackgroundProperty, "Brush.Surface.ReadingSolid");
-        window.SetResourceReference(Control.ForegroundProperty, "Brush.Text");
-        window.SizeChanged += (_, args) =>
-        {
-            overlay.Hide();
-            var w = args.NewSize.Width > 0 ? args.NewSize.Width : window.Width;
-            overview.ApplyResponsiveMode(useCompactKpi: w < 900, useCompactPage: w < 760);
-        };
-
         window.Show();
         try
         {
-            overview.ApplyResponsiveMode(useCompactKpi: false, useCompactPage: false);
-            Pump(vm.EnsureLoadedAsync());
-            WaitFor(() => !vm.IsLoading && vm.HasLoadedView && vm.BarItems.Count == 5, "initial overview load");
-            Drain();
-            window.UpdateLayout();
-            Drain();
+            WaitFor(() => vm.HasLoadedView && !vm.IsLoading && vm.LedgerRows.Count == 5, "overview load");
+            var metrics = (UniformGrid)window.FindName("LedgerMetrics");
+            var activity = (UsageActivityView)window.FindName("ActivityView");
+            T Chart<T>(string name) where T : FrameworkElement => (T)activity.FindName(name);
+            var calendar = Chart<UniformGrid>("Calendar");
+            var bars = Chart<UniformGrid>("Bars");
+            var calendarPanel = Chart<Border>("CalendarPanel");
+            var pageRange = Chart<TextBlock>("PageRange");
+            var undated = Chart<TextBlock>("Undated");
+            var earlier = Chart<Button>("Earlier");
+            var later = Chart<Button>("Later");
+            var pager = Chart<StackPanel>("Pager");
+            var cards = metrics.Children.OfType<RadioButton>().ToArray();
 
-            // 1. KPI strip: 4x1 wide layout, exact text bindings, partial footnote visible.
-            var firstKpi = (Border)overview.FindName("FirstKpiCard");
-            var costKpi = (Border)overview.FindName("CostKpiCard");
-            var turnKpi = (Border)overview.FindName("TurnKpiCard");
-            var cacheKpi = (Border)overview.FindName("CacheHitKpiCard");
-            var kpiFooter = (Border)overview.FindName("KpiFooterNotice");
-            var costTitle = (TextBlock)overview.FindName("SummaryCostTitleText");
-            var cacheVal = (TextBlock)overview.FindName("KpiCacheHitValueText");
-            Assert(firstKpi.IsVisible && costKpi.IsVisible && turnKpi.IsVisible && cacheKpi.IsVisible,
-                "all 4 overview KPI cells must be visible");
-            Assert(Grid.GetRow(firstKpi) == 0 && Grid.GetColumn(firstKpi) == 0
-                && Grid.GetRow(costKpi) == 0 && Grid.GetColumn(costKpi) == 1
-                && Grid.GetRow(turnKpi) == 0 && Grid.GetColumn(turnKpi) == 2
-                && Grid.GetRow(cacheKpi) == 0 && Grid.GetColumn(cacheKpi) == 3,
-                "wide overview KPI strip must render as 4x1");
-            Assert(costTitle.Text == "估算费用 (CNY)" && cacheVal.Text.StartsWith("≈", StringComparison.Ordinal),
-                $"unexpected KPI titles/values: cost='{costTitle.Text}', cache='{cacheVal.Text}'");
-            Assert(kpiFooter.IsVisible, "partial summary should show subtle KpiFooterNotice");
-
-            // 2. Heatmap: full-width calendar, hover overlay, click drill-down, metric toggle.
-            var heatmapChart = (UsageHeatmapChart)overview.FindName("HeatmapChart");
-            var heatmapScroll = (ScrollViewer)overview.FindName("HeatmapScroll");
-            var heatmapLegend = (FrameworkElement)overview.FindName("HeatmapLegend");
-            var turnsMetric = (RadioButton)overview.FindName("HeatmapTurnsMetric");
-            var tokensMetric = (RadioButton)overview.FindName("HeatmapTokensMetric");
-            Assert(heatmapChart.IsVisible && heatmapLegend.IsVisible
-                && heatmapChart.ActualWidth > 600
-                && heatmapChart.LastGridBounds.Width >= heatmapChart.ActualWidth * 0.78,
-                $"wide heatmap did not fill card width (grid={heatmapChart.LastGridBounds.Width:0.0}, chart={heatmapChart.ActualWidth:0.0})");
-
-            var peakKey = $"day:{hub.PeakDay:yyyy-MM-dd}";
-            var peakPos = heatmapChart.GetTileCenter(peakKey);
-            Assert(peakPos is not null, "peak heatmap tile center not found");
-            heatmapChart.UpdateHoverAt(peakPos!.Value);
-            Drain();
-            Assert(heatmapChart.HoveredKey == peakKey && overlay.IsShowing
-                && overlay.ActiveModel is { } heatTip
-                && heatTip.Entries.Any(e => e.Label == "总 Token"),
-                "heatmap hover did not bubble ChartHover to ChartTooltipOverlay");
-            heatmapChart.ClearHover();
-            Drain();
-            Assert(!overlay.IsShowing, "heatmap ClearHover did not dismiss ChartTooltipOverlay");
-
-            var peakTile = vm.HeatmapChartWeeks.SelectMany(w => w.Days).First(t => t.Key == peakKey);
-            heatmapChart.SelectTileCommand!.Execute(peakTile);
-            Drain();
-            Assert(vm.SelectedDetail is { ScopeBadge: "UTC 单日明细" },
-                "heatmap tile click did not drill down to UTC day detail");
-
-            turnsMetric.IsChecked = true;
-            Drain();
-            Assert(vm.IsMetricTurns && vm.BarItems[0].PrimaryValueText.Contains("回合", StringComparison.Ordinal),
-                "HeatmapTurnsMetric toggle did not switch overview metric to turns");
-            tokensMetric.IsChecked = true;
-            Drain();
-            Assert(vm.IsMetricTokens, "HeatmapTokensMetric toggle did not restore token metric");
-
-            // 3. Ranking: honest zero/unknown/partial rows, hover bubbling, row select & quick-filter drill-down.
-            var rankingHeaders = (FrameworkElement)overview.FindName("RankingColumnHeaders");
-            var barList = (ItemsControl)overview.FindName("BarItemsList");
-            var quickFilterBar = (FrameworkElement)overview.FindName("RankingQuickFilterBar");
-            var quickFilterBtn = (Button)overview.FindName("RankingQuickFilterButton");
-            Assert(rankingHeaders.IsVisible && barList.IsVisible, "wide ranking headers and rows must be visible");
-
-            var zeroItem = vm.BarItems.Single(b => b.Title == "合成零");
-            var unknownItem = vm.BarItems.Single(b => b.Title == "合成未知");
-            Assert(zeroItem.PrimaryValueText == "0（零用量）" && zeroItem.CostSummaryText == "CNY 0" && zeroItem.StatusKind == UsageStatusKind.Zero,
-                $"explicit zero friend misformatted: '{zeroItem.PrimaryValueText}' / '{zeroItem.CostSummaryText}'");
-            Assert(unknownItem.PrimaryValueText == "用量未知" && unknownItem.CostSummaryText == "—" && unknownItem.StatusKind == UsageStatusKind.Unknown,
-                $"unknown friend misformatted: '{unknownItem.PrimaryValueText}' / '{unknownItem.CostSummaryText}'");
-
-            var firstRowBtn = Descendants<Button>(barList).First(b => b.DataContext is UsageBarItem { Title: "合成甲" });
-            firstRowBtn.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
-            Drain();
-            Assert(overlay.IsShowing && overlay.ActiveModel?.Title == "合成甲",
-                "ranking row MouseEnter did not bubble ChartHover to ChartTooltipOverlay");
-            firstRowBtn.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseLeaveEvent });
-            Drain();
-            Assert(!overlay.IsShowing, "ranking row MouseLeave did not dismiss ChartTooltipOverlay");
-
-            // Select first row so quick-filter bar appears (ideal visual state for Light/Dark/HC screenshots).
-            firstRowBtn.Command!.Execute(firstRowBtn.CommandParameter);
-            Drain();
-            window.UpdateLayout();
-            Drain();
-            Assert(vm.BarItems[0].IsSelected && quickFilterBar.IsVisible && quickFilterBtn.IsVisible
-                && Equals(quickFilterBtn.Content, "仅看此好友"),
-                $"selecting first ranking row did not show quick filter action (visible={quickFilterBar.IsVisible}, content='{quickFilterBtn.Content}')");
-
-            if (screenshots is not null)
+            void Metric(string key)
             {
-                SetPalette("Light");
-                window.UpdateLayout();
+                var radio = cards.Single(button => Equals(button.Tag, key));
+                ((ISelectionItemProvider)new RadioButtonAutomationPeer(radio).GetPattern(PatternInterface.SelectionItem)!).Select();
                 Drain();
-                SaveWindow(window, screenshots, "usage-overview-light.png");
+                Assert(vm.LedgerMetric == key && radio.IsChecked == true, $"Cannot select {key} from the metric strip");
+            }
 
-                SetPalette("Dark");
-                window.UpdateLayout();
-                Drain();
-                SaveWindow(window, screenshots, "usage-overview-dark.png");
-
-                SetPalette("HighContrast");
-                window.UpdateLayout();
-                Drain();
-                SaveWindow(window, screenshots, "usage-overview-highcontrast.png");
-
-                SetPalette("Light");
-                window.UpdateLayout();
+            static void Invoke(Button button)
+            {
+                Assert(button.IsVisible && button.IsEnabled, $"{button.Name} unavailable");
+                ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
                 Drain();
             }
 
-            // Execute quick-filter drill-down -> filters to 合成甲, and complete single friend hides KpiFooterNotice!
-            quickFilterBtn.Command!.Execute(null);
-            WaitFor(() => !vm.IsLoading && vm.IsSingleFriendSelected && vm.SelectedFriend.AgentId == hub.FriendAId, "quick filter drill-down to 合成甲");
-            Drain();
-            Assert(vm.BarItems.Count == 1 && vm.BarItems[0].Title == "合成甲",
-                "clicking RankingQuickFilterButton did not filter overview to selected friend");
+            static ToggleButton Day(UniformGrid grid, DateOnly date) => grid.Children.OfType<ToggleButton>().Single(button =>
+                button.IsEnabled && button.ToolTip is string label && label.StartsWith($"{date:yyyy-MM-dd}", StringComparison.Ordinal));
 
-            // Check complete-data mode collapses KpiFooterNotice.
-            hub.ForceCompleteSummary = true;
-            vm.ResetFiltersCommand.Execute(null);
-            WaitFor(() => !vm.IsLoading && !vm.IsSingleFriendSelected && !vm.IsSummaryPartial && !vm.IsSummaryUnknown, "complete summary reload");
-            Drain();
-            Assert(!kpiFooter.IsVisible, "complete summary should collapse KpiFooterNotice");
-            hub.ForceCompleteSummary = false;
-            vm.RefreshCommand.Execute(null);
-            WaitFor(() => !vm.IsLoading && vm.IsSummaryPartial, "restore partial summary");
-            Drain();
+            void ToggleDay(ToggleButton button, DateOnly? expected)
+            {
+                ((IToggleProvider)new ToggleButtonAutomationPeer(button).GetPattern(PatternInterface.Toggle)!).Toggle();
+                WaitFor(() => !vm.LedgerDayLoading && vm.LedgerDay == expected, "day filter change");
+                Assert(vm.LedgerDayError is null, "The selected day failed to load");
+            }
 
-            // 4. Switch to ByModel -> verify long model marquee and RankTitleMaxWidth=340 wide.
-            var modelsToggle = (RadioButton)overview.FindName("RankingModelsToggle");
-            var friendsToggle = (RadioButton)overview.FindName("RankingFriendsToggle");
-            modelsToggle.IsChecked = true;
-            Drain();
-            window.UpdateLayout();
-            Drain();
-            var longMarquee = Descendants<MarqueeText>(barList)
-                .FirstOrDefault(m => m.Child is TextBlock tb && tb.Text == OverviewFixtureHub.LongModelDisplay);
-            Assert(longMarquee is not null && longMarquee.IsOverflowing && !longMarquee.IsScrolling
-                && Math.Abs(overview.RankTitleMaxWidth - 340d) < 1.0,
-                $"wide long model marquee mismatch (found={longMarquee is not null}, overflow={longMarquee?.IsOverflowing}, maxW={overview.RankTitleMaxWidth})");
-            friendsToggle.IsChecked = true;
-            Drain();
+            Assert(metrics.IsVisible && metrics.Columns == 4 && cards.Length == 4 && cards.All(c => c.IsVisible)
+                && activity.IsVisible && Grid.GetColumn(calendarPanel) == 1 && Grid.GetRow(calendarPanel) == 0,
+                "The wide window must display four metrics and the calendar beside the trend");
+            Assert(vm.IsSummaryPartial && !string.IsNullOrEmpty(vm.LedgerNotice)
+                && vm.LedgerTotal is { Tokens: 14_530_000_000L, TurnsText: "3,218" }
+                && vm.LedgerEstimate!.Value.StartsWith("CNY ", StringComparison.Ordinal)
+                && vm.LedgerCache!.Value.StartsWith("≈", StringComparison.Ordinal),
+                "Partial results lost their notice, currency, totals or estimated cache qualifier");
+            Assert(vm.LedgerRows.Single(row => row.Name == "合成零") is { TotalText: "0", CostText: "0.00", TurnsText: "2" }
+                && vm.LedgerRows.Single(row => row.Name == "合成未知") is { TotalText: "—", CostText: "—", CacheText: "—" },
+                "Missing and explicitly zero metrics must remain distinct");
+            Assert(vm.ModelOptions.Any(option => option.DisplayName == OverviewFixtureHub.LongModelDisplay),
+                "Long model identifier was lost in the filter catalog");
 
-            // 5. Long-range (>65 weeks) AllHistory: auto-scroll HeatmapScroll to right end on range change,
-            //    preserve scroll offset when clicking a historical week tile or ranking row,
-            //    and scroll to right end when range changes while Overview is hidden and then revealed.
-            vm.IsAllHistory = true;
-            WaitFor(() => !vm.IsLoading && vm.HeatmapChartWeeks.Count > 50, "long-range AllHistory load");
-            Drain();
-            window.UpdateLayout();
-            Drain();
-            Assert(heatmapScroll.ScrollableWidth > 20
-                && Math.Abs(heatmapScroll.HorizontalOffset - heatmapScroll.ScrollableWidth) < 2.0,
-                $"long-range heatmap did not auto-scroll to latest dates (offset={heatmapScroll.HorizontalOffset:0.0}, scrollable={heatmapScroll.ScrollableWidth:0.0})");
-
-            // Scroll to an older historical position and click a historical tile -> must keep scroll position!
-            var historicalOffset = Math.Max(24d, Math.Round(heatmapScroll.ScrollableWidth * 0.25));
-            heatmapScroll.ScrollToHorizontalOffset(historicalOffset);
-            Drain();
-            Assert(Math.Abs(heatmapScroll.HorizontalOffset - historicalOffset) < 1.0,
-                $"ScrollToHorizontalOffset did not move to historical offset (got {heatmapScroll.HorizontalOffset:0.0}, expected {historicalOffset:0.0})");
-
-            var historicalTile = vm.HeatmapChartWeeks[10].Days.First(t => t.InRange);
-            heatmapChart.SelectTileCommand!.Execute(historicalTile);
-            Drain();
-            window.UpdateLayout();
-            Drain();
-            Assert(vm.SelectedDetail is { ScopeBadge: "UTC 单日明细" }
-                && Math.Abs(heatmapScroll.HorizontalOffset - historicalOffset) < 1.0,
-                $"clicking historical week tile snapped heatmap back to latest (offset={heatmapScroll.HorizontalOffset:0.0}, expected={historicalOffset:0.0})");
-
-            // Selecting a ranking row while scrolled to historical week must also keep scroll position.
-            vm.SelectBarCommand.Execute(vm.BarItems[1]);
-            Drain();
-            Assert(Math.Abs(heatmapScroll.HorizontalOffset - historicalOffset) < 1.0,
-                $"selecting ranking row snapped long-range heatmap back to latest (offset={heatmapScroll.HorizontalOffset:0.0}, expected={historicalOffset:0.0})");
-
-            // Switching range from Last30Days -> AllHistory while Overview is hidden (e.g. Trends tab) must scroll to latest upon return!
-            overview.Visibility = Visibility.Collapsed;
-            Drain();
-            vm.IsLast30Days = true;
-            WaitFor(() => !vm.IsLoading && vm.HeatmapChartWeeks.Count <= 6, "switch to Last30Days while hidden");
-            Drain();
-            vm.IsAllHistory = true;
-            WaitFor(() => !vm.IsLoading && vm.HeatmapChartWeeks.Count > 50, "switch to AllHistory while hidden");
-            Drain();
-            overview.Visibility = Visibility.Visible;
-            Drain();
-            window.UpdateLayout();
-            Drain();
-            Assert(Math.Abs(heatmapScroll.HorizontalOffset - heatmapScroll.ScrollableWidth) < 2.0,
-                $"returning to Overview after long-range update while hidden did not scroll to latest (offset={heatmapScroll.HorizontalOffset:0.0}, scrollable={heatmapScroll.ScrollableWidth:0.0})");
-
-            var dateUnknownBtn = (Button)overview.FindName("DateUnknownButton");
-            Assert(dateUnknownBtn.IsVisible, "DateUnknownButton must appear when DateUnknownCell is present");
-            dateUnknownBtn.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
-            Drain();
-            Assert(overlay.IsShowing, "DateUnknownButton MouseEnter did not bubble ChartHover to ChartTooltipOverlay");
-            dateUnknownBtn.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseLeaveEvent });
-            Drain();
-            Assert(!overlay.IsShowing, "DateUnknownButton MouseLeave did not dismiss ChartTooltipOverlay");
-            dateUnknownBtn.Command!.Execute(dateUnknownBtn.CommandParameter);
-            Drain();
-            Assert(vm.SelectedDetail is { ScopeBadge: "未归属日期" },
-                "clicking DateUnknownButton did not drill down to DateUnknown detail");
+            var peak = hub.PeakDay;
+            var cell = Day(calendar, peak);
+            var bar = Day(bars, peak);
+            var initial = vm.GetActivityPage(0)!;
+            Assert(!pager.IsVisible && calendar.Columns == 7 && calendar.Children.Count % 7 == 0 && bars.Children.Count == 30
+                && calendar.Children.OfType<ToggleButton>().Count(button => button.IsEnabled) == 30
+                && calendar.Children.IndexOf(cell) % 7 == ((int)peak.DayOfWeek + 6) % 7,
+                "Calendar columns must start on Monday and align with the 30 UTC bars");
+            Assert(initial.Days.Single(d => d.Date == peak.AddDays(2)) is { Value: 0m, HasRecord: true }
+                && initial.Days.First(d => d.InRange) is { Value: null, HasRecord: false },
+                "A missing date was filled with a reported zero or a recorded zero was discarded");
+            Assert(cell.ToolTip is string tip && tip.Contains("1,240,000,000", StringComparison.Ordinal)
+                && tip.Contains("98.0%", StringComparison.Ordinal) && Equals(cell.ToolTip, bar.ToolTip),
+                "Trend and calendar should show the same exact daily values");
+            cell.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
+            Assert(Equals(bar.Tag, "linked") && Equals(cell.Tag, "linked"), "Hover did not highlight both representations of a day");
+            cell.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseLeaveEvent });
+            Assert(bar.Tag is null && cell.Tag is null, "Linked hover remained after leaving the calendar");
 
             if (screenshots is not null)
-                SaveWindow(window, screenshots, "usage-overview-longrange.png");
+            {
+                foreach (var palette in new[] { "Light", "Dark", "HighContrast" })
+                {
+                    SetPalette(palette);
+                    SaveWindow(window, screenshots, $"usage-overview-{palette.ToLowerInvariant()}.png");
+                }
+                SetPalette("Light");
+                Drain();
+            }
 
-            // Restore 30d + re-select first row for narrow 460px compact screenshot & checks.
+            ToggleDay(Day(calendar, peak), peak);
+            Assert(Day(bars, peak).IsChecked == true && Day(calendar, peak).IsTabStop
+                && vm.LedgerTotal is { Tokens: 1_240_000_000L, TurnsText: "168" } && vm.IsLast30Days,
+                "The calendar did not select the matching bar, query its day and retain the original scope");
+            foreach (var (key, value) in new[] { ("cost", 892.8m), ("turns", 168m), ("rate", 98m), ("tokens", 1_240_000_000m) })
+            {
+                Metric(key);
+                Assert(vm.GetActivityPage(0)!.Days.Single(d => d.Date == peak).Value == value
+                    && Day(bars, peak).IsChecked == true && Day(calendar, peak).IsChecked == true,
+                    $"The {key} chart lost either the selected date or its daily value");
+            }
+            ToggleDay(Day(bars, peak), null);
+            Assert(Day(calendar, peak).IsChecked == false && vm.LedgerTotal?.Tokens == 14_530_000_000L,
+                "Toggling the same bar did not restore all days");
+
+            var friend = (ComboBox)window.FindName("FriendSelector");
+            friend.SetCurrentValue(ComboBox.SelectedItemProperty, vm.FriendOptions.Single(o => o.AgentId == hub.FriendAId));
+            WaitFor(() => !vm.IsLoading && vm.LedgerRows.Count == 1, "friend scope");
+            Assert(vm.LedgerRows[0].Name == "合成甲" && vm.LedgerTotal?.Tokens == 5_270_000_000L,
+                "The friend selector did not scope the overview and ledger together");
+            hub.ForceCompleteSummary = true;
+            Invoke((Button)window.FindName("ResetFiltersButton"));
+            WaitFor(() => !vm.IsLoading && !vm.IsSingleFriendSelected && !vm.IsSummaryPartial && !vm.IsSummaryUnknown,
+                "complete summary reload");
+            Assert(string.IsNullOrEmpty(vm.LedgerNotice), "Complete results kept the partial-data notice");
+
+            hub.ForceCompleteSummary = false;
+            hub.WithoutCacheSamples = true;
+            Pump(vm.RefreshAsync());
+            Metric("rate");
+            Assert(Chart<StackPanel>("EmptyChart").IsVisible && bars.Children.Count == 0 && vm.LedgerCache?.Value == "—"
+                && Chart<TextBlock>("EmptyText").Text == Loc.F("Usage.Activity.Missing", Loc.T("Usage.CacheHit.Title")),
+                "No paired samples must show an unavailable rate instead of a zero chart");
+            Invoke(Chart<Button>("ShowTurns"));
+            Assert(vm.LedgerMetric == "turns" && bars.Children.Count == 30 && Chart<Grid>("Chart").IsVisible,
+                "The missing-metric action failed to expose recorded turns");
+            hub.WithoutCacheSamples = false;
+            Metric("tokens");
+
+            vm.IsAllHistory = true;
+            WaitFor(() => !vm.IsLoading && vm.GetActivityPage(0) is { Count: > 10 } && pager.IsVisible, "long range");
+            var latest = vm.GetActivityPage(0)!;
+            var recentRange = pageRange.Text;
+            Assert(earlier.IsEnabled && !later.IsEnabled && !string.IsNullOrEmpty(recentRange)
+                && Day(calendar, latest.End).IsVisible && undated.IsVisible && undated.ToolTip is string details
+                && details.Contains(Loc.T("Usage.0237"), StringComparison.Ordinal) && details.Contains("100,000,000", StringComparison.Ordinal),
+                "History must open at the latest day and keep non-dated usage outside the calendar");
+            for (var page = 1; page < latest.Count; page++) Invoke(earlier);
+            var oldestRange = pageRange.Text;
+            Assert(!earlier.IsEnabled && later.IsEnabled && oldestRange != recentRange
+                && latest.End.DayNumber - latest.Start.DayNumber > 450 && Day(calendar, latest.Start).IsVisible,
+                "The full history must be reachable from the paging buttons");
+            ToggleDay(Day(calendar, latest.Start), latest.Start);
+            Metric("turns");
+            Assert(pageRange.Text == oldestRange && Day(bars, latest.Start).IsChecked == true
+                && vm.LedgerTotal?.Tokens == 220_000_000L, "Day selection or metric change jumped to recent history");
+            if (screenshots is not null) SaveWindow(window, screenshots, "usage-overview-longrange.png");
+            Invoke(later);
+            Assert(pageRange.Text != oldestRange && vm.LedgerDay == latest.Start, "Paging changed the selected date");
+            Invoke(earlier);
+            Assert(Day(calendar, latest.Start).IsChecked == true, "Returning to the selected day lost its highlight");
+            PopupEscapeChecks.Press(Day(calendar, latest.Start));
+            Drain();
+            Assert(window.IsVisible && !vm.HasLedgerDay && pageRange.Text == oldestRange, "Escape must clear just the selected day");
+
             vm.IsLast30Days = true;
-            WaitFor(() => !vm.IsLoading && vm.HeatmapChartWeeks.Count <= 6, "restore Last30Days");
-            Drain();
-            vm.SelectBarCommand.Execute(vm.BarItems[0]);
-            Drain();
-
-            // 6. Narrow compact mode (460x780): KPI 2x2, compact margins/minHeight, legend & column headers collapsed, RankTitleMaxWidth=160.
-            window.Width = 460;
+            WaitFor(() => !vm.IsLoading && !pager.IsVisible && !undated.IsVisible, "bounded range");
+            vm.IsAllHistory = true;
+            WaitFor(() => !vm.IsLoading && pager.IsVisible && pageRange.Text == recentRange, "history opens on latest page");
+            vm.IsLast30Days = true;
+            WaitFor(() => !vm.IsLoading && !pager.IsVisible, "restore 30 days");
+            Metric("tokens");
+            window.Width = 420;
             window.Height = 780;
             Drain();
             window.UpdateLayout();
             Drain();
-            Assert(Grid.GetRow(firstKpi) == 0 && Grid.GetColumn(firstKpi) == 0
-                && Grid.GetRow(costKpi) == 0 && Grid.GetColumn(costKpi) == 1
-                && Grid.GetRow(turnKpi) == 1 && Grid.GetColumn(turnKpi) == 0
-                && Grid.GetRow(cacheKpi) == 1 && Grid.GetColumn(cacheKpi) == 1,
-                "compact overview KPI strip did not switch to 2x2");
-            Assert(firstKpi.ActualWidth > 170 && firstKpi.ActualWidth < 240,
-                $"compact 2x2 KPI width unexpected: {firstKpi.ActualWidth:0.0}");
-            Assert(!heatmapLegend.IsVisible && !rankingHeaders.IsVisible
-                && Math.Abs(heatmapChart.MinHeight - 124d) < 0.5
-                && Math.Abs(overview.RankTitleMaxWidth - 160d) < 0.5,
-                $"compact page layout flags mismatch (legend={heatmapLegend.IsVisible}, headers={rankingHeaders.IsVisible}, heatMinH={heatmapChart.MinHeight}, rankMax={overview.RankTitleMaxWidth})");
-            // Ensure final week row and today's border stay completely unclipped inside HeatmapChart and HeatmapScroll at 460px width.
-            Assert(heatmapChart.LastGridBounds.Bottom <= heatmapChart.ActualHeight - 2.0
-                && heatmapChart.LastGridBounds.Bottom <= heatmapScroll.ViewportHeight - 1.0,
-                $"narrow compact heatmap clipped bottom week row (gridBottom={heatmapChart.LastGridBounds.Bottom:0.0}, chartH={heatmapChart.ActualHeight:0.0}, viewportH={heatmapScroll.ViewportHeight:0.0}, weeks={vm.HeatmapChartWeeks.Count})");
-
-            if (screenshots is not null)
-                SaveWindow(window, screenshots, "usage-overview-narrow.png");
-
-            // Restore wide mode and verify everything snaps back cleanly.
-            window.Width = 1120;
-            window.Height = 860;
+            var scroll = (ScrollViewer)window.FindName("DashboardScroll");
+            Assert(metrics.Columns == 2 && Grid.GetColumn(calendarPanel) == 0 && Grid.GetRow(calendarPanel) == 1
+                && scroll.ScrollableWidth == 0 && calendar.Children.OfType<ToggleButton>().All(button =>
+                {
+                    var corner = button.TranslatePoint(new Point(button.ActualWidth, button.ActualHeight), activity);
+                    return button.ActualWidth > 0 && button.ActualHeight > 0
+                        && corner.X <= activity.ActualWidth + 1 && corner.Y <= activity.ActualHeight + 1;
+                }), "Compact metrics and calendar must stack without clipping the final column or week");
+            if (screenshots is not null) SaveWindow(window, screenshots, "usage-overview-narrow.png");
+            window.Width = 1140;
+            window.Height = 890;
             Drain();
-            window.UpdateLayout();
-            Drain();
-            Assert(Grid.GetColumn(cacheKpi) == 3 && Grid.GetRow(cacheKpi) == 0
-                && heatmapLegend.IsVisible && rankingHeaders.IsVisible
-                && Math.Abs(overview.RankTitleMaxWidth - 340d) < 0.5,
-                "restoring wide overview mode did not restore 4x1 KPI, legend, column headers, or RankTitleMaxWidth");
-
-            Console.WriteLine("PASS: UsageDashboardOverviewView (4x1/2x2 KPI, partial footnote, heatmap palette/hover/drilldown/long-range scroll, ranking rows/marquee/quick-filter, Light/Dark/HC/Narrow)");
+            Assert(metrics.Columns == 4 && Grid.GetColumn(calendarPanel) == 1 && Grid.GetRow(calendarPanel) == 0,
+                "Widening the window did not restore side-by-side charts");
+            Console.WriteLine("PASS: dashboard metrics, linked calendar and trend, missing samples, history paging and compact layout");
         }
         finally
         {
-            SetPalette("Light");
             window.Close();
+            SetPalette("Light");
+            SynchronizationContext.SetSynchronizationContext(previousContext);
         }
     }
 
@@ -382,6 +248,8 @@ internal static class UsageOverviewChecks
         public Guid FriendUnknownId { get; } = Guid.NewGuid();
         public DateOnly PeakDay { get; } = DateOnly.FromDateTime(DateTime.UtcNow.Date).AddDays(-3);
         public bool ForceCompleteSummary { get; set; }
+        public bool WithoutCacheSamples { get; set; }
+        private IReadOnlyList<UsageDashboardDayView> periodDays = [];
         public ServiceGateway Gateway { get; }
 
         public OverviewFixtureHub()
@@ -426,7 +294,21 @@ internal static class UsageOverviewChecks
 
         private UsageDashboardView BuildView(UsageDashboardQuery query)
         {
-            var today = DateOnly.FromDateTime(DateTime.UtcNow.Date);
+            if (query.From is { } from && query.To == from.AddDays(1))
+            {
+                // A day query has its own totals. Keep the period response for paging and cancellation.
+                var day = periodDays.Single(d => d.Date == DateOnly.FromDateTime(from.UtcDateTime));
+                return new UsageDashboardView
+                {
+                    TeamId = TeamId, From = query.From, To = query.To, GeneratedAt = DateTimeOffset.UtcNow,
+                    TokenBasis = "receiver_usage_ledger", DateBasis = "utc_day", CostBasis = "receiver_configured_prices",
+                    InputTokens = day.InputTokens, OutputTokens = day.OutputTokens, TotalTokens = day.TotalTokens,
+                    TurnCount = day.TurnCount, RunCount = day.RunCount, Completeness = day.Completeness,
+                    CostByCurrency = day.CostByCurrency, CacheHits = day.CacheHits, ByDay = [day]
+                };
+            }
+
+            var today = PeakDay.AddDays(3);
             var isAllHistory = query.From is null && query.To is null;
             var filterA = query.AgentIds is [var singleId] && singleId == FriendAId;
             var completeness = ForceCompleteSummary ? "complete" : "partial";
@@ -557,7 +439,7 @@ internal static class UsageOverviewChecks
             var days = new List<UsageDashboardDayView>();
             if (isAllHistory)
             {
-                // 68 weeks span (~476 days) so horizontal ScrollViewer always overflows and auto-scrolls to right end.
+                // Keep a sparse history spanning over 65 weeks, plus a non-dated bucket.
                 for (var offset = 470; offset >= 0; offset -= 4)
                 {
                     var d = today.AddDays(-offset);
@@ -584,12 +466,23 @@ internal static class UsageOverviewChecks
                 for (var i = 0; i < pattern.Length; i++)
                 {
                     var d = today.AddDays(-(pattern.Length - 1 - i));
+                    if (d == PeakDay.AddDays(2))
+                    {
+                        days.Add(MakeDay(d, 0, 2, false) with { CacheHits = null, CostByCurrency = [] });
+                        continue;
+                    }
                     var lvl = d == PeakDay ? 4 : pattern[i];
                     if (lvl == 0) continue;
                     days.Add(MakeDay(d, lvl * 310_000_000L, lvl * 42, !ForceCompleteSummary && (i % 3 == 0)));
                 }
             }
 
+            if (WithoutCacheSamples)
+            {
+                days = days.Select(d => d with { CacheHits = null }).ToList();
+                friends = friends.Select(f => f with { CacheHits = null }).ToArray();
+            }
+            periodDays = days;
             return new UsageDashboardView
             {
                 TeamId = TeamId,
@@ -607,7 +500,7 @@ internal static class UsageOverviewChecks
                 Completeness = completeness,
                 MissingDimensions = ForceCompleteSummary ? [] : ["usage", "cost"],
                 Sources = ["receiver_usage_ledger"],
-                CacheHits = filterA
+                CacheHits = WithoutCacheSamples ? null : filterA
                     ? friendA.CacheHits
                     : CacheHit(0.987d, 14_400_000_000L, 14_215_350_000L, 3124, 3218, "estimated", completeness),
                 CostByCurrency = filterA
@@ -676,10 +569,15 @@ internal static class UsageOverviewChecks
 
     private static void SetPalette(string name)
     {
-        Application.Current.Resources.MergedDictionaries.Add(new ResourceDictionary
+        var dictionaries = Application.Current.Resources.MergedDictionaries;
+        var existing = dictionaries.FirstOrDefault(d => d.Source?.OriginalString.Contains("Themes/Palette.", StringComparison.OrdinalIgnoreCase) == true);
+        var palette = new ResourceDictionary
         {
             Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{name}.xaml")
-        });
+        };
+        if (existing is null) dictionaries.Add(palette);
+        else dictionaries[dictionaries.IndexOf(existing)] = palette;
+        Drain();
     }
 
     private static void SaveWindow(Window window, string directory, string fileName)
@@ -696,19 +594,6 @@ internal static class UsageOverviewChecks
         encoder.Frames.Add(BitmapFrame.Create(rtb));
         using var fs = File.Create(Path.Combine(directory, fileName));
         encoder.Save(fs);
-    }
-
-    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
-    {
-        var count = VisualTreeHelper.GetChildrenCount(root);
-        for (var i = 0; i < count; i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is T typed)
-                yield return typed;
-            foreach (var sub in Descendants<T>(child))
-                yield return sub;
-        }
     }
 
     private static void Pump(Task task)
@@ -732,6 +617,7 @@ internal static class UsageOverviewChecks
             Thread.Sleep(10);
         }
         Assert(predicate(), $"timed out waiting for: {label}");
+        Drain();
     }
 
     private static void Drain()

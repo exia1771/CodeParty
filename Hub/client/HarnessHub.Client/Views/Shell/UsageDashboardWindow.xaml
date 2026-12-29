@@ -35,7 +35,7 @@
 
         <!-- Unified clean surface panel (flat border, zero heavy shadows, zero nested cards) -->
         <Style x:Key="SurfacePanel" TargetType="Border">
-            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="CornerRadius" Value="16" />
             <Setter Property="Padding" Value="18,15" />
             <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
@@ -49,48 +49,6 @@
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="VerticalAlignment" Value="Center" />
-        </Style>
-
-        <Style x:Key="FilterPillFrame" TargetType="Border">
-            <Setter Property="CornerRadius" Value="6" />
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Padding" Value="8,0,4,0" />
-            <Setter Property="Margin" Value="0,2,6,2" />
-            <Setter Property="Height" Value="28" />
-        </Style>
-
-        <Style x:Key="NavSegmentItem" TargetType="RadioButton">
-            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-            <Setter Property="FontSize" Value="14" />
-            <Setter Property="Height" Value="44" />
-            <Setter Property="Padding" Value="13,0" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="RadioButton">
-                        <Grid Background="Transparent">
-                            <Border x:Name="Hover" CornerRadius="8" Margin="2,6" />
-                            <Grid HorizontalAlignment="Center" Margin="{TemplateBinding Padding}">
-                                <ContentPresenter VerticalAlignment="Center" />
-                                <Border x:Name="Indicator" Height="2.5" CornerRadius="1.25" VerticalAlignment="Bottom" />
-                            </Grid>
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Hover" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                            </Trigger>
-                            <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Indicator" Property="Background" Value="{DynamicResource Brush.AccentStrong}" />
-                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                                <Setter Property="FontWeight" Value="SemiBold" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
         </Style>
 
         <!-- Theme-aware ComboBox so Light/Dark/HighContrast palettes always stay crisp -->
@@ -114,7 +72,7 @@
                         <Setter Property="Template">
                             <Setter.Value>
                                 <ControlTemplate TargetType="ComboBoxItem">
-                                    <Border x:Name="Row" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="5" Margin="2,1">
+                                    <Border x:Name="Row" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="5" Margin="3,2">
                                         <ContentPresenter TextElement.Foreground="{TemplateBinding Foreground}" />
                                     </Border>
                                     <ControlTemplate.Triggers>
@@ -218,148 +176,171 @@
             </Setter>
         </Style>
 
-        <Style x:Key="MoreFiltersToggleStyle" TargetType="ToggleButton" BasedOn="{StaticResource CompactIconAction}">
-            <Setter Property="AutomationProperties.HelpText" Value="{loc:T Usage.0282}" />
-            <Setter Property="Width" Value="Auto" />
-            <Setter Property="MinWidth" Value="36" />
-            <Setter Property="Padding" Value="8,0" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsQuotasTab}" Value="True">
-                    <Setter Property="AutomationProperties.HelpText" Value="{loc:T Usage.Quotas.Preferences}" />
-                </DataTrigger>
-                <Trigger Property="IsChecked" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
-                    <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-                </Trigger>
-            </Style.Triggers>
-        </Style>
-
-        <!-- Section-local compact segmented pill -->
-        <Style x:Key="LocalSegmentPill" TargetType="RadioButton">
-            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="FontSize" Value="12.5" />
-            <Setter Property="FontWeight" Value="Medium" />
-            <Setter Property="Padding" Value="10,3" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Style x:Key="LedgerMetricButton" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="Margin" Value="3,0"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Pill" CornerRadius="6" Padding="{TemplateBinding Padding}"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="Transparent" BorderThickness="1">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Border x:Name="Box" CornerRadius="10" Background="Transparent" Padding="14,4" MinHeight="85" ToolTip="{Binding Tooltip}">
+                            <Grid x:Name="MetricBody">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="19"/>
+                                    <RowDefinition Height="*"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <DockPanel x:Name="MetricHeading">
+                                    <Border DockPanel.Dock="Right" Style="{StaticResource StateBadge}" Padding="4,0"
+                                            Visibility="{Binding HasBadge, Converter={StaticResource VisibleWhen}}">
+                                        <TextBlock Text="{Binding Badge}" FontSize="10" Foreground="{DynamicResource Brush.TextMuted}"/>
+                                    </Border>
+                                    <TextBlock x:Name="Title" Text="{Binding Title}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                               FontSize="13" Foreground="{DynamicResource Brush.TextMuted}"/>
+                                </DockPanel>
+                                <Viewbox x:Name="MetricValue" Grid.Row="1" StretchDirection="DownOnly" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Value}" FontSize="26" FontWeight="SemiBold" Foreground="{TemplateBinding Foreground}"/>
+                                </Viewbox>
+                                <TextBlock Grid.Row="2" FontSize="11.5" LineHeight="19" LineStackingStrategy="BlockLineHeight" Foreground="{DynamicResource Brush.TextMuted}"
+                                           Visibility="{Binding HasCaption, Converter={StaticResource VisibleWhen}}"
+                                           Text="{Binding Caption}" TextTrimming="CharacterEllipsis"/>
+                                <Border x:Name="Track" Grid.Row="3" Height="3" Margin="0,3,0,0" VerticalAlignment="Bottom" CornerRadius="1.5"
+                                        Background="{DynamicResource Brush.Border}" Visibility="{Binding HasBar, Converter={StaticResource VisibleWhen}}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="{Binding Fill}"/><ColumnDefinition Width="{Binding Rest}"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border x:Name="Bar" Background="{DynamicResource Brush.AccentStrong}" CornerRadius="1.5"/>
+                                    </Grid>
+                                </Border>
+                            </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.Hover}"/>
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-                                <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-                                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}"/>
+                                <Setter TargetName="Title" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}"/>
+                                <Setter TargetName="Title" Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                            <Trigger Property="Tag" Value="tokens">
+                                <Setter TargetName="Track" Property="Background" Value="{DynamicResource Brush.Usage.Output}"/>
+                            </Trigger>
+                            <Trigger Property="Tag" Value="rate">
+                                <Setter TargetName="Bar" Property="Background" Value="{DynamicResource Brush.Usage.CacheRead}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
-
-        <!-- Clean tabular sortable DataGrid styling (Light / Dark / HighContrast safe) -->
-        <Style x:Key="DashTableHeaderStyle" TargetType="DataGridColumnHeader">
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-            <Setter Property="FontSize" Value="12.5" />
-            <Setter Property="FontWeight" Value="Medium" />
-            <Setter Property="Padding" Value="10,8" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-            <Setter Property="BorderThickness" Value="0,0,0,1" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="HorizontalContentAlignment" Value="Right" />
+        <Style x:Key="LedgerColumn" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Margin" Value="2"/>
+            <Setter Property="Padding" Value="6,4"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalContentAlignment" Value="Right"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <EventSetter Event="Click" Handler="OnSortLedger"/>
             <Setter Property="Template">
                 <Setter.Value>
-                    <ControlTemplate TargetType="DataGridColumnHeader">
-                        <Border x:Name="Hdr" Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
-                                Padding="{TemplateBinding Padding}">
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center">
-                                <ContentPresenter VerticalAlignment="Center" />
-                                <TextBlock x:Name="SortGlyph" Text="" FontSize="9" Margin="4,0,0,0" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource Brush.AccentStrong}" />
-                            </StackPanel>
+                    <ControlTemplate TargetType="Button">
+                        <Border CornerRadius="6" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" ContentSource="Content"/>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="CanUserSort" Value="False">
-                                <Setter Property="Cursor" Value="Arrow" />
-                            </Trigger>
-                            <MultiTrigger>
-                                <MultiTrigger.Conditions>
-                                    <Condition Property="IsMouseOver" Value="True" />
-                                    <Condition Property="CanUserSort" Value="True" />
-                                </MultiTrigger.Conditions>
-                                <Setter TargetName="Hdr" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                            </MultiTrigger>
-                            <Trigger Property="SortDirection" Value="Ascending">
-                                <Setter TargetName="SortGlyph" Property="Text" Value="▲" />
-                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                            </Trigger>
-                            <Trigger Property="SortDirection" Value="Descending">
-                                <Setter TargetName="SortGlyph" Property="Text" Value="▼" />
-                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource Brush.Hover}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
-
-        <Style x:Key="DashTableLeftHeaderStyle" TargetType="DataGridColumnHeader" BasedOn="{StaticResource DashTableHeaderStyle}">
-            <Setter Property="HorizontalContentAlignment" Value="Left" />
+        <Style x:Key="LedgerCell" TargetType="TextBlock">
+            <Setter Property="TextAlignment" Value="Right"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="8,0"/>
+            <Setter Property="FontSize" Value="13"/>
         </Style>
-
-        <Style x:Key="DashTableCenterHeaderStyle" TargetType="DataGridColumnHeader" BasedOn="{StaticResource DashTableHeaderStyle}">
-            <Setter Property="HorizontalContentAlignment" Value="Center" />
-        </Style>
-
-        <Style x:Key="DashTableRowStyle" TargetType="DataGridRow">
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-            <Setter Property="FontSize" Value="13" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-            <Setter Property="BorderThickness" Value="0,0,0,1" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Style.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource Brush.Hover}" />
-                </Trigger>
-                <Trigger Property="IsSelected" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                    <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                </Trigger>
-            </Style.Triggers>
-        </Style>
-
-        <Style x:Key="DashTableCellStyle" TargetType="DataGridCell">
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-            <Setter Property="FontSize" Value="13" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Padding" Value="10,7" />
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="DataGridCell">
-                        <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter VerticalAlignment="Center" />
-                        </Border>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
+        <DataTemplate x:Key="LedgerPerson">
+            <DockPanel Margin="8,0" VerticalAlignment="Center">
+                <controls:Avatar Size="28" Initial="{Binding Initial}" ImageSource="{Binding Friend.AvatarImage}"
+                                 Margin="0,0,9,0" Visibility="{Binding IsTotal, Converter={StaticResource CollapsedWhen}}"/>
+                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="13"/>
+            </DockPanel>
+        </DataTemplate>
+        <DataTemplate x:Key="WideLedgerRow">
+            <Border BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,0,0,1">
+                <Grid Height="40" ToolTip="{Binding Tooltip}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="16*"/>
+                        <ColumnDefinition Width="16*"/>
+                        <ColumnDefinition Width="11*"/>
+                        <ColumnDefinition Width="10*"/>
+                        <ColumnDefinition Width="10*"/>
+                        <ColumnDefinition Width="15*"/>
+                        <ColumnDefinition Width="10*"/>
+                        <ColumnDefinition Width="12*"/>
+                    </Grid.ColumnDefinitions>
+                    <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource LedgerPerson}" ClipToBounds="True"/>
+                    <TextBlock Grid.Column="1" Style="{StaticResource LedgerCell}" Text="{Binding Model}" TextAlignment="Left" Foreground="{DynamicResource Brush.TextMuted}"/>
+                    <TextBlock Grid.Column="2" Style="{StaticResource LedgerCell}" Text="{Binding TotalText}" FontWeight="SemiBold"/>
+                    <TextBlock Grid.Column="3" Style="{StaticResource LedgerCell}" Text="{Binding InputText}"/>
+                    <TextBlock Grid.Column="4" Style="{StaticResource LedgerCell}" Text="{Binding OutputText}"/>
+                    <TextBlock Grid.Column="5" Style="{StaticResource LedgerCell}" Text="{Binding CostText}" ToolTip="{Binding Converted.TooltipText}"/>
+                    <TextBlock Grid.Column="6" Style="{StaticResource LedgerCell}" Text="{Binding TurnsText}"/>
+                    <TextBlock Grid.Column="7" Style="{StaticResource LedgerCell}" Text="{Binding CacheText}" ToolTip="{Binding Cache.TooltipText}"/>
+                </Grid>
+            </Border>
+        </DataTemplate>
+        <DataTemplate x:Key="CompactLedgerRow">
+            <StackPanel Margin="1,8" ToolTip="{Binding Tooltip}">
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource LedgerPerson}" ClipToBounds="True"/>
+                    <TextBlock Grid.Column="1" Style="{StaticResource LedgerCell}" Foreground="{DynamicResource Brush.TextMuted}" Text="{Binding Model}"/>
+                </Grid>
+                <UniformGrid Columns="3">
+                    <StackPanel Margin="8,4">
+                        <TextBlock FontSize="11" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.TextMuted}"
+                                   Text="{loc:T Usage.0056}"/>
+                        <TextBlock FontSize="13" Text="{Binding TotalText}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <StackPanel Margin="8,4">
+                        <TextBlock FontSize="11" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.TextMuted}"
+                                   Text="{Binding DataContext.SummaryCostTitle, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                        <TextBlock FontSize="13" Text="{Binding CostText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Converted.TooltipText}"/>
+                    </StackPanel>
+                    <StackPanel Margin="8,4">
+                        <TextBlock FontSize="11" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.TextMuted}"
+                                   Text="{loc:T Usage.0182}"/>
+                        <TextBlock FontSize="13" Text="{Binding TurnsText}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <StackPanel Margin="8,4">
+                        <TextBlock FontSize="11" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.TextMuted}"
+                                   Text="{loc:T Usage.Ledger.Input}"/>
+                        <TextBlock FontSize="13" Text="{Binding InputText}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <StackPanel Margin="8,4">
+                        <TextBlock FontSize="11" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.TextMuted}"
+                                   Text="{loc:T Usage.Ledger.Output}"/>
+                        <TextBlock FontSize="13" Text="{Binding OutputText}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <StackPanel Margin="8,4">
+                        <TextBlock FontSize="11" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.TextMuted}"
+                                   Text="{loc:T Usage.CacheHit.Title}"/>
+                        <TextBlock FontSize="13" Text="{Binding CacheText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Cache.TooltipText}"/>
+                    </StackPanel>
+                </UniformGrid>
+            </StackPanel>
+        </DataTemplate>
     </Window.Resources>
 
     <Border x:Name="WindowSurface" Background="{DynamicResource Brush.Surface.ReadingSolid}"
@@ -370,53 +351,53 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <!-- 固定顶置区：上层纯标题栏（左标题 + 右窗口控制）+ 下层专用工具栏（四视图切换 + 全局筛选 + 刷新/更多筛选） -->
             <Border x:Name="FilterCard" Grid.Row="0" Panel.ZIndex="10"
-                    Background="{DynamicResource Brush.Surface.ReadingSolid}"
+                    Background="{DynamicResource Brush.Surface.Card}"
                     BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1">
                 <StackPanel>
-                    <!-- 上层：独立纯标题栏（拖拽 + 双击最大化 + 独立垂直居中窗口控制，零负边距） -->
-                    <Border x:Name="TitleBar" Style="{StaticResource Secondary.CaptionBar}"
-                            behaviors:WindowDrag.IsEnabled="True">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Border x:Name="TitleBar" Style="{StaticResource Secondary.CaptionBar}" BorderThickness="0" VerticalAlignment="Center" Background="{DynamicResource Brush.Surface.Card}"
+                                behaviors:WindowDrag.IsEnabled="True">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
 
-                            <ContentControl x:Name="WindowTitleBadge" Grid.Column="0" Style="{StaticResource Secondary.CaptionTitle}"
-                                        Content="{loc:T Usage.0269}" behaviors:HubWindowChrome.TitleIcon="BarChart"
-                                                AutomationProperties.HelpText="{Binding DashboardInfoTooltip}" />
+                                <ContentControl x:Name="WindowTitleBadge" Grid.Column="0" Style="{StaticResource Secondary.CaptionTitle}" HorizontalAlignment="Left"
+                                            Content="{loc:T Usage.0269}" behaviors:HubWindowChrome.TitleIcon="BarChart"
+                                                    AutomationProperties.HelpText="{Binding DashboardInfoTooltip}" />
 
-                            <StackPanel x:Name="WindowCaptionButtons" Grid.Column="1" Orientation="Horizontal"
-                                        VerticalAlignment="Stretch" AutomationProperties.Name="{loc:T Ui.0122}">
-                                <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="&#xE921;" Click="OnMinimizeClick"
-                                        VerticalAlignment="Center" ToolTip="{loc:T Ui.0123}" AutomationProperties.Name="{loc:T Ui.0123}" />
-                                <Button x:Name="MaximizeButton" Click="OnMaximizeClick" VerticalAlignment="Center">
-                                    <Button.Style>
-                                        <Style TargetType="Button" BasedOn="{StaticResource CaptionButton}">
-                                            <Setter Property="Content" Value="&#xE922;" />
-                                            <Setter Property="ToolTip" Value="{loc:T Ui.0124}" />
-                                            <Setter Property="AutomationProperties.Name" Value="{loc:T Ui.0124}" />
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Maximized">
-                                                    <Setter Property="Content" Value="&#xE923;" />
-                                                    <Setter Property="ToolTip" Value="{loc:T Ui.0125}" />
-                                                    <Setter Property="AutomationProperties.Name" Value="{loc:T Ui.0125}" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Button.Style>
-                                </Button>
-                                <Button x:Name="CloseButton" Style="{StaticResource CaptionCloseButton}" Content="&#xE8BB;" Click="OnCloseClick"
-                                        VerticalAlignment="Center" ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}" />
-                            </StackPanel>
-                        </Grid>
-                    </Border>
-
-                    <!-- 页签和共享筛选 -->
-                    <StackPanel x:Name="ToolbarPanel" Margin="12,0,20,0">
-                        <Grid x:Name="ToolbarGrid">
+                                <StackPanel x:Name="WindowCaptionButtons" Grid.Column="1" Orientation="Horizontal"
+                                            VerticalAlignment="Stretch" AutomationProperties.Name="{loc:T Ui.0122}">
+                                    <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="&#xE921;" Click="OnMinimizeClick"
+                                            VerticalAlignment="Center" ToolTip="{loc:T Ui.0123}" AutomationProperties.Name="{loc:T Ui.0123}" />
+                                    <Button x:Name="MaximizeButton" Click="OnMaximizeClick" VerticalAlignment="Center">
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource CaptionButton}">
+                                                <Setter Property="Content" Value="&#xE922;" />
+                                                <Setter Property="ToolTip" Value="{loc:T Ui.0124}" />
+                                                <Setter Property="AutomationProperties.Name" Value="{loc:T Ui.0124}" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Maximized">
+                                                        <Setter Property="Content" Value="&#xE923;" />
+                                                        <Setter Property="ToolTip" Value="{loc:T Ui.0125}" />
+                                                        <Setter Property="AutomationProperties.Name" Value="{loc:T Ui.0125}" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                    </Button>
+                                    <Button x:Name="CloseButton" Style="{StaticResource CaptionCloseButton}" Content="&#xE8BB;" Click="OnCloseClick"
+                                            VerticalAlignment="Center" ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                        <Grid x:Name="ToolbarGrid" behaviors:ScopedPalette.Key="Palette.Usage" Grid.Row="1" VerticalAlignment="Center">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
@@ -427,32 +408,21 @@
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
 
-                            <!-- 顶层视图切换 -->
-                            <Border x:Name="ViewTabBar" Grid.Column="0" Grid.Row="0"
-                                    Margin="0,0,10,0" VerticalAlignment="Center">
-                                <StackPanel Orientation="Horizontal">
-                                    <RadioButton x:Name="OverviewTabButton" GroupName="DashboardMainTab" Style="{StaticResource NavSegmentItem}"
-                                                 Content="{loc:T Usage.0270}" IsChecked="{Binding IsOverviewTab, Mode=TwoWay}"
-                                                 AutomationProperties.Name="{loc:T Usage.0271}" />
-                                    <RadioButton x:Name="TrendsTabButton" GroupName="DashboardMainTab" Style="{StaticResource NavSegmentItem}"
-                                                 Content="{loc:T Usage.0272}" IsChecked="{Binding IsTrendsTab, Mode=TwoWay}"
-                                                 AutomationProperties.Name="{loc:T Usage.0273}" />
-                                    <RadioButton x:Name="DetailsTabButton" GroupName="DashboardMainTab" Style="{StaticResource NavSegmentItem}"
-                                                 Content="{loc:T Usage.0274}" IsChecked="{Binding IsDetailsTab, Mode=TwoWay}"
-                                                 AutomationProperties.Name="{loc:T Usage.0275}" />
-                                    <RadioButton x:Name="RequestsTabButton" GroupName="DashboardMainTab" Style="{StaticResource NavSegmentItem}"
-                                                 Content="{loc:T Usage.Requests.Tab}" IsChecked="{Binding IsRequestsTab, Mode=TwoWay}"
-                                                 Visibility="{Binding IsRequestUsageEnabled, Converter={StaticResource VisibleWhen}}"
-                                                 AutomationProperties.Name="{loc:T Usage.Requests.TabName}" />
-                                    <RadioButton x:Name="QuotasTabButton" GroupName="DashboardMainTab" Style="{StaticResource NavSegmentItem}"
-                                                 Content="{loc:T Usage.Quota.Tab}" IsChecked="{Binding IsQuotasTab, Mode=TwoWay}"
-                                                 AutomationProperties.Name="{loc:T Usage.Quota.Tab}" />
-                                </StackPanel>
-                            </Border>
-
-                            <!-- 3 项核心全局筛选：时间范围 / 好友 / 模型 -->
-                            <Grid x:Name="FilterWrapPanel" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                  Visibility="{Binding IsQuotasTab, Converter={StaticResource CollapsedWhen}}">
+                            <Grid x:Name="ScopeHost" VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock x:Name="LedgerRangeText" Margin="0,0,5,0" Text="{Binding LedgerRange}" FontSize="12"
+                                           Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
+                                           Visibility="{Binding HasLedgerDay, Converter={StaticResource CollapsedWhen}}"/>
+                                <Button x:Name="ClearLedgerDay" Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Click="OnClearDay"
+                                        Background="{DynamicResource Brush.AccentSoft}" Foreground="{DynamicResource Brush.AccentStrong}"
+                                        Padding="10,4" AutomationProperties.Name="{loc:T Usage.Ledger.DayClear}"
+                                        Visibility="{Binding HasLedgerDay, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{Binding LedgerDayText}" FontSize="12" VerticalAlignment="Center"/>
+                                        <controls:HubIcon Kind="Close" Width="14" Height="14" Margin="8,0,0,0"/>
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                            <Grid x:Name="FilterWrapPanel" Grid.Column="1" HorizontalAlignment="Right" Width="485" VerticalAlignment="Center">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="1.16*" />
                                     <ColumnDefinition Width="*" />
@@ -481,72 +451,17 @@
                                     </ComboBox.Tag>
                                 </ComboBox>
                             </Grid>
-                            <Grid x:Name="QuotaFilterPanel" Grid.Column="1" VerticalAlignment="Center"
-                                  Visibility="{Binding IsQuotasTab, Converter={StaticResource VisibleWhen}}">
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="1.25*" />
-                                </Grid.ColumnDefinitions>
-                                <ComboBox x:Name="QuotaHarnessSelector" Style="{StaticResource DashboardFilter}" Margin="0"
-                                          ItemsSource="{Binding QuotaHarnessOptions}" SelectedItem="{Binding SelectedQuotaHarness}"
-                                          DisplayMemberPath="Label" AutomationProperties.Name="{loc:T Usage.Quotas.ReceiverType}">
-                                    <ComboBox.Tag>
-                                        <controls:HubIcon Kind="Plug" Width="15" Height="15" Margin="0,0,6,0" Foreground="{DynamicResource Brush.TextMuted}" />
-                                    </ComboBox.Tag>
-                                </ComboBox>
-                                <Grid x:Name="QuotaSearchHost" Grid.Column="1" Margin="8,0,0,0">
-                                    <TextBox x:Name="QuotaSearchBox" Style="{StaticResource FormTextBox}" Padding="29,0,31,0"
-                                             Height="32" MinHeight="32" VerticalContentAlignment="Center" FontSize="13"
-                                             Text="{Binding QuotaSearchText, UpdateSourceTrigger=PropertyChanged}"
-                                             AutomationProperties.Name="{loc:T Usage.Quotas.Search}" AutomationProperties.AcceleratorKey="/" />
-                                    <controls:HubIcon Kind="Search" Width="15" Height="15" Margin="9,0,0,0" IsHitTestVisible="False"
-                                                      HorizontalAlignment="Left" Foreground="{DynamicResource Brush.TextMuted}" />
-                                    <TextBlock Margin="30,0,31,0" FontSize="12" TextTrimming="CharacterEllipsis" IsHitTestVisible="False"
-                                               VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" Text="{loc:T Usage.Quotas.Search}"
-                                               Visibility="{Binding HasQuotaSearchText, Converter={StaticResource CollapsedWhen}}" />
-                                    <Button x:Name="ClearQuotaSearchButton" Style="{StaticResource CompactIconAction}" HorizontalAlignment="Right"
-                                            Width="28" Height="28" Margin="0,0,2,0" Command="{Binding ClearQuotaSearchCommand}" Click="OnClearQuotaSearch"
-                                            ToolTip="{loc:T Usage.Quotas.ClearSearch}" AutomationProperties.Name="{loc:T Usage.Quotas.ClearSearch}"
-                                            Visibility="{Binding HasQuotaSearchText, Converter={StaticResource VisibleWhen}}">
-                                        <controls:HubIcon Kind="Close" Width="13" Height="13" Foreground="{DynamicResource Brush.TextMuted}" />
-                                    </Button>
-                                </Grid>
-                            </Grid>
-                            <StackPanel x:Name="TopActionStrip" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="9,0,0,0">
-                                <Rectangle x:Name="ActionsSeparator" Width="1" Height="17" Fill="{DynamicResource Brush.BorderStrong}" Margin="0,0,7,0" />
-                                <Button x:Name="RefreshButton" Command="{Binding RefreshCommand}" Margin="0,0,3,0" AutomationProperties.Name="{loc:T Usage.0279}">
-                                    <Button.Style>
-                                        <Style TargetType="Button" BasedOn="{StaticResource CompactIconAction}">
-                                            <Setter Property="ToolTip" Value="{loc:T Common.Refresh}" />
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsQuotasTab}" Value="True">
-                                                    <Setter Property="ToolTip" Value="{loc:T Usage.Quota.RefreshTooltip}" />
-                                                    <Setter Property="AutomationProperties.HelpText" Value="{loc:T Usage.Quota.RefreshTooltip}" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Button.Style>
-                                    <controls:HubIcon Kind="Refresh" Width="17" Height="17" Foreground="{DynamicResource Brush.TextMuted}" />
-                                </Button>
-                                <ToggleButton x:Name="MoreFiltersToggle" Style="{StaticResource MoreFiltersToggleStyle}"
-                                              IsChecked="{Binding IsMoreFiltersOpen, Mode=TwoWay}" Margin="0"
-                                              ToolTip="{loc:T Usage.0281}"
-                                              ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                              AutomationProperties.Name="{loc:T Usage.0281}">
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <controls:HubIcon Kind="Settings" Width="16" Height="16" Foreground="{DynamicResource Brush.Text}" />
-                                        <Ellipse Width="5" Height="5" Margin="4,0,0,0" VerticalAlignment="Center"
-                                                 Fill="{DynamicResource Brush.AccentStrong}"
-                                                 Visibility="{Binding HasLowFrequencyFilters, Converter={StaticResource VisibleWhen}}" />
-                                    </StackPanel>
-                                </ToggleButton>
-                            </StackPanel>
+                            <ComboBox x:Name="CurrencySelector" Grid.Column="2" Width="100" Margin="9,0,0,0" Style="{StaticResource DashboardFilter}"
+                                      ItemsSource="{Binding DisplayCurrencyOptions}" SelectedItem="{Binding SelectedDisplayCurrency, Mode=TwoWay}"
+                                      AutomationProperties.Name="{loc:T Usage.0287}" ToolTip="{Binding ExchangeRateTooltip}">
+                                <ComboBox.Tag>
+                                    <controls:HubIcon Kind="Wallet" Width="16" Height="16" Margin="0,0,6,0" Foreground="{DynamicResource Brush.TextMuted}"/>
+                                </ComboBox.Tag>
+                            </ComboBox>
                         </Grid>
 
+                    </Grid>
+                    <StackPanel x:Name="ToolbarPanel" Margin="18,0">
                         <!-- 当前生效的非默认筛选状态提示（默认态完全折叠，零干扰） -->
                         <DockPanel x:Name="ActiveFilterBar" Margin="0,3,0,6"
                                    Visibility="{Binding HasActiveFilterSummary, Converter={StaticResource VisibleWhen}}">
@@ -560,47 +475,8 @@
                             </DockPanel>
                         </DockPanel>
 
-                        <!-- 低频筛选抽屉（币种、团队、含已归档、自定义 UTC、重置） -->
-                        <StackPanel x:Name="MoreFiltersDrawer" Margin="0,4,0,8">
-                            <StackPanel.Style>
-                                <Style TargetType="StackPanel">
-                                    <Setter Property="Visibility" Value="{Binding ShowSecondaryFilterRow, Converter={StaticResource VisibleWhen}}" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsQuotasTab}" Value="True">
-                                            <Setter Property="Visibility" Value="Collapsed" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </StackPanel.Style>
-                            <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="0,0,0,6" />
-                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Border Style="{StaticResource FilterPillFrame}" Margin="0,2,8,2" ToolTip="{Binding ExchangeRateTooltip}">
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <TextBlock Text="{loc:T Usage.0286}" Style="{StaticResource Text.Caption}" FontSize="11.5" Margin="0,0,4,0" VerticalAlignment="Center" />
-                                        <ComboBox x:Name="CurrencySelector" Style="{StaticResource InlineFilterCombo}"
-                                                  ItemsSource="{Binding DisplayCurrencyOptions}"
-                                                  SelectedItem="{Binding SelectedDisplayCurrency, Mode=TwoWay}"
-                                                  MinWidth="48" ToolTip="{Binding ExchangeRateTooltip}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                                  AutomationProperties.Name="{loc:T Usage.0287}" AutomationProperties.HelpText="{Binding ExchangeRateTooltip}" />
-                                    </StackPanel>
-                                </Border>
-
-                                <Border Style="{StaticResource FilterPillFrame}" Margin="0,2,8,2"
-                                        Visibility="{Binding HasMultipleTeams, Converter={StaticResource VisibleWhen}}">
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <TextBlock Text="{loc:T Usage.0288}" Style="{StaticResource Text.Caption}" FontSize="11.5" Margin="0,0,4,0" VerticalAlignment="Center" />
-                                        <ComboBox Style="{StaticResource InlineFilterCombo}" ItemsSource="{Binding Teams}" SelectedItem="{Binding SelectedTeam}"
-                                                  DisplayMemberPath="Name" MinWidth="100" MaxWidth="180" AutomationProperties.Name="{loc:T Usage.0289}" />
-                                    </StackPanel>
-                                </Border>
-
-                                <CheckBox x:Name="IncludeArchivedCheck" Style="{StaticResource ToggleSwitch}"
-                                          Content="{loc:T Usage.0071}" IsChecked="{Binding IncludeArchived}"
-                                          VerticalAlignment="Center" Margin="2,0,12,2" Padding="0"
-                                          AutomationProperties.Name="{loc:T Usage.0290}" />
-
-                                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,2"
-                                           Visibility="{Binding IsCustomUtc, Converter={StaticResource VisibleWhen}}">
+                        <StackPanel x:Name="DateRangeEditor" Margin="0,4,0,8" Visibility="{Binding IsCustomUtc, Converter={StaticResource VisibleWhen}}">
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,2">
                                     <TextBox x:Name="CustomFromBox" Style="{StaticResource FormTextBox}" Width="111" Padding="6,3" MinHeight="30"
                                              Text="{Binding CustomFromText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{loc:T Usage.0291}" />
                                     <Button x:Name="PickFromButton" Style="{StaticResource CompactIconAction}" Width="25" Height="30"
@@ -618,10 +494,6 @@
                                             Command="{Binding ApplyCustomRangeCommand}" Margin="6,0,0,0" AutomationProperties.Name="{loc:T Usage.0293}" />
                                 </WrapPanel>
 
-                                <Button Style="{StaticResource GhostButton}" Content="{loc:T Usage.0294}" Command="{Binding ResetFiltersCommand}" Visibility="{Binding HasActiveFilterSummary, Converter={StaticResource CollapsedWhen}}"
-                                        Margin="0,0,0,2" Foreground="{DynamicResource Brush.TextMuted}" AutomationProperties.Name="{loc:T Usage.0294}" />
-                            </WrapPanel>
-
                             <Popup x:Name="DatePopup" StaysOpen="False" Placement="Bottom" AllowsTransparency="True">
                                 <Calendar x:Name="RangeCalendar" SelectionMode="SingleDate" SelectedDatesChanged="OnDatePicked"
                                           Background="{DynamicResource Brush.Surface.Card}" Foreground="{DynamicResource Brush.Text}" />
@@ -629,74 +501,16 @@
                             <TextBlock Text="{Binding ValidationError}" Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" FontSize="12" Margin="2,4,0,0"
                                        Visibility="{Binding HasValidationError, Converter={StaticResource VisibleWhen}}" />
                         </StackPanel>
-                        <StackPanel x:Name="QuotaPreferences" Visibility="{Binding IsQuotasTab, Converter={StaticResource VisibleWhen}}">
-                            <WrapPanel Margin="0,4,0,8" Visibility="{Binding IsMoreFiltersOpen, Converter={StaticResource VisibleWhen}}">
-                                <WrapPanel.Resources>
-                                    <Style TargetType="CheckBox" BasedOn="{StaticResource ToggleSwitch}">
-                                        <Setter Property="Margin" Value="2,3,14,3" />
-                                        <Setter Property="VerticalAlignment" Value="Center" />
-                                    </Style>
-                                </WrapPanel.Resources>
-                                <CheckBox x:Name="QuotaShowUnreported" Content="{loc:T Usage.Quotas.ShowUnreported}" IsChecked="{Binding ShowUnreportedQuotas}" />
-                                <CheckBox x:Name="QuotaCompact" Content="{loc:T Usage.Quotas.Compact}" IsChecked="{Binding IsQuotaCompact}" />
-                                <CheckBox x:Name="QuotaExactReset" Content="{loc:T Usage.Quotas.ExactReset}" IsChecked="{Binding ShowQuotaResetDate}" />
-                                <Border Style="{StaticResource FilterPillFrame}" Margin="0,2,8,2"
-                                        Visibility="{Binding HasMultipleTeams, Converter={StaticResource VisibleWhen}}">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="{loc:T Usage.0288}" Style="{StaticResource Text.Caption}" Margin="0,0,4,0" VerticalAlignment="Center" />
-                                        <ComboBox x:Name="QuotaTeamSelector" Style="{StaticResource InlineFilterCombo}" ItemsSource="{Binding Teams}"
-                                                  SelectedItem="{Binding SelectedTeam}" DisplayMemberPath="Name" MinWidth="100" MaxWidth="180"
-                                                  AutomationProperties.Name="{loc:T Usage.0289}" />
-                                    </StackPanel>
-                                </Border>
-                                <Button Style="{StaticResource GhostButton}" Content="{loc:T Usage.0294}" Command="{Binding ResetQuotaFiltersCommand}"
-                                        Visibility="{Binding HasActiveFilterSummary, Converter={StaticResource CollapsedWhen}}" />
-                            </WrapPanel>
-                        </StackPanel>
                     </StackPanel>
                 </StackPanel>
             </Border>
 
-            <!-- 主工作区 -->
-            <Grid Grid.Row="1">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
-
-                <!-- 公共状态横幅（加载 / 错误 / 不支持 / 空态） -->
-                <StackPanel x:Name="StatusBannerHost" Grid.Row="0" Margin="16,12,16,0">
-                    <StackPanel.Style>
-                        <Style TargetType="StackPanel">
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsRequestsTab}" Value="True">
-                                    <Setter Property="Visibility" Value="Collapsed" />
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding IsQuotasTab}" Value="True">
-                                    <Setter Property="Visibility" Value="Collapsed" />
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </StackPanel.Style>
-                    <Border x:Name="PeriodAction" Background="{DynamicResource Brush.AccentSoft}" Padding="10,4,4,4"
-                            CornerRadius="9" Margin="0,0,0,10" Visibility="{Binding ShowPeriodAction, Converter={StaticResource VisibleWhen}}">
-                        <DockPanel>
-                            <Button DockPanel.Dock="Right" Style="{StaticResource CompactIconAction}" Command="{Binding ClearPeriodCommand}"
-                                    AutomationProperties.Name="{loc:T Common.Close}" ToolTip="{loc:T Common.Close}">
-                                <controls:HubIcon Kind="Close" Width="14" Height="14" />
-                            </Button>
-                            <Button x:Name="ViewPeriodButton" DockPanel.Dock="Right" Style="{StaticResource GhostButton}"
-                                    Command="{Binding ViewPeriodCommand}" AutomationProperties.Name="{loc:T Usage.0275}"
-                                    Padding="8,3" Foreground="{DynamicResource Brush.AccentStrong}">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="{loc:T Usage.0274}" VerticalAlignment="Center" />
-                                    <controls:HubIcon Kind="ChevronRight" Width="14" Height="14" Margin="4,0,0,0" />
-                                </StackPanel>
-                            </Button>
-                            <TextBlock Text="{Binding PeriodLabel}" VerticalAlignment="Center" TextWrapping="Wrap"
-                                       FontSize="13" Foreground="{DynamicResource Brush.AccentStrong}" />
-                        </DockPanel>
-                    </Border>
+            <ScrollViewer x:Name="DashboardScroll" Grid.Row="1" behaviors:ScopedPalette.Key="Palette.Usage"
+                          Background="{DynamicResource Brush.Surface.ReadingSolid}" Foreground="{DynamicResource Brush.Text}" Style="{StaticResource PageScrollViewer}"
+                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          Visibility="{Binding IsRequestsTab, Converter={StaticResource CollapsedWhen}}">
+                <StackPanel x:Name="ScrollContentHost" Margin="17,11,17,14">
+                    <StackPanel x:Name="StatusBannerHost">
                     <Border Style="{StaticResource SurfacePanel}" Margin="0,0,0,10" Padding="14,10"
                             Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}">
                         <TextBlock Text="{loc:T Usage.0295}" Style="{StaticResource Text.Caption}" />
@@ -728,505 +542,85 @@
                                     Command="{Binding ResetFiltersCommand}" AutomationProperties.Name="{loc:T Usage.0298}" />
                         </StackPanel>
                     </Border>
-                </StackPanel>
-
-                <!-- 视图 1 & 视图 2（概览 / 趋势）共用单层滚动容器 -->
-                <ScrollViewer x:Name="DashboardScroll" Grid.Row="1" Style="{StaticResource PageScrollViewer}"
-                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                              Visibility="{Binding ShowsScrollDashboard, Converter={StaticResource VisibleWhen}}">
-                    <StackPanel x:Name="ScrollContentHost" Margin="16,0,16,16">
-
-                        <shell:UsageDashboardOverviewView x:Name="OverviewViewHost"
-                            Visibility="{Binding IsOverviewTab, Converter={StaticResource VisibleWhen}}" />
-
-                        <!-- ==================== 趋势分析视图 ==================== -->
-                        <StackPanel x:Name="TrendsViewHost" Visibility="{Binding IsTrendsTab, Converter={StaticResource VisibleWhen}}">
-                            <StackPanel Visibility="{Binding HasChartContent, Converter={StaticResource VisibleWhen}}">
-                                <!-- 上排：合并后的 Token 趋势 / 输入输出堆叠大图 -->
-                                <Border x:Name="TrendChartCard" Style="{StaticResource SurfacePanel}" Margin="0,0,0,14">
-                                    <Grid>
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="Auto" />
-                                        </Grid.RowDefinitions>
-
-                                        <Grid Grid.Row="0" Margin="0,0,0,14">
-                                            <Grid.RowDefinitions>
-                                                <RowDefinition Height="Auto" />
-                                                <RowDefinition Height="Auto" />
-                                            </Grid.RowDefinitions>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding TrendChartHeaderTitle}" FontSize="15" FontWeight="Medium"
-                                                           Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
-                                                <TextBlock Text="{loc:T Usage.0181}" Margin="8,0,0,0" Style="{StaticResource Text.Caption}"
-                                                           Visibility="{Binding IsTrendAggregatedByWeek, Converter={StaticResource VisibleWhen}}" />
-                                            </StackPanel>
-                                            <WrapPanel x:Name="TrendActions" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
-                                                <StackPanel x:Name="SplitLegend" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0"
-                                                            Visibility="{Binding ShowSplitLegend, Converter={StaticResource VisibleWhen}}">
-                                                    <Border Width="9" Height="9" CornerRadius="3" Background="{DynamicResource Brush.Usage.Input}" Margin="0,0,5,0" />
-                                                    <TextBlock Text="{loc:T Usage.0002}" Style="{StaticResource Text.Caption}" />
-                                                    <Border Width="9" Height="9" CornerRadius="3" Background="{DynamicResource Brush.Usage.Output}" Margin="12,0,5,0" />
-                                                    <TextBlock Text="{loc:T Usage.0003}" Style="{StaticResource Text.Caption}" />
-                                                </StackPanel>
-                                                <Border CornerRadius="8" Padding="2" Background="{DynamicResource Brush.Surface.Sunken}" Margin="0,0,8,0"
-                                                        Visibility="{Binding IsTrendLineStyle, Converter={StaticResource VisibleWhen}}">
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <RadioButton x:Name="TrendTokensToggle" GroupName="TrendMetric" Style="{StaticResource LocalSegmentPill}"
-                                                                     Content="Token" IsChecked="{Binding IsMetricTokens, Mode=TwoWay}" />
-                                                        <RadioButton x:Name="TrendTurnsToggle" GroupName="TrendMetric" Style="{StaticResource LocalSegmentPill}"
-                                                                     Content="{loc:T Usage.0100}" IsChecked="{Binding IsMetricTurns, Mode=TwoWay}" />
-                                                    </StackPanel>
-                                                </Border>
-                                                <Border CornerRadius="8" Padding="2" Background="{DynamicResource Brush.Surface.Sunken}">
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <RadioButton x:Name="TrendLineStyleToggle" GroupName="TrendChartStyle" Style="{StaticResource LocalSegmentPill}"
-                                                                     Content="{loc:T Usage.0310}" IsChecked="{Binding IsTrendLineStyle, Mode=TwoWay}"
-                                                                     AutomationProperties.Name="{loc:T Usage.0311}" />
-                                                        <RadioButton x:Name="TrendStackedStyleToggle" GroupName="TrendChartStyle" Style="{StaticResource LocalSegmentPill}"
-                                                                     Content="{loc:T Usage.0312}" IsChecked="{Binding IsTrendStackedStyle, Mode=TwoWay}"
-                                                                     AutomationProperties.Name="{loc:T Usage.0313}" />
-                                                    </StackPanel>
-                                                </Border>
-                                            </WrapPanel>
-                                        </Grid>
-
-                                        <Grid Grid.Row="1">
-                                            <controls:UsageTrendChart x:Name="TrendChart" Height="268"
-                                                                      Points="{Binding TrendPoints}"
-                                                                      ShowSecondary="{Binding TrendShowSplitSeries}"
-                                                                      PrimaryBrush="{DynamicResource Brush.Usage.Input}"
-                                                                      SecondaryBrush="{DynamicResource Brush.Usage.Output}"
-                                                                      GridBrush="{DynamicResource Brush.Border}"
-                                                                      TextBrush="{DynamicResource Brush.TextMuted}"
-                                                                      SelectionBrush="{DynamicResource Brush.SelectionBar}"
-                                                                      SurfaceBrush="{DynamicResource Brush.Surface.Card}"
-                                                                      SelectPointCommand="{Binding SelectTrendPointCommand}"
-                                                                      AutomationProperties.Name="{Binding TrendSectionTitle}"
-                                                                      Visibility="{Binding IsTrendLineStyle, Converter={StaticResource VisibleWhen}}" />
-
-                                            <controls:UsageColumnChart x:Name="StackedColumnChart" Height="268" IsStacked="True"
-                                                                       Points="{Binding DailyStackedColumns}"
-                                                                       PrimaryBrush="{DynamicResource Brush.Usage.Input}"
-                                                                       SecondaryBrush="{DynamicResource Brush.Usage.Output}"
-                                                                       GridBrush="{DynamicResource Brush.Border}"
-                                                                       TextBrush="{DynamicResource Brush.TextMuted}"
-                                                                       SelectionBrush="{DynamicResource Brush.SelectionBar}"
-                                                                       SelectPointCommand="{Binding SelectColumnPointCommand}"
-                                                                       AutomationProperties.Name="{loc:T Usage.0314}"
-                                                                       Visibility="{Binding IsTrendStackedStyle, Converter={StaticResource VisibleWhen}}" />
-                                        </Grid>
-                                    </Grid>
-                                </Border>
-
-                                <!-- 下排：每日活动柱图 + 输入/输出占比与效率摘要 -->
-                                <Grid x:Name="TrendsBottomGrid">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition x:Name="TrendsCol0" Width="1.35*" />
-                                        <ColumnDefinition x:Name="TrendsSpacer" Width="14" />
-                                        <ColumnDefinition x:Name="TrendsCol2" Width="1*" />
-                                    </Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                    </Grid.RowDefinitions>
-
-                                    <Border x:Name="VerticalBarCard" Grid.Column="0" Grid.Row="0" Style="{StaticResource SurfacePanel}" Margin="0,0,0,12">
-                                        <Grid>
-                                            <Grid.RowDefinitions>
-                                                <RowDefinition Height="Auto" />
-                                                <RowDefinition Height="*" />
-                                            </Grid.RowDefinitions>
-
-                                            <DockPanel Grid.Row="0" Margin="0,0,0,12">
-                                                <Border DockPanel.Dock="Right" CornerRadius="8" Padding="2"
-                                                        Background="{DynamicResource Brush.Surface.Sunken}"
-                                                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <RadioButton x:Name="DailyTurnsToggle" GroupName="DailyActivityMetric" Style="{StaticResource LocalSegmentPill}"
-                                                                     Content="{loc:T Usage.0100}" IsChecked="{Binding IsDailyMetricTurns, Mode=TwoWay}"
-                                                                     AutomationProperties.Name="{loc:T Usage.0315}" />
-                                                        <RadioButton x:Name="DailyRunsToggle" GroupName="DailyActivityMetric" Style="{StaticResource LocalSegmentPill}"
-                                                                     Content="{loc:T Usage.0188}" IsChecked="{Binding IsDailyMetricRuns, Mode=TwoWay}"
-                                                                     AutomationProperties.Name="{loc:T Usage.0316}" />
-                                                    </StackPanel>
-                                                </Border>
-                                                <TextBlock Text="{Binding DailyActivityChartTitle}" FontSize="15" FontWeight="Medium"
-                                                           Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center"
-                                                           ToolTip="{Binding ChartRangeTooltip}" />
-                                            </DockPanel>
-
-                                            <controls:UsageColumnChart x:Name="DailyColumnChart" Grid.Row="1" Height="210" IsStacked="False"
-                                                                       Points="{Binding DailyActivityColumns}"
-                                                                       PrimaryBrush="{DynamicResource Brush.AccentStrong}"
-                                                                       GridBrush="{DynamicResource Brush.Border}"
-                                                                       TextBrush="{DynamicResource Brush.TextMuted}"
-                                                                       SelectionBrush="{DynamicResource Brush.SelectionBar}"
-                                                                       SelectPointCommand="{Binding SelectColumnPointCommand}"
-                                                                       AutomationProperties.Name="{loc:T Usage.0317}"
-                                                                       Visibility="{Binding HasDailyColumns, Converter={StaticResource VisibleWhen}}" />
-
-                                            <TextBlock Grid.Row="1" Text="{loc:T Usage.0318}" Style="{StaticResource Text.Caption}"
-                                                       HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,42"
-                                                       Visibility="{Binding HasDailyColumns, Converter={StaticResource CollapsedWhen}}" />
-                                        </Grid>
-                                    </Border>
-
-                                    <Border x:Name="SplitDonutCard" Grid.Column="2" Grid.Row="0" Style="{StaticResource SurfacePanel}" Margin="0,0,0,12">
-                                        <Grid>
-                                            <Grid.RowDefinitions>
-                                                <RowDefinition Height="Auto" />
-                                                <RowDefinition Height="*" />
-                                                <RowDefinition Height="Auto" />
-                                            </Grid.RowDefinitions>
-
-                                            <TextBlock Grid.Row="0" Text="{loc:T Usage.0319}" FontSize="15" FontWeight="Medium"
-                                                       Foreground="{DynamicResource Brush.Text}" Margin="0,0,0,12" />
-
-                                            <Grid Grid.Row="1" VerticalAlignment="Center">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="*" />
-                                                </Grid.ColumnDefinitions>
-
-                                                <controls:UsageDonutChart x:Name="SplitDonutChart" Width="116" Height="116"
-                                                                          InputValue="{Binding SummaryInputSplitValue}"
-                                                                          OutputValue="{Binding SummaryOutputSplitValue}"
-                                                                          TotalText="{Binding SummarySplitTotalText}"
-                                                                          CaptionText="{Binding SummarySplitCaptionText}"
-                                                                          InputBrush="{DynamicResource Brush.Usage.Input}"
-                                                                          OutputBrush="{DynamicResource Brush.Usage.Output}"
-                                                                          TrackBrush="{DynamicResource Brush.Ring.Track}"
-                                                                          TextBrush="{DynamicResource Brush.Text}"
-                                                                          MutedBrush="{DynamicResource Brush.TextMuted}"
-                                                                          InputTooltip="{Binding DonutInputTooltip}"
-                                                                          OutputTooltip="{Binding DonutOutputTooltip}"
-                                                                          SummaryTooltip="{Binding DonutSummaryTooltip}"
-                                                                          AutomationProperties.Name="{loc:T Usage.0320}" />
-
-                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="18,0,0,0">
-                                                    <DockPanel ToolTip="{Binding SummaryInputTokens.TooltipText}" Margin="0,0,0,2">
-                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding SummaryInputTokens.PrimaryText}"
-                                                                   FontSize="13.5" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"
-                                                                   Foreground="{DynamicResource Brush.Text}" />
-                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                            <Border Width="8" Height="8" CornerRadius="2" Background="{DynamicResource Brush.Usage.Input}" Margin="0,0,6,0" />
-                                                            <TextBlock Text="{loc:T Usage.0002}" Style="{StaticResource Text.Caption}" FontSize="12.5" FontWeight="SemiBold" />
-                                                        </StackPanel>
-                                                    </DockPanel>
-                                                    <TextBlock Text="{Binding SummaryInputPercentText}" Style="{StaticResource Text.Caption}"
-                                                               Foreground="{DynamicResource Brush.TextSubtle}" FontSize="11.5" HorizontalAlignment="Right" Margin="0,0,0,10"
-                                                               Visibility="{Binding HasCompleteSplitPercent, Converter={StaticResource VisibleWhen}}" />
-
-                                                    <DockPanel ToolTip="{Binding SummaryOutputTokens.TooltipText}" Margin="0,6,0,2">
-                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding SummaryOutputTokens.PrimaryText}"
-                                                                   FontSize="13.5" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"
-                                                                   Foreground="{DynamicResource Brush.Text}" />
-                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                            <Border Width="8" Height="8" CornerRadius="2" Background="{DynamicResource Brush.Usage.Output}" Margin="0,0,6,0" />
-                                                            <TextBlock Text="{loc:T Usage.0003}" Style="{StaticResource Text.Caption}" FontSize="12.5" FontWeight="SemiBold" />
-                                                        </StackPanel>
-                                                    </DockPanel>
-                                                    <TextBlock Text="{Binding SummaryOutputPercentText}" Style="{StaticResource Text.Caption}"
-                                                               Foreground="{DynamicResource Brush.TextSubtle}" FontSize="11.5" HorizontalAlignment="Right"
-                                                               Visibility="{Binding HasCompleteSplitPercent, Converter={StaticResource VisibleWhen}}" />
-
-                                                    <TextBlock Text="{Binding SplitIncompleteNote}" Style="{StaticResource Text.Caption}"
-                                                               Foreground="{DynamicResource Brush.TextSubtle}" FontSize="12" Margin="0,10,0,0"
-                                                               Visibility="{Binding HasCompleteSplitPercent, Converter={StaticResource CollapsedWhen}}" />
-                                                </StackPanel>
-                                            </Grid>
-
-                                            <Border Grid.Row="2" Margin="0,14,0,0" Padding="0,12,0,0" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,0">
-                                                <UniformGrid Columns="3">
-                                                    <StackPanel ToolTip="{Binding SummaryAvgTurnTooltip}">
-                                                        <TextBlock Text="{loc:T Usage.0321}" Style="{StaticResource Text.Caption}" FontSize="12" />
-                                                        <TextBlock Text="{Binding SummaryAvgTurnText}" FontSize="14" FontWeight="SemiBold"
-                                                                   Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Text}" Margin="0,3,0,0" />
-                                                    </StackPanel>
-                                                    <StackPanel ToolTip="{Binding SummaryAvgRunTooltip}">
-                                                        <TextBlock Text="{loc:T Usage.0322}" Style="{StaticResource Text.Caption}" FontSize="12" />
-                                                        <TextBlock Text="{Binding SummaryAvgRunText}" FontSize="14" FontWeight="SemiBold"
-                                                                   Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Text}" Margin="0,3,0,0" />
-                                                    </StackPanel>
-                                                    <StackPanel ToolTip="{Binding SummaryThroughputTooltip}">
-                                                        <TextBlock Text="{loc:T Member.0542}" Style="{StaticResource Text.Caption}" FontSize="12" />
-                                                        <TextBlock Text="{Binding SummaryThroughputText}" FontSize="14" FontWeight="SemiBold"
-                                                                   Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Text}" Margin="0,3,0,0" />
-                                                    </StackPanel>
-                                                </UniformGrid>
-                                            </Border>
-                                        </Grid>
-                                    </Border>
-                                </Grid>
-                            </StackPanel>
-                        </StackPanel>
                     </StackPanel>
-                </ScrollViewer>
-
-                <!-- ==================== 明细表视图（直接撑满视区，告别嵌套滚动） ==================== -->
-                <Grid x:Name="DetailsViewHost" Grid.Row="1" Margin="16,0,16,16"
-                      Visibility="{Binding IsDetailsTab, Converter={StaticResource VisibleWhen}}">
-                    <Border x:Name="DetailsTableCard" Style="{StaticResource SurfacePanel}" Padding="0"
+                    <Border x:Name="OverviewCard" Style="{StaticResource SurfacePanel}" Padding="0"
                             Visibility="{Binding HasChartContent, Converter={StaticResource VisibleWhen}}">
-                        <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="*" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-
-                            <DockPanel Grid.Row="0" Margin="14,10,14,10">
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <StackPanel x:Name="StatusLegend" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0"
-                                                    ToolTip="{loc:T Usage.0323}" AutomationProperties.HelpText="{loc:T Usage.0323}">
-                                            <controls:UsageStatusIcon Kind="Partial" AccentBrush="{DynamicResource Brush.AccentStrong}" MutedBrush="{DynamicResource Brush.TextMuted}" Margin="0,0,4,0" />
-                                            <TextBlock Text="{loc:T Ui.0097}" Style="{StaticResource Text.Caption}" FontSize="12" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0"
-                                                    ToolTip="{loc:T Usage.0324}" AutomationProperties.HelpText="{loc:T Usage.0324}">
-                                            <controls:UsageStatusIcon Kind="Complete" AccentBrush="{DynamicResource Brush.AccentStrong}" MutedBrush="{DynamicResource Brush.TextMuted}" Margin="0,0,4,0" />
-                                            <TextBlock Text="{loc:T Usage.0177}" Style="{StaticResource Text.Caption}" FontSize="12" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0"
-                                                    ToolTip="{loc:T Usage.0325}" AutomationProperties.HelpText="{loc:T Usage.0325}">
-                                            <controls:UsageStatusIcon Kind="Zero" AccentBrush="{DynamicResource Brush.AccentStrong}" MutedBrush="{DynamicResource Brush.TextMuted}" Margin="0,0,4,0" />
-                                            <TextBlock Text="{loc:T Usage.0108}" Style="{StaticResource Text.Caption}" FontSize="12" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
-                                                    ToolTip="{loc:T Usage.0326}" AutomationProperties.HelpText="{loc:T Usage.0326}">
-                                            <controls:UsageStatusIcon Kind="Unknown" AccentBrush="{DynamicResource Brush.AccentStrong}" MutedBrush="{DynamicResource Brush.TextMuted}" Margin="0,0,4,0" />
-                                            <TextBlock Text="{loc:T Update.0057}" Style="{StaticResource Text.Caption}" FontSize="12" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </StackPanel>
-                                    <Button x:Name="ToggleExtraColumnsButton" Style="{StaticResource GhostButton}" FontSize="12"
-                                            Padding="7,2" MinHeight="22" Margin="8,0,0,0" Visibility="Collapsed"
-                                            Content="{loc:T Usage.0327}" Click="OnToggleExtraColumnsClick"
-                                            AutomationProperties.Name="{loc:T Usage.0328}" />
-                                </StackPanel>
-
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Border CornerRadius="8" Padding="2"
-                                            Background="{DynamicResource Brush.Surface.Sunken}"
-                                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
-                                        <StackPanel Orientation="Horizontal">
-                                            <RadioButton x:Name="TableScopeFriends" GroupName="DetailsTableScope" Style="{StaticResource LocalSegmentPill}"
-                                                         Content="{loc:T Ui.0046}" IsChecked="{Binding IsTableFriends, Mode=TwoWay}"
-                                                         AutomationProperties.Name="{loc:T Usage.0329}" />
-                                            <RadioButton x:Name="TableScopeModels" GroupName="DetailsTableScope" Style="{StaticResource LocalSegmentPill}"
-                                                         Content="{loc:T Chat.0433}" IsChecked="{Binding IsTableModels, Mode=TwoWay}"
-                                                         AutomationProperties.Name="{loc:T Usage.0330}" />
-                                            <RadioButton x:Name="TableScopeDays" GroupName="DetailsTableScope" Style="{StaticResource LocalSegmentPill}"
-                                                         Content="{loc:T Usage.0064}" IsChecked="{Binding IsTableDays, Mode=TwoWay}"
-                                                         AutomationProperties.Name="{loc:T Usage.0331}" />
-                                        </StackPanel>
-                                    </Border>
-                                </StackPanel>
-                            </DockPanel>
-
-                            <DataGrid x:Name="DetailsTable"
-                                      Grid.Row="1"
-                                      ItemsSource="{Binding TableRows}"
-                                      SelectedItem="{Binding SelectedTableRow, Mode=TwoWay}"
-                                      AutoGenerateColumns="False"
-                                      IsReadOnly="True"
-                                      CanUserAddRows="False"
-                                      CanUserDeleteRows="False"
-                                      CanUserReorderColumns="False"
-                                      CanUserResizeRows="False"
-                                      CanUserSortColumns="True"
-                                      SelectionMode="Single"
-                                      SelectionUnit="FullRow"
-                                      HeadersVisibility="Column"
-                                      GridLinesVisibility="None"
-                                      BorderThickness="0,1,0,0"
-                                      BorderBrush="{DynamicResource Brush.Border}"
-                                      Background="Transparent"
-                                      Foreground="{DynamicResource Brush.Text}"
-                                      FontSize="13"
-                                      MinRowHeight="44" FrozenColumnCount="1"
-                                      VerticalScrollBarVisibility="Auto"
-                                      HorizontalScrollBarVisibility="Auto"
-                                      ColumnHeaderStyle="{StaticResource DashTableHeaderStyle}"
-                                      RowStyle="{StaticResource DashTableRowStyle}"
-                                      CellStyle="{StaticResource DashTableCellStyle}"
-                                      Sorting="OnDetailsTableSorting"
-                                      AutomationProperties.Name="{loc:T Usage.0332}">
-                                <DataGrid.Columns>
-                                    <DataGridTemplateColumn x:Name="NameColumn" Header="{loc:T Usage.0333}" SortMemberPath="Name" Width="*" MinWidth="132"
-                                                            HeaderStyle="{StaticResource DashTableLeftHeaderStyle}">
-                                        <DataGridTemplateColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <DockPanel LastChildFill="True" VerticalAlignment="Center" ToolTip="{Binding NameTooltip}">
-                                                    <Border DockPanel.Dock="Right" Width="94" Height="5" CornerRadius="2.5" Margin="10,0,4,0"
-                                                            Background="{DynamicResource Brush.Surface.Sunken}">
-                                                        <Border.Style>
-                                                            <Style TargetType="Border">
-                                                                <Setter Property="Visibility" Value="Collapsed" />
-                                                                <Style.Triggers>
-                                                                    <MultiDataTrigger>
-                                                                        <MultiDataTrigger.Conditions>
-                                                                            <Condition Binding="{Binding ShowTokenBar}" Value="True" />
-                                                                            <Condition Binding="{Binding ShowTableBars, RelativeSource={RelativeSource AncestorType=Window}}" Value="True" />
-                                                                        </MultiDataTrigger.Conditions>
-                                                                        <Setter Property="Visibility" Value="Visible" />
-                                                                    </MultiDataTrigger>
-                                                                </Style.Triggers>
-                                                            </Style>
-                                                        </Border.Style>
-                                                        <Grid>
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="{Binding TokenBarWidth}" />
-                                                                <ColumnDefinition Width="{Binding TokenBarRemainder}" />
-                                                            </Grid.ColumnDefinitions>
-                                                            <Border CornerRadius="2.5" Background="{DynamicResource Brush.AccentStrong}" Opacity="0.75" />
-                                                        </Grid>
-                                                    </Border>
-                                                    <Border DockPanel.Dock="Right" Style="{StaticResource StateBadge}" Margin="6,0,0,0"
-                                                            Visibility="{Binding HasBadge, Converter={StaticResource VisibleWhen}}">
-                                                        <TextBlock Text="{Binding Badge}" FontSize="9.5" Foreground="{DynamicResource Brush.TextMuted}" />
-                                                    </Border>
-                                                    <TextBlock Text="{Binding Name}" FontWeight="Medium" Foreground="{DynamicResource Brush.Text}"
-                                                               TextWrapping="Wrap" VerticalAlignment="Center" />
-                                                </DockPanel>
-                                            </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-
-                                    <DataGridTemplateColumn x:Name="TotalColumn" Header="{loc:T Usage.0334}" SortMemberPath="TotalTokens" Width="Auto" MinWidth="82">
-                                        <DataGridTemplateColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding TotalTokensText}" ToolTip="{Binding TotalTokensTooltip}"
-                                                           AutomationProperties.HelpText="{Binding TotalTokensTooltip}"
-                                                           Typography.NumeralAlignment="Tabular" FontWeight="SemiBold" HorizontalAlignment="Right" />
-                                            </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-
-                                    <DataGridTemplateColumn x:Name="InputTokensColumn" Header="{loc:T Usage.0002}" SortMemberPath="InputTokens" Width="Auto" MinWidth="76">
-                                        <DataGridTemplateColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding InputTokensText}" ToolTip="{Binding InputTokensTooltip}"
-                                                           AutomationProperties.HelpText="{Binding InputTokensTooltip}"
-                                                           Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" Foreground="{DynamicResource Brush.Text}" />
-                                            </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-
-                                    <DataGridTemplateColumn x:Name="OutputTokensColumn" Header="{loc:T Usage.0003}" SortMemberPath="OutputTokens" Width="Auto" MinWidth="76">
-                                        <DataGridTemplateColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding OutputTokensText}" ToolTip="{Binding OutputTokensTooltip}"
-                                                           AutomationProperties.HelpText="{Binding OutputTokensTooltip}"
-                                                           Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" Foreground="{DynamicResource Brush.Text}" />
-                                            </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-
-                                    <DataGridTemplateColumn x:Name="TurnsColumn" Header="{loc:T Usage.DetailsRoundsColumn}" SortMemberPath="TurnCount" Width="Auto" MinWidth="58">
-                                        <DataGridTemplateColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding TurnCountText}" ToolTip="{Binding TurnCountTooltip}"
-                                                           AutomationProperties.HelpText="{Binding TurnCountTooltip}" Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
-                                            </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-
-                                    <DataGridTemplateColumn x:Name="RunCountColumn" Header="{loc:T Usage.0188}" SortMemberPath="RunCount" Width="Auto" MinWidth="58">
-                                        <DataGridTemplateColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding RunCountText}" ToolTip="{Binding RunCountTooltip}"
-                                                           AutomationProperties.HelpText="{Binding RunCountTooltip}" Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
-                                            </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-
-                                    <DataGridTemplateColumn x:Name="CostColumn" Header="{loc:T Usage.0335}" SortMemberPath="Cost" Width="Auto" MinWidth="90">
-                                        <DataGridTemplateColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding CostText}" ToolTip="{Binding CostTooltip}"
-                                                           AutomationProperties.HelpText="{Binding CostTooltip}"
-                                                           Typography.NumeralAlignment="Tabular" FontWeight="SemiBold" HorizontalAlignment="Right" />
-                                            </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-
-                                    <DataGridTemplateColumn x:Name="AvgTurnColumn" Header="{loc:T Usage.0336}" SortMemberPath="AvgTurnMs" Width="Auto" MinWidth="80">
-                                        <DataGridTemplateColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding AvgTurnText}" ToolTip="{Binding AvgTurnTooltip}"
-                                                           AutomationProperties.HelpText="{Binding AvgTurnTooltip}"
-                                                           Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
-                                            </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-
-                                    <DataGridTemplateColumn x:Name="ThroughputColumn" Header="{loc:T Usage.0338}" SortMemberPath="Throughput" Width="Auto" MinWidth="90">
-                                        <DataGridTemplateColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding ThroughputText}" ToolTip="{Binding ThroughputTooltip}"
-                                                           AutomationProperties.HelpText="{Binding ThroughputTooltip}"
-                                                           Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
-                                            </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-
-                                    <DataGridTemplateColumn x:Name="CacheHitColumn" Header="{loc:T Usage.CacheHit.Column}" SortMemberPath="CacheHitRate" Width="Auto" MinWidth="68">
-                                        <DataGridTemplateColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding CacheHitText}" ToolTip="{Binding CacheHitTooltip}"
-                                                           AutomationProperties.HelpText="{Binding CacheHitTooltip}"
-                                                           Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
-                                            </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-
-                                    <DataGridTemplateColumn x:Name="StateColumn" Header="{loc:T Member.0064}" CanUserSort="False" Width="Auto" MinWidth="54"
-                                                            HeaderStyle="{StaticResource DashTableCenterHeaderStyle}">
-                                        <DataGridTemplateColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <Border Background="Transparent" Padding="4,2" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                        ToolTip="{Binding StatusTooltip}">
-                                                    <controls:UsageStatusIcon Kind="{Binding StatusKind}"
-                                                                              AccentBrush="{DynamicResource Brush.AccentStrong}"
-                                                                              MutedBrush="{DynamicResource Brush.TextMuted}" />
-                                                </Border>
-                                            </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-                                </DataGrid.Columns>
-                            </DataGrid>
-
-                            <Border x:Name="DetailsQuickFilterBar" Grid.Row="2" Padding="14,7" CornerRadius="0,0,11,11"
-                                    Background="{DynamicResource Brush.Surface.Sunken}"
-                                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,0"
-                                    Visibility="{Binding ShowTableAction, Converter={StaticResource VisibleWhen}}">
-                                <DockPanel>
-                                    <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}"
-                                            Content="{Binding SelectedDetail.QuickFilterActionLabel}" FontSize="11.5" FontWeight="SemiBold"
-                                            Foreground="{DynamicResource Brush.AccentStrong}" Padding="8,2" MinHeight="24"
-                                            Command="{Binding ApplyQuickFilterCommand}"
-                                            AutomationProperties.Name="{loc:T Usage.0339}" />
-                                    <TextBlock Text="{Binding SelectedDetailQuickSummary}" FontSize="11.5"
-                                               Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
-                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding SelectedDetailQuickSummary}" />
-                                </DockPanel>
-                            </Border>
-                        </Grid>
+                        <StackPanel>
+                            <Grid>
+                                <UniformGrid x:Name="MetricDividers" Columns="4" Margin="4,17" IsHitTestVisible="False">
+                                    <Border/>
+                                    <Border BorderThickness="1,0,0,0" BorderBrush="{DynamicResource Brush.BorderHairline}"/>
+                                    <Border BorderThickness="1,0,0,0" BorderBrush="{DynamicResource Brush.BorderHairline}"/>
+                                    <Border BorderThickness="1,0,0,0" BorderBrush="{DynamicResource Brush.BorderHairline}"/>
+                                </UniformGrid>
+                                <UniformGrid x:Name="LedgerMetrics" Columns="4" Margin="4,6" KeyboardNavigation.DirectionalNavigation="Cycle">
+                                    <RadioButton x:Name="Metric0" Tag="tokens" GroupName="UsageMetric" Style="{StaticResource LedgerMetricButton}"
+                                                 DataContext="{Binding LedgerTokens}" AutomationProperties.Name="{Binding Title}"
+                                                 Checked="OnMetricChecked"/>
+                                    <RadioButton x:Name="Metric1" Tag="cost" GroupName="UsageMetric" Style="{StaticResource LedgerMetricButton}"
+                                                 DataContext="{Binding LedgerEstimate}" AutomationProperties.Name="{Binding Title}"
+                                                 Checked="OnMetricChecked"/>
+                                    <RadioButton x:Name="Metric2" Tag="turns" GroupName="UsageMetric" Style="{StaticResource LedgerMetricButton}"
+                                                 DataContext="{Binding LedgerTurns}" AutomationProperties.Name="{Binding Title}"
+                                                 Checked="OnMetricChecked"/>
+                                    <RadioButton x:Name="Metric3" Tag="rate" GroupName="UsageMetric" Style="{StaticResource LedgerMetricButton}"
+                                                 DataContext="{Binding LedgerCache}" AutomationProperties.Name="{Binding Title}"
+                                                 Checked="OnMetricChecked"/>
+                                </UniformGrid>
+                            </Grid>
+                            <shell:UsageActivityView x:Name="ActivityView"/>
+                        </StackPanel>
                     </Border>
-                </Grid>
-
+                    <shell:UsageQuotaGrid x:Name="QuotaGrid" Margin="0,10,0,0"/>
+                    <Border x:Name="LedgerCard" Style="{StaticResource SurfacePanel}" Padding="16,9,16,8" Margin="0,10,0,0"
+                            Visibility="{Binding HasChartContent, Converter={StaticResource VisibleWhen}}">
+                        <StackPanel>
+                            <DockPanel Margin="2,0,2,8">
+                                <TextBlock DockPanel.Dock="Left" Text="{loc:T Usage.Ledger.Title}" FontSize="16" FontWeight="SemiBold"/>
+                                <TextBlock Text="{loc:T Usage.0295}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                           Visibility="{Binding LedgerDayLoading, Converter={StaticResource VisibleWhen}}" Foreground="{DynamicResource Brush.TextMuted}"/>
+                            </DockPanel>
+                            <TextBlock Text="{Binding LedgerDayError}" Visibility="{Binding HasLedgerDayError, Converter={StaticResource VisibleWhen}}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Danger}"/>
+                            <Border CornerRadius="8" Background="{DynamicResource Brush.Surface.Sunken}">
+                                <Grid x:Name="LedgerHeader">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="16*"/>
+                                        <ColumnDefinition Width="16*"/>
+                                        <ColumnDefinition Width="11*"/>
+                                        <ColumnDefinition Width="10*"/>
+                                        <ColumnDefinition Width="10*"/>
+                                        <ColumnDefinition Width="15*"/>
+                                        <ColumnDefinition Width="10*"/>
+                                        <ColumnDefinition Width="12*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Button x:Name="Column0" Tag="name" Grid.Column="0" Style="{StaticResource LedgerColumn}" HorizontalContentAlignment="Left" Content="{loc:T Usage.Ledger.Friend}"/>
+                                    <Button x:Name="Column1" Tag="model" Grid.Column="1" Style="{StaticResource LedgerColumn}" HorizontalContentAlignment="Left" Content="{loc:T Usage.Ledger.Model}"/>
+                                    <Button x:Name="Column2" Tag="tokens" Grid.Column="2" Style="{StaticResource LedgerColumn}" Content="{loc:T Usage.0056}"/>
+                                    <Button x:Name="Column3" Tag="input" Grid.Column="3" Style="{StaticResource LedgerColumn}" Content="{loc:T Usage.Ledger.Input}"/>
+                                    <Button x:Name="Column4" Tag="output" Grid.Column="4" Style="{StaticResource LedgerColumn}" Content="{loc:T Usage.Ledger.Output}"/>
+                                    <Button x:Name="Column5" Tag="cost" Grid.Column="5" Style="{StaticResource LedgerColumn}" Content="{Binding SummaryCostTitle}"/>
+                                    <Button x:Name="Column6" Tag="turns" Grid.Column="6" Style="{StaticResource LedgerColumn}" Content="{loc:T Usage.0182}"/>
+                                    <Button x:Name="Column7" Tag="rate" Grid.Column="7" Style="{StaticResource LedgerColumn}" Content="{loc:T Usage.CacheHit.Title}"/>
+                                </Grid>
+                            </Border>
+                            <ItemsControl x:Name="LedgerTable" ItemsSource="{Binding LedgerRows}" ItemTemplate="{StaticResource WideLedgerRow}"/>
+                            <Border x:Name="LedgerTotal" CornerRadius="8" Background="{DynamicResource Brush.Surface.Sunken}"
+                                    TextElement.FontWeight="SemiBold" TextElement.Foreground="{DynamicResource Brush.AccentStrong}">
+                                <ContentPresenter x:Name="LedgerTotalRow" Content="{Binding LedgerTotal}" ContentTemplate="{StaticResource WideLedgerRow}"/>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                    <DockPanel Margin="4,9,4,0" Visibility="{Binding HasLoadedView, Converter={StaticResource VisibleWhen}}">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" ToolTip="{Binding DashboardInfoTooltip}">
+                            <TextBlock Text="{loc:T Usage.0278}" Style="{StaticResource Text.Caption}"/>
+                            <controls:HubIcon Kind="Info" Width="14" Height="14" Margin="4,0,0,0" Foreground="{DynamicResource Brush.TextMuted}"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding LedgerNotice}" Foreground="{DynamicResource Brush.TextMuted}" FontSize="11.5" TextWrapping="Wrap"/>
+                    </DockPanel>
+                </StackPanel>
+            </ScrollViewer>
                 <shell:UsageDashboardRequestsView x:Name="RequestsViewHost" Grid.Row="1" Margin="16,0,16,16"
                                                   Visibility="{Binding IsRequestsTab, Converter={StaticResource VisibleWhen}}" />
-                <shell:UsageDashboardQuotaView x:Name="QuotasViewHost" Grid.Row="1"
-                                              Visibility="{Binding IsQuotasTab, Converter={StaticResource VisibleWhen}}" />
-            </Grid>
-
             <Canvas x:Name="TooltipOverlayCanvas" Grid.RowSpan="2" Panel.ZIndex="100" IsHitTestVisible="False" ClipToBounds="True">
                 <controls:ChartTooltipOverlay x:Name="ChartTooltipOverlay" />
             </Canvas>

@@ -1,15 +1,10 @@
-using System.IO;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
-using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Controls;
-using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.Views.Shell;
@@ -23,252 +18,128 @@ internal static partial class UsageDashboardChecks
         var previous = SynchronizationContext.Current;
         var language = AppLocalization.Current.Choice;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
-        CheckQuotaEntry();
         var samples = new QuotaSamples();
-        var avatarDirectory = Directory.CreateTempSubdirectory("codeparty-quota-avatars-");
-        var avatars = new AvatarStore(avatarDirectory.FullName);
-        var avatarPath = Path.Combine(avatarDirectory.FullName, "sample.png");
-        var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null,
-            new byte[] { 64, 128, 192, 255 }, 4)));
-        using (var image = File.Create(avatarPath))
-            encoder.Save(image);
-        var avatar = avatars.ImportAsync(avatarPath);
-        Pump(avatar);
-        samples.AvatarRef = avatar.Result.AvatarRef;
         var hub = new UsageHub(samples);
-        var vm = new UsageDashboardViewModel(hub.Gateway, () => hub.TeamId, new FixedExchangeRateProvider(null),
-            requestUsageEnabled: true, avatars: avatars);
-        var window = new UsageDashboardWindow(vm) { ShowInTaskbar = false, Width = 1100, Height = 870 };
-        var view = (UsageDashboardQuotaView)window.FindName("QuotasViewHost");
-        T Find<T>(string key) where T : FrameworkElement => (T)(window.FindName(key) ?? view.FindName(key));
-        void Tab(string name)
-        {
-            var peer = new RadioButtonAutomationPeer(Find<RadioButton>(name));
-            ((ISelectionItemProvider)peer.GetPattern(PatternInterface.SelectionItem)!).Select();
-            Drain();
-        }
-        void Invoke(Button button)
-        {
-            button.BringIntoView();
-            Drain();
-            ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
-            Drain();
-        }
-        void Capture(string name)
-        {
-            window.UpdateLayout();
-            Drain();
-            if (screenshots != null) SaveWindow(window, screenshots, $"usage-quota-{name}.png");
-        }
-        void CheckHeader(int width)
+        var vm = new UsageDashboardViewModel(hub.Gateway, () => hub.TeamId, new FixedExchangeRateProvider(null));
+        var grid = new UsageQuotaGrid { DataContext = vm, Margin = new Thickness(12), VerticalAlignment = VerticalAlignment.Top };
+        var scroll = new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var window = new Window { WindowStartupLocation = WindowStartupLocation.Manual, Left = -18000, ShowActivated = false, Content = scroll, Width = 1100, Height = 500, ShowInTaskbar = false };
+        var popup = (Popup)grid.FindName("ResetPopup");
+        var pools = (ItemsControl)grid.FindName("Pools");
+        var sort = (Button)grid.FindName("SortButton");
+
+        void Fit(int width, int columns, string name)
         {
             window.Width = width;
             window.UpdateLayout();
             Drain();
-            foreach (var key in new[] { "OverviewTabButton", "TrendsTabButton", "DetailsTabButton", "RequestsTabButton",
-                         "QuotasTabButton", "RefreshButton", "MoreFiltersToggle", "QuotaSearchBox", "QuotaHarnessSelector" })
-            {
-                var element = Find<FrameworkElement>(key);
-                var bounds = element.TransformToAncestor(window).TransformBounds(new Rect(element.RenderSize));
-                var hit = window.InputHitTest(new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2)) as DependencyObject;
-                Assert(element.IsVisible && element.IsEnabled && bounds.Width >= 22 && bounds.Left >= 0 && bounds.Right <= window.ActualWidth
-                    && hit != null && (hit == element || element.IsAncestorOf(hit)), $"{key} clipped at {width}: {bounds} / {hit}");
-            }
-            Assert(Find<UniformGrid>("QuotaSummary").Columns == (width < 900 ? 2 : 4), "wrong KPI layout");
-            Assert(Grid.GetRow(Find<Grid>("QuotaSearchHost")) == (width < 720 ? 1 : 0), "wrong filter layout");
-            Assert(Find<ScrollViewer>("QuotaScroll").ScrollableWidth == 0, "quota pane has horizontal overflow");
+            var labels = Descendants<TextBlock>(pools).Where(t => t.Name == "PoolName").ToArray();
+            var y = labels[0].TranslatePoint(new(), pools).Y;
+            Assert(labels.Count(l => Math.Abs(l.TranslatePoint(new(), pools).Y - y) < 1) == columns,
+                $"quota grid column count at {width}");
+            Assert(scroll.ScrollableWidth == 0 && labels.All(l => l.TranslatePoint(new(), pools).X + l.ActualWidth <= pools.ActualWidth + 1),
+                $"quota grid clipping at {width}");
+            if (screenshots != null) SaveWindow(window, screenshots, $"usage-quota-{name}.png");
         }
+
         try
         {
             window.Show();
             window.Activate();
-            WaitFor(() => !vm.IsLoading && hub.LastQuery != null, "usage ready");
-            var time = Find<ComboBox>("TimePresetSelector");
-            time.SetCurrentValue(ComboBox.SelectedItemProperty, vm.TimePresetOptions.Single(p => p.Value == UsageDashboardTimePreset.Last7Days));
-            WaitFor(() => !vm.IsLoading && hub.LastQuery?.To - hub.LastQuery?.From == TimeSpan.FromDays(7), "overview time range");
-            Tab("QuotasTabButton");
-            var cards = Find<ItemsControl>("QuotaCardList");
-            WaitFor(() => view.IsVisible && cards.Items.Count == 5 && Find<Button>("RefreshButton").IsEnabled, "five original friends");
-            WaitFor(() => Descendants<Avatar>(cards).Any(item => item.Name == "FriendAvatar" && item.ImageSource is not null),
-                "original friend's saved avatar");
-            Assert(Descendants<TextBlock>(cards).Any(item => item.Name == "FriendName" && item.Text == "小岚")
-                && vm.QuotaCards.Single(card => card.Friend.Name == "小岚").Sources.Count == 2
-                && vm.UnreportedQuotaConnectors.Count == 1,
-                "friend cards must display original names, group their receivers and omit unmatched clone connectors");
-            Assert(!Descendants<Border>(cards).Single(item => item.Name == "SingleSourcePlan"
-                && item.DataContext is UsageQuotaFriendCard { HasMultipleSources: true }).IsVisible,
-                "a friend with multiple receivers must only show plans in the individual source headings");
-            Assert(!time.IsVisible && !Find<StackPanel>("StatusBannerHost").IsVisible && !Find<DockPanel>("ActiveFilterBar").IsVisible,
-                "usage filters or banners leaked into quotas");
-            Assert(Descendants<QuotaBar>(cards).Count(b => b.IsVisible) == 6, "balance, credit or unknown got a ratio");
-            Assert(Descendants<TextBlock>(cards).Any(t => t.Text.Contains("CNY")) &&
-                   Descendants<TextBlock>(cards).Any(t => t.Text.Contains("420")), "missing uncapped values");
-            Assert(Descendants<TextBlock>(cards).Any(t => t.Name == "NoMeters" && t.IsVisible && t.Text == Loc.T("Usage.Quota.EmptyMeters")),
-                "reported empty snapshot was treated as unreported");
-            CheckHeader(1100);
-            CheckResetColumns(cards, true);
-            Capture("light");
-            var showDate = Find<CheckBox>("QuotaExactReset");
-            showDate.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
+            Pump(vm.LoadInitialAsync());
+            Pump(vm.RefreshQuotasAsync());
+            Assert(vm.QuotaPools.Count == 8 && vm.QuotaPools.Count(p => p.Name == "Codex") == 2,
+                "connector duplicates or unrelated accounts merged");
+            var gemini = vm.QuotaPools.Single(p => p.Name == "Gemini");
+            Assert(gemini.Periods.Count == 2 && gemini.Balances.Single().Value == "0"
+                && vm.QuotaPools.Single(p => p.Name == "Claude/GPT").Balances.Count == 0,
+                "shared group periods or source credits duplicated");
+            Assert(vm.QuotaPools.Single(p => p.Name == "Local").Status == Loc.T("Usage.Quota.EmptyMeters")
+                && vm.QuotaPools.Single(p => p.Name == "DeepSeek").Status.Contains(Loc.T("Member.0380"))
+                && vm.QuotaPools.Single(p => p.Name == "MiniMax").Periods.Single().Value == "0%"
+                && vm.QuotaPools.Any(p => p.Status == Loc.T("Usage.Quota.UnreportedTag")),
+                "missing, failed, unreported or zero quota conflated");
+            Fit(1100, 3, "light");
+            var periods = Descendants<ToggleButton>(pools).Where(b => b.Name == "PeriodButton").ToArray();
+            Assert(periods.Length == Descendants<QuotaBar>(pools).Count()
+                && periods.Any(b => !b.IsEnabled && b.DataContext is UsageQuotaPeriod { HasReset: false })
+                && periods.Any(b => b.DataContext is UsageQuotaPeriod p && double.IsNaN(p.Ratio) && p.Value == Loc.T("Update.0057")),
+                "missing reset, unknown ratio, or balance bar");
+            var first = periods[0];
+            var second = periods[1];
+            var gap = second.TranslatePoint(new(), first).Y - first.ActualHeight;
+            Assert(gap >= 4 && Descendants<QuotaBar>(first).Single().ActualWidth > 120
+                && Math.Abs(Descendants<QuotaBar>(first).Single().ActualWidth
+                - Descendants<QuotaBar>(second).Single().ActualWidth) <= 1, "spacing or alignment of adjacent periods");
+            ((IToggleProvider)new ToggleButtonAutomationPeer(second).GetPattern(PatternInterface.Toggle)!).Toggle();
             Drain();
-            CheckResetColumns(cards, false);
-            Capture("countdown-only");
-            showDate.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+            var row = (UsageQuotaPeriod)second.DataContext;
+            var text = string.Join(" ", Descendants<TextBlock>(popup.Child).Select(t => t.Text));
+            Assert(popup.IsOpen && second.IsChecked == true && text == $"{row.ResetDate} {row.ResetTime} UTC",
+                $"UTC reset date popup should omit duration and balance (open {popup.IsOpen}, checked {second.IsChecked}, '{text}')");
+            PopupEscapeChecks.Press(second);
             Drain();
-            CheckResetColumns(cards, true);
+            Assert(!popup.IsOpen && second.IsChecked == false && window.IsVisible, "Escape did not dismiss reset date alone");
+            ((IInvokeProvider)new ButtonAutomationPeer(sort).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            var entries = sort.ContextMenu.Items.Cast<MenuItem>().ToArray();
+            Assert(sort.ContextMenu.IsOpen && entries[0].IsChecked &&
+                entries[1].TranslatePoint(new(), entries[0]).Y - entries[0].ActualHeight >= 4, "quota menu row spacing");
+            ((IInvokeProvider)new MenuItemAutomationPeer(entries[1]).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            Assert(vm.QuotaGridOrder == UsageQuotaGridOrder.FiveHours && vm.QuotaPools[0].Name == "Claude Code", "quota order");
+            vm.QuotaGridOrder = UsageQuotaGridOrder.Default;
             SetPalette("Dark");
-            Capture("dark");
-            SetPalette("HighContrast");
-            Capture("contrast");
+            Fit(700, 2, "dark");
             SetPalette("Light");
-            CheckHeader(540);
-            CheckResetColumns(cards, true);
-            Capture("540");
-            CheckHeader(420);
-            CheckResetColumns(cards, true);
-            Capture("420");
             AppLocalization.Current.Apply(LanguageChoice.EnUs);
+            Fit(420, 1, "narrow");
+            vm.SelectedFriend = vm.FriendOptions.Single(f => f.AgentId == samples.ReadAgents(hub.TeamId).Agents[4].AgentId);
             Drain();
-            CheckHeader(420);
-            CheckResetColumns(cards, true);
-            Capture("420-en");
-            CheckHeader(540);
-            CheckResetColumns(cards, true);
-            AppLocalization.Current.Apply(language);
-            Drain();
-
-            var about = Find<Button>("AboutButton");
-            Invoke(about);
-            Assert(Find<Popup>("QuotaAbout").IsOpen, "quota info did not open");
-            PopupEscapeChecks.Press(about);
-            Drain();
-            Assert(!Find<Popup>("QuotaAbout").IsOpen && window.IsVisible && about.IsKeyboardFocusWithin, "Escape closed dashboard or lost focus");
-            Invoke(about);
-            Find<ComboBox>("QuotaHarnessSelector").Focus();
-            Drain();
-            Assert(!Find<Popup>("QuotaAbout").IsOpen, "quota popup survived lost focus");
-            about.Focus();
-            var key = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window)!, 0, Key.OemQuestion)
-                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
-            about.RaiseEvent(key);
-            var search = Find<TextBox>("QuotaSearchBox");
-            Assert(key.Handled && search.IsKeyboardFocused, "slash did not focus search");
-            search.SetCurrentValue(TextBox.TextProperty, "Codex");
-            WaitFor(() => cards.Items.Count == 1, "quota search");
-            Invoke(Find<Button>("ClearQuotaSearchButton"));
-            WaitFor(() => cards.Items.Count == 5, "clear search");
-            Invoke(Find<Button>("AttentionKpi"));
-            Assert(cards.Items.Count == 2, "KPI list filter");
-            Invoke(Find<Button>("AttentionKpi"));
-            Assert(cards.Items.Count == 5, "KPI repeat should clear");
-            var harness = Find<ComboBox>("QuotaHarnessSelector");
-            harness.SetCurrentValue(ComboBox.SelectedIndexProperty, 1);
-            Drain();
-            Assert(cards.Items.Count < 5 && Find<DockPanel>("ActiveFilterBar").IsVisible, "harness did not narrow results");
-            Invoke(Find<Button>("ResetFiltersButton"));
-            WaitFor(() => cards.Items.Count == 5, "reset only quotas");
-            var settings = Find<ToggleButton>("MoreFiltersToggle");
-            settings.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
-            Drain();
-            Assert(Find<CheckBox>("QuotaCompact").IsVisible && !Find<ComboBox>("CurrencySelector").IsVisible, "mixed filter drawers");
-            Find<CheckBox>("QuotaShowUnreported").SetCurrentValue(ToggleButton.IsCheckedProperty, false);
-            Drain();
-            Assert(!Find<Grid>("UnreportedSection").IsVisible, "unreported preference ignored");
-            Find<CheckBox>("QuotaShowUnreported").SetCurrentValue(ToggleButton.IsCheckedProperty, true);
-            Find<CheckBox>("QuotaCompact").SetCurrentValue(ToggleButton.IsCheckedProperty, true);
-            Find<CheckBox>("QuotaExactReset").SetCurrentValue(ToggleButton.IsCheckedProperty, false);
-            settings.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
-            Drain();
-            CheckResetColumns(cards, false);
-            var firstCard = Descendants<Button>(cards).First(b => b.Name == "CardHeader");
-            var visibleMeters = Descendants<QuotaBar>(cards).Count(b => b.IsVisible);
-            Invoke(firstCard);
-            Assert(Descendants<QuotaBar>(cards).Count(b => b.IsVisible) < visibleMeters, "individual fold did not hide meters");
-            Invoke(firstCard);
-            var sort = Find<ComboBox>("QuotaSortSelector");
-            sort.SetCurrentValue(ComboBox.SelectedIndexProperty, 3);
-            Drain();
-            Assert(sort.SelectedIndex == 3, "name sort lost selection");
-            Invoke(Find<Button>("ToggleAllCards"));
-            Assert(!Descendants<QuotaBar>(cards).Any(b => b.IsVisible) &&
-                Descendants<Border>(cards).Any(b => b.Name == "TightBadge" && b.IsVisible), "collapsed card summary missing");
-            Invoke(Find<Button>("UnreportedToggle"));
-            Assert(Find<ItemsControl>("UnreportedList").IsVisible, "unreported section did not expand");
-            Find<ScrollViewer>("QuotaScroll").ScrollToEnd();
-            Drain();
-            Capture("collapsed");
-            Invoke(Find<Button>("ToggleAllCards"));
-            var reads = samples.Reads;
-            var query = hub.LastQuery;
-            Invoke(Find<Button>("RefreshButton"));
-            WaitFor(() => samples.Reads > reads && Find<Button>("RefreshButton").IsEnabled, "quota refresh");
-            Assert(ReferenceEquals(query, hub.LastQuery), "quota refresh issued a usage request");
+            Assert(vm.QuotaPools.Count == 2 && vm.QuotaPools[0].Name == "Gemini", "friend scope ignored");
             samples.MissingQuota = true;
-            Invoke(Find<Button>("RefreshButton"));
-            WaitFor(() => Find<TextBlock>("QuotaCompatibility").IsVisible && Find<Button>("RefreshButton").IsEnabled,
-                "compatibility hint after incomplete quota response");
-            Assert(cards.Items.Count == 5, "incomplete reply discarded valid snapshots");
-            Tab("OverviewTabButton");
-            Assert(!view.IsVisible && time.IsVisible && Find<ComboBox>("FriendSelector").IsVisible &&
-                Find<ComboBox>("ModelSelector").IsVisible && vm.TimePreset == UsageDashboardTimePreset.Last7Days,
-                "usage filters changed across tabs");
-            Console.WriteLine("PASS: quota tab, toolbar, KPI, search, collapse, refresh, filter isolation, Escape and 420/540 DIP");
+            Pump(vm.RefreshQuotasAsync());
+            Assert(vm.QuotaGridStatus == vm.QuotaUnsupportedText && vm.QuotaPools.Count == 2, "legacy response lost retained quota");
+            VerifyCachedQuotaOrder();
+            Console.WriteLine("PASS: shared quota pools, dates, spacing, 3/2/1 columns and sorting after reset, expiry or missing window seconds");
         }
         finally
         {
             window.Close();
-            avatarDirectory.Delete(recursive: true);
             SetPalette("Light");
             AppLocalization.Current.Apply(language);
             SynchronizationContext.SetSynchronizationContext(previous);
         }
     }
 
-    private static void CheckResetColumns(ItemsControl cards, bool showDate)
+    private static void VerifyCachedQuotaOrder()
     {
-        cards.UpdateLayout();
-        var starts = new List<double>();
-        var ends = new List<double>();
-        var widths = new List<double>();
-        foreach (var meter in Descendants<Grid>(cards).Where(g => g.Name == "Meter" && g.IsVisible))
+        var now = DateTimeOffset.UtcNow;
+        var samples = new QuotaSamples { ModelReset = now.AddMinutes(1) };
+        var hub = new UsageHub(samples);
+        var vm = new UsageDashboardViewModel(hub.Gateway, () => hub.TeamId, new FixedExchangeRateProvider(null))
         {
-            var date = meter.Children.OfType<TextBlock>().Single(t => t.Name == "ResetDate");
-            var countdown = meter.Children.OfType<TextBlock>().Single(t => t.Name == "Countdown");
-            if (!showDate)
-                Assert(!date.IsVisible && meter.ColumnDefinitions[Grid.GetColumn(date)].ActualWidth < 0.5,
-                    "hidden date still occupies a column");
-            if (!countdown.IsVisible) continue;
-            var origin = countdown.TranslatePoint(new Point(0, countdown.BaselineOffset), cards);
-            starts.Add(origin.X);
-            widths.Add(countdown.ActualWidth);
-            Assert(origin.X + countdown.ActualWidth <= cards.ActualWidth + 0.5, "countdown extends beyond card");
-            if (!showDate) continue;
-            var edge = date.TranslatePoint(new Point(date.ActualWidth, date.BaselineOffset), cards);
-            ends.Add(edge.X);
-            var gap = edge.X - date.ActualWidth - (origin.X + countdown.ActualWidth);
-            Assert(date.IsVisible && gap >= 7 && Math.Abs(origin.Y - edge.Y) < 0.5,
-                $"expected countdown before date on the same baseline: {origin} / {edge}, gap {gap}");
-        }
-        Assert(starts.Count >= 5 && widths.Max() - widths.Min() > 10, "missing short or long countdown sample");
-        Assert(starts.Max() - starts.Min() < 0.5 && (!showDate || ends.Max() - ends.Min() < 0.5),
-            $"misaligned reset columns at {cards.ActualWidth} DIP");
-        if (!showDate)
-            Assert(cards.ActualWidth - starts.Min() - widths.Max() <= 21, "blank date space after countdown");
-    }
+            QuotaClock = () => now
+        };
+        Pump(vm.LoadInitialAsync());
+        Pump(vm.RefreshQuotasAsync());
+        UsageQuotaPool Claude() => vm.QuotaPools.Single(pool => pool.Name == "Claude Code");
+        vm.QuotaGridOrder = UsageQuotaGridOrder.Weekly;
+        Assert(Claude().Periods.Select(p => p.Period).SequenceEqual([UsageQuotaGridOrder.FiveHours, UsageQuotaGridOrder.Weekly])
+            && vm.QuotaPools[0] == Claude(), "Structured model quota periods must sort without window seconds");
 
-    private static void CheckQuotaEntry()
-    {
-        using var fixture = Phase1MainWindowFixture.Open();
-        var entry = Descendants<Button>(fixture.Window).Single(b => b.Name == "UsageDashboardAction" && b.IsVisible);
-        ((IInvokeProvider)new ButtonAutomationPeer(entry).GetPattern(PatternInterface.Invoke)!).Invoke();
-        WaitFor(() => Application.Current.Windows.OfType<UsageDashboardWindow>().Any(), "dashboard entry from group rail");
-        var window = Application.Current.Windows.OfType<UsageDashboardWindow>().Single();
-        var tab = (RadioButton)window.FindName("QuotasTabButton");
-        ((ISelectionItemProvider)new RadioButtonAutomationPeer(tab).GetPattern(PatternInterface.SelectionItem)!).Select();
-        Drain();
-        Assert(((UsageDashboardQuotaView)window.FindName("QuotasViewHost")).IsVisible, "quota tab was unreachable from the shell");
-        window.Close();
+        now = now.AddMinutes(2);
+        hub.CustomAgents = _ => throw new InvalidOperationException("simulated refresh failure");
+        Pump(vm.RefreshQuotasAsync());
+        Assert(vm.HasQuotaError && Claude().Periods[1] is { IsInactive: true, Value: "21%" }
+            && vm.QuotaPools[0].Name == "Codex" && vm.QuotaPools[0].Periods[1] is { IsInactive: false, Value: "82%" },
+            "Retain failed-refresh snapshots, but sort reset balances after live ones");
+        vm.QuotaGridOrder = UsageQuotaGridOrder.FiveHours;
+        Assert(vm.QuotaPools[0] == Claude(), "A reset must not invalidate another active period");
+        now = now.AddHours(1);
+        vm.QuotaGridOrder = UsageQuotaGridOrder.Weekly;
+        Assert(vm.QuotaPools.SelectMany(p => p.Periods).All(p => p.IsInactive),
+            "Reordering cached quota pools must check expiration against the current clock");
     }
 
     private sealed class QuotaSamples
@@ -281,7 +152,8 @@ internal static partial class UsageDashboardChecks
         private readonly Guid cloneConnector = Guid.NewGuid();
         public int Reads;
         public bool MissingQuota;
-        public string? AvatarRef;
+        public DateTimeOffset? ModelReset { get; init; }
+
 
         private Guid Owner(int index) => friends[index >= friends.Length ? 0 : index];
 
@@ -308,7 +180,7 @@ internal static partial class UsageDashboardChecks
                 {
                     AgentId = friend, TeamId = teamId, Name = friendNames[index], Role = "developer",
                     Responsibilities = "", Permissions = [], Archived = false, Version = 1,
-                    AvatarRef = index == 0 ? AvatarRef : null,
+
                     Quota = MissingQuota ? null : new AgentQuotaView
                     {
                         Sources = sources.Where(source => Owner(Array.IndexOf(ids, source.ConnectorId)) == friend).ToArray()
@@ -336,13 +208,23 @@ internal static partial class UsageDashboardChecks
             };
             return
                 [
-                    Source(0, "Plus", Period("5 小时", "86.689639091492", 2), Period("本周", "82", 86)),
-                    Source(1, "Max", Period("5 小时", "8", 1), Period("本周", "21", 76)),
+                    Source(0, "Plus", Period("5 小时", "86.689639091492", 2) with { WindowSeconds = 18000 },
+                        Period("本周", "82", 86) with { WindowSeconds = 604800 }),
+                    ModelReset is { } reset ? Source(1, "Max",
+                        Period("5 小时", "8", 4) with { LabelKey = "model_quota_five_hours" },
+                        Period("本周", "21", 76) with { LabelKey = "model_quota_weekly", ResetsAt = reset })
+                        : Source(1, "Max", Period("5 小时", "8", 1), Period("本周", "21", 76)),
                     Source(2, null, Period("今日", "0", 5), new ReceiverQuotaMeter
                         { Id = "credits", Label = "积分", Kind = "credits", Unit = "credits", UnitLabel = "积分", Remaining = "420", Quality = "reported" }),
                     Source(3, null, new ReceiverQuotaMeter
                         { Id = "balance", Label = "余额", Kind = "balance", Unit = "currency", Currency = "CNY", Remaining = "12.50", Quality = "reported" }),
-                    Source(4, null, Period("今日", "5", -1), Period("本月", null, 120)),
+                    Source(4, null,
+                        Period("5 小时", "91", 3) with { LabelKey = "group_five_hours", LabelSubject = "Gemini" },
+                        Period("本周", "98", 104) with { LabelKey = "group_weekly", LabelSubject = "Gemini" },
+                        Period("5 小时", "100", 4) with { LabelKey = "group_five_hours", LabelSubject = "Claude/GPT" },
+                        Period("本周", null, 127) with { LabelKey = "group_weekly", LabelSubject = "Claude/GPT", ResetsAt = null },
+                        new ReceiverQuotaMeter { Id = "ai_credits", Label = "AI 积分", LabelKey = "ai_credits",
+                            Kind = "credits", Unit = "credits", Remaining = "0", Quality = "reported" }),
                     Source(5, null)
                 ];
         }

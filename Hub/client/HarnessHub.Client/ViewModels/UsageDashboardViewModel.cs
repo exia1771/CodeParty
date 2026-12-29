@@ -748,6 +748,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             if (SetProperty(ref selectedTeam, value) && !suppressFilterReload && value is not null)
             {
                 knownFriends.Clear();
+                ledgerFriends.Clear();
                 knownModels.Clear();
                 suppressFilterReload = true;
                 try
@@ -1640,6 +1641,12 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     {
         if (currentView is not null)
         {
+            if (activeTeamHint?.Invoke() is { } id && SelectedTeam?.TeamId != id
+                && Teams.FirstOrDefault(team => team.TeamId == id) is { } active)
+            {
+                SelectedTeam = active;
+                return;
+            }
             _ = EnsureExchangeRatesLoadedAsync();
             return;
         }
@@ -1673,6 +1680,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     {
         if (currentView is null) return;
         UpdateSummaryConvertedCosts(currentView);
+        RefreshLedger();
         BarItems = BuildBarsForCurrentDimension(currentView);
         BuildHeatmap(currentView);
         BuildTrendSeries(currentView);
@@ -1759,6 +1767,12 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         {
             await RefreshQuotasAsync();
             return;
+        }
+
+        if (HasLedgerDay)
+        {
+            ResetLedgerDay();
+            RebuildLedger();
         }
 
         // A late result from the other tab must not replace a newer scope or its shared catalog.
@@ -1878,6 +1892,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
                 RebuildModelOptions();
             }
 
+            ledgerQuery = query;
             currentView = view;
             ApplyView();
         }
@@ -1886,6 +1901,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             if (seq != querySequence) return;
             IsUnsupported = true;
             currentView = null;
+            ledgerQuery = null;
+            RefreshLedger();
             BarItems = [];
             TrendPoints = [];
             DailyActivityColumns = [];
@@ -1980,7 +1997,10 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             var agents = await gateway.AdminAsync(admin => admin.GetTeamAgentsAsync(teamId));
             if (SelectedTeam?.TeamId != teamId) return;
             foreach (var agent in agents.Agents)
+            {
                 knownFriends[agent.AgentId] = (agent.Name, agent.Archived, false);
+                ledgerFriends[agent.AgentId] = ContractMapping.ToFriend(agent with { Quota = null }, avatars: quotaAvatars);
+            }
             RebuildFriendOptions();
         }
         catch
@@ -2223,6 +2243,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         OnPropertyChanged(nameof(TimeWindowBadge));
 
         FlatIndicators = BuildFlatIndicators(v);
+        RefreshLedger();
         RebuildVisuals();
     }
 

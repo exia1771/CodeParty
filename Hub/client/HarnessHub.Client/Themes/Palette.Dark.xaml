@@ -129,6 +129,25 @@
     <SolidColorBrush x:Key="Brush.Usage.Output" Color="#F0AE5C" />
     <SolidColorBrush x:Key="Brush.Usage.CacheRead" Color="#78C3E6" />
     <SolidColorBrush x:Key="Brush.Usage.CacheWrite" Color="#B49DE6" />
+    <ResourceDictionary x:Key="Palette.Usage">
+        <SolidColorBrush x:Key="Brush.Surface.ReadingSolid" Color="#0F1719" />
+        <SolidColorBrush x:Key="Brush.Surface.Card" Color="#182224" />
+        <SolidColorBrush x:Key="Brush.Surface.Sunken" Color="#223031" />
+        <SolidColorBrush x:Key="Brush.Border" Color="#2B3B3B" />
+        <SolidColorBrush x:Key="Brush.BorderHairline" Color="#2A3838" />
+        <SolidColorBrush x:Key="Brush.Hover" Color="#253B39" />
+        <SolidColorBrush x:Key="Brush.AccentStrong" Color="#63E2C2" />
+        <SolidColorBrush x:Key="Brush.Accent" Color="#63E2C2" />
+        <SolidColorBrush x:Key="Brush.AccentSoft" Color="#193E36" />
+        <SolidColorBrush x:Key="Brush.Meter.Track" Color="#2B3C3A" />
+        <SolidColorBrush x:Key="Brush.Meter.Fill" Color="#55BBA0" />
+        <SolidColorBrush x:Key="Brush.Text" Color="#EFF8F5" />
+        <SolidColorBrush x:Key="Brush.TextMuted" Color="#AEC0BB" />
+        <SolidColorBrush x:Key="Brush.TextSubtle" Color="#92A6A5" />
+        <SolidColorBrush x:Key="Brush.Usage.Input" Color="#55BBA0" />
+        <SolidColorBrush x:Key="Brush.Usage.CacheRead" Color="#72C5E8" />
+    </ResourceDictionary>
+
     <ResourceDictionary x:Key="Palette.Mine">
         <SolidColorBrush x:Key="Brush.Text" Color="#FFFFFF" />
         <SolidColorBrush x:Key="Brush.TextMuted" Color="#D2E8DF" />

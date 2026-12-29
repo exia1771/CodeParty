@@ -15,13 +15,13 @@ internal static class PopupEscapeChecks
         fixture.Shell.OpenUsageDashboardCommand.Execute(null);
         Phase1MainWindowFixture.Drain();
         var dashboard = Application.Current.Windows.OfType<UsageDashboardWindow>().Single();
-        var dashboardTab = (UIElement)dashboard.FindName("DetailsTabButton");
+        var dashboardControl = (UIElement)dashboard.FindName("TimePresetSelector");
         KeyEventHandler consumeEscape = (_, args) => args.Handled = args.Key == Key.Escape;
-        dashboardTab.KeyDown += consumeEscape;
-        Press(dashboardTab);
+        dashboardControl.KeyDown += consumeEscape;
+        Press(dashboardControl);
         Assert(dashboard.IsVisible, "the window closed after its child handled Escape");
-        dashboardTab.KeyDown -= consumeEscape;
-        Press(dashboardTab);
+        dashboardControl.KeyDown -= consumeEscape;
+        Press(dashboardControl);
         Assert(!dashboard.IsVisible, "Escape did not close the usage dashboard");
 
         var members = ActivityOverflowWindow.Open(main, fixture.Shell, fixture.Group, fixture.ChatView.ActivityLayout!);

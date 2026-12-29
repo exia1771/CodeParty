@@ -161,7 +161,6 @@ public sealed partial class UsageDashboardViewModel
     private int quotaSequence;
     private Guid? quotaLoadedTeamId;
     private long quotaLoadedGeneration = -1;
-    private DateTimeOffset? quotaEvaluatedAt;
     private bool quotaScopeDirty = true;
     private bool isQuotasLoading;
     private bool isQuotaUnsupported;
@@ -199,6 +198,11 @@ public sealed partial class UsageDashboardViewModel
 
     private void InitializeQuotas()
     {
+        PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(SelectedFriend))
+                RebuildQuotaPools(QuotaClock());
+        };
         quotaSortOptions = BuildQuotaSortOptions();
         selectedQuotaSortOption = quotaSortOptions[0];
         quotaHarnessOptions = [new UsageQuotaHarnessOption(null, Loc.T("Usage.Quota.AllHarnesses"), 0)];
@@ -238,6 +242,7 @@ public sealed partial class UsageDashboardViewModel
             {
                 OnPropertyChanged(nameof(IsAnyLoading));
                 OnPropertyChanged(nameof(ShowQuotaEmptyState));
+                OnPropertyChanged(nameof(QuotaGridStatus));
                 CommandManager.InvalidateRequerySuggested();
             }
         }
@@ -569,7 +574,6 @@ public sealed partial class UsageDashboardViewModel
             quotaScopeDirty = false;
             quotaLoadedTeamId = teamId;
             quotaLoadedGeneration = generation;
-            quotaEvaluatedAt = QuotaClock();
             RebuildQuotaProjection();
             IsQuotasLoading = false;
             return;
@@ -587,8 +591,7 @@ public sealed partial class UsageDashboardViewModel
             var (connectorsAvailable, connectors) = await connectorsTask;
             if (!IsCurrentQuotaRequest(seq, teamId, generation)) return;
 
-            var now = QuotaClock();
-            ApplyQuotaSnapshotData(teamId, generation, agentsResult.Agents, connectorsAvailable, connectors, now);
+            ApplyQuotaSnapshotData(teamId, generation, agentsResult.Agents, connectorsAvailable, connectors);
         }
         catch (NotSupportedException)
         {
@@ -634,8 +637,7 @@ public sealed partial class UsageDashboardViewModel
         long generation,
         IReadOnlyList<AgentAdminView> agents,
         bool connectorsAvailable,
-        IReadOnlyList<ConnectorView> connectors,
-        DateTimeOffset now)
+        IReadOnlyList<ConnectorView> connectors)
     {
         var sameScope = quotaLoadedTeamId == teamId && quotaLoadedGeneration == generation;
         var priorReportedById = sameScope
@@ -678,7 +680,6 @@ public sealed partial class UsageDashboardViewModel
             quotaScopeDirty = false;
             quotaLoadedTeamId = teamId;
             quotaLoadedGeneration = generation;
-            quotaEvaluatedAt = now;
             if (!sameScope)
             {
                 cachedReportedQuotas = [];
@@ -780,7 +781,6 @@ public sealed partial class UsageDashboardViewModel
         quotaScopeDirty = false;
         quotaLoadedTeamId = teamId;
         quotaLoadedGeneration = generation;
-        quotaEvaluatedAt = now;
 
         RebuildQuotaHarnessOptions();
         RebuildQuotaProjection();
@@ -939,7 +939,9 @@ public sealed partial class UsageDashboardViewModel
 
     private void RebuildQuotaProjection()
     {
-        var now = quotaEvaluatedAt ?? QuotaClock();
+        // Refresh failures keep the last snapshot, but a reset or expiry may have passed since it was read.
+        var now = QuotaClock();
+        RebuildQuotaPools(now);
         var harnessFilter = SelectedQuotaHarness is { IsAll: false } h ? h.HarnessName : null;
         var query = QuotaSearchText.Trim();
 
