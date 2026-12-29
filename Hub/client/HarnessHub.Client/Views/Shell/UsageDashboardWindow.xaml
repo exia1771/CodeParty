@@ -51,101 +51,21 @@
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
-        <!-- Theme-aware ComboBox so Light/Dark/HighContrast palettes always stay crisp -->
-        <Style x:Key="InlineFilterCombo" TargetType="ComboBox">
-            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="FontSize" Value="13" />
-            <Setter Property="FontWeight" Value="Normal" />
-            <Setter Property="Padding" Value="4,0,2,0" />
-            <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-            <Setter Property="ItemContainerStyle">
+        <Style x:Key="DashboardFilter" TargetType="ComboBox" BasedOn="{StaticResource Searchable.ComboBox}">
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Padding" Value="10,0,25,0"/>
+            <Setter Property="Margin" Value="0,0,7,0"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="ItemTemplate">
                 <Setter.Value>
-                    <Style TargetType="ComboBoxItem">
-                        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                        <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-                        <Setter Property="Padding" Value="10,6" />
-                        <Setter Property="Cursor" Value="Hand" />
-                        <Setter Property="Template">
-                            <Setter.Value>
-                                <ControlTemplate TargetType="ComboBoxItem">
-                                    <Border x:Name="Row" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="5" Margin="3,2">
-                                        <ContentPresenter TextElement.Foreground="{TemplateBinding Foreground}" />
-                                    </Border>
-                                    <ControlTemplate.Triggers>
-                                        <Trigger Property="IsHighlighted" Value="True">
-                                            <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                                        </Trigger>
-                                        <Trigger Property="IsSelected" Value="True">
-                                            <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                                            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-                                            <Setter Property="FontWeight" Value="SemiBold" />
-                                        </Trigger>
-                                    </ControlTemplate.Triggers>
-                                </ControlTemplate>
-                            </Setter.Value>
-                        </Setter>
-                    </Style>
+                    <DataTemplate>
+                        <TextBlock x:Name="SelectedLabel" Text="{Binding}" TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding}" VerticalAlignment="Center"/>
+                    </DataTemplate>
                 </Setter.Value>
             </Setter>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ComboBox">
-                        <Grid>
-                            <ToggleButton x:Name="ToggleButton" Style="{x:Null}" Focusable="False" Cursor="Hand"
-                                          VerticalAlignment="Stretch" HorizontalAlignment="Stretch"
-                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
-                                          Foreground="{DynamicResource Brush.Text}"
-                                          Background="{TemplateBinding Background}" BorderThickness="0" Padding="{TemplateBinding Padding}">
-                                <ToggleButton.Template>
-                                    <ControlTemplate TargetType="ToggleButton">
-                                        <Border CornerRadius="8" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
-                                            <DockPanel>
-                                                <controls:HubIcon DockPanel.Dock="Right" Kind="ChevronDown" Width="12" Height="12" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
-                                                <ContentPresenter DockPanel.Dock="Left" VerticalAlignment="Center"
-                                                                  Content="{Binding Tag, RelativeSource={RelativeSource AncestorType=ComboBox}}" />
-                                                <TextBlock x:Name="SelectedLabel" VerticalAlignment="Center" Margin="0,0,5,0"
-                                                           Text="{Binding SelectedItem, RelativeSource={RelativeSource AncestorType=ComboBox}}"
-                                                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" />
-                                            </DockPanel>
-                                        </Border>
-                                    </ControlTemplate>
-                                </ToggleButton.Template>
-                            </ToggleButton>
-                            <Popup x:Name="Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
-                                   AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
-                                <Border MinWidth="{TemplateBinding ActualWidth}" MaxHeight="320" MaxWidth="396" Margin="0,4,0,0" Padding="3"
-                                        CornerRadius="8" Background="{DynamicResource Brush.Surface.Card}"
-                                        BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1">
-                                    <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
-                                    </ScrollViewer>
-                                </Border>
-                            </Popup>
-                        </Grid>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <Style x:Key="DashboardFilter" TargetType="ComboBox" BasedOn="{StaticResource InlineFilterCombo}">
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
-            <Setter Property="Padding" Value="10,0,8,0" />
-            <Setter Property="Height" Value="32" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="HorizontalAlignment" Value="Stretch" />
-            <Setter Property="Margin" Value="0,0,7,0" />
-            <Style.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource Brush.Hover}" />
-                </Trigger>
-                <Trigger Property="IsDropDownOpen" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                </Trigger>
-            </Style.Triggers>
         </Style>
 
         <Style x:Key="CompactIconAction" TargetType="ButtonBase">
@@ -429,35 +349,23 @@
                                     <ColumnDefinition Width="1.15*" />
                                 </Grid.ColumnDefinitions>
                                 <ComboBox x:Name="TimePresetSelector" Style="{StaticResource DashboardFilter}"
-                                          ItemsSource="{Binding TimePresetOptions}" SelectedItem="{Binding SelectedTimePresetOption}"
-                                          DisplayMemberPath="Label" AutomationProperties.Name="{loc:T Usage.0276}">
-                                    <ComboBox.Tag>
-                                        <controls:HubIcon Kind="Clock" Width="15" Height="15" Margin="0,0,6,0" Foreground="{DynamicResource Brush.TextMuted}" />
-                                    </ComboBox.Tag>
-                                </ComboBox>
+                                          controls:ComboBoxFilter.SearchHint="{loc:T Usage.Search.Period}"
+                                          ItemsSource="{Binding TimePresetOptions, Converter={StaticResource PickerListView}}" SelectedItem="{Binding SelectedTimePresetOption}"
+                                          AutomationProperties.Name="{loc:T Usage.0276}" />
                                 <ComboBox x:Name="FriendSelector" Grid.Column="1" Style="{StaticResource DashboardFilter}"
-                                          ItemsSource="{Binding FriendOptions}" SelectedItem="{Binding SelectedFriend}"
-                                          DisplayMemberPath="DisplayName" AutomationProperties.Name="{loc:T Usage.0277}">
-                                    <ComboBox.Tag>
-                                        <controls:HubIcon Kind="People" Width="15" Height="15" Margin="0,0,6,0" Foreground="{DynamicResource Brush.TextMuted}" />
-                                    </ComboBox.Tag>
-                                </ComboBox>
+                                          controls:ComboBoxFilter.SearchHint="{loc:T Usage.Search.Friend}"
+                                          ItemsSource="{Binding FriendOptions, Converter={StaticResource PickerListView}}" SelectedItem="{Binding SelectedFriend}"
+                                          AutomationProperties.Name="{loc:T Usage.0277}" />
                                 <ComboBox x:Name="ModelSelector" Grid.Column="2" Style="{StaticResource DashboardFilter}" Margin="0"
-                                          ItemsSource="{Binding ModelOptions}" SelectedItem="{Binding SelectedModelOption}"
-                                          DisplayMemberPath="DisplayName" ToolTip="{Binding ModelSelectorFullTooltip}"
-                                          AutomationProperties.Name="{loc:T Usage.0073}" AutomationProperties.HelpText="{Binding ModelSelectorFullTooltip}">
-                                    <ComboBox.Tag>
-                                        <controls:HubIcon Kind="Bot" Width="15" Height="15" Margin="0,0,6,0" Foreground="{DynamicResource Brush.TextMuted}" />
-                                    </ComboBox.Tag>
-                                </ComboBox>
+                                          controls:ComboBoxFilter.SearchHint="{loc:T Usage.Search.Model}"
+                                          ItemsSource="{Binding ModelOptions, Converter={StaticResource PickerListView}}" SelectedItem="{Binding SelectedModelOption}"
+                                          ToolTip="{Binding ModelSelectorFullTooltip}"
+                                          AutomationProperties.Name="{loc:T Usage.0073}" AutomationProperties.HelpText="{Binding ModelSelectorFullTooltip}" />
                             </Grid>
                             <ComboBox x:Name="CurrencySelector" Grid.Column="2" Width="100" Margin="9,0,0,0" Style="{StaticResource DashboardFilter}"
-                                      ItemsSource="{Binding DisplayCurrencyOptions}" SelectedItem="{Binding SelectedDisplayCurrency, Mode=TwoWay}"
-                                      AutomationProperties.Name="{loc:T Usage.0287}" ToolTip="{Binding ExchangeRateTooltip}">
-                                <ComboBox.Tag>
-                                    <controls:HubIcon Kind="Wallet" Width="16" Height="16" Margin="0,0,6,0" Foreground="{DynamicResource Brush.TextMuted}"/>
-                                </ComboBox.Tag>
-                            </ComboBox>
+                                      controls:ComboBoxFilter.SearchHint="{loc:T Usage.Search.Currency}"
+                                      ItemsSource="{Binding DisplayCurrencyOptions, Converter={StaticResource PickerListView}}" SelectedItem="{Binding SelectedDisplayCurrency, Mode=TwoWay}"
+                                      AutomationProperties.Name="{loc:T Usage.0287}" ToolTip="{Binding ExchangeRateTooltip}" />
                         </Grid>
 
                     </Grid>

@@ -66,8 +66,11 @@
                 </Border.Style>
                 <StackPanel>
                     <WrapPanel Margin="6,0,6,2" ToolTip="{Binding Detail}">
-                        <TextBlock x:Name="PoolName" Text="{Binding DisplayName}" FontSize="14" FontWeight="SemiBold"
-                                   MinHeight="21" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <TextBlock x:Name="PoolName" FontSize="14" FontWeight="SemiBold" MinHeight="21"
+                                   TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.Name="{Binding DisplayName}">
+                            <Run Text="{Binding Prefix, Mode=OneWay}" Foreground="{DynamicResource Brush.TextMuted}"
+                                 FontSize="13" FontWeight="Normal"/><Run Text="{Binding Name, Mode=OneWay}"/>
+                        </TextBlock>
                         <TextBlock Text="{Binding Status}" Visibility="{Binding HasPeriodStatus, Converter={StaticResource VisibleWhen}}"
                                    Foreground="{DynamicResource Brush.TextMuted}" Margin="10,1,0,0" VerticalAlignment="Center"
                                    FontSize="11.5" TextWrapping="Wrap"/>
@@ -109,13 +112,18 @@
                                         <Setter.Value>
                                             <ControlTemplate TargetType="MenuItem">
                                                 <Border x:Name="Row" Background="Transparent" Padding="12,7" CornerRadius="6">
-                                                    <ContentPresenter ContentSource="Header" />
+                                                    <DockPanel>
+                                                        <controls:HubIcon x:Name="Check" DockPanel.Dock="Right" Kind="Check" Opacity="0"
+                                                                          Width="12" Height="12" Margin="10,0,0,0" Foreground="{DynamicResource Brush.AccentStrong}"/>
+                                                        <ContentPresenter ContentSource="Header" />
+                                                    </DockPanel>
                                                 </Border>
                                                 <ControlTemplate.Triggers>
                                                     <Trigger Property="IsHighlighted" Value="True">
                                                         <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Hover}" />
                                                     </Trigger>
                                                     <Trigger Property="IsChecked" Value="True">
+                                                        <Setter TargetName="Check" Property="Opacity" Value="1" />
                                                         <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
                                                         <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
                                                     </Trigger>

@@ -146,25 +146,62 @@ internal static class AgentQuotas
 {
     internal static IReadOnlyDictionary<Guid, AgentQuotaView> Load(IDataSession session, IReadOnlyList<Guid> agentIds, DateTimeOffset now)
     {
-        var archived = session.QueryNoTracking<Agent>().Where(agent => agentIds.Contains(agent.Id) && agent.Archived).Select(agent => agent.Id).ToHashSet();
+        var reports = session.QueryNoTracking<ReceiverReport>();
         var rows = (
             from state in session.QueryNoTracking<ReceiverQuotaState>()
             join connector in session.QueryNoTracking<Connector>() on state.ConnectorId equals connector.Id
-            where agentIds.Contains(state.AgentId) && connector.RevokedAt == null
-            select new { State = state, connector.HarnessName }).ToList();
-        var leases = session.QueryNoTracking<ReceiverLease>().Where(lease => rows.Select(row => row.State.ConnectorId).Contains(lease.ConnectorId))
-            .ToDictionary(lease => lease.ConnectorId, lease => lease.LeaseExpiresAt);
-        var byAgent = rows.Where(row => !archived.Contains(row.State.AgentId)).GroupBy(row => row.State.AgentId).ToDictionary(group => group.Key, group => group
+            join agent in session.QueryNoTracking<Agent>() on state.AgentId equals agent.Id
+            join lease in session.QueryNoTracking<ReceiverLease>() on state.ConnectorId equals lease.ConnectorId into leases
+            from lease in leases.DefaultIfEmpty()
+            where agentIds.Contains(state.AgentId) && !agent.Archived && connector.AgentId == state.AgentId && connector.RevokedAt == null
+            select new
+            {
+                State = state,
+                connector.HarnessName,
+                Live = lease != null && now < lease.LeaseExpiresAt,
+                // Manual pairing leaves the harness blank. Only read the latest report for this
+                // installation, even when its lease has expired and the quota is shown offline.
+                Report = lease != null && string.IsNullOrWhiteSpace(connector.HarnessName)
+                    ? reports.Where(report => report.ConnectorId == state.ConnectorId && report.AgentId == state.AgentId
+                            && report.InstallationId == lease.InstallationId)
+                        .OrderByDescending(report => report.ReportedAt).ThenByDescending(report => report.Seq)
+                        .Select(report => report.StateJson).FirstOrDefault()
+                    : null
+            }).ToList();
+        var byAgent = rows.GroupBy(row => row.State.AgentId).ToDictionary(group => group.Key, group => group
             .OrderByDescending(row => row.State.ReceivedAt)
             .Select(row => new ReceiverQuotaSourceView
             {
                 ConnectorId = row.State.ConnectorId,
-                HarnessName = row.HarnessName,
-                Live = leases.TryGetValue(row.State.ConnectorId, out var expires) && now < expires,
+                HarnessName = ReportedHarness(row.Report) ?? row.HarnessName,
+                Live = row.Live,
                 ReceivedAt = row.State.ReceivedAt,
                 Snapshot = JsonSerializer.Deserialize<ReceiverQuotaSnapshot>(row.State.SnapshotJson, HarnessJson.Options)!
             }).ToArray());
         return agentIds.Distinct().ToDictionary(id => id, id => new AgentQuotaView { Sources = byAgent.GetValueOrDefault(id) ?? [] });
+    }
+
+    private static string? ReportedHarness(string? stateJson)
+    {
+        if (stateJson is null) return null;
+        try
+        {
+            using var state = JsonDocument.Parse(stateJson);
+            if (state.RootElement.ValueKind != JsonValueKind.Object || !state.RootElement.TryGetProperty("receiver", out var receiver)
+                || receiver.ValueKind != JsonValueKind.Object) return null;
+
+            string? Name(string key)
+            {
+                var text = receiver.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+                return string.IsNullOrWhiteSpace(text) ? null : text;
+            }
+            return Name("profile_id") ?? Name("agent_name");
+        }
+        catch (JsonException)
+        {
+            // A historical report that cannot be read must not hide a valid quota.
+            return null;
+        }
     }
 
     internal static AgentQuotaView One(IDataSession session, Guid agentId, DateTimeOffset now) => Load(session, [agentId], now)[agentId];

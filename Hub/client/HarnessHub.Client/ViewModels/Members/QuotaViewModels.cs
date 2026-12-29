@@ -96,7 +96,7 @@ public sealed class QuotaSourceViewModel
     {
         ConnectorId = source.ConnectorId;
         var snapshot = source.Snapshot;
-        HarnessName = string.IsNullOrWhiteSpace(source.HarnessName) ? null : source.HarnessName;
+        HarnessName = string.IsNullOrWhiteSpace(source.HarnessName) ? null : QuotaText.Brand(source.HarnessName) ?? source.HarnessName;
         Plan = string.IsNullOrWhiteSpace(snapshot.Plan) ? null : snapshot.Plan;
         IsLive = source.Live;
         var staleAfter = snapshot.StaleAfterSeconds is { } seconds and > 0 ? TimeSpan.FromSeconds(seconds) : DefaultStale;
@@ -220,6 +220,16 @@ public sealed class QuotaMeterViewModel
 public static class QuotaText
 {
     private static string[] Weekdays => [Loc.T("Member.0365"), Loc.T("Member.0366"), Loc.T("Member.0367"), Loc.T("Member.0368"), Loc.T("Member.0369"), Loc.T("Member.0370"), Loc.T("Member.0371")];
+
+    internal static string? Brand(string? identity) => identity?.Trim().ToLowerInvariant() switch
+    {
+        "deepseek" or "deepseek harness" or "deepseek-harness-acp" or "deepseek-harness" or "dsh-acp" => "DeepSeek",
+        "codex-app-server" => "Codex",
+        "claude-code" => "Claude Code",
+        "minimax-code" => "MiniMax Code",
+        "antigravity" or "antigravity-cli" => "Antigravity",
+        _ => null
+    };
 
     public static double? Parse(string? value) =>
         value is not null && double.TryParse(value, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var parsed)

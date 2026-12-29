@@ -12,10 +12,10 @@ using HarnessHub.Client.Localization;
 namespace HarnessHub.Client.Controls;
 
 // A CollectionView shared by two pickers would filter both and invalidate the other selection.
-public sealed class FontListViewConverter : IValueConverter
+public sealed class PickerListViewConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
-        new ListCollectionView((IList)value);
+        new ListCollectionView(value as IList ?? ((IEnumerable)value).Cast<object>().ToArray());
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
         throw new NotSupportedException();
@@ -36,7 +36,7 @@ public sealed class FontPreviewConverter : IValueConverter
         throw new NotSupportedException();
 }
 
-/// <summary>Filters the font list independently of the currently realized rows.</summary>
+/// <summary>Filters labeled choices independently of the currently realized rows.</summary>
 public partial class ComboBoxFilter : UserControl
 {
     public static readonly DependencyProperty IsFilterEnabledProperty = DependencyProperty.RegisterAttached(
@@ -44,6 +44,18 @@ public partial class ComboBoxFilter : UserControl
 
     public static bool GetIsFilterEnabled(DependencyObject element) => (bool)element.GetValue(IsFilterEnabledProperty);
     public static void SetIsFilterEnabled(DependencyObject element, bool value) => element.SetValue(IsFilterEnabledProperty, value);
+
+    public static readonly DependencyProperty SearchHintProperty = DependencyProperty.RegisterAttached(
+        "SearchHint", typeof(string), typeof(ComboBoxFilter));
+
+    public static string? GetSearchHint(DependencyObject element) => (string?)element.GetValue(SearchHintProperty);
+    public static void SetSearchHint(DependencyObject element, string? value) => element.SetValue(SearchHintProperty, value);
+
+    public static readonly DependencyProperty IsFontPickerProperty = DependencyProperty.RegisterAttached(
+        "IsFontPicker", typeof(bool), typeof(ComboBoxFilter), new PropertyMetadata(false));
+
+    public static bool GetIsFontPicker(DependencyObject element) => (bool)element.GetValue(IsFontPickerProperty);
+    public static void SetIsFontPicker(DependencyObject element, bool value) => element.SetValue(IsFontPickerProperty, value);
 
     public static readonly DependencyProperty IsCandidateProperty = DependencyProperty.RegisterAttached(
         "IsCandidate", typeof(bool), typeof(ComboBoxFilter), new PropertyMetadata(false));
@@ -153,17 +165,17 @@ public partial class ComboBoxFilter : UserControl
     {
         if (!owner.IsDropDownOpen) return;
         var query = FontSearchBox.Text.Trim();
-        var systemLabel = Loc.T("Settings.FontSystemDefault");
-        bool Matches(string name) => (name.Length == 0 ? systemLabel : name)
+        var emptyLabel = GetIsFontPicker(owner) ? Loc.T("Settings.FontSystemDefault") : string.Empty;
+        bool Matches(object item) => (item.ToString() is { Length: > 0 } name ? name : emptyLabel)
             .Contains(query, StringComparison.CurrentCultureIgnoreCase);
 
         // Keep the saved selection in the view even when it does not match. Only hide its row,
         // otherwise ComboBox clears SelectedItem and writes back through the two-way binding.
-        var selected = owner.SelectedItem as string;
+        var selected = owner.SelectedItem;
         var hide = selected is not null && !Matches(selected);
         owner.SetValue(HideSelectionProperty, hide);
         if (query.Length > 0)
-            owner.Items.Filter = item => Equals(item, selected) || Matches((string)item);
+            owner.Items.Filter = item => Equals(item, selected) || Matches(item);
         else if (owner.Items.Filter is not null)
             owner.Items.Filter = null;
 

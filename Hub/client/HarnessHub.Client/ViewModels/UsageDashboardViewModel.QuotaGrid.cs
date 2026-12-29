@@ -24,7 +24,9 @@ public sealed record UsageQuotaPool(
     Guid ConnectorId, string Name, string Owner, string Detail, IReadOnlyList<UsageQuotaBalance> Balances,
     IReadOnlyList<UsageQuotaPeriod> Periods, string Status)
 {
-    public string DisplayName { get; init; } = Name;
+    public string? ReceiverLabel { get; init; }
+    public string Prefix { get; init; } = Owner == Name ? "" : $"{Owner} · ";
+    public string DisplayName => Prefix + Name;
     public bool HasPeriodStatus => Periods.Count > 0 && Status.Length != 0;
     public bool HasStandaloneStatus => Periods.Count == 0 && Status.Length != 0;
 
@@ -67,14 +69,21 @@ public sealed partial class UsageDashboardViewModel
             if (selected is null || selected == item.AgentId)
                 pools.Add(new(item.ConnectorId, item.HarnessName, quotaFriends[item.AgentId].Name,
                     $"{quotaFriends[item.AgentId].Name} · {FormatReceiverDisplayName(item.HarnessName, item.DisplayTag)}",
-                    [], [], Loc.T("Usage.Quota.UnreportedTag")));
+                    [], [], Loc.T("Usage.Quota.UnreportedTag")) { ReceiverLabel = item.DisplayTag });
 
-        var duplicateNames = pools.GroupBy(p => p.Name).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
-        for (int i = 0; i < pools.Count; i++)
+        // Resolve duplicate labels before sorting so the same receiver keeps its caption.
+        foreach (var peers in pools.Select((pool, index) => (pool, index))
+                     .GroupBy(item => (item.pool.Owner, item.pool.Name)).Where(group => group.Count() > 1))
         {
-            var pool = pools[i];
-            if (duplicateNames.Contains(pool.Name))
-                pools[i] = pool with { DisplayName = $"{pool.Name} · {pool.Owner}" };
+            var ordinal = 0;
+            foreach (var (pool, index) in peers.OrderBy(item => item.pool.ConnectorId))
+            {
+                ordinal++;
+                var tag = pool.ReceiverLabel;
+                if (string.IsNullOrEmpty(tag) || peers.Count(other => other.pool.ReceiverLabel == tag) > 1)
+                    tag = $"#{ordinal}";
+                pools[index] = pool with { Prefix = $"{pool.Owner} / {tag} · " };
+            }
         }
         QuotaPools = QuotaGridOrder == UsageQuotaGridOrder.Default
             ? pools : pools.OrderBy(p => p.SortValue(QuotaGridOrder)).ToArray();
@@ -149,7 +158,8 @@ public sealed partial class UsageDashboardViewModel
             var name = key.Length == 0 ? item.HarnessName
                 : snapshot.Meters.Any(m => m.LabelSubject == key && m.LabelKey is "group_five_hours" or "group_weekly")
                     ? key : $"{item.HarnessName} · {key}";
-            pools.Add(new(item.ConnectorId, name, quotaFriends[item.AgentId].Name, detail, amounts, periods, string.Join(" · ", notes.Distinct())));
+            pools.Add(new(item.ConnectorId, name, quotaFriends[item.AgentId].Name, detail, amounts, periods,
+                string.Join(" · ", notes.Distinct())) { ReceiverLabel = item.DisplayTag });
         }
 
         static string GroupName(ReceiverQuotaMeter meter) => meter.LabelKey is

@@ -50,6 +50,9 @@ internal static partial class UsageDashboardChecks
             Pump(vm.RefreshQuotasAsync());
             Assert(vm.QuotaPools.Count == 8 && vm.QuotaPools.Count(p => p.Name == "Codex") == 2,
                 "connector duplicates or unrelated accounts merged");
+            var codex = vm.QuotaPools.Where(p => p.Name == "Codex").ToArray();
+            Assert(codex.All(p => p.DisplayName.StartsWith("小岚", StringComparison.Ordinal))
+                && codex.Select(p => p.DisplayName).Distinct().Count() == 2, "Same-friend receivers must remain distinguishable");
             var gemini = vm.QuotaPools.Single(p => p.Name == "Gemini");
             Assert(gemini.Periods.Count == 2 && gemini.Balances.Single().Value == "0"
                 && vm.QuotaPools.Single(p => p.Name == "Claude/GPT").Balances.Count == 0,

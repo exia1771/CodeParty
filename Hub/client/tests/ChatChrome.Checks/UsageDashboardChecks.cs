@@ -10,6 +10,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels;
@@ -190,9 +191,8 @@ internal static partial class UsageDashboardChecks
                 && barTip.Entries.Any(e => e.Label == "费用 (CNY)" && e.Value.StartsWith("CNY 50.69", StringComparison.Ordinal)),
                 "Ranking row missed structured RichTooltip with legend swatches, cache hit rate, or converted cost");
 
-            Assert(currencyCombo.IsVisible && currencyCombo.Items.Count == 3 && Equals(currencyCombo.SelectedItem, "CNY")
-                && currencyCombo.Tag is HarnessHub.Client.Controls.HubIcon { Kind: "Wallet" },
-                "The primary currency selector must show the wallet icon and active currency");
+            Assert(currencyCombo.IsVisible && currencyCombo.Items.Count == 3 && Equals(currencyCombo.SelectedItem, "CNY"),
+                "The primary currency selector must show the active currency");
             foreach (var box in new[] { timeCombo, friendCombo, modelCombo, currencyCombo })
                 CheckDropdownGap(box);
 
@@ -814,6 +814,9 @@ internal static partial class UsageDashboardChecks
 
     private static void CheckDropdownGap(ComboBox box)
     {
+        var count = box.Items.Count;
+        var original = box.SelectedItem;
+        var needle = box.Items.Cast<object>().First(item => !Equals(item, original));
         box.IsDropDownOpen = true;
         try
         {
@@ -828,12 +831,28 @@ internal static partial class UsageDashboardChecks
             var second = Row(1);
             var gap = second.TranslatePoint(default, first).Y - first.ActualHeight;
             Assert(Math.Abs(gap - 4) < 0.5, $"{box.Name} leaves {gap:0.##} DIP between highlighted rows");
+            var search = Descendants<TextBox>(box).Single(t => t.Name == "FontSearchBox");
+            var selected = (ComboBoxItem)box.ItemContainerGenerator.ContainerFromIndex(box.SelectedIndex);
+            Assert(search.IsVisible && box.Tag is null
+                && !((FrameworkElement)box.Template.FindName("FontPickerIcon", box)).IsVisible
+                && ((FrameworkElement)selected.Template.FindName("SelectedCheck", selected)).IsVisible
+                && PickerDropDown.GetIsJoined(box), $"{box.Name} must use the joined searchable picker without an icon");
+            search.Text = "no-such-dashboard-entry";
+            Drain();
+            Assert(ComboBoxFilter.GetHasNoMatches(box) && ComboBoxFilter.GetHideSelection(box)
+                && Equals(box.SelectedItem, original), $"{box.Name} lost the saved value on no match");
+            search.Text = needle.ToString()!.ToUpperInvariant();
+            Drain();
+            Assert(!ComboBoxFilter.GetHasNoMatches(box) && box.Items.Contains(needle)
+                && Equals(box.SelectedItem, original), $"{box.Name} should match the option's displayed label");
         }
         finally
         {
             box.IsDropDownOpen = false;
             Drain();
         }
+        Assert(box.Items.Count == count && Equals(box.SelectedItem, original) && !ComboBoxFilter.GetHideSelection(box),
+            $"{box.Name} did not restore the full list after dismissing search");
     }
 
     private static void VerifySharedFilters(FixedExchangeRateProvider rates)
@@ -2639,7 +2658,7 @@ internal static partial class UsageDashboardChecks
         Drain();
     }
 
-    private static void SaveWindow(Window window, string folder, string name)
+    private static void SaveWindow(Window window, string folder, string name, ComboBox? openPicker = null)
     {
         if (window.ActualWidth < 1 || window.ActualHeight < 1) return;
         Directory.CreateDirectory(folder);
@@ -2649,6 +2668,18 @@ internal static partial class UsageDashboardChecks
             (int)Math.Ceiling(window.ActualHeight * dpi.DpiScaleY),
             96 * dpi.DpiScaleX, 96 * dpi.DpiScaleY, PixelFormats.Pbgra32);
         bitmap.Render(window);
+        // WPF renders the dropdown in a separate HWND. Include its actual visual below the
+        // field in off-screen captures without capturing any other desktop windows.
+        if (openPicker is not null)
+        {
+            var popup = (Popup)openPicker.Template.FindName("PART_Popup", openPicker);
+            var list = (FrameworkElement)popup.Child;
+            var position = openPicker.TranslatePoint(new Point(0, openPicker.ActualHeight), window);
+            var layer = new DrawingVisual();
+            using (var drawing = layer.RenderOpen())
+                drawing.DrawRectangle(new VisualBrush(list), null, new Rect(position, list.RenderSize));
+            bitmap.Render(layer);
+        }
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
         using var file = File.Create(Path.Combine(folder, name));

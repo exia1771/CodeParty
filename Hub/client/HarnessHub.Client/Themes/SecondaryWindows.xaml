@@ -520,17 +520,20 @@
                                     <ScrollViewer x:Name="DropScroll" SnapsToDevicePixels="True" VerticalScrollBarVisibility="Auto">
                                         <ItemsPresenter x:Name="ItemsPresenter" KeyboardNavigation.DirectionalNavigation="Contained" />
                                     </ScrollViewer>
-                                    <TextBlock x:Name="FilterNoMatches" Visibility="Collapsed" Text="{loc:T Settings.FontSearchEmpty}"
+                                    <TextBlock x:Name="FilterNoMatches" Visibility="Collapsed" Text="{loc:T Picker.NoMatches}"
                                                Margin="8,6" TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextMuted}" />
                                 </Grid>
                             </Border>
                         </Popup>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="controls:ComboBoxFilter.IsFontPicker" Value="True">
+                            <Setter TargetName="FontPickerIcon" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="FilterNoMatches" Property="Text" Value="{loc:T Settings.FontSearchEmpty}" />
+                        </Trigger>
                         <Trigger Property="controls:ComboBoxFilter.IsFilterEnabled" Value="True">
                             <Setter TargetName="DropScroll" Property="CanContentScroll" Value="True" />
                             <Setter TargetName="DropScroll" Property="HorizontalScrollBarVisibility" Value="Disabled" />
-                            <Setter TargetName="FontPickerIcon" Property="Visibility" Value="Visible" />
                             <Setter TargetName="InlineFilter" Property="Content" Value="{Binding RelativeSource={RelativeSource TemplatedParent}}" />
                             <Setter TargetName="InlineFilter" Property="ContentTemplate">
                                 <Setter.Value>
@@ -580,6 +583,67 @@
         <Setter Property="controls:PickerDropDown.IsJoined" Value="True" />
         <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
         <Setter Property="FontSize" Value="{DynamicResource Size.MenuBody}" />
+    </Style>
+
+    <controls:PickerListViewConverter x:Key="PickerListView" />
+    <Style x:Key="Searchable.ComboBoxItem" TargetType="ComboBoxItem" BasedOn="{StaticResource Secondary.ComboBoxItem}">
+        <Setter Property="MinHeight" Value="30" />
+        <Setter Property="AutomationProperties.Name" Value="{Binding}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBoxItem">
+                    <Border x:Name="Row" Background="{TemplateBinding Background}" Margin="2,2"
+                            CornerRadius="6" Padding="8,4" BorderThickness="1" BorderBrush="Transparent">
+                        <DockPanel>
+                            <controls:HubIcon x:Name="SelectedCheck" DockPanel.Dock="Right" Kind="Check"
+                                              Width="12" Height="12" Margin="6,0,0,0" Visibility="Collapsed"
+                                              Foreground="{DynamicResource Brush.AccentStrong}" />
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                                              VerticalAlignment="Center"
+                                              TextElement.Foreground="{TemplateBinding Foreground}" />
+                        </DockPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                            <Setter TargetName="SelectedCheck" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="controls:ComboBoxFilter.IsCandidate" Value="True">
+                            <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                    <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource Self}}" Value="True" />
+                    <Condition Binding="{Binding (controls:ComboBoxFilter.HideSelection), RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="True" />
+                </MultiDataTrigger.Conditions>
+                <Setter Property="Visibility" Value="Collapsed" />
+            </MultiDataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="Searchable.ComboBox" TargetType="ComboBox" BasedOn="{StaticResource Settings.ComboBox}">
+        <Setter Property="IsSynchronizedWithCurrentItem" Value="False" />
+        <Setter Property="ItemsPanel">
+            <Setter.Value>
+                <ItemsPanelTemplate><VirtualizingStackPanel /></ItemsPanelTemplate>
+            </Setter.Value>
+        </Setter>
+        <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling" />
+        <Setter Property="VirtualizingPanel.CacheLength" Value="0" />
+        <Setter Property="ItemContainerStyle" Value="{StaticResource Searchable.ComboBoxItem}" />
+        <Setter Property="controls:ComboBoxFilter.IsFilterEnabled" Value="True" />
+        <Setter Property="MaxDropDownHeight" Value="305" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
     </Style>
 
     <!-- 主题感知可编辑下拉建议框：允许自由输入文本，下拉候选仅作建议，无弹出动画，浅/深色光标与聚焦描边与 FormTextBox 对齐 -->

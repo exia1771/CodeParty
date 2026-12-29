@@ -1398,7 +1398,6 @@
                             <Border Style="{StaticResource CardFlush}">
                                 <ItemsControl x:Name="FontOptions" ItemsSource="{Binding Settings.TextFonts}" AlternationCount="3" Focusable="False">
                                     <ItemsControl.Resources>
-                                        <controls:FontListViewConverter x:Key="FontListView" />
                                         <controls:FontPreviewConverter x:Key="FontPreview" />
                                         <DataTemplate x:Key="FontName">
                                             <TextBlock x:Name="FamilyName" Text="{Binding}" TextTrimming="CharacterEllipsis"
@@ -1409,68 +1408,19 @@
                                                 </DataTrigger>
                                             </DataTemplate.Triggers>
                                         </DataTemplate>
-                                        <Style x:Key="FontOption" TargetType="ComboBoxItem" BasedOn="{StaticResource Secondary.ComboBoxItem}">
-                                            <Setter Property="MinHeight" Value="30" />
-                                            <Setter Property="AutomationProperties.Name" Value="{Binding}" />
-                                            <Setter Property="Template">
-                                                <Setter.Value>
-                                                    <ControlTemplate TargetType="ComboBoxItem">
-                                                        <Border x:Name="Row" Background="{TemplateBinding Background}" Margin="2,1"
-                                                                CornerRadius="6" Padding="8,4" BorderThickness="1" BorderBrush="Transparent">
-                                                            <DockPanel>
-                                                                <controls:HubIcon x:Name="SelectedCheck" DockPanel.Dock="Right" Kind="Check"
-                                                                                  Width="12" Height="12" Margin="6,0,0,0" Visibility="Collapsed"
-                                                                                  Foreground="{DynamicResource Brush.AccentStrong}" />
-                                                                <ContentPresenter Content="{TemplateBinding Content}"
-                                                                                  ContentTemplate="{StaticResource FontName}"
-                                                                                  VerticalAlignment="Center"
-                                                                                  TextElement.Foreground="{TemplateBinding Foreground}" />
-                                                            </DockPanel>
-                                                        </Border>
-                                                        <ControlTemplate.Triggers>
-                                                            <Trigger Property="IsHighlighted" Value="True">
-                                                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                                                            </Trigger>
-                                                            <Trigger Property="IsSelected" Value="True">
-                                                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-                                                                <Setter TargetName="SelectedCheck" Property="Visibility" Value="Visible" />
-                                                            </Trigger>
-                                                            <Trigger Property="controls:ComboBoxFilter.IsCandidate" Value="True">
-                                                                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
-                                                            </Trigger>
-                                                        </ControlTemplate.Triggers>
-                                                    </ControlTemplate>
-                                                </Setter.Value>
-                                            </Setter>
+                                        <Style x:Key="FontOption" TargetType="ComboBoxItem" BasedOn="{StaticResource Searchable.ComboBoxItem}">
                                             <Style.Triggers>
-                                                <MultiDataTrigger>
-                                                    <MultiDataTrigger.Conditions>
-                                                        <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource Self}}" Value="True" />
-                                                        <Condition Binding="{Binding (controls:ComboBoxFilter.HideSelection), RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="True" />
-                                                    </MultiDataTrigger.Conditions>
-                                                    <Setter Property="Visibility" Value="Collapsed" />
-                                                </MultiDataTrigger>
                                                 <DataTrigger Binding="{Binding}" Value="">
                                                     <Setter Property="AutomationProperties.Name" Value="{loc:T Settings.FontSystemDefault}" />
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
-                                        <Style x:Key="FontPicker" TargetType="ComboBox" BasedOn="{StaticResource Settings.ComboBox}">
-                                            <Setter Property="ItemsSource" Value="{Binding Families, Converter={StaticResource FontListView}}" />
-                                            <Setter Property="IsSynchronizedWithCurrentItem" Value="False" />
-                                            <Setter Property="ItemsPanel">
-                                                <Setter.Value>
-                                                    <ItemsPanelTemplate><VirtualizingStackPanel /></ItemsPanelTemplate>
-                                                </Setter.Value>
-                                            </Setter>
-                                            <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling" />
-                                            <Setter Property="VirtualizingPanel.CacheLength" Value="0" />
+                                        <Style x:Key="FontPicker" TargetType="ComboBox" BasedOn="{StaticResource Searchable.ComboBox}">
+                                            <Setter Property="ItemsSource" Value="{Binding Families, Converter={StaticResource PickerListView}}" />
                                             <Setter Property="ItemTemplate" Value="{StaticResource FontName}" />
                                             <Setter Property="ItemContainerStyle" Value="{StaticResource FontOption}" />
-                                            <Setter Property="controls:ComboBoxFilter.IsFilterEnabled" Value="True" />
-                                            <Setter Property="MaxDropDownHeight" Value="305" />
-                                            <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
+                                            <Setter Property="controls:ComboBoxFilter.IsFontPicker" Value="True" />
+                                            <Setter Property="controls:ComboBoxFilter.SearchHint" Value="{loc:T Settings.FontSearch}" />
                                         </Style>
                                         <Style x:Key="FontCaption" TargetType="TextBlock">
                                             <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />

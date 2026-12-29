@@ -692,7 +692,7 @@ public sealed partial class UsageDashboardViewModel
                     .Select(item =>
                     {
                         var connector = activeConnectorsById[item.ConnectorId];
-                        var harnessName = ResolveHarnessName(item.Source.HarnessName, connector.HarnessName);
+                        var harnessName = ResolveHarnessName(item.Source.HarnessName, connector);
                         var displayTag = ResolveDisplayTag(connector.DisplayName, harnessName);
                         return item with { HarnessName = harnessName, DisplayTag = displayTag };
                     })
@@ -753,7 +753,7 @@ public sealed partial class UsageDashboardViewModel
         foreach (var (connectorId, (agentId, source)) in reportedSources)
         {
             activeConnectorsById.TryGetValue(connectorId, out var connector);
-            var harnessName = ResolveHarnessName(source.HarnessName, connector?.HarnessName);
+            var harnessName = ResolveHarnessName(source.HarnessName, connector);
             var displayTag = ResolveDisplayTag(connector?.DisplayName, harnessName);
             nextReported.Add(new CachedQuotaConnector(connectorId, agentId, harnessName, displayTag, source));
         }
@@ -767,7 +767,7 @@ public sealed partial class UsageDashboardViewModel
             {
                 if (reportedSources.ContainsKey(connector.ConnectorId)) continue;
                 if (nullQuotaAgentIds.Contains(connector.AgentId)) continue;
-                var harnessName = ResolveHarnessName(connector.HarnessName, null);
+                var harnessName = ResolveHarnessName(null, connector);
                 var displayTag = ResolveDisplayTag(connector.DisplayName, harnessName);
                 nextUnreported.Add(new CachedUnreportedConnector(connector.ConnectorId, connector.AgentId, harnessName, displayTag));
             }
@@ -786,11 +786,13 @@ public sealed partial class UsageDashboardViewModel
         RebuildQuotaProjection();
     }
 
-    private static string ResolveHarnessName(string? primary, string? fallback)
+    private static string ResolveHarnessName(string? primary, ConnectorView? connector)
     {
-        if (!string.IsNullOrWhiteSpace(primary)) return primary.Trim();
-        if (!string.IsNullOrWhiteSpace(fallback)) return fallback.Trim();
-        return Loc.T("Member.0357");
+        var name = string.IsNullOrWhiteSpace(primary) ? connector?.HarnessName?.Trim() : primary.Trim();
+        if (!string.IsNullOrWhiteSpace(name)) return QuotaText.Brand(name) ?? name;
+        // Legacy hand-paired connectors may have no harness name. A currency or a
+        // balance meter is not provider identity: several harnesses report both.
+        return QuotaText.Brand(connector?.EntryType) ?? QuotaText.Brand(connector?.DisplayName) ?? Loc.T("Member.0357");
     }
 
     private static string? ResolveDisplayTag(string? displayName, string harnessName)

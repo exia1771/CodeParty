@@ -61,11 +61,11 @@ internal static partial class UsageDashboardChecks
             SetPalette("Light");
             var snapshot = new DateTimeOffset(2026, 12, 29, 16, 0, 0, TimeSpan.Zero);
             vm.QuotaClock = () => snapshot;
-            string[] providers = ["Codex", "Antigravity", "DeepSeek", "MiniMax", "Claude Code"];
+            string[] providers = ["Codex", "Antigravity", "deepseek-harness-acp", "MiniMax", "Claude Code"];
             var connectors = providers.Select(name => new ConnectorView
             {
-                ConnectorId = Guid.NewGuid(), AgentId = Guid.NewGuid(), HarnessName = name, DisplayName = name,
-                EntryType = "mcp", Capabilities = [], ProjectAllowlist = []
+                ConnectorId = Guid.NewGuid(), AgentId = Guid.NewGuid(), HarnessName = name == "deepseek-harness-acp" ? null : name,
+                EntryType = name == "deepseek-harness-acp" ? "receiver" : "mcp", Capabilities = [], ProjectAllowlist = []
             }).ToArray();
             ReceiverQuotaMeter Period(string id, string percent, int minutes, string? group = null, bool weekly = false) => new()
             {
@@ -77,11 +77,13 @@ internal static partial class UsageDashboardChecks
             ReceiverQuotaMeter[][] quotas =
             [
                 [Period("codex", "28", 72)],
-                [Period("gemini", "91", 132, "Gemini"), Period("gemini_week", "98", 7680, "Gemini", true),
-                    Period("shared", "100", 230, "Claude/GPT"), Period("shared_week", "100", 6260, "Claude/GPT", true),
+                [Period("gemini_week", "97", 7680, "Gemini", true), Period("gemini", "87", 132, "Gemini"),
+                    Period("shared_week", "100", 6260, "Claude/GPT", true), Period("shared", "100", 230, "Claude/GPT"),
                     new() { Id = "ai_credits", Label = "AI 积分", LabelKey = "ai_credits", Kind = "credits",
                         Unit = "credits", Remaining = "0", Quality = "reported" }],
-                [Period("deepseek", "82", 192)], [Period("minimax", "45", 252)], []
+                [new() { Id = "balance_cny", Label = "余额", LabelKey = "balance", Kind = "balance",
+                    Unit = "currency", Currency = "CNY", Remaining = "5.78", Quality = "reported" }],
+                [Period("minimax", "45", 252)], []
             ];
             var agents = people.Select((p, i) => new AgentAdminView
             {
@@ -121,10 +123,26 @@ internal static partial class UsageDashboardChecks
                 && table.Items.Count == 5 && bars.Children.Count == 30, "preview totals or missing metrics changed");
             Assert(vm.QuotaPools.Select(p => p.Name).SequenceEqual(["Codex", "Gemini", "Claude/GPT", "DeepSeek", "MiniMax", "Claude Code"])
                 && vm.QuotaPools[1].Balances.Single().Value == "0" && vm.QuotaPools[^1].Status == Loc.T("Usage.Quota.UnreportedTag")
-                && Descendants<QuotaBar>((UsageQuotaGrid)window.FindName("QuotaGrid")).Count(b => b.ActualWidth > 0) == 7,
+                && vm.QuotaPools[1].DisplayName == "哈基米 · Gemini" && vm.QuotaPools[2].DisplayName == "哈基米 · Claude/GPT"
+                && vm.QuotaPools[3].DisplayName == "大肥鱼 · DeepSeek" && vm.QuotaPools[3].Balances.Single().Value == "CNY 5.78"
+                && Descendants<QuotaBar>((UsageQuotaGrid)window.FindName("QuotaGrid")).Count(b => b.ActualWidth > 0) == 6,
                 "preview quota grouping, reporting state or percentage bars changed");
             WaitFor(() => Descendants<Avatar>(table).Count(a => a.ImageSource != null) == 5, "five preview avatars");
             Capture("light");
+            var friends = (ComboBox)window.FindName("FriendSelector");
+            friends.IsDropDownOpen = true;
+            WaitFor(() => friends.ItemContainerGenerator.ContainerFromIndex(1) is ComboBoxItem { IsVisible: true },
+                "friend picker did not open");
+            var prompt = Descendants<TextBox>(friends).Single(box => box.Name == "FontSearchBox");
+            Assert(ComboBoxFilter.GetSearchHint(friends) == "搜索好友" && prompt.IsVisible, "Expected an inline friend search");
+            if (screenshots is not null) SaveWindow(window, screenshots, "usage-preview-picker.png", friends);
+            prompt.Text = "哈基";
+            Drain();
+            Assert(friends.Items.Contains(vm.FriendOptions.Single(f => f.DisplayName == "哈基米")) &&
+                ComboBoxFilter.GetHideSelection(friends) && vm.SelectedFriend.AgentId is null,
+                "Searching should not accidentally activate the matching friend");
+            friends.IsDropDownOpen = false;
+            Drain();
             var footer = (Border)window.FindName("LedgerTotal");
             Assert(footer.TranslatePoint(new Point(0, footer.ActualHeight), window).Y <= window.ActualHeight,
                 "The default 1140 x 890 sample must include the complete total row");

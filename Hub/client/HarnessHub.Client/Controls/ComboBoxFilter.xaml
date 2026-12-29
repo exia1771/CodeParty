@@ -1,13 +1,13 @@
 <UserControl x:Class="HarnessHub.Client.Controls.ComboBoxFilter"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}"
              Focusable="False" Loaded="OnLoaded" Unloaded="OnUnloaded">
     <Grid>
         <TextBox x:Name="FontSearchBox" Cursor="IBeam" MinHeight="0" Padding="0" VerticalContentAlignment="Center"
                  InputMethod.IsInputMethodEnabled="True" AutomationProperties.AutomationId="FontSearchBox"
-                 AutomationProperties.Name="{loc:T Settings.FontSearch}"
+                 AutomationProperties.Name="{Binding Path=(controls:ComboBoxFilter.SearchHint)}"
                  Foreground="{DynamicResource Brush.Text}" CaretBrush="{DynamicResource Brush.AccentStrong}"
                  SelectionBrush="{DynamicResource Brush.Accent}" FocusVisualStyle="{x:Null}">
             <TextBox.Template>
@@ -18,7 +18,7 @@
                 </ControlTemplate>
             </TextBox.Template>
         </TextBox>
-        <TextBlock x:Name="Placeholder" Margin="2,0,0,0" Text="{loc:T Settings.FontSearch}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False"
+        <TextBlock x:Name="Placeholder" Margin="2,0,0,0" Text="{Binding Path=(controls:ComboBoxFilter.SearchHint)}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False"
                    VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}">
             <TextBlock.Style>
                 <Style TargetType="TextBlock">
