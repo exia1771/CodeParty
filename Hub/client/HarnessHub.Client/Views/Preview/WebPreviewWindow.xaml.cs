@@ -46,20 +46,8 @@ public partial class WebPreviewWindow : Window
         model = new WebPreviewViewModel(target, options);
         DataContext = model;
 
-        if (opener is { IsLoaded: true })
-        {
-            Owner = opener;
-            ShowActivated = opener.ShowActivated;
-            ShowInTaskbar = true;
-        }
-
-        if (cascadeIndex > 0 && Owner is { IsLoaded: true } owner)
-        {
-            var step = 28 * (cascadeIndex % 6);
-            WindowStartupLocation = WindowStartupLocation.Manual;
-            Left = Math.Max(SystemParameters.VirtualScreenLeft + 16, owner.Left + (owner.ActualWidth - Width) / 2 + step);
-            Top = Math.Max(SystemParameters.VirtualScreenTop + 16, owner.Top + (owner.ActualHeight - Height) / 2 + step);
-        }
+        WindowMonitor.PlaceIndependentWindow(this, opener, 28 * (cascadeIndex % 6));
+        FollowCaller(opener);
 
         model.PropertyChanged += OnModelPropertyChanged;
         model.PreviewReloadRequested += OnPreviewReloadRequested;
@@ -114,15 +102,29 @@ public partial class WebPreviewWindow : Window
         if (windows.TryGetValue(target.Key, out var existing))
         {
             existing.model.ApplyOpenOptions(resolvedOptions);
-            OwnedWindowFocus.Reopen(existing, opener);
+            existing.FollowCaller(opener);
+            OwnedWindowFocus.ActivateAndFocus(existing, opener);
             return existing;
         }
 
         var window = new WebPreviewWindow(target, resolvedOptions, opener, windows.Count);
         windows[target.Key] = window;
         window.Show();
+        OwnedWindowFocus.ActivateAndFocus(window, opener);
         return window;
     }
+
+    // Follow the latest chat's lifetime without coupling the windows' z-order or minimization.
+    private void FollowCaller(Window? caller)
+    {
+        if (caller is not { IsLoaded: true } || ReferenceEquals(caller, this)) return;
+        if (OwnedWindowFocus.GetReturnTarget(this) is { } previous) previous.Closed -= OnCallerClosed;
+        OwnedWindowFocus.SetReturnTarget(this, caller);
+        ShowActivated = caller.ShowActivated;
+        caller.Closed += OnCallerClosed;
+    }
+
+    private void OnCallerClosed(object? sender, EventArgs args) => Close();
 
     /// <summary>Closes all currently open preview windows (helper for shutdown or tests).</summary>
     public static void CloseAll()
@@ -522,6 +524,7 @@ public partial class WebPreviewWindow : Window
     private void OnWindowClosed(object? sender, EventArgs args)
     {
         closed = true;
+        if (OwnedWindowFocus.GetReturnTarget(this) is { } caller) caller.Closed -= OnCallerClosed;
         frameSource?.RemoveHook(WndProc);
         frameSource = null;
         model.PropertyChanged -= OnModelPropertyChanged;

@@ -19,9 +19,11 @@ using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Preview;
 using HarnessHub.Client.ViewModels.Resources;
+using HarnessHub.Client.Views;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Preview;
 using HarnessHub.Client.Views.Resources;
+using HarnessHub.Client.Views.Shell;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Receivers;
 
@@ -56,6 +58,7 @@ internal static class WebPreviewChecks
             CheckMimeTypes(tempRoot);
             CheckReceiverCrossLanguageFixture();
             var (htmlPath, hhwebPath, workspaceDir) = CheckArtifactValidationAndMaterialization(tempRoot);
+            CheckHtmlPreviewWindowOrder(htmlPath);
             CheckExports(tempRoot, htmlPath, hhwebPath);
             CheckGalleryWebCards(tempRoot, htmlPath, hhwebPath, screenshots);
             CheckChatViewStandaloneCollapsibleHtmlCards(htmlPath, hhwebPath, screenshots);
@@ -329,6 +332,122 @@ internal static class WebPreviewChecks
                && File.Exists(Path.Combine(savedDir, "assets", "style.css"))
                && File.Exists(Path.Combine(savedDir, "assets", "app.js")),
             "SaveArtifactFolder did not unpack the complete directory structure");
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint GetWindow(nint handle, uint command);
+
+    private static bool IsAbove(Window front, Window back)
+    {
+        const uint Previous = 3; // GW_HWNDPREV
+        var frontHandle = new System.Windows.Interop.WindowInteropHelper(front).Handle;
+        var backHandle = new System.Windows.Interop.WindowInteropHelper(back).Handle;
+        for (var handle = GetWindow(backHandle, Previous); handle != 0; handle = GetWindow(handle, Previous))
+            if (handle == frontHandle) return true;
+        return false;
+    }
+
+    private static void CheckHtmlPreviewWindowOrder(string htmlPath)
+    {
+        using var fixture = Phase1MainWindowFixture.Open(width: 1080, height: 760, railExpanded: false);
+        var main = fixture.Window;
+        main.ShowActivated = true;
+        WebCardPreviewRenderer.RendererOverride = new SyntheticCardSnapshotRenderer();
+        var chat = fixture.Shell.Groups[1];
+        var html = new MessageAttachmentViewModel("file", "demo.html", "text/html",
+            new FileInfo(htmlPath).Length, null, null, htmlPath, null);
+        chat.AppendTimeline(new MessageItemViewModel(null, "", DateTimeOffset.Now)
+            { MessageId = Guid.NewGuid(), Attachments = [html] }, DateTimeOffset.Now);
+        fixture.Shell.SelectedGroup = chat;
+        var pop = new ChatWindow(new ChatWindowViewModel(fixture.Shell, chat))
+            { Width = 900, Height = 660, ShowInTaskbar = false };
+        pop.Show();
+
+        WebPreviewWindow OpenFrom(Window caller, string buttonName)
+        {
+            caller.Activate();
+            Button? CardButton() => Descendants<Button>(caller).FirstOrDefault(b => b.IsVisible
+                && b.Name == buttonName && ReferenceEquals(b.DataContext, html));
+            WaitFor(() => caller.IsActive && CardButton() is not null, timeoutMs: 10000,
+                describe: () => $"{caller.GetType().Name}: active={caller.IsActive}, image={html.HasInlinePreviewImage}, button={CardButton() is not null}");
+            ((IInvokeProvider)new ButtonAutomationPeer(CardButton()!).GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitFor(() => WebPreviewWindow.OpenCount == 1);
+            var preview = Application.Current.Windows.OfType<WebPreviewWindow>().Single();
+            WaitFor(() => preview.IsActive && preview.WindowState != WindowState.Minimized && !preview.ViewModel.IsLoading
+                && (preview.ViewModel.IsRuntimeUnavailable || preview.NavigationCompletedCountForTest > 0),
+                timeoutMs: 15000, describe: () => $"HTML preview active={preview.IsActive}, navigations={preview.NavigationCompletedCountForTest}");
+            Drain();
+            Assert(preview.Owner is null && preview.ShowInTaskbar && !preview.Topmost
+                && OwnedWindowFocus.GetReturnTarget(preview) == caller && IsAbove(preview, caller),
+                "HTML preview was not independent of its caller");
+            caller.Activate();
+            WaitFor(() => caller.IsActive && !preview.IsActive && IsAbove(caller, preview),
+                describe: () => $"{caller.GetType().Name}: active={caller.IsActive}, preview active={preview.IsActive}, caller above={IsAbove(caller, preview)}");
+            Assert(preview.IsVisible && preview.WindowState != WindowState.Minimized, "blur hid the HTML preview");
+            return preview;
+        }
+
+        try
+        {
+            var preview = OpenFrom(pop, "WebCardCanvasButton");
+            preview.WindowState = WindowState.Minimized;
+            Assert(ReferenceEquals(preview, OpenFrom(main, "WebPopOutButton")), "HTML preview was duplicated on reopen");
+            pop.Close();
+            Drain();
+            Assert(preview.IsVisible, "closing the previous chat closed the reused preview");
+            CheckTwoPreviewWindows(main, preview);
+            main.Close();
+            Drain();
+            Assert(!preview.IsVisible && WebPreviewWindow.OpenCount == 0, "closing the latest caller leaked its preview");
+            Console.WriteLine("PASS: HTML preview opens and reopens independently, yields z-order and follows the latest caller");
+        }
+        finally
+        {
+            if (pop.IsLoaded) pop.Close();
+            pop.ViewModel.Detach();
+            WebPreviewWindow.CloseAll();
+            WebCardPreviewRenderer.RendererOverride = null;
+            WebCardPreviewRenderer.ResetForTests();
+        }
+    }
+
+    private static void CheckTwoPreviewWindows(MainWindow main, WebPreviewWindow preview)
+    {
+        main.WindowState = WindowState.Maximized;
+        main.Activate();
+        WaitFor(() => main.IsActive && main.WindowState == WindowState.Maximized && IsAbove(main, preview));
+        var rail = (GroupRail)main.FindName("Rail");
+        var usageButton = (Button)rail.FindName("UsageDashboardAction");
+        Drain();
+        usageButton.Command.Execute(usageButton.CommandParameter);
+        WaitFor(() => Application.Current.Windows.OfType<UsageDashboardWindow>().Any(window => window.IsActive),
+            timeoutMs: 12000, describe: () => $"usage count={Application.Current.Windows.OfType<UsageDashboardWindow>().Count()}, main active={main.IsActive}, preview active={preview.IsActive}");
+        var usage = Application.Current.Windows.OfType<UsageDashboardWindow>().Single();
+
+        void VerifyOrder(Window first, Window second, Window third)
+        {
+            Drain();
+            Assert(first.IsActive && IsAbove(first, second) && IsAbove(second, third)
+                && main.WindowState == WindowState.Maximized && preview.IsVisible && usage.IsVisible
+                && preview.WindowState == WindowState.Normal && usage.WindowState == WindowState.Normal,
+                $"expected windows from front to back: {first.GetType().Name}, {second.GetType().Name}, {third.GetType().Name}");
+        }
+
+        try
+        {
+            // Opening Usage from the foreground main window differs from switching directly between two tools.
+            VerifyOrder(usage, main, preview);
+            preview.Activate();
+            VerifyOrder(preview, usage, main);
+            usage.Activate();
+            VerifyOrder(usage, preview, main);
+            preview.Activate();
+            VerifyOrder(preview, usage, main);
+            main.Activate();
+            VerifyOrder(main, preview, usage);
+            Console.WriteLine("PASS: HTML and Usage switch in front of the maximized main window until it is activated");
+        }
+        finally { usage.Close(); }
     }
 
     private static void CheckGalleryWebCards(string tempRoot, string htmlPath, string hhwebPath, string? screenshots)
@@ -1121,7 +1240,8 @@ internal static class WebPreviewChecks
                 var same = WebPreviewWindow.Open(new VerifiedDirectoryPreviewTarget("verified-dir-check", parsed.Title, materialized.RootDirectory, parsed.Entry, parsed.Revision),
                     new WebPreviewOpenOptions(WebPreviewTab.Source), caller);
                 Assert(ReferenceEquals(same, window) && WebPreviewWindow.OpenCount == 1 && window.ViewModel.IsSourceTab
-                    && same.Owner == caller, "re-opening the same key should adopt the new caller and apply the requested tab");
+                    && same.Owner is null && !same.Topmost && OwnedWindowFocus.GetReturnTarget(same) == caller,
+                    "re-opening the same key should track the caller without native ownership and apply the requested tab");
             }
             finally { caller.Close(); }
 

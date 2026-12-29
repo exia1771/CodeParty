@@ -10,7 +10,7 @@
         xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
         Title="{Binding WindowTitle}"
         Width="1040" Height="760" MinWidth="460" MinHeight="420"
-        WindowStyle="SingleBorderWindow" ResizeMode="CanResize" WindowStartupLocation="CenterOwner"
+        WindowStyle="SingleBorderWindow" ResizeMode="CanResize" WindowStartupLocation="CenterScreen"
         behaviors:HubWindowChrome.IsEnabled="True"
         behaviors:HubWindowChrome.UseBackdrop="False"
         FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
