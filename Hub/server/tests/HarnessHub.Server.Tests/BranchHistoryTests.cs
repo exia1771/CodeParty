@@ -34,6 +34,7 @@ public sealed class BranchHistoryTests(ServerTestFixture fixture) : IClassFixtur
         Assert.Equal(0, clear.Data.MessageCount);
         Assert.Empty((await Queries.GetMessagesAsync(project, null, null)).Items);
         Assert.Empty((await Queries.GetBranchMessagesAsync(project, branch, null, null)).Items);
+        Assert.Empty((await Queries.GetTimelineMessagesAsync(project, branch, null)).Items);
         Assert.Empty((await Queries.SearchMessagesAsync(project, "erased", null)).Items);
         var missing = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Queries.GetMessageAsync(project, old.MessageId));
         Assert.Equal(BusinessErrorCodes.NotFound, missing.Code);

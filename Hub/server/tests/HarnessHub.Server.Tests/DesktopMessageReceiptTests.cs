@@ -65,6 +65,11 @@ public sealed class DesktopMessageReceiptTests(ServerTestFixture fixture) : ICla
         var serializedPage = JsonSerializer.SerializeToElement(optedInPage, HarnessJson.Options);
         Assert.False(serializedPage.TryGetProperty("event_cursor", out _));
 
+        var timeline = await query.GetTimelineMessagesAsync(project, null, null);
+        Assert.Equal(optedInPage.EventCursor, timeline.EventCursor);
+        var timelineCard = Assert.Single(timeline.Items, item => item.MessageId == created.MessageId);
+        Assert.Equal(answered.Data.Version, timelineCard.DesktopInteraction?.Version);
+
         // Batch point lookup carries ClientMessageId, DesktopInteraction cards, and the same-tx EventCursor.
         var batch = await query.GetMessagesByIdsAsync(project, [created.MessageId, Guid.NewGuid()]);
         Assert.NotNull(batch.EventCursor);
@@ -226,6 +231,12 @@ public sealed class DesktopMessageReceiptTests(ServerTestFixture fixture) : ICla
         var page = await queries.GetMessagesAsync(world.Project.ProjectId, null, null);
         Assert.Equal(first.ClientId, page.Items.Single(message => message.MessageId == first.Id).ClientMessageId);
         Assert.Equal(second.ClientId, page.Items.Single(message => message.MessageId == second.Id).ClientMessageId);
+        Assert.DoesNotContain(page.Items, message => message.MessageId == reply.Id);
+        var timeline = await queries.GetTimelineMessagesAsync(world.Project.ProjectId, world.Project.ActiveBranchId, null);
+        var timelineReply = Assert.Single(timeline.Items, message => message.MessageId == reply.Id);
+        Assert.Equal(reply.ClientId, timelineReply.ClientMessageId);
+        Assert.Equal(first.Id, timelineReply.ReplyToMessageId);
+        Assert.Equal("synthetic.png", Assert.Single(timelineReply.Attachments).Name);
         var replies = await queries.GetMessagesAsync(world.Project.ProjectId, null, first.Id);
         Assert.Equal(reply.ClientId, replies.Items.Single(message => message.MessageId == reply.Id).ClientMessageId);
         Assert.Equal(first.ClientId, (await queries.GetMessageAsync(world.Project.ProjectId, first.Id)).ClientMessageId);

@@ -27,6 +27,10 @@ public interface IQueryService
     /// <summary>Desktop-only history of a specified live branch. Does not activate it or notify Harnesses.</summary>
     Task<PageResult<MessageView>> GetBranchMessagesAsync(Guid projectId, Guid branchId, string? before, Guid? threadId, CancellationToken cancellationToken = default);
 
+    /// <summary>Desktop-only chronological page of roots and replies. A null branch selects the active branch.</summary>
+    Task<PageResult<MessageView>> GetTimelineMessagesAsync(Guid projectId, Guid? branchId, string? before, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Flat message timeline is unavailable.");
+
     /// <summary>Desktop message marks for the supplied, currently loaded roots and their replies.</summary>
     Task<MessageMarkerPage> GetMessageMarkersAsync(Guid projectId, Guid? branchId, IReadOnlyList<Guid> rootIds, long? afterSequence,
         CancellationToken cancellationToken = default) => Task.FromResult(new MessageMarkerPage([], null));

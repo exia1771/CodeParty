@@ -259,10 +259,19 @@ public sealed partial class ProjectConnection
     private async Task<PageResult<MessageView>> ReadMessagesAsync(Guid? branch, string? before, Guid? thread, CancellationToken cancellationToken)
     {
         var version = activationVersion;
-        var page = await gateway.QueryAsync((queries, token) => branch is { } shown
-            ? queries.GetBranchMessagesAsync(projectId, shown, before, thread, token)
-            : queries.GetMessagesAsync(projectId, before, thread, token), cancellationToken);
+        var flatPage = thread is null && group.FlatMessageTimeline;
+        var page = await gateway.QueryAsync((queries, token) =>
+            flatPage
+                ? queries.GetTimelineMessagesAsync(projectId, branch, before, token)
+                : branch is { } shown
+                    ? queries.GetBranchMessagesAsync(projectId, shown, before, thread, token)
+                    : queries.GetMessagesAsync(projectId, before, thread, token), cancellationToken);
         if (branch != ShownBranchId || version != activationVersion) throw new OperationCanceledException(cancellationToken);
+        if (thread is not null && group.UnconfirmedTimelineMessages.Count > 0)
+        {
+            foreach (var reply in page.Items.Where(item => item.ParentMessageId == thread && InShownBranch(item)))
+                ConfirmLocalMessage(group.UnconfirmedTimelineMessages, reply);
+        }
         return page;
     }
 
@@ -562,6 +571,7 @@ public sealed partial class ProjectConnection
         group.ReplyTarget = null;
         group.BeginHistoryLoad(historyLoadOwner);
         historicalAuthors.Clear();
+        timelineReferences.Clear();
         group.ResetTimeline(ShownBranchId);
         group.ClearReplyCues();
         group.InvalidateMessageMarkers();

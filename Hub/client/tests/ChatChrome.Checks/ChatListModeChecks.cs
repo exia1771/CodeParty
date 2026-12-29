@@ -34,6 +34,7 @@ internal static class ChatListModeChecks
 {
     internal static void CheckThreadChronology()
     {
+        CheckDeferredChatStream();
         var now = new DateTimeOffset(2026, 12, 12, 10, 0, 0, TimeSpan.Zero).ToLocalTime();
         var friend = WorkPanelChecks.Friend("Synthetic author", Colors.Teal, Colors.SteelBlue);
         var channel = new Channel();
@@ -71,6 +72,10 @@ internal static class ChatListModeChecks
                 var rows = view.VisibleRows.Where(r => r is MessageItemViewModel or ChatListActivityRowViewModel).ToArray();
                 Assert(rows.Take(5).SequenceEqual(new object[] { roots[0], roots[1], feed.Items.Single(), roots[2], first })
                     && rows.Count(r => r == first) == 1, "native replies or tools inherited the root's timeline position");
+                Assert(group.ChatItems.OfType<MessageItemViewModel>().Take(4).SequenceEqual([roots[0], roots[1], roots[2], first])
+                    && !first.IsChatChild && first.ChatRoot == roots[0] && first.ShowsChatRoot
+                    && !group.ChatItems.OfType<FlatThreadBarViewModel>().Any(),
+                    "legacy replies must appear in time order without a thread header");
             }
             VerifyOrder();
             roots[0].IsThreadFolded = true;
@@ -99,9 +104,76 @@ internal static class ChatListModeChecks
             Pause(200);
             Assert(view.VisibleRows[^1] == latest && Math.Abs(viewer.ScrollableHeight - viewer.VerticalOffset) <= 1,
                 "late native reply did not follow the end after returning to the bottom");
-            Console.WriteLine("PASS: mixed timeline order, folded and expanded replies, late inserts and resuming end follow");
+            // A newly loaded flat page takes precedence over a duplicate from the topic.
+            var copy = new MessageItemViewModel(friend, first.Body, first.CreatedAt)
+            {
+                MessageId = first.MessageId, ParentMessageId = roots[0].MessageId
+            };
+            group.InsertTimelineChronologically(copy, copy.CreatedAt);
+            Assert(group.ChatItems.OfType<MessageItemViewModel>().Single(m => m.MessageId == first.MessageId) == copy,
+                "a duplicate from the topic replaced the main timeline object");
+            group.FlatMessageTimeline = true;
+            var before = group.ChatItems.ToArray();
+            var outsidePage = Reply(162);
+            thread.Append(outsidePage);
+            Pause(100);
+            Assert(group.ChatItems.SequenceEqual(before) && !view.VisibleRows.OfType<MessageItemViewModel>().Contains(outsidePage),
+                "a popup-only reply appeared in the main timeline");
+            Console.WriteLine("PASS: mixed timeline order, duplicate replies, independent topic pages and end follow");
         }
         finally { window.Close(); }
+    }
+
+    private static void CheckDeferredChatStream()
+    {
+        var friend = WorkPanelChecks.Friend("Synthetic author", Colors.Teal, Colors.SteelBlue);
+        var channel = new Channel();
+        var group = new GroupViewModel("Timeline", "", [Colors.Teal], [friend], channel) { FlatMessageTimeline = true };
+        var now = DateTimeOffset.UtcNow;
+        var root = new MessageItemViewModel(null, "Root", now) { MessageId = Guid.NewGuid() };
+        var last = new MessageItemViewModel(friend, "Tail", now.AddSeconds(4)) { MessageId = Guid.NewGuid() };
+        group.AppendTimeline(root, now);
+        group.AppendTimeline(last, last.CreatedAt);
+        var rows = group.ChatItems;
+        var before = rows.ToArray();
+        var anchorRequests = 0;
+        ((HarnessHub.Client.Behaviors.ChatScroll.IScrollAnchorPolicy)rows).PreserveViewportRequested += _ => anchorRequests++;
+        var reply = new MessageItemViewModel(friend, "Reply", now.AddSeconds(1))
+        {
+            MessageId = Guid.NewGuid(), ParentMessageId = root.MessageId, ReplyToMessageId = root.MessageId
+        };
+        var after = new MessageItemViewModel(friend, "After", now.AddSeconds(5)) { MessageId = Guid.NewGuid() };
+        var action = ReceiverKeys.ActionId(Guid.NewGuid());
+        using (group.DeferChatStreamRefresh())
+        {
+            group.AppendTimeline(after, after.CreatedAt);
+            using (group.DeferChatStreamRefresh()) group.InsertTimelineChronologically(reply, reply.CreatedAt);
+            group.DefaultTurnAnchorResolver.SetTurnAttribution(null, friend.MembershipId!.Value, friend.AgentId!.Value,
+                action, reply.MessageId, reply.MessageId);
+            friend.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+                ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = action, StartedAt = now },
+                ReportedAt = now, ExpiresAt = now.AddMinutes(5)
+            }, true, now));
+            group.RefreshChatStream();
+            Assert(rows.SequenceEqual(before) && group.FindTimelineMessage(reply.MessageId.Value) == reply,
+                "batch published an intermediate projection or delayed the source index");
+        }
+        Assert(rows.OfType<MessageItemViewModel>().SequenceEqual([root, reply, last, after])
+            && reply.IsGroupStart && !after.IsGroupStart && reply.ChatRoot == root && anchorRequests == 1
+            && group.ChatStream.ActiveBubbles.Single(b => b.ActionId == action).AnchorRootMessageId == reply.MessageId,
+            "batch lost chronology, message grouping, scroll preservation or activity attribution");
+
+        var cards = Enumerable.Range(0, 3).Select(i => ApprovalRunChecks.Card(i)).ToArray();
+        foreach (var card in cards) group.Items.Add(card);
+        var run = group.TimelineItems.OfType<ApprovalRunViewModel>().Single();
+        var cardRoot = new MessageItemViewModel(null, "Approval", now) { MessageId = cards[0].MessageId };
+        group.Thread = new ThreadViewModel(cardRoot, group.Name, channel, _ => []);
+        group.RebindOpenThreadRoots();
+        Assert(!run.IsCardExpanded && group.Thread.TimelineRoot == run, "reading the topic expanded the approval group");
+        Assert(group.ResolveTimelineLocation(cards[0].MessageId)?.Target == cards[0] && run.IsCardExpanded,
+            "explicit card navigation did not reveal the approval");
     }
 
     internal static void CheckRenderWindow()

@@ -20,8 +20,6 @@ public sealed partial class GroupViewModel
     public ObservableCollection<ChatItemViewModel> TimelineItems => timelineItems;
     private readonly HashSet<InteractionCardViewModel> observedApprovalCards = [];
     private readonly Dictionary<Guid, ApprovalRunViewModel> approvalRuns = [];
-    private readonly Dictionary<ThreadViewModel, MessageItemViewModel> observedThreadRoots = [];
-    private readonly Dictionary<ThreadViewModel, List<ChatItemViewModel>> projectedThreadItems = [];
 
     private void InitializeApprovalRuns()
     {
@@ -38,200 +36,6 @@ public sealed partial class GroupViewModel
 
     private static bool IsApprovalCard(ChatItemViewModel item) => item is InteractionCardViewModel { IsToolApproval: true };
 
-    private void ObserveInlineThread(ThreadViewModel item)
-    {
-        if (observedThreadRoots.ContainsKey(item)) return;
-        observedThreadRoots[item] = item.Root;
-        item.Replies.CollectionChanged += OnInlineThreadRepliesChanged;
-        item.PropertyChanged += OnInlineThreadPropertyChanged;
-        item.Root.PropertyChanged += OnInlineThreadRootChanged;
-        SyncInlineThreadSlice(item, suppressInsertHold: true);
-    }
-
-    private void UnobserveInlineThread(ThreadViewModel item)
-    {
-        if (observedThreadRoots.Remove(item, out var root))
-        {
-            root.PropertyChanged -= OnInlineThreadRootChanged;
-        }
-        item.Replies.CollectionChanged -= OnInlineThreadRepliesChanged;
-        item.PropertyChanged -= OnInlineThreadPropertyChanged;
-        RemoveProjectedThreadItems(item);
-    }
-
-    private void OnInlineThreadPropertyChanged(object? sender, PropertyChangedEventArgs args)
-    {
-        if (sender is not ThreadViewModel item || !observedThreadRoots.ContainsKey(item)) return;
-        if (args.PropertyName == nameof(ThreadViewModel.Root))
-        {
-            if (observedThreadRoots.TryGetValue(item, out var previous) && !ReferenceEquals(previous, item.Root))
-            {
-                previous.PropertyChanged -= OnInlineThreadRootChanged;
-                observedThreadRoots[item] = item.Root;
-                item.Root.PropertyChanged += OnInlineThreadRootChanged;
-            }
-            SyncInlineThreadSlice(item, suppressInsertHold: true);
-        }
-        else if (args.PropertyName == nameof(ThreadViewModel.TimelineRoot))
-        {
-            SyncInlineThreadSlice(item, suppressInsertHold: true);
-        }
-    }
-
-    private void OnInlineThreadRootChanged(object? sender, PropertyChangedEventArgs args)
-    {
-        if (sender is not MessageItemViewModel root) return;
-        if (args.PropertyName is not (nameof(MessageItemViewModel.IsThreadExpanded) or nameof(MessageItemViewModel.IsThreadFolded)
-            or nameof(MessageItemViewModel.InlineThread) or null or "")) return;
-        foreach (var (item, trackedRoot) in observedThreadRoots)
-        {
-            if (ReferenceEquals(trackedRoot, root))
-            {
-                SyncInlineThreadSlice(item, suppressInsertHold: true);
-                break;
-            }
-        }
-    }
-
-    private void OnInlineThreadRepliesChanged(object? sender, NotifyCollectionChangedEventArgs args)
-    {
-        ThreadViewModel? owner = null;
-        foreach (var candidate in observedThreadRoots.Keys)
-        {
-            if (ReferenceEquals(candidate.Replies, sender))
-            {
-                owner = candidate;
-                break;
-            }
-        }
-        if (owner is null || !owner.Root.IsThreadExpanded) return;
-
-        // Fast O(1) append when a single reply arrives at the end of an already-projected thread.
-        if (args.Action == NotifyCollectionChangedAction.Add && args.NewItems?.Count == 1
-            && args.NewStartingIndex == owner.Replies.Count - 1
-            && !owner.IsPrepending
-            && projectedThreadItems.TryGetValue(owner, out var projected)
-            && projected.Count == owner.Replies.Count - 1)
-        {
-            var anchor = projected.Count > 0 ? projected[^1] : owner.TimelineRoot;
-            var anchorIndex = timelineItems.IndexOf(anchor);
-            if (anchorIndex >= 0)
-            {
-                var added = (ChatItemViewModel)args.NewItems[0]!;
-                var previousSuppress = timelineItems.SuppressInsertHold;
-                timelineItems.SuppressInsertHold = true;
-                try
-                {
-                    timelineItems.Insert(anchorIndex + 1, added);
-                    projected.Add(added);
-                }
-                finally { timelineItems.SuppressInsertHold = previousSuppress; }
-                return;
-            }
-        }
-
-        SyncInlineThreadSlice(owner, suppressInsertHold: !owner.IsPrepending);
-    }
-
-    private void RemoveProjectedThreadItems(ThreadViewModel item)
-    {
-        if (!projectedThreadItems.Remove(item, out var existing) || existing.Count == 0) return;
-        for (var i = existing.Count - 1; i >= 0; i--)
-        {
-            var idx = timelineItems.IndexOf(existing[i]);
-            if (idx >= 0) timelineItems.RemoveAt(idx);
-        }
-    }
-
-    private void SyncInlineThreadSlice(ThreadViewModel item, bool suppressInsertHold)
-    {
-        var expanded = ContainsInlineThread(item) && item.Root.IsThreadExpanded;
-        var rootIndex = expanded ? timelineItems.IndexOf(item.TimelineRoot) : -1;
-        if (!expanded || rootIndex < 0)
-        {
-            RemoveProjectedThreadItems(item);
-            return;
-        }
-
-        if (!projectedThreadItems.TryGetValue(item, out var existing))
-        {
-            existing = [];
-            projectedThreadItems[item] = existing;
-        }
-
-        // If TimelineRoot moved or multiple threads share a card root, find the exact slice position.
-        var desired = item.Replies;
-        var sliceStart = rootIndex + 1;
-        // Skip projected items of any earlier expanded thread sharing the same card TimelineRoot.
-        foreach (var other in inlineThreads.Values)
-        {
-            if (ReferenceEquals(other, item)) break;
-            if (ReferenceEquals(other.TimelineRoot, item.TimelineRoot) && projectedThreadItems.TryGetValue(other, out var otherProjected))
-            {
-                sliceStart += otherProjected.Count;
-            }
-        }
-
-        // Remove stale items that no longer belong to this thread, or that sit outside its slice.
-        var desiredSet = new HashSet<ChatItemViewModel>(desired, ReferenceEqualityComparer.Instance);
-        for (var i = existing.Count - 1; i >= 0; i--)
-        {
-            var stale = existing[i];
-            if (!desiredSet.Contains(stale))
-            {
-                var idx = timelineItems.IndexOf(stale);
-                if (idx >= 0)
-                {
-                    timelineItems.RemoveAt(idx);
-                    if (idx < sliceStart) sliceStart--;
-                }
-                existing.RemoveAt(i);
-            }
-        }
-
-        var previousSuppress = timelineItems.SuppressInsertHold;
-        timelineItems.SuppressInsertHold = suppressInsertHold;
-        try
-        {
-            for (var i = 0; i < desired.Count; i++)
-            {
-                var target = sliceStart + i;
-                var row = desired[i];
-                if (target < timelineItems.Count && ReferenceEquals(timelineItems[target], row)) continue;
-                var current = timelineItems.IndexOf(row);
-                if (current >= 0)
-                {
-                    timelineItems.Move(current, current < target ? target - 1 : target);
-                }
-                else
-                {
-                    timelineItems.Insert(target, row);
-                }
-            }
-        }
-        finally
-        {
-            timelineItems.SuppressInsertHold = previousSuppress;
-        }
-
-        existing.Clear();
-        existing.AddRange(desired);
-    }
-
-    internal bool TryGetExpandedThreadSpan(ThreadViewModel thread, out int rootIndex, out int lastIndex)
-    {
-        rootIndex = -1;
-        lastIndex = -1;
-        if (!thread.Root.IsThreadExpanded || !projectedThreadItems.TryGetValue(thread, out var projected) || projected.Count == 0)
-            return false;
-        rootIndex = timelineItems.IndexOf(thread.TimelineRoot);
-        if (rootIndex < 0) return false;
-        var last = timelineItems.IndexOf(projected[^1]);
-        if (last <= rootIndex) return false;
-        lastIndex = last;
-        return true;
-    }
-
     private void OnApprovalSourceChanged(object? sender, NotifyCollectionChangedEventArgs args)
     {
         if (IsPrependingHistory) return;
@@ -241,26 +45,23 @@ public sealed partial class GroupViewModel
             var added = (ChatItemViewModel)args.NewItems[0]!;
             ObserveApproval(added);
             if (!IsApprovalCard(added)) { timelineItems.Add(added); return; }
-            if (projectedThreadItems.Count == 0)
+            // The common all-settled tail needs no timeline-wide scan or projection rebuild.
+            if (CanGroupApproval(added) && timelineItems.LastOrDefault() is ApprovalRunViewModel trailing)
             {
-                // The common all-settled tail needs no timeline-wide scan or projection rebuild.
-                if (CanGroupApproval(added) && timelineItems.LastOrDefault() is ApprovalRunViewModel trailing)
-                {
-                    trailing.Reset([.. trailing.Cards, (InteractionCardViewModel)added]);
-                    RemapApprovalThread();
-                    return;
-                }
-                var start = Items.Count - 1;
-                while (start > 0 && IsApprovalCard(Items[start - 1])) start--;
-                var cards = Items.Skip(start).Cast<InteractionCardViewModel>().ToArray();
-                var next = new List<ChatItemViewModel>();
-                AppendApprovalSegment(next, cards);
-                var projectedStart = timelineItems.Count;
-                while (projectedStart > 0 && (IsApprovalCard(timelineItems[projectedStart - 1]) || timelineItems[projectedStart - 1] is ApprovalRunViewModel)) projectedStart--;
-                SyncApprovalProjection(next, projectedStart);
+                trailing.Reset([.. trailing.Cards, (InteractionCardViewModel)added]);
                 RemapApprovalThread();
                 return;
             }
+            var start = Items.Count - 1;
+            while (start > 0 && IsApprovalCard(Items[start - 1])) start--;
+            var cards = Items.Skip(start).Cast<InteractionCardViewModel>().ToArray();
+            var next = new List<ChatItemViewModel>();
+            AppendApprovalSegment(next, cards);
+            var projectedStart = timelineItems.Count;
+            while (projectedStart > 0 && (IsApprovalCard(timelineItems[projectedStart - 1]) || timelineItems[projectedStart - 1] is ApprovalRunViewModel)) projectedStart--;
+            SyncApprovalProjection(next, projectedStart);
+            RemapApprovalThread();
+            return;
         }
         RebuildApprovalRuns();
     }
@@ -316,32 +117,16 @@ public sealed partial class GroupViewModel
 
         RemapApprovalThreads(topLevel);
 
-        var next = new List<ChatItemViewModel>(topLevel.Count);
-        var nextProjected = new Dictionary<ThreadViewModel, List<ChatItemViewModel>>();
-        foreach (var row in topLevel)
-        {
-            next.Add(row);
-            foreach (var open in inlineThreads.Values)
-            {
-                if (!open.Root.IsThreadExpanded || !ReferenceEquals(open.TimelineRoot, row) || open.Replies.Count == 0) continue;
-                var list = new List<ChatItemViewModel>(open.Replies);
-                next.AddRange(list);
-                nextProjected[open] = list;
-            }
-        }
-
         var previousPrepending = timelineItems.IsPrependingHistory;
         timelineItems.IsPrependingHistory = IsPrependingHistory;
         try
         {
-            SyncApprovalProjection(next);
+            SyncApprovalProjection(topLevel);
         }
         finally
         {
             timelineItems.IsPrependingHistory = previousPrepending;
         }
-        projectedThreadItems.Clear();
-        foreach (var (key, list) in nextProjected) projectedThreadItems[key] = list;
     }
 
     private void SyncApprovalProjection(IReadOnlyList<ChatItemViewModel> next, int start = 0)
@@ -376,7 +161,7 @@ public sealed partial class GroupViewModel
         }
     }
 
-    public (ChatItemViewModel Outer, ChatItemViewModel Target)? ResolveTimelineLocation(Guid messageId)
+    public (ChatItemViewModel Outer, ChatItemViewModel Target)? ResolveTimelineLocation(Guid messageId, bool expandApproval = true)
     {
         foreach (var row in timelineItems)
         {
@@ -384,12 +169,12 @@ public sealed partial class GroupViewModel
             {
                 var card = run.Cards.FirstOrDefault(card => card.MessageId == messageId);
                 if (card is null) continue;
-                run.Expand();
+                if (expandApproval) run.Expand();
                 return (run, card);
             }
             if (row switch
             {
-                MessageItemViewModel message => !message.IsReply && message.MessageId == messageId,
+                MessageItemViewModel message => message.MessageId == messageId,
                 InteractionCardViewModel card => card.MessageId == messageId,
                 DecisionCardViewModel card => card.MessageId == messageId,
                 _ => false

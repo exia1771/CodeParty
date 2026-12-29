@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Windows.Input;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.Localization;
@@ -93,7 +94,7 @@ public sealed class ThreadViewModel : ObservableObject
                 }
             RaiseReplies();
         };
-        Root.PropertyChanged += OnRootChanged;
+        PropertyChangedEventManager.AddHandler(Root, OnRootChanged, nameof(MessageItemViewModel.ThreadSummary));
     }
 
     public MessageItemViewModel Root { get; private set; }
@@ -156,10 +157,10 @@ public sealed class ThreadViewModel : ObservableObject
     {
         if (ReferenceEquals(Root, root)) return;
         var folded = Root.IsThreadFolded;
-        Root.PropertyChanged -= OnRootChanged;
+        PropertyChangedEventManager.RemoveHandler(Root, OnRootChanged, nameof(MessageItemViewModel.ThreadSummary));
         Detach();
         Root = root;
-        Root.PropertyChanged += OnRootChanged;
+        PropertyChangedEventManager.AddHandler(Root, OnRootChanged, nameof(MessageItemViewModel.ThreadSummary));
         Attach();
         root.IsThreadFolded = folded;
         OnPropertyChanged(nameof(Root));
@@ -374,9 +375,6 @@ public sealed class ThreadViewModel : ObservableObject
         Send(Draft.Trim(), [], []);
     }
 
-    /// <summary>The thread can take a reply right now (the main composer answers into it).</summary>
-    internal bool CanSendNow => canSend();
-
     internal void ConfigureDeliveryRecovery(Func<bool> isAttached, Action<MessageItemViewModel> restore,
         Action<MessageItemViewModel, MessageItemViewModel?> restoreCanceled)
     {
@@ -466,10 +464,12 @@ public sealed class ThreadViewModel : ObservableObject
     /// <summary>Fills a reply's quote from the direct target message it answers; legacy null-target replies stay unquoted.</summary>
     private void Quote(MessageItemViewModel reply)
     {
+        reply.ChatRoot = Root;
         if (reply.ReplyToMessageId is not { } targetId) return;
         var target = replyById.GetValueOrDefault(targetId);
         if (target is null && Root.MessageId == targetId) target = Root;
-        reply.ReplyToText = target is not null ? QuoteOf(target) : Loc.T("Chat.0505");
+        if (target is not null) reply.ReplyToText = QuoteOf(target);
+        else reply.ReplyToText ??= Loc.T("Chat.0505");
     }
 
     private static string QuoteOf(MessageItemViewModel target) =>

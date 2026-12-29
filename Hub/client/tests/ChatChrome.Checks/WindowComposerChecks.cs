@@ -53,7 +53,7 @@ internal static class WindowComposerChecks
             CheckComposerAttachmentStrip(folder, screenshots);
             CheckDirectSendScroll(folder);
             CheckBubbleWidth(screenshots);
-            CheckStickyReplyCard(screenshots);
+            CheckReplyReference(screenshots);
             CheckEmojiLayoutStress(screenshots);
             CheckEmoji(screenshots);
             CheckUserCallName(screenshots);
@@ -715,42 +715,30 @@ internal static class WindowComposerChecks
         Console.WriteLine("PASS: colour emoji (COLR layers, ccmp sequences, text untouched for copy/selection, composer overlay on an opaque surface), system fallback to Segoe UI Emoji in every text font (emoji button removed)");
     }
 
-    /// <summary>Renders <paramref name="element"/> (optionally scaled); with <paramref name="crop"/>, the root is rendered — adorners
-    /// included — and cut to that element's bounds.</summary>
-    /// <summary>
-    /// The pinned replied-to card (StickyRoot): one line, every part on one centre line
-    /// (2026-11-08 Exia：“只需要显示一行就够了”“重新排版一下，现在高高下下的好丑”).
-    /// </summary>
-    private static void CheckStickyReplyCard(string? screenshots)
+    private static void CheckReplyReference(string? screenshots)
     {
-        var member = new MemberViewModel("Codex", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []) { AgentId = Guid.NewGuid() };
-        var group = new GroupViewModel("合成钉住回复", "", [Colors.CadetBlue, Colors.SteelBlue], [member], new CapturingChannel());
-        var root = new MessageItemViewModel(member, "@Claude Code Exia 已确定使用 Cloudflare Tunnel，让公司 Windows 连接\n\n任务文档已写好：\n- 第一项\n- 第二项", DateTimeOffset.Now)
-        { ReplyCount = 2 };
-        group.Append(root);
+        var member = new MemberViewModel("合成好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []);
+        var group = new GroupViewModel("合成回复", "", [Colors.CadetBlue, Colors.SteelBlue], [member], new CapturingChannel());
+        var root = new MessageItemViewModel(member, new string('长', 240), DateTimeOffset.Now)
+            { MessageId = Guid.NewGuid(), ReplyCount = 1 };
+        var reply = new MessageItemViewModel(member, "新回复", DateTimeOffset.Now.AddMinutes(1))
+            { MessageId = Guid.NewGuid(), ParentMessageId = root.MessageId, ChatRoot = root, ReplyToMessageId = root.MessageId };
+        group.Append(reply);
         var chat = new ChatView { DataContext = new ChatFixture(group) };
-        var window = new Window { Content = chat, Width = 760, Height = 480, ShowActivated = false, ShowInTaskbar = false, Title = "Synthetic sticky reply card" };
+        var window = new Window { Content = chat, Width = 480, Height = 540, ShowActivated = false, ShowInTaskbar = false };
         window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
         window.Show();
         try
         {
-            Drain();
-            var card = (FrameworkElement)chat.FindName("StickyRoot");
-            card.DataContext = root;
-            card.Visibility = Visibility.Visible;
-            Drain();
-            var jump = (Button)chat.FindName("StickyJump");
-            var row = (Panel)jump.Content;
-            var centres = row.Children.OfType<FrameworkElement>().Where(item => item.IsVisible)
-                .Select(item => item.TranslatePoint(new Point(0, item.ActualHeight / 2), card).Y).ToArray();
-            Assert(centres.Length >= 4 && centres.Max() - centres.Min() < 1.5,
-                $"pinned reply card parts are not on one centre line: {string.Join(", ", centres.Select(y => y.ToString("0.0")))}");
-            Assert(card.ActualHeight <= 46, $"pinned reply card is taller than one line ({card.ActualHeight:0.0})");
-            Settle(TimeSpan.FromMilliseconds(500)); // the card fades in when shown
-            if (screenshots is not null) SaveElement((FrameworkElement)window.Content, screenshots, "sticky-reply-card.png", 3, crop: card);
+            ChatSwitchCoverChecks.WaitReady((HarnessHub.Client.Controls.ChatHistoryHost)chat.FindName("MessageHistory"));
+            var link = Program.Descendants<Button>(chat).Single(button => button.Name == "ChatRootLink" && button.IsVisible);
+            Assert(link.ActualHeight is > 0 and <= 46 && link.ActualWidth <= chat.ChatColumnWidth
+                && link.TranslatePoint(new Point(link.ActualWidth, 0), chat).X <= chat.ActualWidth + 1,
+                "the root reference must stay on one line inside the reading column");
+            if (screenshots is not null) SaveElement((FrameworkElement)window.Content, screenshots, "chat-root-reference.png", 3, crop: link);
         }
         finally { window.Close(); }
-        Console.WriteLine("PASS: pinned reply card is one line with every part on one centre line");
+        Console.WriteLine("PASS: inline root preview remains a single line on narrow windows");
     }
 
     /// <summary>

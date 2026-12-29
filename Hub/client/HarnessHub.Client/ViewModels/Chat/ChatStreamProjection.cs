@@ -121,7 +121,7 @@ public sealed class ChatStreamProjection : IDisposable
     internal void RefreshActivities(IReadOnlyDictionary<TimelineActivityView, TimelineActivityView>? revisions)
     {
         if (disposed) return;
-        if (rebuilding || revisions is not { Count: > 0 } || CurrentBranchId() != trackedBranchId
+        if (rebuilding || group.IsChatStreamRefreshDeferred || revisions is not { Count: > 0 } || CurrentBranchId() != trackedBranchId
             || group.TurnAnchorResolver != group.DefaultTurnAnchorResolver)
         {
             Rebuild(activitiesOnly: true);
@@ -193,7 +193,7 @@ public sealed class ChatStreamProjection : IDisposable
         if (ReferenceEquals(sender, group.Items) && args.Action == NotifyCollectionChangedAction.Add
             && args.NewItems is [MessageItemViewModel] && args.NewStartingIndex == group.Items.Count - 1) return;
         Rebuild(messageAppended: ReferenceEquals(sender, group.TimelineItems)
-            && args.Action == NotifyCollectionChangedAction.Add && args.NewItems is [MessageItemViewModel { IsReply: false }]
+            && args.Action == NotifyCollectionChangedAction.Add && args.NewItems is [MessageItemViewModel]
             && args.NewStartingIndex == group.TimelineItems.Count - 1);
     }
 
@@ -240,7 +240,7 @@ public sealed class ChatStreamProjection : IDisposable
         // Only the member badges depend on background pages. Avoid rebuilding chat history.
         if (args.PropertyName is not (nameof(BackgroundTasksViewModel.Items) or null or "")
             || bubblesByKey.Count == 0) return;
-        if (rebuilding || CurrentBranchId() != trackedBranchId)
+        if (rebuilding || group.IsChatStreamRefreshDeferred || CurrentBranchId() != trackedBranchId)
         {
             Rebuild();
             return;
@@ -256,7 +256,7 @@ public sealed class ChatStreamProjection : IDisposable
         // RefreshMemberSummary also announces DirectFriend on every status report.
         // The final roster and turn state arrive together via Activity.HasRows above.
         if (args.PropertyName is nameof(GroupViewModel.Members)
-            or nameof(GroupViewModel.Thread) or nameof(GroupViewModel.TurnAnchorResolver)
+            or nameof(GroupViewModel.Thread) or nameof(GroupViewModel.FlatMessageTimeline) or nameof(GroupViewModel.TurnAnchorResolver)
             or nameof(GroupViewModel.UserCallName) or nameof(GroupViewModel.MentionMembers) or null or "")
         {
             Rebuild();
@@ -303,7 +303,8 @@ public sealed class ChatStreamProjection : IDisposable
                 card.PropertyChanged += OnCardPropertyChanged;
         }
 
-        var currentThreads = new HashSet<ThreadViewModel>(DefaultFriendTurnAnchorResolver.EnumerateThreads(group), ReferenceEqualityComparer.Instance);
+        var currentThreads = new HashSet<ThreadViewModel>(ReferenceEqualityComparer.Instance);
+        if (!group.FlatMessageTimeline) currentThreads.UnionWith(DefaultFriendTurnAnchorResolver.EnumerateThreads(group));
         var currentRoots = new HashSet<MessageItemViewModel>(group.Items.OfType<MessageItemViewModel>(), ReferenceEqualityComparer.Instance);
         foreach (var thread in currentThreads) currentRoots.UnionWith(thread.Replies.OfType<MessageItemViewModel>());
         foreach (var stale in observedRoots.Where(root => !currentRoots.Contains(root)).ToArray())
@@ -348,10 +349,7 @@ public sealed class ChatStreamProjection : IDisposable
 
     private void OnRootPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is nameof(MessageItemViewModel.IsThreadFolded)
-            or nameof(MessageItemViewModel.ChatTime)
-            or nameof(MessageItemViewModel.ReplyCount)
-            or nameof(MessageItemViewModel.NewReplyCount)
+        if (args.PropertyName is nameof(MessageItemViewModel.MessageId) or nameof(MessageItemViewModel.ChatTime)
             or nameof(MessageItemViewModel.InlineThread)
             or null or "")
         {
@@ -368,10 +366,15 @@ public sealed class ChatStreamProjection : IDisposable
             Rebuild();
     }
 
+    internal void FlushDeferredRefresh()
+    {
+        if (pendingRebuild) Rebuild();
+    }
+
     private void Rebuild(bool messageAppended = false, bool activitiesOnly = false)
     {
         if (disposed) return;
-        if (rebuilding)
+        if (rebuilding || group.IsChatStreamRefreshDeferred)
         {
             pendingRebuild = true;
             return;
@@ -416,28 +419,9 @@ public sealed class ChatStreamProjection : IDisposable
 
         SyncObservations();
 
-        // The same index resolves live turn anchors and native thread parentage.
-        var messageIndex = new Dictionary<Guid, MessageItemViewModel>();
-        var threadByReply = new Dictionary<ChatItemViewModel, ThreadViewModel>(ReferenceEqualityComparer.Instance);
-        foreach (var item in group.Items.OfType<MessageItemViewModel>())
-        {
-            if (item.MessageId is { } id) messageIndex[id] = item;
-        }
-        foreach (var thread in DefaultFriendTurnAnchorResolver.EnumerateThreads(group))
-        {
-            if (thread.Root.MessageId is { } rootId)
-            {
-                messageIndex.TryAdd(rootId, thread.Root);
-            }
-            foreach (var reply in thread.Replies)
-            {
-                threadByReply.TryAdd(reply, thread);
-                if (reply is MessageItemViewModel { MessageId: { } replyId } message) messageIndex[replyId] = message;
-            }
-        }
-
+        var messageIndex = DefaultFriendTurnAnchorResolver.BuildMessageIndex(group);
         RefreshMemberActivities(messageIndex, messageAppended && !suppress);
-        ArrangeConversations(threadByReply, isHistoryPrepend);
+        ArrangeConversations(messageIndex, isHistoryPrepend);
     }
 
     private BackgroundTaskItemViewModel[] SubagentsFor(FriendActivityBubbleViewModel activity,
@@ -584,21 +568,11 @@ public sealed class ChatStreamProjection : IDisposable
         }
     }
 
-    private void ArrangeConversations(
-        Dictionary<ChatItemViewModel, ThreadViewModel> threads,
-        bool isHistoryPrepend)
+    private void ArrangeConversations(Dictionary<Guid, MessageItemViewModel> messageIndex, bool isHistoryPrepend)
     {
         var previousParents = displayParents;
         displayParents = [];
         expandedThreads.Clear();
-        var children = new Dictionary<MessageItemViewModel, List<ChatItemViewModel>>();
-        foreach (var (reply, thread) in threads)
-        {
-            if (reply is MessageItemViewModel { MessageId: { } id } && !displayParents.TryAdd(id, thread.Root)) continue;
-            if (!children.TryGetValue(thread.Root, out var list)) children[thread.Root] = list = [];
-            list.Add(reply);
-        }
-
         static DateTimeOffset TimeOf(ChatItemViewModel row) => row switch
         {
             HistoryEdgeViewModel => DateTimeOffset.MinValue,
@@ -608,72 +582,51 @@ public sealed class ChatStreamProjection : IDisposable
             _ => GroupViewModel.CreatedAtOf(row) ?? DateTimeOffset.MaxValue
         };
 
-        // TimelineItems already contains open thread slices. Sort only the top-level
-        // rows here, then insert each slice once, directly below its own header.
-        var roots = new List<ChatItemViewModel>(group.TimelineItems.Count);
+        // A popup can include pages older than the main window. Only merge the
+        // thread collection on older servers where it is the source of replies.
+        var rows = new List<ChatItemViewModel>(group.TimelineItems.Count);
+        var shown = new HashSet<Guid>();
         var lastTime = DateTimeOffset.MinValue;
         var needsSort = false;
-        foreach (var row in group.TimelineItems)
+        void Add(ChatItemViewModel row)
         {
-            if (row is MessageItemViewModel { IsReply: true } or HistoryEdgeViewModel { IsThreadEdge: true }
-                || threads.ContainsKey(row)) continue;
-            roots.Add(row);
+            if (row is HistoryEdgeViewModel { IsThreadEdge: true }) return;
+            if (row is MessageItemViewModel message)
+            {
+                if (!shown.Add(message.MessageId ?? message.ClientMessageId)) return;
+                if (message.ParentMessageId is { } rootId && messageIndex.TryGetValue(rootId, out var root))
+                    message.ChatRoot = root;
+            }
             var time = TimeOf(row);
             needsSort |= time < lastTime;
             lastTime = time;
+            rows.Add(row);
         }
+
+        foreach (var row in group.TimelineItems) Add(row);
+        if (!group.FlatMessageTimeline)
+            foreach (var thread in DefaultFriendTurnAnchorResolver.EnumerateThreads(group))
+                foreach (var reply in thread.Replies) Add(reply);
 
         var sideSources = group.Branches?.SideQuestions.Select(item => item.SideQuestionSourceMessageId).Where(id => id.HasValue).ToHashSet();
-        var next = new List<ChatItemViewModel>(group.TimelineItems.Count);
+        var next = new List<ChatItemViewModel>(rows.Count);
         var usedRoots = new HashSet<MessageItemViewModel>();
-
-        void EmitRow(ChatItemViewModel row, MessageItemViewModel? parent)
+        // OrderBy is stable for simultaneous messages and retains the server's page order.
+        IEnumerable<ChatItemViewModel> ordered = needsSort ? rows.OrderBy(TimeOf) : rows;
+        foreach (var row in ordered)
         {
-            row.IsChatChild = parent is not null && (row is MessageItemViewModel || row.IsChatCard);
+            row.IsChatChild = false;
             if (row is MessageItemViewModel message)
-            {
-                message.ChatRoot = parent;
-                var previous = next.LastOrDefault() as MessageItemViewModel;
-                message.IsGroupStart = previous?.ChatRoot != parent || GroupViewModel.StartsGroup(previous, message);
-            }
-            var index = next.Count;
+                message.IsGroupStart = message.IsReply || GroupViewModel.StartsGroup(next.LastOrDefault(), message);
             next.Add(row);
-            if (row is MessageItemViewModel root && (parent is null || sideSources?.Contains(root.MessageId) == true))
-                EmitThread(root, index);
-            if (row.CardThreadRoots is { } cardRoots)
-                foreach (var cardRoot in cardRoots) EmitThread(cardRoot, index);
+            if (row is not MessageItemViewModel source || sideSources?.Contains(source.MessageId) != true) continue;
+            usedRoots.Add(source);
+            if (!threadBarsByRoot.TryGetValue(source, out var bar))
+                threadBarsByRoot[source] = bar = new FlatThreadBarViewModel(source);
+            bar.Refresh([], hasReplies: false, hasSideQuestions: true);
+            next.Add(bar);
         }
-
-        void EmitThread(MessageItemViewModel root, int rootIndex)
-        {
-            children.TryGetValue(root, out var replies);
-            var hasSideQuestions = sideSources?.Contains(root.MessageId) == true;
-            var hasReplies = replies is not null || root.ShowsThreadArea;
-            if ((!hasReplies && !hasSideQuestions) || !usedRoots.Add(root)) return;
-
-            // Stable ordering keeps simultaneous replies in their original thread order.
-            var ordered = replies?.OrderBy(TimeOf).ToArray() ?? [];
-            var expanded = root.IsThreadExpanded;
-            if (root.InlineThread is not { TimelineRoot: not MessageItemViewModel })
-            {
-                if (!threadBarsByRoot.TryGetValue(root, out var bar))
-                    threadBarsByRoot[root] = bar = new FlatThreadBarViewModel(root);
-                bar.Refresh(ordered.OfType<MessageItemViewModel>().ToArray(), hasReplies, hasSideQuestions);
-                next.Add(bar);
-                expanded = bar.IsExpanded;
-            }
-            if (!expanded)
-            {
-                foreach (var reply in ordered) reply.IsNew = false;
-                return;
-            }
-            foreach (var reply in ordered) EmitRow(reply, root);
-            if (ordered.Length > 0) expandedThreads.Add((root, rootIndex, next.Count - 1));
-        }
-
-        IEnumerable<ChatItemViewModel> orderedRoots = needsSort ? roots.OrderBy(TimeOf) : roots;
-        foreach (var row in orderedRoots) EmitRow(row, null);
-        foreach (var stale in threadBarsByRoot.Keys.Where(r => !usedRoots.Contains(r) && !children.ContainsKey(r)).ToArray())
+        foreach (var stale in threadBarsByRoot.Keys.Where(r => !usedRoots.Contains(r)).ToArray())
             threadBarsByRoot.Remove(stale);
         SyncCollection(next, isHistoryPrepend);
         if (previousParents.Count != displayParents.Count
@@ -715,15 +668,30 @@ public sealed class ChatStreamProjection : IDisposable
             {
                 var nextItem = next[index];
                 if (index < items.Count && ReferenceEquals(items[index], nextItem)) continue;
-                var existing = items.IndexOf(nextItem);
+                var existing = index == items.Count ? -1 : items.IndexOf(nextItem);
                 if (existing > index)
                 {
                     // A confirmed timestamp can move a reply across the viewport.
                     // Capture the reader before the first container is recycled.
-                    if (!heldReplyMove && nextItem.IsChatChild)
+                    if (!heldReplyMove && (nextItem is MessageItemViewModel { IsReply: true }
+                        || items[index] is MessageItemViewModel { IsReply: true }))
                     {
                         items.RequestPreserveViewport();
                         heldReplyMove = true;
+                    }
+                    // If one reply received a later timestamp, move that reply once.
+                    // Moving each intervening row backward recycles the reader's anchor.
+                    if (existing == index + 1 && items[index] is MessageItemViewModel { IsReply: true } reply)
+                    {
+                        var destination = existing;
+                        while (destination + 1 < items.Count && destination < next.Count
+                            && ReferenceEquals(next[destination], items[destination + 1]))
+                            destination++;
+                        if (destination < next.Count && ReferenceEquals(next[destination], reply))
+                        {
+                            items.Move(index, destination);
+                            continue;
+                        }
                     }
                     items.Move(existing, index);
                     continue;
@@ -738,6 +706,10 @@ public sealed class ChatStreamProjection : IDisposable
                 }
                 else
                 {
+                    // Only rows at or after this insertion move. A clipped row just
+                    // above the insertion cannot anchor the reply being read.
+                    if (!isHistoryPrepend && nextItem is MessageItemViewModel { IsReply: true })
+                        items.RequestPreserveViewport(index - 1);
                     items.Insert(index, nextItem);
                 }
             }

@@ -315,6 +315,10 @@ public sealed record MetaEntriesView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TimelineActivities { get; init; }
 
+    [JsonPropertyName("flat_message_timeline")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FlatMessageTimeline { get; init; }
+
     [JsonPropertyName("activity_attributions")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ActivityAttributions { get; init; }

@@ -511,6 +511,7 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     /// </summary>
     public IEnumerable<ThreadViewModel> LoadedThreads()
     {
+        if (group.FlatMessageTimeline) yield break;
         foreach (var item in group.TimelineItems)
         {
             if (item is MessageItemViewModel message && message.InlineThread is { } thread) yield return thread;

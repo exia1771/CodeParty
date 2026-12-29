@@ -235,7 +235,7 @@ internal static class ReplyQuoteChecks
             var r2Bubble = FindAncestor<Border>(r2Body, b => b.Name == "Bubble")!;
             InvokePopupControlService(r2Body);
             CheckMenuReplyAndQuote(r2Bubble.ContextMenu, group, r2, "after thread switch + PrependTimeline r2");
-            Assert(ReferenceEquals(group.Thread, thread1), "replying to r2 after thread switch did not reactivate thread1");
+            Assert(ReferenceEquals(group.Thread, thread2), "replying in the main composer switched the open topic");
             r2Bubble.ContextMenu!.IsOpen = false;
             Drain();
             group.ReplyCommand.Execute(new MessageItemViewModel(null, r2.Body, r2.CreatedAt)
@@ -359,7 +359,7 @@ internal static class ReplyQuoteChecks
             Assert(!MentionText.Find(channel.Sent[0].Body, ["Alice", "Bob", "Charlie"], fallback: false).Any(),
                 "MentionText.Find matched inside sent quote");
 
-            // Also verify SelectionMenu 引用 invocation directly on indented reply r1, then fold & re-expand thread1.
+            // SelectionMenu quotes in the main timeline stay independent of reading a topic.
             group.CancelReplyCommand.Execute(null);
             group.Draft = string.Empty;
             await ScrollToAsync(list, r1);
@@ -375,18 +375,14 @@ internal static class ReplyQuoteChecks
             Assert(group.Draft.Length == 0 && group.PendingQuotes.Count == 1 && group.ReplyTarget is null,
                 "SelectionMenu 引用 did not queue an independent quote card");
 
-            group.ToggleThreadCommand.Execute(root);
+            r1Body.Selection.Select(r1Body.Document.ContentStart, r1Body.Document.ContentStart);
+            var beforeOpening = group.ChatItems.ToArray();
+            await group.ThreadOpener(root);
             Drain();
-            Assert(root.IsThreadFolded, "ToggleThreadCommand failed to fold root");
-            group.ToggleThreadCommand.Execute(root);
-            Drain();
-            Assert(!root.IsThreadFolded, "ToggleThreadCommand failed to re-expand root");
-            await ScrollToAsync(list, r1);
-            r1Body = Descendants<SelectableMessage>(list).Single(b => b.Name == "BodyText" && ReferenceEquals(b.DataContext, r1));
+            Assert(group.ChatItems.SequenceEqual(beforeOpening), "opening a topic changed the main timeline");
             r1Bubble = FindAncestor<Border>(r1Body, b => b.Name == "Bubble")!;
-            Assert(r1Body.Selection.IsEmpty, "re-expanded container retained stale Selection");
             InvokePopupControlService(r1Body);
-            CheckMenuReplyAndQuote(r1Bubble.ContextMenu, group, r1, "after fold/re-expand r1 BubbleMenu");
+            CheckMenuReplyAndQuote(r1Bubble.ContextMenu, group, r1, "after opening topic");
             r1Bubble.ContextMenu!.IsOpen = false;
             Drain();
 
@@ -478,7 +474,7 @@ internal static class ReplyQuoteChecks
             Assert(!sentReply.MentionIds.Contains(bob.AgentId!.Value), "quoted @Bob inside reply must not become MentionId");
             Assert(group.ReplyTarget is null && group.PendingQuotes.Count == 0, "reply+quote did not clear after send");
 
-            // 7. Verify recovery & isolation: BranchConflict, detached failed send, canceled upload, PendingThreadReply cancel,
+            // 7. Verify recovery & isolation: BranchConflict, detached failed send, canceled upload, reply retry,
             // and cross-conversation isolation never lose Draft or PendingQuotes and never dump raw Markdown into Draft.
             await VerifyRecoveryAndIsolationAsync(alice, bob, r1, longMsg);
 
@@ -545,31 +541,45 @@ internal static class ReplyQuoteChecks
             && failed.DisplayBody == "切分支前未发出正文" && failed.DisplayQuotes.Single().SourceMessageId == q2Source.MessageId,
             "retry changed displayed quote, delivery body or identity");
 
-        // 7d. PendingThreadReply canceled while thread is opening restores Draft + PendingQuotes and does not send later.
+        // Reply twice without opening a topic. Retry the first reply after the second is acknowledged.
         group.PendingQuotes.Clear();
         group.Draft = string.Empty;
         channel.Sent.Clear();
-        channel.NextOutcome = new SendOutcome(SendState.Received, MessageId: Guid.NewGuid());
-        var root = new MessageItemViewModel(alice, "待展开根消息", DateTimeOffset.UtcNow) { MessageId = Guid.NewGuid() };
-        var openGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        group.ThreadOpener = async target =>
+        var root = new MessageItemViewModel(alice, "Root", DateTimeOffset.UtcNow) { MessageId = Guid.NewGuid() };
+        var target = new MessageItemViewModel(bob, "Target", root.CreatedAt.AddSeconds(1))
         {
-            await openGate.Task;
-            var opened = new ThreadViewModel(target, group.Name, channel, group.ResolveMentions) { IsLoading = false };
-            group.Thread = opened;
+            MessageId = Guid.NewGuid(), ParentMessageId = root.MessageId, ChatRoot = root
         };
-        group.ReplyCommand.Execute(root);
+        group.AppendTimeline(target, target.CreatedAt);
+        var opens = 0;
+        group.ThreadOpener = _ => { opens++; return Task.CompletedTask; };
+        group.ReplyCommand.Execute(target);
         group.QuoteCommand.Execute(q1Source);
-        group.Draft = "排队中的线程回复";
-        group.SendCommand.Execute(null);
-        Assert(group.Draft.Length == 0 && group.PendingQuotes.Count == 0, "PendingThreadReply did not snapshot Draft and PendingQuotes");
+        group.Draft = "First reply";
         group.CancelReplyCommand.Execute(null);
-        Assert(group.Draft == "排队中的线程回复" && group.PendingQuotes.Count == 1
-            && group.PendingQuotes[0].SourceMessageId == q1Source.MessageId,
-            "canceling PendingThreadReply did not restore Draft and PendingQuotes cleanly");
-        openGate.TrySetResult();
-        Drain();
-        Assert(channel.Sent.Count == 0, "canceled PendingThreadReply still sent after thread opened");
+        Assert(group.ReplyTarget is null && group.Draft == "First reply" && group.PendingQuotes.Count == 1,
+            "canceling a reply changed the draft or quotes");
+        group.ReplyCommand.Execute(target);
+        channel.NextOutcome = new SendOutcome(SendState.Failed, Error: "network failed");
+        group.SendCommand.Execute(null);
+        var first = channel.Sent.Single();
+        Assert(first.IsFailed && group.UnconfirmedTimelineMessages.Contains(first)
+            && first.ChatRoot == root && first.ParentMessageId == root.MessageId && first.ReplyToMessageId == target.MessageId
+            && first.ShowsChatRoot && first.ShowsReplyToText && first.DisplayQuotes.Count == 1,
+            "failed reply lost its direct target, root or quote");
+        channel.NextOutcome = new SendOutcome(SendState.Received, Guid.NewGuid());
+        group.ReplyCommand.Execute(root);
+        group.Draft = "Second reply";
+        group.SendCommand.Execute(null);
+        var second = channel.Sent[1];
+        Assert(second.IsStored && second.ShowsChatRoot && !second.ShowsReplyToText,
+            "direct reply to the root should show one topic link");
+        channel.NextOutcome = new SendOutcome(SendState.Received, Guid.NewGuid());
+        first.RetryCommand!.Execute(null);
+        Assert(opens == 0 && channel.Sent.Count == 3 && channel.Sent[2] == first
+            && first.IsStored && !group.UnconfirmedTimelineMessages.Contains(first)
+            && first.ReplyToMessageId == target.MessageId && group.ChatItems.Count(item => item == first) == 1,
+            "reply retry duplicated the local row, changed target or opened a topic");
     }
 
     private static void VerifyReplyQuoteLayout(Window window, FrameworkElement replyBar, ScrollViewer quotesScroller, string label)

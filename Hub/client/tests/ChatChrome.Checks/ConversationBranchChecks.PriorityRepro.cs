@@ -34,9 +34,9 @@ internal static partial class ConversationBranchChecks
         {
             VerifyPopOutLoadingCoverWithoutResize(tempDir);
             VerifyScrolledUpSendMainAndPopOut(tempDir);
-            VerifyThreadReplyScrollAndAsyncOpen();
+            VerifyFlatReplySendScrollAndAsyncOpen();
             VerifyRevealExitsCoverWhenBoundAfterEndNudgeLimit();
-            Console.WriteLine("PASS: priority pop-out loading cover and scrolled-up send/reply regressions");
+            Console.WriteLine("PASS: priority pop-out loading cover and scrolled-up/flat-reply send regressions");
         }
         finally
         {
@@ -278,29 +278,31 @@ internal static partial class ConversationBranchChecks
             $"{label} send via SendButton UIA after wheel did not scroll to bottom");
     }
 
-    private static void VerifyThreadReplyScrollAndAsyncOpen()
+    private static void VerifyFlatReplySendScrollAndAsyncOpen()
     {
         var channel = new DelayMessageChannel(TimeSpan.FromMilliseconds(120));
-        var group = new GroupViewModel("话题回复滚动验证", "固定测试", [Colors.Teal, Colors.CadetBlue], [], channel);
+        var group = new GroupViewModel("话题回复滚动验证", "固定测试", [Colors.Teal, Colors.CadetBlue], [], channel) { FlatMessageTimeline = true };
         var bigMd = string.Join("\n\n", Enumerable.Range(1, 12).Select(n => $"Paragraph {n} for long height."));
+        var baseAt = DateTimeOffset.UtcNow.AddMinutes(-40);
         for (var i = 0; i < 40; i++)
         {
-            var id = Guid.NewGuid();
-            var m = new MessageItemViewModel(null, $"主楼消息 #{i}\n\n{bigMd}", DateTimeOffset.UtcNow.AddMinutes(-40 + i)) { MessageId = id };
-            group.Append(m);
+            group.Append(new MessageItemViewModel(null, $"主楼消息 #{i}\n\n{bigMd}", baseAt.AddMinutes(i)) { MessageId = Guid.NewGuid() });
         }
-        var targetRoot = (MessageItemViewModel)group.Items.Last();
-        var opened = false;
-        group.ThreadOpener = async root =>
+        var targetRoot = group.Items.OfType<MessageItemViewModel>().Last();
+        var existing = new MessageItemViewModel(null, "已存在的扁平回复目标", targetRoot.CreatedAt.AddSeconds(1))
         {
-            await Task.Delay(120);
-            var t = new ThreadViewModel(root, group.Name, channel, _ => []) { IsLoading = false };
-            t.TimelineRoot = root;
-            t.Reset(new HistoryEdgeViewModel(() => Task.CompletedTask), []);
-            group.Thread = t;
-            root.IsThreadFolded = false;
-            opened = true;
+            MessageId = Guid.NewGuid(),
+            ParentMessageId = targetRoot.MessageId,
+            ReplyToMessageId = targetRoot.MessageId,
+            ChatRoot = targetRoot,
+            ReplyToText = $"回复主楼：{targetRoot.PreviewLine}",
+            SupportsReply = true
         };
+        targetRoot.ReplyCount = 1;
+        group.Append(existing);
+        var openGate = new TaskCompletionSource();
+        var opens = 0;
+        group.ThreadOpener = _ => { opens++; return openGate.Task; };
 
         var vm = new SingleGroupChatHost(group);
         var view = new ChatView { DataContext = vm };
@@ -315,74 +317,85 @@ internal static partial class ConversationBranchChecks
             var list = host.ActiveList!;
             var viewer = Descendants<ScrollViewer>(list).First();
 
-            // A) Scroll to top, trigger Reply on unopened root, press Enter BEFORE ThreadOpener finishes.
-            ScrollToTopWithHomeKey(list, viewer, "scroll to top before async open reply");
+            // A) Scroll to top and send via ReplyCommand + Enter. Sending must not wait for ThreadOpener
+            //    or open a topic; the reply enters group.Items and the main timeline directly.
+            ScrollToTopWithHomeKey(list, viewer, "scroll to top before flat reply");
             group.ReplyCommand.Execute(targetRoot);
-            composer.Text = "在打开话题期间按 Enter 发送的线程回复";
+            Assert(ReferenceEquals(group.ReplyTarget, targetRoot) && !targetRoot.IsThreadFolded,
+                "ReplyCommand did not set the flat reply target or folded the root");
+            composer.Text = "在异步打开话题未完成时按 Enter 发送的扁平回复";
             PressEnter(composer);
+            WaitUntilPassive(() => channel.Sent.Count == 1, 3000, "flat reply A did not send while ThreadOpener stayed pending");
+            var first = channel.Sent[0];
+            Assert(first.Body.Contains("按 Enter 发送的扁平回复", StringComparison.Ordinal)
+                && first.ParentMessageId == targetRoot.MessageId
+                && first.ReplyToMessageId == targetRoot.MessageId && first.ChatRoot == targetRoot
+                && group.Items.OfType<MessageItemViewModel>().Contains(first) && group.ChatItems.Contains(first)
+                && opens == 0 && !targetRoot.IsThreadFolded && vm.NavigationRequests == 0,
+                "flat reply A did not enter group.Items with root/target or opened a topic");
+            WaitUntilPassive(() => first.MessageId is not null && viewer.VerticalOffset > 100, 4000,
+                "flat reply A was not revealed in the main timeline");
+            WaitUntilPassive(() => first.SendState == SendState.Received, 2000, "flat reply A did not confirm");
 
-            WaitUntilPassive(() => opened && group.Thread is { } t && t.Replies.OfType<MessageItemViewModel>().Count() == 1, 3000, "queued thread reply did not dispatch after open");
-            var first = group.Thread!.Replies.OfType<MessageItemViewModel>().Single();
-            Assert(first.Body.Contains("按 Enter 发送的线程回复"), "wrong async queued reply sent");
-            WaitUntilPassive(() => first.MessageId is not null && viewer.VerticalOffset > 100, 3000, "async-opened thread reply did not scroll viewport to reply");
-
-            // B) Reply again while thread is ALREADY EXPANDED via real SendButton UIA from scrolled-up top.
-            ScrollToTopWithHomeKey(list, viewer, "scroll to top before expanded reply");
-            Assert(targetRoot.IsThreadExpanded && !targetRoot.IsThreadFolded, "thread should be expanded before step B");
-            group.ReplyCommand.Execute(targetRoot);
-            composer.Text = "已展开话题下点击 SendButton 的新回复";
+            // B) Reply to the confirmed flat reply via real SendButton UIA from the scrolled-up top.
+            ScrollToTopWithHomeKey(list, viewer, "scroll to top before second flat reply");
+            group.ReplyCommand.Execute(first);
+            Assert(ReferenceEquals(group.ReplyTarget, first), "second flat reply lost its actual target");
+            composer.Text = "已有扁平回复下点击 SendButton 的新回复";
             Drain();
             Invoke(sendButton);
+            WaitUntilPassive(() => channel.Sent.Count == 2, 3000, "second flat reply was not sent via SendButton");
+            var second = channel.Sent[1];
+            Assert(second.ParentMessageId == targetRoot.MessageId && second.ReplyToMessageId == first.MessageId
+                && second.ChatRoot == targetRoot && group.Items.OfType<MessageItemViewModel>().Contains(second)
+                && group.ChatItems.Contains(second) && opens == 0 && !targetRoot.IsThreadFolded,
+                "second flat reply lost its root/actual target or opened a topic");
+            WaitUntilPassive(() => second.MessageId is not null && viewer.VerticalOffset > 100
+                && list.ItemContainerGenerator.ContainerFromItem(second) is FrameworkElement { IsVisible: true }, 4000,
+                "second flat reply did not reveal and scroll in the main timeline");
+            WaitUntilPassive(() => second.SendState == SendState.Received, 2000, "second flat reply did not confirm");
 
-            WaitUntilPassive(() => group.Thread!.Replies.OfType<MessageItemViewModel>().Count() == 2 && viewer.VerticalOffset > 100, 3000,
-                "reply from already-expanded thread did not immediately reveal and scroll");
-            var second = group.Thread!.Replies.OfType<MessageItemViewModel>().Last();
-            WaitUntilPassive(() => second.MessageId is not null, 2000, "second reply confirm");
-
-            // C) Fold thread via real ThreadToggle button, trigger Reply on FOLDED root, send via Enter while gated,
-            //    verify pending stays folded until confirmation, then unfolds and scrolls via StoredReplySent.
-            WaitUntilPassive(() => list.ItemContainerGenerator.ContainerFromItem(targetRoot) is FrameworkElement container
-                && Descendants<Button>(container).Any(b => b.Name == "ThreadToggle" && b.IsVisible && ReferenceEquals(b.DataContext, targetRoot)), 2000, "ThreadToggle button realized");
-            var rootContainer = (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(targetRoot)!;
-            var toggleButton = Descendants<Button>(rootContainer).Single(b => b.Name == "ThreadToggle" && b.IsVisible && ReferenceEquals(b.DataContext, targetRoot));
-            Invoke(toggleButton);
-            WaitUntilPassive(() => targetRoot.IsThreadFolded && !targetRoot.IsThreadExpanded, 1000, "clicking ThreadToggle did not fold thread");
-
-            ScrollToTopWithHomeKey(list, viewer, "scroll to top before folded reply");
+            // C) Hold the acknowledgement, send from the bottom, scroll away, then release: the late
+            //    ack must not pull the reader back or reshape the timeline.
+            ChatScroll.ScrollToEnd(list);
+            WaitUntilPassive(() => viewer.ScrollableHeight - viewer.VerticalOffset <= 1, 2000,
+                "list not at bottom before gated flat reply");
             group.ReplyCommand.Execute(targetRoot);
-            Assert(targetRoot.IsThreadFolded, "ReplyCommand unexpectedly unfolded collapsed thread before send");
             var pendingConfirm = new TaskCompletionSource<SendOutcome>();
             channel.NextGate = pendingConfirm.Task;
-            composer.Text = "折叠话题状态按 Enter 发送的确认后展开回复";
+            composer.Text = "扁平回复确认前用户已滚走";
             PressEnter(composer);
-
-            WaitUntilPassive(() => group.Thread!.Replies.OfType<MessageItemViewModel>().Count() == 3, 2000, "folded reply not appended");
-            Assert(targetRoot.IsThreadFolded && viewer.VerticalOffset <= 1, "folded pending reply unfolded before confirmation");
-
+            WaitUntilPassive(() => channel.Sent.Count == 3, 3000, "gated flat reply was not sent");
+            var third = channel.Sent[2];
+            WaitUntilPassive(() => group.Items.OfType<MessageItemViewModel>().Any(item => ReferenceEquals(item, third)), 2000,
+                "gated flat reply not appended");
+            Assert(third.SendState == SendState.Pending && third.ParentMessageId == targetRoot.MessageId
+                && third.ReplyToMessageId == targetRoot.MessageId && third.ChatRoot == targetRoot
+                && group.ChatItems.Contains(third) && !targetRoot.IsThreadFolded,
+                "gated flat reply lost root/target or folded the root");
+            ScrollToTopWithHomeKey(list, viewer, "scroll away before delayed flat reply ack");
+            var awayOffset = viewer.VerticalOffset;
             pendingConfirm.SetResult(new SendOutcome(SendState.Received, Guid.NewGuid()));
-            WaitUntilPassive(() => !targetRoot.IsThreadFolded && targetRoot.IsThreadExpanded && viewer.VerticalOffset > 100, 4000,
-                "confirmed reply from folded thread did not unfold and scroll into view");
-
-            // Reopening replies already present in the timeline must not send a message lookup.
-            Button CurrentToggle()
-            {
-                list.ScrollIntoView(targetRoot);
-                WaitUntilPassive(() => list.ItemContainerGenerator.ContainerFromItem(targetRoot) is FrameworkElement row
-                    && Descendants<Button>(row).Any(b => b.Name == "ThreadToggle" && b.IsVisible && ReferenceEquals(b.DataContext, targetRoot)),
-                    2000, "thread toggle after scrolling to its row");
-                return Descendants<Button>((FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(targetRoot)!)
-                    .Single(b => b.Name == "ThreadToggle" && b.IsVisible && ReferenceEquals(b.DataContext, targetRoot));
-            }
-            Invoke(CurrentToggle());
-            WaitUntilPassive(() => targetRoot.IsThreadFolded, 1000, "thread did not fold before local reopen");
-            var navigationRequests = vm.NavigationRequests;
-            Invoke(CurrentToggle());
-            WaitUntilPassive(() => targetRoot.IsThreadExpanded, 1000, "thread did not reopen");
+            WaitUntilPassive(() => third.SendState == SendState.Received && third.MessageId is not null, 3000,
+                "delayed flat reply ack did not settle");
             Drain();
-            Assert(vm.NavigationRequests == navigationRequests, "reopening loaded replies made a redundant navigation request");
+            Thread.Sleep(250);
+            Drain();
+            Assert(Math.Abs(viewer.VerticalOffset - awayOffset) <= 2
+                && list.ItemContainerGenerator.ContainerFromItem(third) is null,
+                "delayed flat reply ack pulled the reader back to the new reply");
+            Assert(!targetRoot.IsThreadFolded && third.ParentMessageId == targetRoot.MessageId
+                && third.ReplyToMessageId == targetRoot.MessageId && third.ChatRoot == targetRoot
+                && group.Items.OfType<MessageItemViewModel>().Count(item => ReferenceEquals(item, third)) == 1
+                && group.ChatItems.OfType<MessageItemViewModel>().Count(item => ReferenceEquals(item, third)) == 1,
+                "delayed flat reply ack folded the root, changed targets or duplicated the row");
+            Assert(opens == 0 && vm.NavigationRequests == 0,
+                "flat reply sending opened a topic or asked the host to navigate");
+            openGate.TrySetResult();
         }
         finally
         {
+            openGate.TrySetResult();
             win.Close();
         }
     }
@@ -454,20 +467,27 @@ internal static partial class ConversationBranchChecks
         public Task<MessageNavigationTarget> NavigateToMessageAsync(Guid messageId, CancellationToken cancellationToken)
         {
             NavigationRequests++;
-            var thread = group.Thread ?? throw new InvalidOperationException("thread closed");
-            var reply = thread.Replies.OfType<MessageItemViewModel>().FirstOrDefault(r => r.MessageId == messageId)
-                ?? throw new InvalidOperationException("reply not found");
-            thread.Root.IsThreadFolded = false;
-            return Task.FromResult(new MessageNavigationTarget(group, reply, thread, thread.TimelineRoot));
+            var reply = group.Thread?.Replies.OfType<MessageItemViewModel>().FirstOrDefault(r => r.MessageId == messageId);
+            if (reply is not null)
+            {
+                group.Thread!.Root.IsThreadFolded = false;
+                return Task.FromResult(new MessageNavigationTarget(group, reply, group.Thread, group.Thread.TimelineRoot));
+            }
+            var item = group.ChatItems.OfType<MessageItemViewModel>().FirstOrDefault(m => m.MessageId == messageId)
+                ?? group.Items.OfType<MessageItemViewModel>().FirstOrDefault(m => m.MessageId == messageId)
+                ?? throw new InvalidOperationException("message not found");
+            return Task.FromResult(new MessageNavigationTarget(group, item, null, item));
         }
     }
 
     private sealed class DelayMessageChannel(TimeSpan delay) : IMessageChannel
     {
         public Task<SendOutcome>? NextGate { get; set; }
+        public List<MessageItemViewModel> Sent { get; } = [];
 
         public async Task<SendOutcome> SendAsync(MessageItemViewModel message)
         {
+            Sent.Add(message);
             if (NextGate is { } gate)
             {
                 NextGate = null;

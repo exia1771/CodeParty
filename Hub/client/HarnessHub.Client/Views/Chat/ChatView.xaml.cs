@@ -408,8 +408,7 @@ public partial class ChatView : UserControl
             and not DayDividerViewModel
             and not HistoryEdgeViewModel
             and not FlatThreadBarViewModel
-            and not OldRoundActivityViewModel
-            and not MessageItemViewModel { IsReply: true };
+            and not OldRoundActivityViewModel;
     }
 
     private static bool IsChatItemsSource(object? itemsSource, GroupViewModel group) =>
@@ -420,6 +419,7 @@ public partial class ChatView : UserControl
         composerSendCommand = new LocalCommand(SendFromComposer, () => ObservedGroup?.SendCommand.CanExecute(null) == true);
         InitializeComponent();
         modelPickerHost = new ModelPickerPopupHost(ModelPickerPopup, ModelPickerPopupContent);
+        replyThreadHost = new ReplyThreadPopupHost(this);
         modelPickerHost.Closed += () => IsModelPickerOpen = false;
         InitializeRunningIndicator();
         InitializeWebDraftObservation();
@@ -436,7 +436,6 @@ public partial class ChatView : UserControl
         };
         InitializeTraceShade();
         SetBinding(ObservedGroupProperty, new Binding(nameof(IChatHost.SelectedGroup)));
-        MessageHistory.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => UpdateStickyRoot()));
         CommandBindings.Add(new CommandBinding(ApplicationCommands.Find,
             (_, args) =>
             {
@@ -474,6 +473,7 @@ public partial class ChatView : UserControl
             ListFilterPopup.IsOpen = false;
             CloseActivityFlyout(restoreFocus: false);
             CloseModelPickerPopup(restoreFocus: false);
+            replyThreadHost.Close(restoreFocus: false);
             ObserveAttachmentItems(null);
             if (observedComposer is not null) observedComposer.Removed -= OnComposerAttachmentRemoved;
             observedComposer = null;
@@ -576,6 +576,7 @@ public partial class ChatView : UserControl
         ListFilterPopup.IsOpen = false;
         CloseActivityFlyout(restoreFocus: false);
         CloseWorkingMembersPopup(restoreFocus: false);
+        replyThreadHost.Close(restoreFocus: false);
         if (previous is not null)
         {
             ActivityDetailWindow.CloseFor(previous);
@@ -592,7 +593,6 @@ public partial class ChatView : UserControl
             previous.ComposerQuoteInserted -= OnComposerQuoteInserted;
             previous.TopLevelSentWithoutComposer -= OnTopLevelSentWithoutComposer;
             CanExecuteChangedEventManager.RemoveHandler(previous.SendCommand, OnSendAvailabilityChanged);
-            PropertyChangedEventManager.RemoveHandler(previous, OnObservedThreadChanged, nameof(GroupViewModel.Thread));
             PropertyChangedEventManager.RemoveHandler(previous, OnObservedBranchesChanged, nameof(GroupViewModel.Branches));
             PropertyChangedEventManager.RemoveHandler(previous, OnObservedWorkspaceSessionsChanged, nameof(GroupViewModel.WorkspaceSessions));
             ConversationBranchesWindow.CloseFor(previous.Branches, Window.GetWindow(this));
@@ -603,7 +603,6 @@ public partial class ChatView : UserControl
             next.ComposerQuoteInserted += OnComposerQuoteInserted;
             next.TopLevelSentWithoutComposer += OnTopLevelSentWithoutComposer;
             CanExecuteChangedEventManager.AddHandler(next.SendCommand, OnSendAvailabilityChanged);
-            PropertyChangedEventManager.AddHandler(next, OnObservedThreadChanged, nameof(GroupViewModel.Thread));
             PropertyChangedEventManager.AddHandler(next, OnObservedBranchesChanged, nameof(GroupViewModel.Branches));
             PropertyChangedEventManager.AddHandler(next, OnObservedWorkspaceSessionsChanged, nameof(GroupViewModel.WorkspaceSessions));
         }
@@ -618,7 +617,6 @@ public partial class ChatView : UserControl
         if (observedComposer is not null) observedComposer.Removed += OnComposerAttachmentRemoved;
         if (FindAttachmentScroller() is { } scroller) scroller.ScrollToHorizontalOffset(0);
         ScheduleAttachmentStripUpdate();
-        UpdateStickyRoot();
     }
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
@@ -963,140 +961,12 @@ public partial class ChatView : UserControl
         }
     }
 
-    private double StickyTopInset() => StickyRoot.Visibility == Visibility.Visible ? StickyRoot.ActualHeight + 12 : 24;
+    private static double StickyTopInset() => 24;
 
-    private double ReplyTopInset() => StickyRoot.Visibility == Visibility.Visible ? Math.Max(56, StickyRoot.ActualHeight + 12) : 56;
+    private static double ReplyTopInset() => 56;
 
     internal Task NavigateReplyCueAsync(Guid messageId) => OnJumpRequestedAsync(messageId, CancellationToken.None);
 
-    private void OnObservedThreadChanged(object? sender, PropertyChangedEventArgs args) =>
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateStickyRoot);
-
-    /// <summary>
-    /// While reading down an unfolded thread whose root has scrolled away above, the root stays pinned at the top
-    /// as a compact bar (2026-11-02 user: 向下滑动固定被回复窗口到顶部). Click jumps back; the chevron folds the replies.
-    /// </summary>
-    private void UpdateStickyRoot()
-    {
-        if (IsListMode)
-        {
-            if (StickyRoot.Visibility != Visibility.Collapsed) StickyRoot.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        MessageItemViewModel? pinned = null;
-        if (ObservedGroup is { } group && group.ChatStream.ExpandedThreads.Count > 0
-            && MessageHistory.ActiveList is { IsLoaded: true } list && ReferenceEquals(list.ItemsSource, group.ChatItems)
-            && FindVisualDescendant<VirtualizingPanel>(list) is { } panel)
-        {
-            // Spans can overlap. Use the actual first readable reply, not the
-            // earliest root whose range happens to cross the viewport.
-            var firstTop = list.ActualHeight;
-            foreach (var child in panel.Children)
-            {
-                if (child is not ListBoxItem { IsVisible: true, ActualHeight: > 0 } container) continue;
-                var root = container.DataContext switch
-                {
-                    MessageItemViewModel message => message.ChatRoot,
-                    _ => null
-                };
-                if (root is null) continue;
-                var top = container.TranslatePoint(default, list).Y;
-                if (top >= firstTop || top + container.ActualHeight <= 48) continue;
-                var target = root.InlineThread is { } thread && group.TryGetExpandedChatThreadSpan(thread, out var index, out _)
-                    ? group.ChatItems[index] : root.InlineThread?.TimelineRoot ?? root;
-                if (list.ItemContainerGenerator.ContainerFromItem(target) is FrameworkElement rootRow)
-                {
-                    if (rootRow.TranslatePoint(default, list).Y >= -24) continue;
-                }
-                else if (list.Items.IndexOf(target) >= list.ItemContainerGenerator.IndexFromContainer(container)) continue;
-                pinned = root;
-                firstTop = top;
-            }
-        }
-
-        if (!ReferenceEquals(StickyRoot.DataContext, pinned)) StickyRoot.DataContext = pinned;
-        StickyCount.DataContext = pinned is null ? null : (object?)ObservedGroup!.ChatStream.ThreadBar(pinned) ?? pinned.InlineThread;
-        StickyRoot.Visibility = pinned is null ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private static T? FindVisualDescendant<T>(DependencyObject root) where T : DependencyObject
-    {
-        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
-        {
-            var child = VisualTreeHelper.GetChild(root, index);
-            if (child is T match) return match;
-            if (FindVisualDescendant<T>(child) is { } nested) return nested;
-        }
-        return null;
-    }
-
-    private async void OnStickyJump(object sender, RoutedEventArgs args)
-    {
-        CancelComposerPosition();
-        navigation?.Cancel();
-        if (StickyRoot.DataContext is MessageItemViewModel root && MessageHistory.ActiveList is { } list)
-        {
-            var target = ResolveThreadRootDisplayTarget(list, root);
-            try
-            {
-                await ChatScroll.ScrollToItemAsync(list, target, CancellationToken.None,
-                    () => ReferenceEquals(MessageHistory.ActiveList, list), smooth: true);
-            }
-            catch (OperationCanceledException) { }
-            catch (InvalidOperationException) { }
-        }
-    }
-
-    private async void OnStickyFold(object sender, RoutedEventArgs args)
-    {
-        if (StickyRoot.DataContext is not MessageItemViewModel root || MessageHistory.ActiveList is not { } list) return;
-        // Hold the first readable neighbour before removing replies, just like the inline toggle.
-        bool SurvivesFold(MessageItemViewModel message)
-        {
-            for (var parent = message.ChatRoot; parent is not null; parent = parent.ChatRoot)
-                if (parent == root) return false;
-            return true;
-        }
-
-        var panel = FindVisualDescendant<VirtualizingStackPanel>(list);
-        var neighbour = panel?.Children.OfType<ListBoxItem>()
-            .Where(item => item.IsVisible && item.DataContext is MessageItemViewModel other && SurvivesFold(other))
-            .Select(item => (Row: item, Top: item.TranslatePoint(default, list).Y))
-            .Where(item => item.Top < list.ActualHeight && item.Top + item.Row.ActualHeight > StickyTopInset())
-            .OrderBy(item => item.Top).FirstOrDefault().Row;
-        if (neighbour is not null && panel is not null)
-        {
-            var relativeTop = panel.GetItemOffset(neighbour) - panel.VerticalOffset;
-            ToggleThread(root, neighbour);
-            // Start the next measure at the retained row, before virtualization can
-            // recycle it. HoldExpansion corrects any height changes during layout.
-            panel.SetVerticalOffset(Math.Max(0, panel.GetItemOffset(neighbour) - relativeTop));
-            return;
-        }
-        ToggleThread(root);
-        if (!ReferenceEquals(MessageHistory.ActiveList, list)) return;
-
-        // All visible replies disappeared. Return to the folded root.
-        try
-        {
-            await ChatScroll.ScrollToItemAsync(list, ResolveThreadRootDisplayTarget(list, root), CancellationToken.None,
-                () => ReferenceEquals(MessageHistory.ActiveList, list));
-        }
-        catch (OperationCanceledException) { }
-        catch (InvalidOperationException) { }
-    }
-
-    private object ResolveThreadRootDisplayTarget(ListBox list, MessageItemViewModel root)
-    {
-        var target = (object)(root.InlineThread?.TimelineRoot ?? root);
-        if (!list.Items.Contains(target) && ObservedGroup is { } group && root.MessageId is { } rootId
-            && group.ChatStream.ResolveDisplayItem(rootId) is { } hosted && list.Items.Contains(hosted))
-        {
-            return hosted;
-        }
-        return target;
-    }
 
     private void OnSideQuestionsClick(object sender, RoutedEventArgs args)
     {
@@ -1137,59 +1007,34 @@ public partial class ChatView : UserControl
         menu.IsOpen = true;
     }
 
-    private void OnFlatThreadToggle(object sender, RoutedEventArgs args)
+    /// <summary>回复楼入口（2026-12-29）：主楼引用、回复数入口与摘要条都在原地开只读气泡浮窗，不跳转、不折叠、不吸顶。</summary>
+    private void OpenReplyThreadPopup(FrameworkElement anchor, MessageItemViewModel root)
     {
-        if (sender is not FrameworkElement { DataContext: FlatThreadBarViewModel bar } button) return;
-        args.Handled = true;
-        ToggleThread(bar.Root, button);
-    }
-
-    private void OnThreadToggle(object sender, RoutedEventArgs args)
-    {
-        if (sender is not FrameworkElement { DataContext: MessageItemViewModel root } button) return;
-        args.Handled = true;
-        ToggleThread(root, button);
-    }
-
-    private void ToggleThread(MessageItemViewModel root, FrameworkElement? anchor = null)
-    {
-        if (ObservedGroup is not { } group) return;
-        CancelComposerPosition();
-        navigation?.Cancel();
-        if (anchor is not null)
-        {
-            // The loading caption alone can still fit within the bottom tolerance.
-            // Do not re-pin before the first page of replies arrives.
-            var loading = root.HasThread && !root.IsThreadExpanded && root.InlineThread is null or { IsLoading: true };
-            ChatScroll.HoldExpansion(anchor, resumeFollow: !loading);
-        }
-        else HoldReadingPosition();
-        if (group.ChatStream.ToggleLocalThread(root))
-        {
-            _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateStickyRoot);
-            return;
-        }
-        if (group.ThreadOpener is not null)
-        {
-            group.ToggleThreadCommand.Execute(root);
-        }
-        else if (root.InlineThread is not null)
-        {
-            root.IsThreadFolded = !root.IsThreadFolded;
-        }
-        else
-        {
-            return;
-        }
-        _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateStickyRoot);
+        if (ObservedGroup is not { } group || root.MessageId is null) return;
+        replyThreadHost.Open(anchor, root, group);
     }
 
     private void OnChatRootClick(object sender, RoutedEventArgs args)
     {
-        if (sender is not FrameworkElement { DataContext: MessageItemViewModel { ChatRoot.MessageId: { } id } }) return;
+        if (sender is not FrameworkElement { DataContext: MessageItemViewModel { ChatRoot: { } root } } button) return;
         args.Handled = true;
-        _ = JumpToMessageByIdSafeAsync(id);
+        OpenReplyThreadPopup(button, root);
     }
+
+    private void OnReplyThreadEntryClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not FrameworkElement { DataContext: MessageItemViewModel root } button) return;
+        args.Handled = true;
+        OpenReplyThreadPopup(button, root);
+    }
+
+    private void OnFlatThreadOpenClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not FrameworkElement { DataContext: FlatThreadBarViewModel bar } button) return;
+        args.Handled = true;
+        OpenReplyThreadPopup(button, bar.Root);
+    }
+
 
     private void OnQuoteJumpClick(object sender, RoutedEventArgs args)
     {
@@ -1699,6 +1544,7 @@ public partial class ChatView : UserControl
     }
 
     private readonly ModelPickerPopupHost modelPickerHost;
+    private readonly ReplyThreadPopupHost replyThreadHost;
 
     internal ModelPickerPopupHost ModelPickerHost => modelPickerHost;
 

@@ -460,7 +460,6 @@ public partial class ChatView
             navigation?.Cancel();
             ClearLocateFeedback();
             ConversationLocationHighlight.Clear(this);
-            StickyRoot.Visibility = Visibility.Collapsed;
 
             UpdateTraceShadeLayout();
             ListSurface.Visibility = Visibility.Visible;
@@ -481,7 +480,6 @@ public partial class ChatView
             TraceShadePanel.Visibility = Visibility.Collapsed;
             ListSurface.Visibility = Visibility.Collapsed;
             SyncTraceShadeChrome(open: false, animateChevron: shouldAnimate);
-            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateStickyRoot);
         }
     }
 

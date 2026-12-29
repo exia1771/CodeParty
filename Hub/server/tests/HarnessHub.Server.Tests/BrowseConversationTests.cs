@@ -19,6 +19,58 @@ public sealed class BrowseConversationTests(ServerTestFixture fixture) : IClassF
     private IQueryService Queries => fixture.GetService<IQueryService>();
 
     [Fact]
+    public async Task Flat_timeline_pages_late_replies_independently_and_orders_timestamp_ties_across_pages()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var project = world.Project.ProjectId;
+        var branch = world.Project.ActiveBranchId!.Value;
+        var options = fixture.GetService<HarnessHubServerOptions>();
+        var pageSize = options.PageSize;
+        var start = fixture.Clock.UtcNow;
+        try
+        {
+            fixture.Clock.FrozenUtcNow = start;
+            var root = await Send(project, "older root");
+            fixture.Clock.FrozenUtcNow = start.AddSeconds(1);
+            var first = await Send(project, "first reply", root);
+            var another = await Send(project, "another root");
+            var third = await Send(project, "third root");
+            fixture.Clock.FrozenUtcNow = start.AddSeconds(2);
+            var late = await Send(project, "reply to first reply", first);
+
+            options.PageSize = 2;
+            var newest = await Queries.GetTimelineMessagesAsync(project, null, null);
+            Assert.NotNull(newest.NextCursor);
+            Assert.Equal(2, newest.Items.Count);
+            var reply = newest.Items[^1];
+            Assert.Equal(late, reply.MessageId);
+            Assert.Equal(root, reply.ParentMessageId);
+            Assert.Equal(root, reply.ThreadId);
+            Assert.Equal(first, reply.ReplyToMessageId);
+            Assert.Equal(0, reply.ReplyCount);
+
+            var middle = await Queries.GetTimelineMessagesAsync(project, branch, newest.NextCursor);
+            Assert.NotNull(middle.NextCursor);
+            var oldest = await Queries.GetTimelineMessagesAsync(project, branch, middle.NextCursor);
+            Assert.Null(oldest.NextCursor);
+            Assert.Equal(2, Assert.Single(oldest.Items).ReplyCount);
+            var expected = new[] { first, another, third }.Order().Prepend(root).Append(late);
+            Assert.Equal(expected, oldest.Items.Concat(middle.Items).Concat(newest.Items).Select(m => m.MessageId));
+
+            options.PageSize = 10;
+            Assert.Equal(3, (await Queries.GetMessagesAsync(project, null, null)).Items.Count);
+            Assert.All((await Queries.GetBranchMessagesAsync(project, branch, null, null)).Items, m => Assert.Null(m.ParentMessageId));
+            Assert.Equal(new[] { root, first, late },
+                (await Queries.GetBranchMessagesAsync(project, branch, null, root)).Items.Select(m => m.MessageId));
+        }
+        finally
+        {
+            options.PageSize = pageSize;
+            fixture.Clock.FrozenUtcNow = null;
+        }
+    }
+
+    [Fact]
     public async Task Browsing_inactive_branch_pages_and_threads_never_changes_execution_state()
     {
         var world = await fixture.CreateWorldAsync(includeReviewer: false);
@@ -39,6 +91,14 @@ public sealed class BrowseConversationTests(ServerTestFixture fixture) : IClassF
         try
         {
             options.PageSize = 1;
+            var timeline = await Queries.GetTimelineMessagesAsync(projectId, initial.ActiveBranchId, null);
+            Assert.Equal(reply, Assert.Single(timeline.Items).MessageId);
+            Assert.NotNull(timeline.NextCursor);
+            Assert.Equal(currentMessage, Assert.Single((await Queries.GetTimelineMessagesAsync(projectId, null, null)).Items).MessageId);
+            await Error(BusinessErrorCodes.BranchConflict, () => Queries.GetTimelineMessagesAsync(projectId, null, timeline.NextCursor));
+            await Error(BusinessErrorCodes.BranchConflict, () => Queries.GetTimelineMessagesAsync(projectId,
+                initial.ActiveBranchId, CursorCodec.Encode(fixture.Clock.UtcNow, reply)));
+            await Error(BusinessErrorCodes.InvalidCursor, () => Queries.GetTimelineMessagesAsync(projectId, null, "bad"));
             var page = await Queries.GetBranchMessagesAsync(projectId, initial.ActiveBranchId, null, null);
             Assert.Equal(second, Assert.Single(page.Items).MessageId);
             Assert.NotNull(page.NextCursor);
@@ -77,14 +137,20 @@ public sealed class BrowseConversationTests(ServerTestFixture fixture) : IClassF
         var created = (await Admin.CreateConversationBranchAsync(projectId, new CreateConversationBranchCommand
         { CreateOnly = true, ExpectedActiveBranchId = initial.ActiveBranchId, ExpectedBranchRevision = initial.BranchRevision }, fixture.Options())).Data;
         var target = created.Branches.Single(row => !row.IsActive);
+        await Error(BusinessErrorCodes.NotFound, () => Queries.GetTimelineMessagesAsync(other.Project.ProjectId, target.BranchId, null));
         await Error(BusinessErrorCodes.NotFound, () => Queries.GetBranchMessagesAsync(other.Project.ProjectId, target.BranchId, null, null));
         await Error(BusinessErrorCodes.NotFound, () => Queries.GetBranchMessagesAsync(projectId, target.BranchId, null, Guid.NewGuid()));
         var principal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(world.Developer.Token, CancellationToken.None);
         using (fixture.GetService<IPrincipalAccessor>().Push(principal))
+        {
             await Error(BusinessErrorCodes.Forbidden, () => Queries.GetBranchMessagesAsync(projectId, target.BranchId, null, null));
+            await Error(BusinessErrorCodes.Forbidden, () => Queries.GetTimelineMessagesAsync(projectId, null, null));
+            await Error(BusinessErrorCodes.Forbidden, () => Queries.GetTimelineMessagesAsync(projectId, target.BranchId, null));
+        }
         await Admin.DeleteConversationBranchAsync(projectId, target.BranchId, new DeleteConversationBranchCommand
         { ExpectedActiveBranchId = created.ActiveBranchId, ExpectedBranchRevision = created.BranchRevision, ExpectedVersion = target.Version }, fixture.Options());
         await Error(BusinessErrorCodes.NotFound, () => Queries.GetBranchMessagesAsync(projectId, target.BranchId, null, null));
+        await Error(BusinessErrorCodes.NotFound, () => Queries.GetTimelineMessagesAsync(projectId, target.BranchId, null));
     }
 
     [Fact]

@@ -123,6 +123,9 @@ public sealed class ConversationBranchDeletionTests(ServerTestFixture fixture) :
         Assert.Equal(beforeLastDelete.BranchRevision + 1, empty.BranchRevision);
         Assert.Empty((await Queries.GetConversationBranchesAsync(projectId)).Branches);
         Assert.Empty((await Queries.GetMessagesAsync(projectId, null, null)).Items);
+        var timeline = await Queries.GetTimelineMessagesAsync(projectId, null, null);
+        Assert.Empty(timeline.Items);
+        Assert.True(timeline.EventCursor > cursor);
         Assert.Empty((await Queries.SearchMessagesAsync(projectId, "last branch history", null)).Items);
         if (direct)
         {

@@ -253,40 +253,49 @@ public sealed partial class QueryService : IQueryService
         };
     }
 
-    public async Task<PageResult<MessageView>> GetMessagesAsync(
+    public Task<PageResult<MessageView>> GetMessagesAsync(
         Guid projectId,
         string? before,
         Guid? threadId,
-        CancellationToken cancellationToken = default)
-    {
-        await using var session = await sessions.BeginReadAsync(cancellationToken);
-        var project = LoadProject(session, projectId);
+        CancellationToken cancellationToken = default) =>
+        ReadMessagesAsync(projectId, null, before, threadId, flatTimeline: false, cancellationToken);
 
-        if (!project.HasActiveBranch) return new PageResult<MessageView> { Items = [], EventCursor = ProjectEventCursor(session, projectId) };
-        return ReadBranchMessages(session, project, project.ActiveBranchId, before, threadId);
-    }
-
-    public async Task<PageResult<MessageView>> GetBranchMessagesAsync(
+    public Task<PageResult<MessageView>> GetBranchMessagesAsync(
         Guid projectId,
         Guid branchId,
         string? before,
         Guid? threadId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ReadMessagesAsync(projectId, branchId, before, threadId, flatTimeline: false, cancellationToken);
+
+    public Task<PageResult<MessageView>> GetTimelineMessagesAsync(
+        Guid projectId,
+        Guid? branchId,
+        string? before,
+        CancellationToken cancellationToken = default) =>
+        ReadMessagesAsync(projectId, branchId, before, null, flatTimeline: true, cancellationToken);
+
+    private async Task<PageResult<MessageView>> ReadMessagesAsync(
+        Guid projectId, Guid? branchId, string? before, Guid? threadId, bool flatTimeline, CancellationToken cancellationToken)
     {
-        if (!accessor.Current.IsAdmin)
-            throw Fail.Forbidden("Only the desktop user may browse inactive conversation branches.");
+        var desktopOnly = branchId.HasValue || flatTimeline;
+        if (desktopOnly && !accessor.Current.IsAdmin)
+            throw Fail.Forbidden("Only the desktop user may browse branch history or the flat message timeline.");
 
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         var project = LoadProject(session, projectId);
-        if (!session.QueryNoTracking<ConversationBranch>().Any(branch => branch.ProjectId == projectId &&
-            branch.BranchId == branchId && branch.DeletedAt == null))
+        if (branchId is null && !project.HasActiveBranch)
+            return new PageResult<MessageView> { Items = [], EventCursor = ProjectEventCursor(session, projectId) };
+        if (branchId is { } requested && !session.QueryNoTracking<ConversationBranch>().Any(branch =>
+            branch.ProjectId == projectId && branch.BranchId == requested && branch.DeletedAt == null))
             throw Fail.NotFound("Conversation branch");
 
-        return ReadBranchMessages(session, project, branchId, before, threadId, requireBoundCursor: true);
+        return ReadBranchMessages(session, project, branchId ?? project.ActiveBranchId, before, threadId,
+            requireBoundCursor: desktopOnly, flatTimeline);
     }
 
     private PageResult<MessageView> ReadBranchMessages(
-        IDataSession session, Project project, Guid branchId, string? before, Guid? threadId, bool requireBoundCursor = false)
+        IDataSession session, Project project, Guid branchId, string? before, Guid? threadId, bool requireBoundCursor, bool flatTimeline)
     {
         var projectId = project.Id;
         DateTimeOffset? beforeAt = null;
@@ -315,9 +324,10 @@ public sealed partial class QueryService : IQueryService
         }
 
         var query = ConversationBranches.VisibleMessages(session).Where(m => m.ProjectId == projectId && m.BranchId == branchId);
-        query = threadId is null
-            ? query.Where(m => m.ParentMessageId == null)
-            : query.Where(m => m.Id == threadId.Value || m.ParentMessageId == threadId.Value);
+        if (threadId is { } root)
+            query = query.Where(m => m.Id == root || m.ParentMessageId == root);
+        else if (!flatTimeline)
+            query = query.Where(m => m.ParentMessageId == null);
 
         var pageSize = options.PageSizeEffective;
         var ordered = query.OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id);

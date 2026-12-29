@@ -206,12 +206,14 @@
                     <Border Width="2" HorizontalAlignment="Left" CornerRadius="1" Margin="0,2,0,2" IsHitTestVisible="False"
                             Background="{DynamicResource Brush.Accent}" Opacity="0.55" />
                     <StackPanel Margin="14,0,0,0">
-                        <Button x:Name="ThreadToggle" Style="{DynamicResource ThreadToggleButton}" Margin="-6,0,0,0" Click="OnThreadToggle"
+                        <!-- 卡片主楼的回复入口：原地开浮窗，不再折叠或展开。 -->
+                        <Button x:Name="ThreadToggle" Style="{DynamicResource ThreadToggleButton}" Margin="-6,0,0,0" Click="OnReplyThreadEntryClick"
                                 Visibility="{Binding ShowsThreadToggle, Converter={StaticResource VisibleWhen}}"
-                                AutomationProperties.Name="{Binding ThreadToggleText}">
+                                ToolTip="{loc:T Chat.Thread.OpenPopup}"
+                                AutomationProperties.Name="{loc:F Chat.Thread.PopupTitle, Arg={Binding ReplyCount, FallbackValue=0}}">
                             <StackPanel Orientation="Horizontal">
-                                <controls:HubIcon x:Name="ThreadChevron" Kind="ChevronDown" Width="14" Height="14" Margin="0,0,6,0" />
-                                <TextBlock Text="{Binding ThreadToggleText}" />
+                                <controls:HubIcon Kind="Chat" Width="14" Height="14" Margin="0,0,6,0" />
+                                <TextBlock Text="{loc:F Chat.Thread.PopupTitle, Arg={Binding ReplyCount, FallbackValue=0}}" />
                             </StackPanel>
                         </Button>
                         <StackPanel>
@@ -259,8 +261,6 @@
             <MenuItem Header="{loc:T Chat.0809}" Command="{Binding PlacementTarget.Tag.QuoteCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}" />
             <MenuItem Header="{loc:T Chat.0064}" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}" />
-            <MenuItem Header="{Binding ThreadToggleText}" Command="{Binding PlacementTarget.Tag.ToggleThreadCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
-                      Visibility="{Binding ShowsThreadToggle, Converter={StaticResource VisibleWhen}}" />
         </ContextMenu>
 
         <!-- 会话胶囊共用边框，每段各自响应悬停、按下和聚焦。最右段保留外侧圆角。 -->
@@ -484,8 +484,6 @@
             <MenuItem Header="{loc:T Chat.0809}" Command="{Binding PlacementTarget.Tag.QuoteCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}" />
             <MenuItem Header="{loc:T Chat.0064}" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}" />
-            <MenuItem Header="{Binding ThreadToggleText}" Command="{Binding PlacementTarget.Tag.ToggleThreadCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
-                      Visibility="{Binding ShowsThreadToggle, Converter={StaticResource VisibleWhen}}" />
         </ContextMenu>
 
         <!-- 头像右键：与成员列表共用 MemberMenu.Build（旁问 / 会话接收端 / 克隆 / 重试恢复 / 重开原生会话）。Tag = 当前群 -->
@@ -542,7 +540,7 @@
         <DataTemplate x:Key="MessageReferencesTemplate">
             <StackPanel>
                 <Button x:Name="ChatRootLink" Style="{StaticResource ChatQuoteButton}" Margin="0,0,0,6"
-                        Click="OnChatRootClick" ToolTip="{loc:T Chat.Thread.JumpToQuoted}"
+                        Click="OnChatRootClick" ToolTip="{loc:T Chat.Thread.OpenPopup}"
                         AutomationProperties.Name="{loc:F Chat.0656, Path=ChatRoot.PreviewLine}"
                         Visibility="{Binding ShowsChatRoot, Converter={StaticResource VisibleWhen}}">
                     <DockPanel MaxWidth="420">
@@ -559,7 +557,7 @@
                         Click="OnQuoteJumpClick"
                         ToolTip="{loc:T Chat.Thread.JumpToQuoted}"
                         AutomationProperties.Name="{Binding ReplyToText}"
-                        Visibility="{Binding ReplyToText, Converter={StaticResource VisibleWhen}}">
+                        Visibility="{Binding ShowsReplyToText, Converter={StaticResource VisibleWhen}}">
                     <DockPanel MaxWidth="675">
                         <controls:HubIcon Kind="Quote" Width="13" Height="13" Margin="0,0,6,0"
                                           Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
@@ -699,7 +697,7 @@
                             <Border x:Name="ReplyAccent" Background="{DynamicResource Brush.Hero.Accent}"
                                     Width="3.5" Height="22" CornerRadius="2" Margin="0,12,0,0"
                                     HorizontalAlignment="Left" VerticalAlignment="Top"
-                                    Visibility="{Binding ReplyToText, Converter={StaticResource VisibleWhen}}" />
+                                    Visibility="{Binding ShowsReplyToText, Converter={StaticResource VisibleWhen}}" />
                             <StackPanel Margin="16,11,16,12">
                                 <ContentControl x:Name="MessageReferences" Focusable="False" IsTabStop="False"
                                                 HorizontalContentAlignment="Stretch" Visibility="Collapsed" />
@@ -750,6 +748,17 @@
                                 Command="{x:Static chatViews:ChatView.RetryMessageCommand}" CommandParameter="{Binding}"
                                 Visibility="{Binding IsFailed, Converter={StaticResource VisibleWhen}}" />
                     </StackPanel>
+
+                    <!-- 回复数入口（2026-12-29）：主楼气泡下方原地开回复气泡浮窗；不跳转、不折叠、没有展开箭头。 -->
+                    <Button x:Name="ReplyThreadEntry" Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Margin="4,6,0,0"
+                            Padding="10,4" MinHeight="28" Click="OnReplyThreadEntryClick" Visibility="Collapsed"
+                            ToolTip="{loc:T Chat.Thread.OpenPopup}"
+                            AutomationProperties.Name="{loc:F Chat.Thread.PopupTitle, Arg={Binding ReplyCount, FallbackValue=0}}">
+                        <StackPanel Orientation="Horizontal">
+                            <controls:HubIcon Kind="Chat" Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center" />
+                            <TextBlock Text="{loc:F Chat.Thread.PopupTitle, Arg={Binding ReplyCount, FallbackValue=0}}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
             </Grid>
             <DataTemplate.Triggers>
@@ -801,6 +810,16 @@
                 <DataTrigger Binding="{Binding IsPending}" Value="True">
                     <Setter TargetName="Bubble" Property="Opacity" Value="0.72" />
                 </DataTrigger>
+                <!-- 回复数入口只挂在主楼气泡下；回复本身不再带入口，引用条里的「主楼」才是它的入口。 -->
+                <DataTrigger Binding="{Binding ShowsThreadArea}" Value="True">
+                    <Setter TargetName="ReplyThreadEntry" Property="Visibility" Value="Visible" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsReply}" Value="True">
+                    <Setter TargetName="ReplyThreadEntry" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsMine}" Value="True">
+                    <Setter TargetName="ReplyThreadEntry" Property="HorizontalAlignment" Value="Right" />
+                </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
 
@@ -836,7 +855,7 @@
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="0,0,6,0">
                         <Button x:Name="FlatThreadCountButton" Style="{StaticResource ThreadToggleButton}" Padding="5,4"
                                 Visibility="{Binding HasReplies, Converter={StaticResource VisibleWhen}}"
-                                Click="OnFlatThreadToggle" AutomationProperties.Name="{Binding AccessibleText}">
+                                Click="OnFlatThreadOpenClick" AutomationProperties.Name="{Binding AccessibleText}">
                             <TextBlock Text="{Binding ReplyLabel}" />
                         </Button>
                         <Button x:Name="SideQuestionButton" Style="{StaticResource ThreadToggleButton}" Padding="5,4"
@@ -849,25 +868,6 @@
                         </Button>
                     </StackPanel>
                     <Rectangle Grid.Column="2" Height="1" VerticalAlignment="Center" Fill="{DynamicResource Brush.BorderHairline}" />
-                    <Button x:Name="FlatThreadToggleButton" Grid.Column="3" Style="{StaticResource ThreadToggleButton}"
-                            Foreground="{DynamicResource Brush.TextSubtle}" FontWeight="Normal" Padding="8,2,2,2" Margin="6,0,36,0"
-                            Visibility="{Binding HasReplies, Converter={StaticResource VisibleWhen}}"
-                            Click="OnFlatThreadToggle" AutomationProperties.Name="{Binding AccessibleText}">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding ToggleLabel}" FontSize="12" VerticalAlignment="Center" />
-                            <controls:HubIcon Kind="ChevronDown" Width="12" Height="12" Margin="4,1,0,0" VerticalAlignment="Center">
-                                <controls:HubIcon.Style>
-                                    <Style TargetType="controls:HubIcon">
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsExpanded}" Value="True">
-                                                <Setter Property="behaviors:Motion.Turn" Value="180" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </controls:HubIcon.Style>
-                            </controls:HubIcon>
-                        </StackPanel>
-                    </Button>
                 </Grid>
                 <TextBlock Text="{loc:T Chat.0586}" Style="{StaticResource Text.Caption}" Margin="0,3,0,0"
                            Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
@@ -1563,7 +1563,7 @@
         <DataTemplate x:Key="ChatHistoryTemplate">
             <!-- 2026-11-16 定稿：所有条目（气泡、卡片、系统条目、日期）共用居中阅读列 ChatColumnWidth；两侧留白，导航条留在右侧空白里 -->
             <ListBox x:Name="MessageList" Style="{StaticResource ChatList}" Padding="0,4,0,14"
-                     VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page"
+                     VirtualizingPanel.CacheLength="2,2" VirtualizingPanel.CacheLengthUnit="Item"
                      ItemsSource="{Binding SelectedGroup.ChatItems}"
                      behaviors:ChatScroll.IsEnabled="True"
                      behaviors:ChatScroll.SmoothWheel="True"
@@ -1926,49 +1926,6 @@
                     <!-- 右侧留白显示我的消息及涉及我的消息标记。 -->
                     <chatViews:ChatNavigator x:Name="Navigator" Grid.Row="1" Margin="0,6,4,10" Panel.ZIndex="4"
                                              List="{Binding ActiveList, ElementName=MessageHistory}" Group="{Binding SelectedGroup}" />
-
-                    <!-- 读到展开的回复里、被回复的消息已经滚出上方时，把它钉在顶部：点它回去，箭头收起回复 -->
-                    <Grid x:Name="StickyRoot" Grid.Row="1" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,8,0,0" Panel.ZIndex="3"
-                          MaxWidth="{Binding (chatViews:ChatView.ColumnWidth), RelativeSource={RelativeSource Self}}"
-                          Visibility="Collapsed" behaviors:Motion.RevealOffsetY="-6">
-                        <Border CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1">
-                            <DockPanel Margin="4">
-                                <Button x:Name="StickyFold" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Click="OnStickyFold"
-                                        ToolTip="{loc:T Chat.0321}" AutomationProperties.Name="{loc:T Chat.0321}">
-                                    <controls:HubIcon Kind="ChevronDown" Width="16" Height="16" RenderTransformOrigin="0.5,0.5">
-                                        <controls:HubIcon.RenderTransform><RotateTransform Angle="180" /></controls:HubIcon.RenderTransform>
-                                    </controls:HubIcon>
-                                </Button>
-                                <!-- 一行、同一条中线：箭头、头像、名字、正文、回复数都垂直居中，字号一致
-                                     （2026-11-08 Exia：“只需要显示一行就够了”“重新排版一下，现在高高下下的好丑”） -->
-                                <Button x:Name="StickyJump" Style="{StaticResource ThreadToggleButton}" HorizontalAlignment="Stretch" Click="OnStickyJump"
-                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" MinHeight="30"
-                                        AutomationProperties.Name="{loc:F Chat.0656, Path=AuthorName}">
-                                    <Grid VerticalAlignment="Center" TextBlock.FontSize="13">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" MaxWidth="128" />
-                                            <ColumnDefinition Width="2*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="&#xE97A;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="2,0,8,0" VerticalAlignment="Center"
-                                                   Foreground="{DynamicResource Brush.AccentStrong}" />
-                                        <controls:Avatar Grid.Column="1" Size="22" Margin="0,0,6,0" VerticalAlignment="Center" Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}"
-                                                         EndColor="{Binding Author.EndColor}" ImageSource="{Binding Author.AvatarImage}"
-                                                         Visibility="{Binding IsMine, Converter={StaticResource CollapsedWhen}}" />
-                                        <TextBlock Grid.Column="2" Text="{Binding AuthorName}" MaxWidth="120" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center"
-                                                   Foreground="{DynamicResource Brush.Text}" Margin="0,0,8,0" />
-                                        <!-- BodyLine 已把换行折叠成空格（NoWrap 遇到 \n 仍会换行） -->
-                                        <TextBlock Grid.Column="3" Text="{Binding PreviewLine}" MaxWidth="380" HorizontalAlignment="Left" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" FontWeight="Normal"
-                                                   FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
-                                        <TextBlock x:Name="StickyCount" DataContext="{x:Null}" Grid.Column="4" Text="{Binding CountText, StringFormat=· {0}}" FontWeight="Normal" FontSize="13" Margin="8,0,4,0"
-                                                   VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                    </Grid>
-                                </Button>
-                            </DockPanel>
-                        </Border>
-                    </Grid>
 
                     <Grid Grid.Row="1" Panel.ZIndex="10">
                         <StackPanel VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,10">

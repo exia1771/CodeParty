@@ -25,7 +25,7 @@ internal static class ConversationLocationChecks
         _ = task.ContinueWith(_ => Dispatcher.CurrentDispatcher.BeginInvoke(() => frame.Continue = false), TaskScheduler.FromCurrentSynchronizationContext());
         Dispatcher.PushFrame(frame);
         task.GetAwaiter().GetResult();
-        Console.WriteLine("PASS: actual main/inline-thread location marker, approval replies after rebinding and grouping, timer reset/expiry, window isolation, recycling/group/unload cleanup, clip, borderless theme tint and unchanged selection/layout");
+        Console.WriteLine("PASS: actual flat timeline/root/card/reply location marker, group switching, timer reset/expiry, window isolation, recycling/unload cleanup, clip, borderless theme tint and unchanged selection/layout");
     }
 
     private static async Task CheckAsync(string? output)
@@ -50,7 +50,7 @@ internal static class ConversationLocationChecks
             var lastReply = list.Items.IndexOf(group.Thread!.Replies.Last());
             Assert(viewer.ScrollableHeight - viewer.VerticalOffset <= 1 && list.ItemContainerGenerator.ContainerFromItem(target) is null
                 && lastReply >= 0 && lastReply < list.Items.IndexOf(target),
-                "cold navigation needs an unrealized tall message after an expanded thread");
+                "cold navigation needs an unrealized tall message after flat replies");
             host.Navigate = (id, token) =>
             {
                 token.ThrowIfCancellationRequested();
@@ -176,21 +176,33 @@ internal static class ConversationLocationChecks
             catch (OperationCanceledException) { }
             Assert(Marker(list) is null, "failed navigation displayed a location marker");
 
-            // Threads unfold inline (2026-11-02): a reply is located inside its root's row of the same timeline.
+            // Flat replies are real rows of the same timeline. Search/location must find a specific reply
+            // directly, while closing a preview never removes it from the main reading position.
+            await Until(() => !history.IsPreparing && history.ActiveList?.IsLoaded == true);
+            list = history.ActiveList!;
+            viewer = Find<ScrollViewer>(list).First();
             var reply = group.Thread!.Replies.OfType<MessageItemViewModel>().ElementAt(6);
             Assert(await ChatView.RevealInlineReplyAsync(list, group.Thread, reply, CancellationToken.None, () => true, markLocation: false),
-                "an unmarked inline reply could not be revealed");
+                "an unmarked flat reply could not be revealed");
             await Layout();
-            Assert(Marker(list) is null, "expanding/revealing a reply without a location request still tinted it");
-            Assert(await ChatView.RevealInlineReplyAsync(list, group.Thread, reply, CancellationToken.None, () => true), "inline thread reply could not be revealed");
+            Assert(Marker(list) is null, "revealing a flat reply without a location request still tinted it");
+            host.Navigate = (id, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                Assert(id == reply.MessageId, "jump requested the wrong flat reply");
+                return Task.FromResult(new MessageNavigationTarget(group, reply, null, reply));
+            };
+            var navigationCallsBeforeReply = host.NavigationCalls;
+            await chat.JumpToMessageAsync(group, reply.MessageId!.Value);
             await Layout();
             var replyMarker = Marker(list);
             var replyElement = list.ItemContainerGenerator.ContainerFromItem(reply) as FrameworkElement
-                ?? throw new InvalidOperationException("inline thread reply container was not realized");
-            Assert(replyMarker is not null && replyElement.ActualHeight > 20, "actual inline thread reply was not marked");
+                ?? throw new InvalidOperationException("flat reply container was not realized");
+            Assert(host.NavigationCalls == navigationCallsBeforeReply + 1 && replyMarker is not null && replyElement.ActualHeight > 20,
+                "actual flat reply was not located and marked");
             var replyTop = replyElement.TranslatePoint(default, viewer).Y;
-            Assert(replyTop >= 55 && replyTop + Math.Min(32, replyElement.ActualHeight) <= viewer.ViewportHeight + 1,
-                "reply highlight appeared outside the usable viewport below the sticky header");
+            Assert(replyTop >= 23 && replyTop + Math.Min(32, replyElement.ActualHeight) <= viewer.ViewportHeight + 1,
+                "flat reply highlight appeared outside the usable viewport");
             var earlierReply = group.Thread.Replies.OfType<MessageItemViewModel>().First();
             if (list.ItemContainerGenerator.ContainerFromItem(earlierReply) is FrameworkElement earlierContainer
                 && Find<SelectableMessage>(earlierContainer).FirstOrDefault() is { } earlierBody)
@@ -227,58 +239,59 @@ internal static class ConversationLocationChecks
             AssertSoftFill(list, replyMarker!);
             Save(window, output, "conversation-search-location-thread.png");
             await Until(() => Marker(list) is null);
-            Assert(await ChatView.RevealInlineReplyAsync(list, group.Thread, reply, CancellationToken.None, () => true), "inline thread reply could not be revealed again");
+            Assert(await ChatView.RevealInlineReplyAsync(list, group.Thread, reply, CancellationToken.None, () => true), "flat reply could not be revealed again");
             group.Thread = null;
             await Layout();
-            Assert(Marker(list) is null, "folding the thread retained its reply marker");
+            Assert(list.Items.Contains(reply) && group.ChatItems.Contains(reply) && Marker(list) is not null,
+                "closing the reply preview removed the flat reply or its marker");
 
-            // A non-message card's thread is hosted below that outer row, not below a detached plain root.
-            var cardRoot = new MessageItemViewModel(null, "SYNTHETIC_CARD_ROOT", DateTimeOffset.UtcNow) { MessageId = card.MessageId };
+            // A card-owned flat reply keeps its own row through approval grouping and search navigation.
+            var cardRoot = new MessageItemViewModel(null, "SYNTHETIC_CARD_ROOT", card.CreatedAt) { MessageId = card.MessageId };
             var cardThread = new ThreadViewModel(cardRoot, group.Name, new Channel(), _ => []) { IsLoading = false, TimelineRoot = card };
-            for (var index = 0; index < 9; index++)
-                cardThread.Append(new MessageItemViewModel(null, "SYNTHETIC_CARD_REPLY_" + index, DateTimeOffset.UtcNow)
-                    { MessageId = Guid.NewGuid(), ParentMessageId = card.MessageId });
             group.Thread = cardThread;
-            var cardReply = cardThread.Replies.OfType<MessageItemViewModel>().ElementAt(6);
-            bool HasOrderedCardReplies(ChatItemViewModel owner)
-            {
-                var messages = group.ChatItems.OfType<MessageItemViewModel>().ToArray();
-                return group.ChatItems.IndexOf(owner) >= 0
-                    && group.ChatItems.IndexOf(owner) < group.ChatItems.IndexOf(cardReply)
-                    && messages.Where(m => m.ParentMessageId == card.MessageId).SequenceEqual(cardThread.Replies)
-                    && group.ChatItems.Skip(group.ChatItems.IndexOf(owner) + 1).Take(cardThread.Replies.Count)
-                        .SequenceEqual(cardThread.Replies)
-                    && !group.ChatItems.OfType<FlatThreadBarViewModel>().Any(bar => bar.Root.MessageId == card.MessageId);
-            }
-            Assert(HasOrderedCardReplies(card),
-                "a card must project its replies once in order, without an extra thread bar");
-            Assert(await ChatView.RevealInlineReplyAsync(list, cardThread, cardReply, CancellationToken.None, () => true), "card-owned reply could not be revealed through its outer row");
-            await Layout();
-            var cardReplyElement = list.ItemContainerGenerator.ContainerFromItem(cardReply) as FrameworkElement
-                ?? throw new InvalidOperationException("card-owned reply container was not realized");
-            var cardReplyTop = cardReplyElement.TranslatePoint(default, viewer).Y;
-            Assert(Marker(list) is not null && cardReplyTop >= 55 && cardReplyTop + Math.Min(32, cardReplyElement.ActualHeight) <= viewer.ViewportHeight + 1,
-                "card-owned reply was not inside the usable viewport");
-            AssertSoftFill(list, Marker(list)!);
-            Save(window, output, "conversation-search-location-card-reply.png");
-            var reboundCardRoot = new MessageItemViewModel(null, "SYNTHETIC_CARD_ROOT_REBOUND", DateTimeOffset.UtcNow) { MessageId = card.MessageId };
-            typeof(ThreadViewModel).GetMethod("RebindRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(cardThread, [reboundCardRoot]);
-            Assert(group.ChatStream.DisplayParent(cardReply.MessageId!.Value) == reboundCardRoot,
-                "card reply navigation retained the original plain root after rebinding");
-            Assert(await ChatView.RevealInlineReplyAsync(list, cardThread, cardReply, CancellationToken.None, () => true),
-                "a second navigation to the same card's reply lost its re-bound plain root");
             group.Items.Add(ApprovalRunChecks.Card(1));
             group.Items.Add(ApprovalRunChecks.Card(2));
-            var run = group.ChatItems.OfType<ApprovalRunViewModel>().Single();
-            Assert(cardThread.TimelineRoot == run && HasOrderedCardReplies(run),
-                "regrouping approvals lost or duplicated the original card thread");
-            reboundCardRoot.IsThreadFolded = true;
             await Layout();
-            Assert(!list.Items.Contains(cardReply) && Marker(list) is null, "folded approval replies retained a visible row or marker");
+            var run = group.ChatItems.OfType<ApprovalRunViewModel>().Single(candidate => candidate.Cards.Contains(card));
+            Assert(cardThread.TimelineRoot == run,
+                "regrouping approvals lost the card thread owner");
+            var cardReply = new MessageItemViewModel(null, "SYNTHETIC_CARD_FLAT_REPLY", card.CreatedAt.AddSeconds(1))
+            {
+                MessageId = Guid.NewGuid(),
+                ParentMessageId = card.MessageId,
+                ReplyToMessageId = card.MessageId,
+                ReplyToText = "回复固定审批 0",
+                SupportsReply = false
+            };
+            group.Append(cardReply);
+            await Layout();
+            Assert(group.ChatItems.Contains(cardReply) && group.ResolveTimelineLocation(cardReply.MessageId!.Value)?.Target == cardReply
+                && group.ChatItems.OfType<MessageItemViewModel>().Count(item => ReferenceEquals(item, cardReply)) == 1
+                && !group.ChatItems.OfType<FlatThreadBarViewModel>().Any(bar => bar.Root.MessageId == card.MessageId),
+                "a card-owned flat reply was not placed once at its chronological identity");
+            host.Navigate = (id, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                Assert(id == cardReply.MessageId, "card reply jump requested the wrong message");
+                return Task.FromResult(new MessageNavigationTarget(group, cardReply, null, cardReply));
+            };
+            await chat.JumpToMessageAsync(group, cardReply.MessageId!.Value);
+            await Layout();
+            var cardReplyElement = list.ItemContainerGenerator.ContainerFromItem(cardReply) as FrameworkElement
+                ?? throw new InvalidOperationException("card-owned flat reply container was not realized");
+            var cardReplyTop = cardReplyElement.TranslatePoint(default, viewer).Y;
+            Assert(Marker(list) is not null && cardReplyTop >= 23 && cardReplyTop + Math.Min(32, cardReplyElement.ActualHeight) <= viewer.ViewportHeight + 1,
+                "card-owned flat reply was not inside the usable viewport");
+            AssertSoftFill(list, Marker(list)!);
+            Save(window, output, "conversation-search-location-card-reply.png");
+            group.Thread = null;
+            await Layout();
+            Assert(group.ChatItems.Contains(cardReply) && list.Items.Contains(cardReply),
+                "closing the card preview removed or folded its flat reply");
             await chat.NavigateFromListAsync(new ChatNavigationTarget(MessageId: cardReply.MessageId));
             await Layout();
-            Assert(group.ChatStream.ResolveDisplayItem(cardReply.MessageId.Value) == cardReply && Marker(list) is not null,
-                "navigation did not reopen and highlight the grouped card's exact reply");
+            Assert(group.ChatStream.ResolveDisplayItem(cardReply.MessageId!.Value) == cardReply && Marker(list) is not null,
+                "navigation did not highlight the grouped card's exact flat reply");
 
             // Exercise real progressive RichText, including first-row realization after Home. Newly
             // scheduled chunks must not capture the old end viewport while ScrollViewer defers Home.
@@ -377,15 +390,31 @@ internal static class ConversationLocationChecks
     private static Adorner? Marker(ListBox list) => Markers(list).SingleOrDefault();
     private static GroupViewModel Group()
     {
-        var group = new GroupViewModel("定位高亮合成群", "固定合成消息", [Colors.Teal, Colors.CadetBlue], [], new Channel());
+        var group = new GroupViewModel("定位高亮合成群", "固定合成消息", [Colors.Teal, Colors.CadetBlue], [], new Channel()) { FlatMessageTimeline = true };
+        var baseTime = DateTimeOffset.Now;
         for (var index = 0; index < 32; index++)
-            group.Append(new MessageItemViewModel(null, index == 3 ? string.Join("\n", Enumerable.Repeat("很长的固定合成消息，定位应保留文本选择且高亮不越过消息列表。", 65)) : $"固定合成历史消息 {index}", DateTimeOffset.Now.AddMinutes(index)) { MessageId = Guid.NewGuid() });
-        group.Items.Add(ApprovalRunChecks.Card(0));
+            group.Append(new MessageItemViewModel(null, index == 3 ? string.Join("\n", Enumerable.Repeat("很长的固定合成消息，定位应保留文本选择且高亮不越过消息列表。", 65)) : $"固定合成历史消息 {index}", baseTime.AddMinutes(index)) { MessageId = Guid.NewGuid() });
         var root = group.Items.OfType<MessageItemViewModel>().First();
-        group.Thread = new ThreadViewModel(root, group.Name, new Channel(), _ => []) { IsLoading = false };
+        root.ReplyCount = 18;
+        var thread = new ThreadViewModel(root, group.Name, new Channel(), _ => []) { IsLoading = false, TimelineRoot = root };
+        var replies = new List<MessageItemViewModel>();
         for (var index = 0; index < 18; index++)
-            group.Thread.Append(new MessageItemViewModel(null, $"固定合成话题回复 {index}", DateTimeOffset.Now.AddMinutes(index))
-                { MessageId = Guid.NewGuid(), ParentMessageId = root.MessageId, SupportsReply = false });
+        {
+            var reply = new MessageItemViewModel(null, $"固定合成话题回复 {index}", baseTime.AddSeconds(10 + index * 7))
+            {
+                MessageId = Guid.NewGuid(),
+                ParentMessageId = root.MessageId,
+                ReplyToMessageId = index == 0 ? root.MessageId : replies[index - 1].MessageId,
+                ChatRoot = root,
+                ReplyToText = index == 0 ? $"回复主楼：{root.PreviewLine}" : $"回复 #{index - 1}：{replies[index - 1].PreviewLine}",
+                SupportsReply = true
+            };
+            replies.Add(reply);
+            thread.Append(reply);
+            group.Append(reply);
+        }
+        group.Items.Add(ApprovalRunChecks.Card(0));
+        group.Thread = thread;
         return group;
     }
     private static async Task Layout() { await Task.Delay(40); await Dispatcher.Yield(DispatcherPriority.ApplicationIdle); }

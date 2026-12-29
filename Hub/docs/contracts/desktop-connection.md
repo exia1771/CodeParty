@@ -26,6 +26,14 @@
 
 普通消息 JSON、Connector HTTP/MCP 及旧桌面客户端的信封格式沿用现有契约。`MessageView.DesktopInteraction` 只用于把桌面专用状态传到界面，序列化普通消息时省略。
 
+## 主楼与回复混排（2026-12-29）
+
+桌面连接探测声明 `X-HarnessHub-Flat-Message-Timeline: 1`，仅在返回 `meta.entries.flat_message_timeline=true` 时调用桌面专用 `IQueryService.GetTimelineMessagesAsync(projectId, branchId, before)`。旧桌面请求省略该能力字段，新桌面连接旧网关时沿用既有查询。Connector HTTP/MCP 沿用原契约。
+
+查询读取指定项目内尚未删除的分支，`branchId=null` 读取活动分支，无活动分支时返回空页。主楼和回复共同分页，首屏取最近一页，页内按 `(CreatedAt, MessageId)` 升序排列。旧主楼的新回复可单独进入首屏。`NextCursor` 向前读取更早消息，未绑定分支或分支不符的游标返回 `BRANCH_CONFLICT`。页面保留事件游标、回执、附件、主楼回复统计及卡片。
+
+回复的 `ParentMessageId` 和 `ThreadId` 指向主楼，`ReplyToMessageId` 指向实际引用的消息。引用目标不在已加载页内时可按 ID 批量补取。原 `GetMessagesAsync` 和 `GetBranchMessagesAsync` 未指定 `threadId` 时仍只读主楼，指定主楼 ID 时仍分页读取单个话题，供话题弹窗使用。
+
 ## 游标一致性与按 ID 批量查（2026-12-05）
 
 为避免首屏分页与全局 `Snapshot.EventCursor` 错序竞争导致漏消息或重复计次，新 Remote 在调用 `GetMessagesAsync` / `GetBranchMessagesAsync` 等桌面消息分页 RPC 时携带 `X-HarnessHub-Message-Cursor: 1`。服务端在同一读事务内填充 `DesktopMessageReadResult<T>.EventCursor`（REST/MCP/Connector 普通消息 JSON 保持省略，`PageResult<MessageView>.EventCursor` 为 `[JsonIgnore]` 本地传输承载属性）。无此 Header 的旧客户端仍收原分页 JSON；连接旧服务且 `EventCursor == null` 时，客户端退回旧版并发 gap 检查与延迟验证回复基线数。

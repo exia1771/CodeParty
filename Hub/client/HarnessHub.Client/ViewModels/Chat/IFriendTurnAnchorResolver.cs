@@ -841,7 +841,7 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
             foreach (var reply in thread.Replies.OfType<MessageItemViewModel>())
             {
                 if (reply.MessageId is { } replyId)
-                    index[replyId] = reply;
+                    index.TryAdd(replyId, reply);
             }
         }
         return index;

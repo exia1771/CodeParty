@@ -330,6 +330,7 @@ public sealed partial class ProjectConnection : IDisposable
         this.incomingMention = incomingMention;
         this.attentionReplayAfter = attentionReplayAfter;
         this.group = group;
+        group.FlatMessageTimeline = gateway.SupportsFlatMessageTimeline;
         projectId = group.ProjectId ?? throw new ArgumentException("Only service-backed groups can connect.", nameof(group));
         turnControls = new ReceiverTurnControlsViewModel(gateway, projectId) { Refresh = RefreshTurnControlsAsync };
         group.SetTurnControls(turnControls);
@@ -505,11 +506,11 @@ public sealed partial class ProjectConnection : IDisposable
             if (exactPageCursor is null && snapshot.RecentMessages.Count > 0)
             {
                 var recentInBranch = snapshot.RecentMessages
-                    .Where(message => message.ParentMessageId is null && InShownBranch(message) && !IsShown(message.MessageId)
+                    .Where(message => (group.FlatMessageTimeline || message.ParentMessageId is null) && InShownBranch(message) && !IsShown(message.MessageId)
                         && (!timelineHasOlderCursor || timelineOldestCreatedAt is null || message.CreatedAt >= timelineOldestCreatedAt.Value))
                     .OrderBy(message => message.CreatedAt)
                     .ToList();
-                if (recentInBranch.Count > 0) AppendNewMessages(recentInBranch, allowOutOfOrder: true);
+                if (recentInBranch.Count > 0) await AppendNewMessagesAsync(recentInBranch, allowOutOfOrder: true);
             }
 
             group.ThreadOpener = OpenThreadAsync;
@@ -714,6 +715,8 @@ public sealed partial class ProjectConnection : IDisposable
     {
         recoveryTimer.Stop();
         if (inBackground || suspended || Lifetime.IsCancellationRequested) return Task.CompletedTask;
+        group.FlatMessageTimeline = gateway.SupportsFlatMessageTimeline;
+        if (pendingFastReplyThreads.Count > 0) ScheduleFastMessageFetch();
         attributionLoader.OnReconnect();
         snapshotLoader.OnReconnect();
         return Task.WhenAll(RefreshGatedAsync(messages: true, runtime: true), RefreshThreadAsync(), branches.RefreshSessionsAsync());
@@ -808,6 +811,7 @@ public sealed partial class ProjectConnection : IDisposable
         group.OverviewScopeChanged = null;
         if (group.RemoveMemberHandler?.Target == this) group.RemoveMemberHandler = null;
         historicalAuthors.Clear();
+        timelineReferences.Clear();
         DisposeBranches();
         group.Thinking.Reset();
         runtimeTimer.Stop();
@@ -890,6 +894,7 @@ public sealed partial class ProjectConnection : IDisposable
             timelineBranchId = ShownBranchId;
 
             historicalAuthors.Clear();
+            timelineReferences.Clear();
             group.ResetTimeline(timelineBranchId);
             contiguousRootIds.Clear();
             fastRootSeqs.Clear();
@@ -904,18 +909,23 @@ public sealed partial class ProjectConnection : IDisposable
             edge = new HistoryEdgeViewModel(LoadOlderAsync) { HasMore = HasMoreOlderHistory };
             group.Items.Add(edge);
 
-            var ordered = page.Items.OrderBy(message => message.CreatedAt).ToList();
+            var ordered = page.Items.DistinctBy(message => message.MessageId).OrderBy(message => message.CreatedAt).ThenBy(message => message.MessageId).ToList();
             timelineOldestCreatedAt = ordered.Count > 0 ? ordered[0].CreatedAt : null;
             // Delegations are shown in their catalogue, independently of chat paging.
             // Build in chunks so a long first page leaves the window responsive while it fills.
-            for (var index = 0; index < ordered.Count; index++)
+            for (var index = 0; index < ordered.Count;)
             {
-                var message = ordered[index];
-                group.AppendTimeline(ToRoot(message), message.CreatedAt);
-                // While the opaque switch cover is up, finish the page before the next layout:
-                // yielding mid-build lets WPF measure and render a half-filled list under the cover,
-                // then reflow the same rows again after the remaining page arrives.
-                if (!group.IsHistoryLoading && (index + 1) % TimelineChunkSize == 0 && index + 1 < ordered.Count)
+                // Under the switch cover project just once. Otherwise yield between complete chunks.
+                var end = group.IsHistoryLoading ? ordered.Count : Math.Min(index + TimelineChunkSize, ordered.Count);
+                using (group.DeferChatStreamRefresh())
+                {
+                    for (; index < end; index++)
+                    {
+                        var message = ordered[index];
+                        group.AppendTimeline(ToRoot(message), message.CreatedAt);
+                    }
+                }
+                if (index < ordered.Count)
                 {
                     await Dispatcher.Yield(DispatcherPriority.Background);
                     if (!Current()) return Interrupted();
@@ -929,6 +939,8 @@ public sealed partial class ProjectConnection : IDisposable
                 group.AppendTimeline(message, message.CreatedAt);
             }
 
+            await LinkTimelineRepliesAsync(ordered);
+            if (!Current()) return Interrupted();
             NoteFriendMessages(page.Items);
             contiguousRootIds.UnionWith(page.Items.Where(InShownBranch).Select(m => m.MessageId));
             PruneAppliedMessages();
@@ -988,17 +1000,22 @@ public sealed partial class ProjectConnection : IDisposable
                 VerifyNavigation(version, cancellationToken);
                 if (!ReferenceEquals(edge, loadingEdge) || olderCursor != cursor)
                     throw new OperationCanceledException(cancellationToken);
-                if (page.NextCursor is not null && (page.NextCursor == cursor || page.Items.All(message => IsShown(message.MessageId))))
+                if (page.NextCursor is not null && (page.NextCursor == cursor ||
+                    (!group.FlatMessageTimeline && page.Items.All(message => IsShown(message.MessageId)))))
                     throw new InvalidOperationException(Loc.T("Conn.0005"));
 
                 olderCursor = page.NextCursor;
                 var older = page.Items
-                    .Where(message => !IsShown(message.MessageId) && InShownBranch(message))
-                    .Select(message => (Item: (ChatItemViewModel)ToRoot(message), At: message.CreatedAt))
+                    .DistinctBy(message => message.MessageId)
+                    .Where(message => InShownBranch(message) && !IsShown(message.MessageId)
+                        && !ConfirmLocalMessage(group.UnconfirmedTimelineMessages, message))
+                    .Select(message => (Item: ToRoot(message), At: message.CreatedAt))
                     .ToList();
                 contiguousRootIds.UnionWith(page.Items.Where(InShownBranch).Select(m => m.MessageId));
                 group.PrependTimeline(older.OrderBy(entry => entry.At).ToList(), group.Items.IndexOf(edge));
                 group.RebindOpenThreadRoots();
+                await LinkTimelineRepliesAsync(page.Items);
+                VerifyNavigation(version, cancellationToken);
                 LoadUnloadedDecisionCards();
                 attributionLoader.RequestRefresh();
                 if (snapshotLoader.HasMoreHistory)
@@ -1213,7 +1230,7 @@ public sealed partial class ProjectConnection : IDisposable
                     unreadReplayAfter = Math.Max(replayAfter, projectEvent.Seq);
                 }
                 if (legacyRootGapCheckAfter is { } legacyAfter && projectEvent.Seq > legacyAfter
-                    && ReplyOf(projectEvent) is null && !IsShown(projectEvent.EntityId)
+                    && (group.FlatMessageTimeline || ReplyOf(projectEvent) is null) && !IsShown(projectEvent.EntityId)
                     && (BranchOfEvent(projectEvent) is not { } legacyBranch || branches.IsActive(legacyBranch)))
                 {
                     _ = VerifyAndAppendLegacyGapRootAsync(projectEvent.EntityId, activationVersion, ShownBranchId);
@@ -1245,7 +1262,7 @@ public sealed partial class ProjectConnection : IDisposable
                     // never wipes out concurrently committed items or marks them applied prematurely.
                     if (AuthorOf(projectEvent) is { } stagedAuthor && branches.IsActive(eventBranch))
                         group.Thinking.MessageArrived(stagedAuthor, projectEvent.CreatedAt);
-                    if (ReplyOf(projectEvent) is null && !IsShown(projectEvent.EntityId))
+                    if ((group.FlatMessageTimeline || ReplyOf(projectEvent) is null) && !IsShown(projectEvent.EntityId))
                         UnappliedFor(ShownBranchId)[projectEvent.Seq] = projectEvent.EntityId;
                     stagedRebuildEvents.Add(pendingEvent);
                     continue;
@@ -1258,7 +1275,7 @@ public sealed partial class ProjectConnection : IDisposable
                     {
                         incomingMention?.Invoke(group, projectEvent, pendingEvent.Generation);
                         var foreground = !inBackground && !suspended;
-                        var readReady = ReplyOf(projectEvent) is not null || IsShown(projectEvent.EntityId);
+                        var readReady = (!group.FlatMessageTimeline && ReplyOf(projectEvent) is not null) || IsShown(projectEvent.EntityId);
                         if (eventBranch is { } branch)
                         {
                             if (!foreground || branch != ShownBranchId || readReady)
@@ -1269,8 +1286,9 @@ public sealed partial class ProjectConnection : IDisposable
                     }
                 }
 
-                // Replies stay out of the main timeline; they count toward their root and refresh an open thread on the shown branch only.
-                if (ReplyOf(projectEvent) is { } reply)
+                // A flat reply participates in the same delivery, replay and read-through tracking as a root.
+                var replyEvent = ReplyOf(projectEvent);
+                if (replyEvent is { } reply)
                 {
                     if (inViewedBranch)
                     {
@@ -1284,23 +1302,29 @@ public sealed partial class ProjectConnection : IDisposable
                             }
                             else if (!open.IsShown(reply.MessageId))
                             {
-                                if (pointFetchSupported)
+                                if (!pointFetchSupported)
+                                    changedThreads.Add(open);
+                                else
                                 {
                                     EnqueueFastReply(reply.MessageId, reply.ThreadId);
                                     fastReplyQueued = true;
                                 }
-                                else
-                                {
-                                    changedThreads.Add(open);
-                                }
                             }
+                        }
+                        if (!group.FlatMessageTimeline && pointFetchSupported && !IsShown(reply.MessageId)
+                            && group.FindInlineThread(reply.ThreadId) is not { Root.IsThreadFolded: false })
+                        {
+                            // A legacy history page has roots only. A live reply can still be read by id.
+                            EnqueueFastReply(reply.MessageId, reply.ThreadId);
+                            fastReplyQueued = true;
                         }
                         // 2026-11-10 一期 R6: the chat navigator shows the replying friend's avatar until the root is seen.
                         if (!IsRetriedEvent(projectEvent) && !reply.Mine && AuthorOf(projectEvent) is { } replier && branches.IsActive(eventBranch) && FindMember(replier) is { } friend)
                             group.NoteFriendReply(reply.ThreadId, friend, reply.MessageId);
                     }
                 }
-                else if (inViewedBranch)
+                if (replyEvent is not null && !group.FlatMessageTimeline) continue;
+                if (inViewedBranch)
                 {
                     if (IsShown(projectEvent.EntityId))
                     {
@@ -1472,7 +1496,6 @@ public sealed partial class ProjectConnection : IDisposable
     private void EnqueueFastReply(Guid messageId, Guid threadId)
     {
         pendingFastReplyThreads[messageId] = threadId;
-        pendingFastIdSet.Add(messageId);
     }
 
     private void ClearPendingFastFetch()
@@ -1524,6 +1547,12 @@ public sealed partial class ProjectConnection : IDisposable
                     {
                         batchIds.Add(id);
                         batchRootIds.Add(id);
+                        // An open popup and the flat timeline share one point read for this reply.
+                        if (pendingFastReplyThreads.Remove(id, out var threadId))
+                        {
+                            batchReplyPairs.Add((id, threadId));
+                            batchReplyThreadIds.Add(threadId);
+                        }
                     }
                 }
 
@@ -1533,8 +1562,8 @@ public sealed partial class ProjectConnection : IDisposable
                     {
                         if (batchIds.Count >= MaxFastBatchIds) break;
                         pendingFastReplyThreads.Remove(pair.Key);
-                        pendingFastIdSet.Remove(pair.Key);
-                        if (group.FindInlineThread(pair.Value) is { Root.IsThreadFolded: false } open && !open.IsShown(pair.Key))
+                        if (group.FindInlineThread(pair.Value) is { Root.IsThreadFolded: false } open
+                            ? !open.IsShown(pair.Key) : !group.FlatMessageTimeline && !IsShown(pair.Key))
                         {
                             batchIds.Add(pair.Key);
                             batchReplyPairs.Add((pair.Key, pair.Value));
@@ -1571,7 +1600,7 @@ public sealed partial class ProjectConnection : IDisposable
                 IReadOnlySet<Guid> missingIds;
                 try
                 {
-                    (fetched, missingIds) = await FetchMessagesByIdsWithFallbackAsync(batchIds, generation);
+                    (fetched, missingIds) = await FetchMessagesByIdsWithFallbackAsync(batchIds, generation, Lifetime);
                 }
                 catch (OperationCanceledException)
                 {
@@ -1646,27 +1675,31 @@ public sealed partial class ProjectConnection : IDisposable
                 }
 
                 var ordered = fetched.Where(InShownBranch).OrderBy(m => m.CreatedAt).ThenBy(m => m.MessageId).ToList();
-                var roots = ordered.Where(m => m.ParentMessageId is null).ToList();
+                var timeline = ordered.Where(m => group.FlatMessageTimeline || m.ParentMessageId is not { } rootId
+                    || group.FindInlineThread(rootId) is not { Root.IsThreadFolded: false }).ToList();
                 var replies = ordered.Where(m => m.ParentMessageId is not null).ToList();
 
-                if (roots.Count > 0)
+                if (timeline.Count > 0)
                 {
-                    if (roots.Any(m => m.Kind == "interaction" && m.InteractionId.HasValue && m.DesktopInteraction is null))
+                    if (timeline.Any(m => m.Kind == "interaction" && m.InteractionId.HasValue && m.DesktopInteraction is null))
                     {
-                        var prepared = await PrepareHistoryCardsAsync(new PageResult<MessageView> { Items = roots }, Lifetime);
+                        var prepared = await PrepareHistoryCardsAsync(new PageResult<MessageView> { Items = timeline }, Lifetime);
                         if (Lifetime.IsCancellationRequested || inBackground || suspended
                             || version != activationVersion || visibility != refreshVisibilityVersion
                             || branch != ShownBranchId)
                         {
                             return;
                         }
-                        roots = prepared.Items.ToList();
+                        timeline = prepared.Items.ToList();
                     }
-                    AppendNewMessages(roots);
+                    await AppendNewMessagesAsync(timeline);
+                    if (Lifetime.IsCancellationRequested || inBackground || suspended || version != activationVersion
+                        || visibility != refreshVisibilityVersion || branch != ShownBranchId) return;
                 }
 
                 foreach (var reply in replies)
                 {
+                    ConfirmLocalMessage(group.UnconfirmedTimelineMessages, reply);
                     var rootId = reply.ParentMessageId ?? reply.ThreadId;
                     if (group.FindInlineThread(rootId) is not { } open) continue;
                     if (open.Root.IsThreadFolded)
@@ -1699,13 +1732,14 @@ public sealed partial class ProjectConnection : IDisposable
         }
     }
 
-    private async Task<(IReadOnlyList<MessageView> Items, IReadOnlySet<Guid> MissingIds)> FetchMessagesByIdsWithFallbackAsync(IReadOnlyList<Guid> ids, long generation)
+    private async Task<(IReadOnlyList<MessageView> Items, IReadOnlySet<Guid> MissingIds)> FetchMessagesByIdsWithFallbackAsync(
+        IReadOnlyList<Guid> ids, long generation, CancellationToken cancellationToken)
     {
         if (ids.Count == 1)
         {
             try
             {
-                var single = await gateway.QueryAsync((queries, ct) => queries.GetMessageAsync(projectId, ids[0], ct), Lifetime);
+                var single = await gateway.QueryAsync((queries, ct) => queries.GetMessageAsync(projectId, ids[0], ct), cancellationToken);
                 return ([single], new HashSet<Guid>());
             }
             catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.NotFound)
@@ -1724,7 +1758,7 @@ public sealed partial class ProjectConnection : IDisposable
         {
             try
             {
-                var page = await gateway.QueryAsync((queries, ct) => queries.GetMessagesByIdsAsync(projectId, ids, ct), Lifetime);
+                var page = await gateway.QueryAsync((queries, ct) => queries.GetMessagesByIdsAsync(projectId, ids, ct), cancellationToken);
                 return (page.Items, new HashSet<Guid>());
             }
             catch (HarnessHubBusinessException exception) when (exception.Code is BusinessErrorCodes.UnsupportedCapability or BusinessErrorCodes.UnsupportedContractVersion)
@@ -1744,7 +1778,7 @@ public sealed partial class ProjectConnection : IDisposable
             await Parallel.ForEachAsync(ids, new ParallelOptions
             {
                 MaxDegreeOfParallelism = 4,
-                CancellationToken = Lifetime
+                CancellationToken = cancellationToken
             }, async (id, token) =>
             {
                 try
@@ -1909,11 +1943,11 @@ public sealed partial class ProjectConnection : IDisposable
             var message = await gateway.QueryAsync((queries, token) => queries.GetMessageAsync(projectId, messageId, token), Lifetime);
             if (Lifetime.IsCancellationRequested || inBackground || suspended
                 || version != activationVersion || branch != ShownBranchId
-                || message.ParentMessageId is not null || !InShownBranch(message) || IsShown(message.MessageId))
+                || (!group.FlatMessageTimeline && message.ParentMessageId is not null) || !InShownBranch(message) || IsShown(message.MessageId))
                 return;
             if (timelineHasOlderCursor && timelineOldestCreatedAt is { } oldest && message.CreatedAt < oldest)
                 return;
-            AppendNewMessages([message], allowOutOfOrder: true);
+            await AppendNewMessagesAsync([message], allowOutOfOrder: true);
         }
         catch (OperationCanceledException) { }
         catch (Exception) { }
@@ -1933,7 +1967,7 @@ public sealed partial class ProjectConnection : IDisposable
     /// <summary>Puts the tally on every bubble of that root (timeline and open thread).</summary>
     private void ShowTally(Guid threadId)
     {
-        if (group.FindTimelineMessage(threadId) is { } timelineRoot)
+        if (ReferenceTarget(threadId) is { } timelineRoot)
         {
             ApplyTally(timelineRoot);
         }
@@ -1955,6 +1989,12 @@ public sealed partial class ProjectConnection : IDisposable
 
     private ChatItemViewModel ToRoot(MessageView message)
     {
+        if (message.ParentMessageId is { } rootId)
+        {
+            Tally(rootId).Seen.Add(message.MessageId);
+            return timelineReferences.Remove(message.MessageId, out var cachedReply) ? cachedReply : ToReply(message);
+        }
+
         if (DecisionCardFor(message) is { } decisionCard)
         {
             return decisionCard;
@@ -1999,7 +2039,7 @@ public sealed partial class ProjectConnection : IDisposable
             }
         }
 
-        var root = MapMessage(message);
+        var root = timelineReferences.Remove(message.MessageId, out var referenced) ? referenced : MapMessage(message);
         ApplyReferences(root, message);
         ApplyTally(root);
         return root;
@@ -2210,7 +2250,7 @@ public sealed partial class ProjectConnection : IDisposable
         root.IsThreadFolded = false;
         if (existing is { } ready)
         {
-            ready.TimelineRoot = group.ResolveTimelineLocation(rootId)?.Outer ?? root;
+            ready.TimelineRoot = group.ResolveTimelineLocation(rootId, expandApproval: false)?.Outer ?? root;
             group.Thread = ready;
             if (ready.Replies.FirstOrDefault() is HistoryEdgeViewModel existingEdge)
             {
@@ -2254,7 +2294,7 @@ public sealed partial class ProjectConnection : IDisposable
             onWorkspaceDeliverySucceeded: group.ClearPreflightWorkspaceFailure);
         thread.IsLoading = true;
         thread.Error = null;
-        thread.TimelineRoot = group.ResolveTimelineLocation(rootId)?.Outer ?? root;
+        thread.TimelineRoot = group.ResolveTimelineLocation(rootId, expandApproval: false)?.Outer ?? root;
         group.Thread = thread;
         thread.OlderCursor = null;
         var beforeRead = thread.Replies.OfType<MessageItemViewModel>()
@@ -2742,7 +2782,7 @@ public sealed partial class ProjectConnection : IDisposable
                 : !anyShown;
             if (cursor is null || reachedAnchor)
             {
-                AppendNewMessages(collected.OrderBy(m => m.CreatedAt).ThenBy(m => m.MessageId).ToList(), fromContiguousCatchUp: true);
+                await AppendNewMessagesAsync(collected.OrderBy(m => m.CreatedAt).ThenBy(m => m.MessageId).ToList(), fromContiguousCatchUp: true);
                 return null;
             }
         }
@@ -2806,32 +2846,44 @@ public sealed partial class ProjectConnection : IDisposable
         }
     }
 
-    private void AppendNewMessages(IReadOnlyList<MessageView> newest, bool fromContiguousCatchUp = false, bool allowOutOfOrder = false)
+    private async Task AppendNewMessagesAsync(IReadOnlyList<MessageView> newest, bool fromContiguousCatchUp = false, bool allowOutOfOrder = false)
     {
-        foreach (var message in newest)
+        using (group.DeferChatStreamRefresh())
         {
-            if (InShownBranch(message) && group.FindTimelineMessage(message.MessageId) is { ServerCreatedAt: null } existing)
+            // Catch-up can discover a reply before its event. Roots already on screen need their
+            // counters advanced once. Newly loaded roots carry the server's own count for this page.
+            if (fromContiguousCatchUp && group.FlatMessageTimeline)
             {
-                existing.ServerCreatedAt = message.CreatedAt;
-            }
-            if (IsShown(message.MessageId) || !InShownBranch(message))
-            {
-                continue;
+                foreach (var reply in newest)
+                    if (reply.ParentMessageId is { } rootId && InShownBranch(reply) && ReferenceTarget(rootId) is not null)
+                        CountReply(rootId, reply.MessageId, mine: reply.AuthorAgentId is null);
             }
 
-            if (ConfirmLocalMessage(group.UnconfirmedTimelineMessages, message)) continue;
-
-            var isOutOfOrderGapFill = fromContiguousCatchUp || allowOutOfOrder
-                || (fastRootSeqs.TryGetValue(message.MessageId, out var fastSeq) && fastSeq <= shownRootSeq);
-            var item = ToRoot(message);
-            item.IsNew = true;
-            if (isOutOfOrderGapFill)
-                group.InsertTimelineChronologically(item, message.CreatedAt);
-            else
-                group.AppendTimeline(item, message.CreatedAt);
-            if (incomingMention is null && item is MessageItemViewModel appended)
+            foreach (var message in newest)
             {
-                group.NoteIncoming(appended);
+                if (InShownBranch(message) && group.FindTimelineMessage(message.MessageId) is { ServerCreatedAt: null } existing)
+                {
+                    existing.ServerCreatedAt = message.CreatedAt;
+                }
+                if (IsShown(message.MessageId) || !InShownBranch(message))
+                {
+                    continue;
+                }
+
+                if (ConfirmLocalMessage(group.UnconfirmedTimelineMessages, message)) continue;
+
+                var isOutOfOrderGapFill = fromContiguousCatchUp || allowOutOfOrder
+                    || (fastRootSeqs.TryGetValue(message.MessageId, out var fastSeq) && fastSeq <= shownRootSeq);
+                var item = ToRoot(message);
+                item.IsNew = true;
+                if (isOutOfOrderGapFill)
+                    group.InsertTimelineChronologically(item, message.CreatedAt);
+                else
+                    group.AppendTimeline(item, message.CreatedAt);
+                if (incomingMention is null && item is MessageItemViewModel appended)
+                {
+                    group.NoteIncoming(appended);
+                }
             }
         }
 
@@ -2849,6 +2901,7 @@ public sealed partial class ProjectConnection : IDisposable
         }
         _ = LoadInteractionsAsync(UnloadedInteractions());
         LoadUnloadedDecisionCards();
+        await LinkTimelineRepliesAsync(newest);
     }
 
     /// <summary>A server projection confirms only the same local request, never another message with identical text.</summary>

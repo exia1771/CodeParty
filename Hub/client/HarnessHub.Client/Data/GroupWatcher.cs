@@ -244,7 +244,9 @@ public sealed class GroupWatcher : IDisposable
             {
                 await Task.Delay(CoalesceDelay, Lifetime);
                 Interlocked.Exchange(ref previewScheduled, 0);
-                var page = await gateway.QueryAsync((queries, token) => queries.GetMessagesAsync(projectId, null, null, token), Lifetime);
+                var page = await gateway.QueryAsync((queries, token) => gateway.SupportsFlatMessageTimeline
+                    ? queries.GetTimelineMessagesAsync(projectId, null, null, token)
+                    : queries.GetMessagesAsync(projectId, null, null, token), Lifetime);
                 if (page.Items.MaxBy(message => message.CreatedAt) is { } latest)
                 {
                     Post(() => ShowLatest(latest));

@@ -749,10 +749,10 @@ public static class ChatScroll
             Schedule(current, () => SettleExpansion(current, header, top, resumeFollow, pass + 1));
         }
 
-        private void Schedule(int current, Action action)
+        private void Schedule(int current, Action action, DispatcherPriority priority = DispatcherPriority.DataBind)
         {
             // Coalesce binding changes before WPF's next layout; never force layout here.
-            pending = list.Dispatcher.BeginInvoke(DispatcherPriority.DataBind, () =>
+            pending = list.Dispatcher.BeginInvoke(priority, () =>
             {
                 // A history anchor, bottom request or unload from another conversation must
                 // never reposition the collection currently bound to this reused control.
@@ -790,6 +790,9 @@ public static class ChatScroll
             }
 
             var candidates = VisibleItems(insertedAt ?? -1);
+            // A late arrival below the viewport does not displace a visible row.
+            // In that case the extent change must not be applied to the reader.
+            if (insertedAt is not null && candidates.Count == 0) return;
             var extent = viewer.ExtentHeight;
             var offset = viewer.VerticalOffset;
             heldAnchorItems.Clear();
@@ -815,16 +818,14 @@ public static class ChatScroll
                     return;
                 }
 
-                if (insertedAt is not null)
-                {
-                    // Rough first step: history inserted above pushed the content down by about this much.
-                    viewer.ScrollToVerticalOffset(Math.Max(0, offset + (viewer.ExtentHeight - extent)));
-                }
-
                 // A candidate can disappear in the same change (a day label merged at the junction).
                 if (candidates.FirstOrDefault(candidate => list.Items.Contains(candidate.Item)) is { Item: not null } anchor)
                 {
-                    SettleAnchor(current, anchor.Item, anchor.Bottom);
+                    // A realized anchor can be measured directly. A queued extent-based
+                    // jump could otherwise run after we have settled that row.
+                    if (insertedAt is not null && list.ItemContainerGenerator.ContainerFromItem(anchor.Item) is null)
+                        viewer.ScrollToVerticalOffset(Math.Max(0, offset + (viewer.ExtentHeight - extent)));
+                    SettleAnchor(current, anchor.Item, anchor.Bottom, verifyLayout: insertedAt is not null);
                 }
                 else
                 {
@@ -840,7 +841,7 @@ public static class ChatScroll
         /// must not move when that happens. Converges inside the DataBind pass before the first rendered
         /// frame so the reader never sees a flashed intermediate jump.
         /// </summary>
-        private void SettleAnchor(int current, object item, double bottom)
+        private void SettleAnchor(int current, object item, double bottom, bool verifyLayout = false)
         {
             if (viewer is null)
             {
@@ -882,11 +883,16 @@ public static class ChatScroll
                 }
             }
 
-            if (current == operation)
+            if (current != operation) return;
+            if (verifyLayout)
             {
-                heldAnchorItems.Clear();
-                held = false;
+                // A recycled row can still have its previous height during DataBind.
+                // Recheck once after the new template and virtualized cache settle.
+                Schedule(current, () => SettleAnchor(current, item, bottom), DispatcherPriority.ContextIdle);
+                return;
             }
+            heldAnchorItems.Clear();
+            held = false;
         }
 
         /// <summary>

@@ -75,9 +75,9 @@ internal static class ChatRedesignPhase1Checks
         CheckBubbleLocateAndWidths(output);
         CheckTimelineDetailCopy();
         CheckTrajectoryDescriptions(output);
-        CheckThreadCollapseExpandAndFriendReplies(output);
+        CheckChronologicalFriendReplies(output);
         CheckUnifiedShellFolderAndThemes(output);
-        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, classic clickable Step N of M + icon+count tools/subagents/background entries + live-only Stop/Continue icon + centered history navigation, 1080/780/900 DIP widths + 48 DIP avatars + bubble locate-in-chat, trajectory descriptions & fallbacks, thread collapse/expand with friend activity bubbles, unified MainWindow chat+list light/dark & narrow).");
+        Console.WriteLine("PASS: Phase 1 chat redesign, activity attribution, chronological replies, navigation and shell layout.");
     }
 
     internal static void CheckRealAttributionLoaderAndNoFalseFallbacks()
@@ -1316,13 +1316,9 @@ internal static class ChatRedesignPhase1Checks
             group.RefreshChatStream();
 
             Settle();
-            var liveView = Descendants<FriendActivityBubbleView>(chat).Single(item => item.DataContext == bubble);
-            var liveSummary = (TextBlock)liveView.FindName("LiveOnlyBodyText");
-            Assert(!group.ChatItems.Contains(publicReply) && bubble.CurrentEntry is null && !liveSummary.IsVisible
-                && bubble.CurrentMessage == publicReply && ((SelectableMessage)liveView.FindName("BodyText")).IsVisible
-                && bubble.HistoryEntries.Single().Message == publicReply && bubble.ShowsHistoryNavigation,
-                "the folded activity did not prefer its latest public message over the live update");
-            group.ChatStream.ExpandForNavigation(publicReply.MessageId.Value);
+            Assert(group.ChatItems.Contains(publicReply) && !bubble.HasCurrentMessage
+                && publicReply.ShowsChatRoot && !publicReply.IsChatChild,
+                "the public reply was hidden or replaced by a live update");
             var list = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList!;
             list.ScrollIntoView(publicReply);
             Settle();
@@ -1776,22 +1772,20 @@ internal static class ChatRedesignPhase1Checks
         root.IsThreadFolded = true;
         group.RefreshChatStream();
 
-        var bar = group.ChatItems.OfType<FlatThreadBarViewModel>().Single();
-        Assert(bar.Participants.Count == 2 && !bar.HasPreviewSummary && bar.PreviewCount == 0
-            && bar.CountText.Contains("5 条回复", StringComparison.Ordinal)
-            && !group.ChatItems.OfType<MessageItemViewModel>().Any(m => m.IsReply)
-            && !group.ChatItems.OfType<FriendActivityBubbleViewModel>().Any(b => b.CurrentMessage?.IsReply == true),
-            $"collapsed flat thread must hide all replies and show count/toggle only: count='{bar.CountText}', preview='{bar.PreviewSuffixText}'");
+        Assert(group.ChatItems.OfType<MessageItemViewModel>().SequenceEqual([root, mappedDirectToRoot, mappedLegacyNull, r2, r3, r4])
+            && !group.ChatItems.OfType<FlatThreadBarViewModel>().Any()
+            && !group.ChatItems.Any(item => item.IsChatChild),
+            "loaded replies must remain visible even when the legacy folded flag is set");
+        Assert(mappedDirectToRoot.ShowsChatRoot && !mappedDirectToRoot.ShowsReplyToText
+            && mappedLegacyNull.ShowsChatRoot && !mappedLegacyNull.ShowsReplyToText
+            && r2.ShowsChatRoot && r2.ShowsReplyToText,
+            "root and direct target links were missing or redundant");
 
+        var before = group.ChatItems.ToArray();
         root.ReplyCount = null;
-        group.RefreshChatStream();
-        Assert(bar.CountText.Contains("总数未知", StringComparison.Ordinal),
-            $"unknown ReplyCount must state partial/unknown truthfully, got '{bar.CountText}'");
-        root.ReplyCount = 5;
-        group.RefreshChatStream();
-
         root.IsThreadFolded = false;
         group.RefreshChatStream();
+        Assert(group.ChatItems.SequenceEqual(before), "a change in topic state moved main timeline rows");
         var view = new ChatView { DataContext = new ChatFixture(group) };
         var window = Show(view, 860, 860);
         try
@@ -2104,20 +2098,12 @@ internal static class ChatRedesignPhase1Checks
         var observedBubble = items.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == observedOnlyAction);
         var unloadedBubble = items.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == unloadedAction);
 
-        // 1. Folded thread hides replies cleanly while preserving exact user reply anchors on anchored top-level/silent bubbles (NEVER squashed to root1)!
-        var foldedBar = items.OfType<FlatThreadBarViewModel>().Single(b => ReferenceEquals(b.Root, root1));
-        Assert(root1.IsThreadFolded && !foldedBar.HasPreviewSummary && !items.Contains(foldedReply)
-            && r2Bubble.AnchorRootMessageId == foldedReplyId && !r2Bubble.HasUnloadedAnchor
-            && items.IndexOf(r1Bubble) < items.IndexOf(foldedBar)
-            && items.IndexOf(r2Bubble) > items.IndexOf(foldedBar),
-            $"folded thread squashed or leaked reply anchor: r2Anchor={r2Bubble.AnchorRootMessageId}, expected={foldedReplyId}");
+        Assert(items.Contains(foldedReply) && !foldedReply.IsChatChild && foldedReply.ChatRoot == root1
+            && r2Bubble.AnchorRootMessageId == foldedReplyId && !r2Bubble.HasUnloadedAnchor,
+            "the activity lost its exact reply anchor");
         root1.IsThreadFolded = false;
         group.RefreshChatStream();
-        var expandedItems = group.ChatItems.ToList();
-        Assert(expandedItems.IndexOf(r1Bubble) < expandedItems.IndexOf(foldedBar)
-            && expandedItems.IndexOf(foldedBar) < expandedItems.IndexOf(foldedReply)
-            && expandedItems.IndexOf(foldedReply) < expandedItems.IndexOf(r2Bubble),
-            "expanding thread did not reveal foldedReply before its anchored r2Bubble");
+        Assert(group.ChatItems.SequenceEqual(items), "opening the topic rearranged the main timeline");
         root1.IsThreadFolded = true;
         group.RefreshChatStream();
 
@@ -2659,16 +2645,14 @@ internal static class ChatRedesignPhase1Checks
         using var fixture = Phase1MainWindowFixture.Open(906, 1130, ThemeChoice.Light, railExpanded: false);
         var group = fixture.Group;
         var chat = fixture.ChatView;
-        Assert(!group.ChatItems.Contains(fixture.TopicOnlyReply)
-            && !group.ChatItems.OfType<FriendActivityBubbleViewModel>().Any(b => b.CurrentMessage == fixture.TopicOnlyReply),
-            "folded topic reply leaked out above or below the collapsed thread bar");
+        var replyIndex = group.ChatItems.IndexOf(fixture.TopicOnlyReply);
+        Assert(replyIndex >= 0 && fixture.TopicOnlyReply.ChatRoot == fixture.Root1,
+            "topic reply lost its position or root");
         fixture.Root1.IsThreadFolded = false;
         group.RefreshChatStream();
         Assert(group.ChatItems.Count(item => ReferenceEquals(item, fixture.TopicOnlyReply)) == 1
-            && !group.ChatItems.OfType<FriendActivityBubbleViewModel>().Any(b => b.CurrentMessage == fixture.TopicOnlyReply),
-            "expanded plain topic reply was missing, duplicated, or invented snapshot data");
-        fixture.Root1.IsThreadFolded = true;
-        group.RefreshChatStream();
+            && group.ChatItems.IndexOf(fixture.TopicOnlyReply) == replyIndex,
+            "opening the topic moved or duplicated a reply");
         var controls = group.TurnControls!;
         controls.SelectedTarget = controls.Targets.Single(t => t.View.AgentId == fixture.Bob.AgentId);
         var live = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.Member == fixture.Alice && !b.IsHistoricalSnapshot);
@@ -5549,7 +5533,7 @@ internal static class ChatRedesignPhase1Checks
             $"480x480 HydrateActivityDescriptions regression: median {ms480:F3} ms, {kib480:F1} KiB");
     }
 
-    private static void CheckThreadCollapseExpandAndFriendReplies(string? output)
+    private static void CheckChronologicalFriendReplies(string? output)
     {
         var now = DateTimeOffset.Now.AddMinutes(-15);
         var projectId = Guid.NewGuid();
@@ -5668,15 +5652,11 @@ internal static class ChatRedesignPhase1Checks
             var list = ((ChatHistoryHost)view.FindName("MessageHistory")).ActiveList!;
             var feedback = (TextBlock)view.FindName("ChatLocateFeedback");
 
-            // 1. Collapsed state: ONLY root + FlatThreadBarViewModel ("6 条回复", no recent preview, ZERO replies/bubbles leaked)
-            var bar = group.ChatItems.OfType<FlatThreadBarViewModel>().Single();
-            var nonDividerItems = group.ChatItems.Where(i => i is not DayDividerViewModel).ToList();
-            Assert(root.IsThreadFolded && !bar.HasPreviewSummary && bar.PreviewCount == 0 && bar.CountText == "6 条回复"
-                && nonDividerItems.SequenceEqual([root, bar]),
-                $"collapsed thread leaked replies or kept recent preview: items=[{string.Join(", ", nonDividerItems.Select(i => i.GetType().Name))}]");
-            Phase1MainWindowFixture.SaveElement(window, output, "thread-collapsed.png");
+            Assert(group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root, r1Alice, r2Bob, r3User, r4Alice])
+                && !group.ChatItems.Any(item => item.IsChatChild), "replies were hidden, duplicated or indented");
+            Phase1MainWindowFixture.SaveElement(window, output, "thread-chronology.png");
 
-            // 2. Active live reply inside a collapsed thread surfaces right below the bar without leaking completed replies
+            // Working status belongs to the member. The public reply stays in the timeline.
             var r5LiveId = Guid.NewGuid();
             var r5Live = new MessageItemViewModel(alice, "活跃回复进行中：正在复跑历史分页验证。", now.AddMinutes(7))
             { MessageId = r5LiveId, ParentMessageId = rootId, ReplyToMessageId = r3UserId, SupportsReply = false };
@@ -5691,12 +5671,10 @@ internal static class ChatRedesignPhase1Checks
             }, true, DateTimeOffset.UtcNow));
             group.RefreshChatStream();
             Drain();
-            var liveBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == actLive);
-            var activeCollapsedItems = group.ChatItems.Where(i => i is not DayDividerViewModel).ToList();
-            Assert(root.IsThreadFolded && activeCollapsedItems.SequenceEqual([root, bar, liveBubble])
-                && liveBubble.AnchorRootMessageId == r3UserId
-                && liveBubble.CurrentMessage is null && !liveBubble.HasCurrentMessage && liveBubble.CurrentRoundMessages.Count == 0,
-                $"active reply in collapsed thread leaked reply body or failed to show status below bar: count={activeCollapsedItems.Count}, msg={liveBubble.CurrentMessage?.Body}");
+            var liveBubble = group.ChatStream.ActiveBubbles.Single(b => b.ActionId == actLive);
+            Assert(group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root, r1Alice, r2Bob, r3User, r4Alice, r5Live])
+                && liveBubble.AnchorRootMessageId == r3UserId && liveBubble.CurrentMessage is null,
+                "live status replaced a public reply or lost the direct target");
             // Clean up active turn back to completed 6-reply scenario
             thread.Replies.Remove(r5Live);
             alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
@@ -5707,89 +5685,46 @@ internal static class ChatRedesignPhase1Checks
             group.RefreshChatStream();
             Drain();
 
-            // 3. Real click on FlatThreadToggleButton expands thread -> all 4 loaded replies appear ONCE in exact chronological order
-            var toggleBtn = Descendants<Button>(view).Single(b => b.Name == "FlatThreadToggleButton");
-            InvokeButton(toggleBtn);
-            Drain();
-            Assert(root.IsThreadExpanded, "clicking FlatThreadToggleButton did not expand thread");
-            var expandedReplyIds = group.ChatItems.Skip(group.ChatItems.IndexOf(bar) + 1)
-                .Select(MessageIdOf).Where(id => id is not null).Select(id => id!.Value).ToList();
-            Assert(expandedReplyIds.SequenceEqual([r1AliceId, r2BobId, r3UserId, r4AliceId]),
-                $"expanded thread lost or reordered friend/user replies: got [{string.Join(", ", expandedReplyIds)}]");
-            Assert(group.ChatItems.OfType<FriendActivityBubbleViewModel>().Count(b => b.CurrentMessage == r1Alice) == 1
-                && group.ChatItems.OfType<FriendActivityBubbleViewModel>().Count(b => b.CurrentMessage == r2Bob) == 1
-                && group.ChatItems.OfType<FriendActivityBubbleViewModel>().Count(b => b.CurrentMessage == r4Alice) == 1
-                && group.ChatItems.IndexOf(root) < group.ChatItems.IndexOf(bar)
-                && group.ChatItems.IndexOf(bar) < group.ChatItems.IndexOf(threadEdge),
-                "activity-hosted friend replies were duplicated or misplaced outside the expanded thread");
-            Assert(group.TryGetExpandedChatThreadSpan(thread, out var spanRoot, out var spanLast)
-                && spanRoot == group.ChatItems.IndexOf(root) && spanLast == group.ChatItems.Count - 1,
-                $"TryGetExpandedChatThreadSpan missed bubble-hosted final reply: root={spanRoot}, last={spanLast}, count={group.ChatItems.Count}");
-            Phase1MainWindowFixture.SaveElement(window, output, "thread-expanded.png");
+            var beforeOpening = group.ChatItems.ToArray();
+            root.IsThreadFolded = false;
+            group.RefreshChatStream();
+            Assert(group.ChatItems.SequenceEqual(beforeOpening) && !group.ChatItems.Contains(threadEdge)
+                && !group.TryGetExpandedChatThreadSpan(thread, out _, out _),
+                "a legacy expansion exposed the paging edge or changed the timeline");
 
-            // 4. Load older replies via HistoryEdgeViewModel inside expanded thread -> prepends user + friend bubble in order
             threadEdge.LoadCommand.Execute(null);
             Drain();
-            var allReplyIds = group.ChatItems.Skip(group.ChatItems.IndexOf(bar) + 1)
+            var allReplyIds = group.ChatItems.Skip(group.ChatItems.IndexOf(root) + 1)
                 .Select(MessageIdOf).Where(id => id is not null).Select(id => id!.Value).ToList();
             Assert(allReplyIds.SequenceEqual([r0UserId, r0BobId, r1AliceId, r2BobId, r3UserId, r4AliceId]),
-                $"history pagination inside expanded thread lost order or duplicated replies: count={allReplyIds.Count}");
+                "legacy topic paging lost order or duplicated replies");
 
-            // 5. Collapse thread again -> all 6 replies (including paginated older & recent 2) fold away cleanly
-            list.ScrollIntoView(bar);
-            list.UpdateLayout();
-            Drain();
-            toggleBtn = Descendants<Button>(view).Single(b => b.Name == "FlatThreadToggleButton");
-            InvokeButton(toggleBtn);
-            Drain();
-            Assert(root.IsThreadFolded && group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root, bar]),
-                "collapsing thread after pagination left replies visible");
-
-            // 6. Locate a bubble-hosted friend reply (r2Bob) while thread is collapsed -> unfolds thread & resolves bubble cleanly
+            // Jump directly to the reply. There is no intervening expansion step.
+            root.IsThreadFolded = true;
             var jumpTask = view.JumpToMessageAsync(group, r2BobId);
             var deadline = DateTime.UtcNow.AddSeconds(3);
             while (!jumpTask.IsCompleted && DateTime.UtcNow < deadline) { Drain(); Thread.Sleep(10); }
-            Assert(jumpTask.IsCompletedSuccessfully && root.IsThreadExpanded
-                && group.ChatStream.ResolveDisplayItem(r2BobId) is FriendActivityBubbleViewModel { CurrentMessage: var cm } && cm == r2Bob
+            Assert(jumpTask.IsCompletedSuccessfully && group.ChatStream.ResolveDisplayItem(r2BobId) == r2Bob
                 && feedback.Visibility == Visibility.Collapsed,
-                "locating bubble-hosted friend reply inside collapsed thread did not unfold and resolve it cleanly");
-
-            // 7. Clicking LocateInChatButton on Bob's reply bubble (targeting Alice's reply r1Alice) resolves Alice's reply bubble in Chat
-            var bobBubbleVm = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.CurrentMessage == r2Bob);
-            list.ScrollIntoView(bobBubbleVm);
-            list.UpdateLayout();
-            Drain();
-            var bobBubbleView = Descendants<FriendActivityBubbleView>(view).Single(v => ReferenceEquals(v.DataContext, bobBubbleVm));
-            var locateBtn = (Button)bobBubbleView.FindName("LocateInChatButton");
-            Assert(locateBtn.IsVisible && bobBubbleVm.LocateMessageTargetId == r1AliceId,
-                $"Bob reply bubble LocateInChatButton target mismatch: visible={locateBtn.IsVisible}, target={bobBubbleVm.LocateMessageTargetId}");
-            InvokeButton(locateBtn);
-            Drain();
-            Assert(!view.IsListMode && feedback.Visibility == Visibility.Collapsed,
-                "locating Alice's bubble-hosted reply from Bob's reply bubble failed");
-
-            // 8. A hidden reply reminder leaves the thread folded. Ordinary navigation still reveals Bob's reply.
+                "locating a friend reply did not resolve its timeline object");
+            Assert(r2Bob.QuoteJumpTargetId == r1AliceId && r2Bob.ChatRoot == root && r2Bob.ShowsReplyToText,
+                "reply to a reply lost the actual target or topic");
             window.Height = 460;
-            root.IsThreadFolded = true;
-            group.RefreshChatStream();
-            Drain();
-            var countBeforeReplyCue = bar.CountText;
+            var beforeCue = group.ChatItems.ToArray();
             group.ReplyCues.Add(new FriendReplyCue(rootId, bob, DateTimeOffset.UtcNow, r2BobId));
             Drain();
             var navigator = (ChatNavigator)view.FindName("Navigator");
             Assert(navigator.FindName("Cues") is null && !Descendants<Avatar>(navigator).Any()
-                && root.IsThreadFolded && bar.CountText == countBeforeReplyCue,
-                "a reply reminder appeared or changed the folded thread");
+                && group.ChatItems.SequenceEqual(beforeCue), "a reply reminder changed the timeline");
             Phase1MainWindowFixture.PumpTask(view.JumpToMessageAsync(group, r2BobId));
             Drain();
-            Assert(root.IsThreadExpanded && feedback.Visibility == Visibility.Collapsed,
-                "ordinary navigation did not reveal the attributed reply");
+            Assert(feedback.Visibility == Visibility.Collapsed, "ordinary navigation did not reveal the attributed reply");
             var replyContainer = list.ItemContainerGenerator.ContainerFromItem(r2Bob) as FrameworkElement;
             var chatScroll = Descendants<ScrollViewer>(list).First();
             Assert(replyContainer is { IsVisible: true }, "attributed reply bubble container was not realized after jump");
             var bubbleTop = replyContainer!.TranslatePoint(default, chatScroll).Y;
-            Assert(bubbleTop >= 55 && bubbleTop <= chatScroll.ViewportHeight,
-                $"attributed reply bubble was covered by StickyRoot or off-viewport (top={bubbleTop:F1}, viewport={chatScroll.ViewportHeight:F1})");
+            Assert(bubbleTop >= -1 && bubbleTop <= chatScroll.ViewportHeight,
+                $"reply was off-viewport (top={bubbleTop:F1}, viewport={chatScroll.ViewportHeight:F1})");
         }
         finally { window.Close(); Drain(); }
 
@@ -5831,26 +5766,12 @@ internal static class ChatRedesignPhase1Checks
         root.IsThreadFolded = false;
         group.RefreshChatStream();
 
-        static Guid? IdOf(ChatItemViewModel item) => item switch
-        {
-            MessageItemViewModel msg => msg.MessageId,
-            FriendActivityBubbleViewModel bubble => bubble.CurrentMessage?.MessageId,
-            _ => null
-        };
+        Guid?[] ProjectedReplyIds() => group.ChatItems.OfType<MessageItemViewModel>()
+            .Where(item => item.IsReply).Select(item => item.MessageId).ToArray();
 
-        List<Guid> ProjectedThreadReplyIds(FlatThreadBarViewModel bar) => group.ChatItems
-            .Skip(group.ChatItems.IndexOf(bar) + 1)
-            .Select(IdOf).Where(id => id is not null).Select(id => id!.Value).ToList();
-
-        var bar = group.ChatItems.OfType<FlatThreadBarViewModel>().Single();
-
-        // (a1) Before attribution arrives: friend reply is inside expanded thread once, in exact order
-        Assert(ProjectedThreadReplyIds(bar).SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id])
-            && group.ChatItems.Count(i => IdOf(i) == rFriendId) == 1
-            && !group.ChatItems.Take(group.ChatItems.IndexOf(bar)).OfType<FriendActivityBubbleViewModel>().Any(),
-            "before late attribution, friend reply was not projected cleanly inside the expanded thread");
-
-        // (a2) Late attribution page arrives -> friend reply becomes hosted by activity bubble IN PLACE inside expanded thread (still once, never moved above bar!)
+        Assert(ProjectedReplyIds().SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id]),
+            "friend reply was not in the correct position before attribution");
+        // A late attribution must not move a public reply into a status bubble.
         var actLate = ReceiverKeys.ActionId(Guid.NewGuid());
         var lateAttr = new ActivityTurnAttribution(aliceMem, aliceId, actLate, Guid.NewGuid(), rootId, rootId);
         group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(
@@ -5869,21 +5790,9 @@ internal static class ChatRedesignPhase1Checks
         ], HasMore: false, LatestSequence: 1, NextSequence: null));
         group.RefreshChatStream();
 
-        Assert(ProjectedThreadReplyIds(bar).SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id])
-            && group.ChatItems.Count(i => IdOf(i) == rFriendId) == 1
-            && group.ChatItems.OfType<FriendActivityBubbleViewModel>().Count(b => b.CurrentMessage == rFriend) == 1
-            && !group.ChatItems.Take(group.ChatItems.IndexOf(bar)).OfType<FriendActivityBubbleViewModel>().Any(),
-            "late attribution moved friend reply out of the expanded thread or duplicated it");
-
-        // (a3) Collapsing hides ALL 5 replies (neither the 3 recent user replies nor the attributed friend bubble leak out)
-        root.IsThreadFolded = true;
-        group.RefreshChatStream();
-        Assert(!bar.HasPreviewSummary && bar.PreviewCount == 0
-            && group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root, bar]),
-            "collapsing 1-friend + 4-user thread leaked recent user replies or friend bubble");
-
-        // (b1) Working -> Idle while expanded: live reply appears once inside thread while working, and stays once in place after becoming idle
-        root.IsThreadFolded = false;
+        Assert(ProjectedReplyIds().SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id])
+            && group.ChatStream.ResolveDisplayItem(rFriendId) == rFriend,
+            "late attribution moved, replaced or duplicated a friend reply");
         var rWorkId = Guid.NewGuid();
         var actWork = ReceiverKeys.ActionId(Guid.NewGuid());
         var workEventId = Guid.NewGuid();
@@ -5902,11 +5811,10 @@ internal static class ChatRedesignPhase1Checks
         }, true, DateTimeOffset.UtcNow));
         group.RefreshChatStream();
 
-        var workingBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == actWork);
+        var workingBubble = group.ChatStream.ActiveBubbles.Single(b => b.ActionId == actWork);
         Assert(!workingBubble.IsHistoricalSnapshot
-            && ProjectedThreadReplyIds(bar).SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id, rWorkId])
-            && group.ChatItems.Count(i => IdOf(i) == rWorkId) == 1,
-            "working friend reply did not appear once in place inside expanded thread");
+            && ProjectedReplyIds().SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id, rWorkId]),
+            "working friend reply was moved or duplicated");
 
         // Transition Working -> Idle
         alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
@@ -5925,14 +5833,11 @@ internal static class ChatRedesignPhase1Checks
         ], HasMore: false, LatestSequence: 2, NextSequence: null));
         group.RefreshChatStream();
 
-        var idleBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == actWork);
-        Assert(idleBubble.IsHistoricalSnapshot
-            && ProjectedThreadReplyIds(bar).SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id, rWorkId])
-            && group.ChatItems.Count(i => IdOf(i) == rWorkId) == 1
-            && !group.ChatItems.Take(group.ChatItems.IndexOf(bar)).OfType<FriendActivityBubbleViewModel>().Any(),
-            "working->idle transition moved, hid, or duplicated friend reply in expanded thread");
+        Assert(ProjectedReplyIds().SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id, rWorkId])
+            && group.ChatStream.ResolveDisplayItem(rWorkId) == rWork,
+            "finishing a turn moved or hid a reply");
 
-        // (b2) Working -> Idle while collapsed: live active reply shows under bar while working, then folds cleanly away on idle
+        // A legacy fold flag has no effect on new messages.
         root.IsThreadFolded = true;
         var rFoldWorkId = Guid.NewGuid();
         var actFoldWork = ReceiverKeys.ActionId(Guid.NewGuid());
@@ -5952,10 +5857,10 @@ internal static class ChatRedesignPhase1Checks
         }, true, DateTimeOffset.UtcNow));
         group.RefreshChatStream();
 
-        var foldedWorkingBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == actFoldWork);
-        Assert(group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root, bar, foldedWorkingBubble])
-            && foldedWorkingBubble.CurrentMessage is null && !foldedWorkingBubble.HasCurrentMessage && foldedWorkingBubble.CurrentRoundMessages.Count == 0,
-            "working reply in collapsed thread leaked reply body or failed to show status-only bubble below bar");
+        var liveIds = ProjectedReplyIds();
+        Assert(liveIds.SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id, rWorkId, rFoldWorkId])
+            && group.ChatStream.ActiveBubbles.Any(b => b.ActionId == actFoldWork),
+            "working status or public reply was missing");
 
         alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
         {
@@ -5964,19 +5869,8 @@ internal static class ChatRedesignPhase1Checks
             ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
         }, true, DateTimeOffset.UtcNow));
         group.RefreshChatStream();
-        Assert(group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root, bar]),
-            "working->idle in collapsed thread left completed reply bubble outside the collapsed bar");
-
-        root.IsThreadFolded = false;
-        group.RefreshChatStream();
-        Assert(ProjectedThreadReplyIds(bar).SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id, rWorkId, rFoldWorkId]),
-            "re-expanding after collapsed working->idle lost reply order or count");
-
-        // 10. Repro from 51306927 & c27662e4:
-        //     (a) Same friend, same turn, two consecutive attributed replies: collapsed active/pending hides BOTH reply bodies
-        //         while retaining live status & pending card; expanded shows BOTH replies in chronological order directly (not paged).
-        //     (b) Direct reply to a friend's top-level activity bubble retains the FlatThreadBarViewModel + expand/collapse entry
-        //         directly beneath the friend bubble without duplicating the friend message.
+        Assert(ProjectedReplyIds().SequenceEqual(liveIds) && group.ChatStream.ResolveDisplayItem(rFoldWorkId) == rFoldWork,
+            "idle status changed a reply's identity or position");
         CheckSameTurnConsecutiveThreadRepliesAndDirectBubbleReply();
     }
 
@@ -6062,21 +5956,12 @@ internal static class ChatRedesignPhase1Checks
             Drain();
             var list = ((ChatHistoryHost)view.FindName("MessageHistory")).ActiveList!;
 
-            // (a1) Collapsed + actively working + pending card: BOTH reply bodies MUST be hidden, while status + pending card remain visible!
-            var bar1 = group.ChatItems.OfType<FlatThreadBarViewModel>().Single(b => ReferenceEquals(b.Root, root1));
-            var activeCollapsedBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == actId);
-            Assert(root1.IsThreadFolded
-                && group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root1, bar1, activeCollapsedBubble])
-                && activeCollapsedBubble.CurrentMessage is null && !activeCollapsedBubble.HasCurrentMessage
-                && activeCollapsedBubble.CurrentRoundMessages.Count == 0 && activeCollapsedBubble.HistoryEntries.Count == 0
-                && activeCollapsedBubble.IsWorking && activeCollapsedBubble.HasPendingInteractions
-                && ReferenceEquals(activeCollapsedBubble.ActivePendingInteraction, pendingCard),
-                $"collapsed active/pending bubble leaked reply body or lost status/pending card (msg='{activeCollapsedBubble.CurrentMessage?.Body}', working={activeCollapsedBubble.IsWorking}, pending={activeCollapsedBubble.HasPendingInteractions})");
-            var collapsedBubbleView = Descendants<FriendActivityBubbleView>(view).Single(v => ReferenceEquals(v.DataContext, activeCollapsedBubble));
-            Assert(!Descendants<SelectableMessage>(collapsedBubbleView).Any(s => s.IsVisible && s.DataContext is MessageItemViewModel { Body: body1 or body2 }),
-                "collapsed active/pending bubble visually rendered a hidden reply body");
-
-            // (a2) Collapsed + idle + pending card: reply bodies STILL hidden, pending card STILL actionable!
+            void VerifyTimeline() => Assert(group.ChatItems.Where(i => i is not DayDividerViewModel)
+                .SequenceEqual([root1, r1, pendingCard, r2]), "the card or same-turn replies were hidden or reordered");
+            VerifyTimeline();
+            var active = group.ChatStream.ActiveBubbles.Single(b => b.ActionId == actId);
+            Assert(active.IsWorking && active.HasPendingInteractions && active.ActivePendingInteraction == pendingCard,
+                "activity lost the pending interaction");
             alice.Update(Presence.Idle, "", []);
             alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
             {
@@ -6086,13 +5971,8 @@ internal static class ChatRedesignPhase1Checks
             group.Thinking.Reset();
             group.RefreshChatStream();
             Drain();
-            var pendingOnlyItems = group.ChatItems.Where(i => i is not DayDividerViewModel).ToList();
-            Assert(pendingOnlyItems.SequenceEqual([root1, bar1, activeCollapsedBubble])
-                && activeCollapsedBubble.CurrentMessage is null && !activeCollapsedBubble.HasCurrentMessage
-                && activeCollapsedBubble.IsWaiting && activeCollapsedBubble.HasPendingInteractions,
-                $"collapsed pending-only bubble leaked reply body or dropped pending confirmation card: items=[{string.Join(", ", pendingOnlyItems.Select(i => i.GetType().Name))}], msg='{activeCollapsedBubble.CurrentMessage?.Body}', waiting={activeCollapsedBubble.IsWaiting}, working={activeCollapsedBubble.IsWorking}, pending={activeCollapsedBubble.HasPendingInteractions}");
-
-            // (a3) Expanded while actively working: BOTH r1 and r2 are directly visible in chronological order (NOT collapsed into 1/2 paging!)
+            VerifyTimeline();
+            Assert(pendingCard.IsPending, "idle status incorrectly settled a pending interaction");
             alice.Update(Presence.Working, "", []);
             alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
             {
@@ -6105,21 +5985,14 @@ internal static class ChatRedesignPhase1Checks
             group.RefreshChatStream();
             Drain();
 
-            var expandedActiveItems = group.ChatItems.Where(i => i is not DayDividerViewModel).ToList();
-            Assert(expandedActiveItems.SequenceEqual([root1, bar1, r1, activeCollapsedBubble])
-                && ReferenceEquals(activeCollapsedBubble.CurrentMessage, r2)
-                && activeCollapsedBubble.TotalMessageCount == 1 && !activeCollapsedBubble.ShowsHistoryNavigation
-                && activeCollapsedBubble.IsWorking && activeCollapsedBubble.HasPendingInteractions,
-                $"expanded active same-turn replies did not show both r1 and r2 directly in order (items=[{string.Join(", ", expandedActiveItems.Select(i => i.GetType().Name))}], count={activeCollapsedBubble.TotalMessageCount})");
+            VerifyTimeline();
             list.ScrollIntoView(r1);
-            list.ScrollIntoView(activeCollapsedBubble);
+            list.ScrollIntoView(r2);
             list.UpdateLayout();
             Drain();
             Assert(Descendants<SelectableMessage>(list).Any(s => s.IsVisible && ReferenceEquals(s.DataContext, r1))
                 && Descendants<SelectableMessage>(list).Any(s => s.IsVisible && ReferenceEquals(s.DataContext, r2)),
-                "expanded same-turn consecutive replies were not both visually readable at the same time");
-
-            // (a4) Settle pending card & transition working -> idle while expanded: BOTH r1 and r2 stay directly visible once in order!
+                "same-turn consecutive replies were not both visually readable");
             pendingCard.Apply(new InteractionView
             {
                 InteractionId = pendingId, ProjectId = projectId, MessageId = pendingMsgId,
@@ -6140,20 +6013,10 @@ internal static class ChatRedesignPhase1Checks
             group.Thinking.Reset();
             group.RefreshChatStream();
             Drain();
-            var settledItems = group.ChatItems.Where(i => i is not DayDividerViewModel).ToList();
-            Assert(settledItems.SequenceEqual([root1, bar1, r1, activeCollapsedBubble])
-                && activeCollapsedBubble.IsHistoricalSnapshot && ReferenceEquals(activeCollapsedBubble.CurrentMessage, r2)
-                && !activeCollapsedBubble.HasPendingInteractions,
-                $"expanded same-turn consecutive replies broke after settling pending card and becoming idle: items=[{string.Join(", ", settledItems.Select(i => i is FriendActivityBubbleViewModel b ? $"Bubble(key={b.BubbleKey},act={b.ActionId},hist={b.IsHistoricalSnapshot},status={b.Status},cur={b.CurrentMessage?.MessageId})" : i.GetType().Name))}], hist={activeCollapsedBubble.IsHistoricalSnapshot}, cur='{activeCollapsedBubble.CurrentMessage?.Body}', pending={activeCollapsedBubble.HasPendingInteractions}");
+            VerifyTimeline();
+            Assert(!pendingCard.IsPending, "answered card was still pending");
 
-            // (a5) Collapse after idle: BOTH replies and bubble fold away cleanly
-            root1.IsThreadFolded = true;
-            group.RefreshChatStream();
-            Drain();
-            Assert(group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root1, bar1]),
-                "collapsing settled same-turn consecutive replies left items outside the bar");
-
-            // --- Part B: Direct reply to a friend's top-level activity bubble retains interaction entry directly beneath it ---
+            // Replying directly to a friend does not move their message.
             var root2Id = Guid.NewGuid();
             var root2 = new MessageItemViewModel(null, "主楼 2：请给出优化方案。", now.AddMinutes(5)) { MessageId = root2Id };
             var aliceTopId = Guid.NewGuid();
@@ -6169,11 +6032,8 @@ internal static class ChatRedesignPhase1Checks
             group.RefreshChatStream();
             Drain();
 
-            var aliceTopBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == actTop);
-            Assert(ReferenceEquals(aliceTopBubble.CurrentMessage, aliceTop) && !group.ChatItems.Contains(aliceTop),
-                "top-level friend reply was not hosted exclusively by its activity bubble");
-
-            // Exia directly replies to aliceTopBubble -> FlatThreadBarViewModel appears directly below aliceTopBubble without duplicating aliceTop!
+            Assert(group.ChatStream.ResolveDisplayItem(aliceTopId) == aliceTop,
+                "activity replaced the friend's top-level message");
             group.ReplyCommand.Execute(aliceTop);
             Assert(ReferenceEquals(group.ReplyTarget, aliceTop), "ReplyCommand on friend activity bubble did not set ReplyTarget");
             group.CancelReplyCommand.Execute(null);
@@ -6199,37 +6059,12 @@ internal static class ChatRedesignPhase1Checks
             group.RefreshChatStream();
             Drain();
 
-            var aliceBar = group.ChatItems.OfType<FlatThreadBarViewModel>().Single(b => ReferenceEquals(b.Root, aliceTop));
-            var afterDirectReplyCollapsed = group.ChatItems.Where(i => i is not DayDividerViewModel).ToList();
-            Assert(afterDirectReplyCollapsed.SequenceEqual([root1, bar1, root2, aliceTopBubble, aliceBar])
-                && !group.ChatItems.Contains(aliceTop)
-                && aliceBar.CountText == "2 条回复",
-                $"direct reply to friend activity bubble lost its thread bar beneath the bubble or duplicated the friend message: [{string.Join(", ", afterDirectReplyCollapsed.Select(i => i.GetType().Name))}]");
-
-            // Click real FlatThreadToggleButton right beneath aliceTopBubble -> expands replies directly beneath it!
-            list.ScrollIntoView(aliceBar);
-            list.UpdateLayout();
-            Drain();
-            var aliceBarContainer = (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(aliceBar);
-            var aliceToggleBtn = Descendants<Button>(aliceBarContainer).Single(b => b.Name == "FlatThreadToggleButton");
-            InvokeButton(aliceToggleBtn);
-            Drain();
-
-            var aliceFollowBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == actFollow);
-            var afterDirectReplyExpanded = group.ChatItems.Where(i => i is not DayDividerViewModel).ToList();
-            Assert(aliceTop.IsThreadExpanded
-                && afterDirectReplyExpanded.SequenceEqual([root1, bar1, root2, aliceTopBubble, aliceBar, exiaReply, aliceFollowBubble])
-                && group.TryGetExpandedChatThreadSpan(aliceThread, out var bubbleRootIdx, out var bubbleLastIdx)
-                && bubbleRootIdx == group.ChatItems.IndexOf(aliceTopBubble)
-                && bubbleLastIdx == group.ChatItems.IndexOf(aliceFollowBubble),
-                "expanding thread beneath friend activity bubble did not reveal replies in place or update thread span");
-
-            // Collapse again via FlatThreadToggleButton
-            InvokeButton(aliceToggleBtn);
-            Drain();
-            Assert(aliceTop.IsThreadFolded
-                && group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root1, bar1, root2, aliceTopBubble, aliceBar]),
-                "collapsing thread beneath friend activity bubble failed to hide replies");
+            Assert(group.ChatItems.Where(i => i is not DayDividerViewModel)
+                .SequenceEqual([root1, r1, pendingCard, r2, root2, aliceTop, exiaReply, aliceFollow])
+                && exiaReply.ChatRoot == aliceTop && !exiaReply.ShowsReplyToText
+                && aliceFollow.ChatRoot == aliceTop && aliceFollow.ShowsReplyToText
+                && aliceFollow.QuoteJumpTargetId == exiaReplyId,
+                "direct reply or subsequent follow-up lost its position or references");
         }
         finally { window.Close(); Drain(); }
     }

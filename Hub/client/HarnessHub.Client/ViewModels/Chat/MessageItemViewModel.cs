@@ -67,7 +67,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     }
     internal DateTimeOffset ChatTime => ServerCreatedAt ?? CreatedAt;
 
-    // Desktop attribution may move a reply without changing its delivery or direct quote target.
+    // The topic link is separate from the direct reply target.
     private MessageItemViewModel? chatRoot;
     public MessageItemViewModel? ChatRoot
     {
@@ -76,16 +76,18 @@ public sealed class MessageItemViewModel : ChatItemViewModel
         {
             if (!SetProperty(ref chatRoot, value)) return;
             OnPropertyChanged(nameof(ShowsChatRoot));
+            OnPropertyChanged(nameof(ShowsReplyToText));
             OnPropertyChanged(nameof(HasMessageReferences));
             OnPropertyChanged(nameof(HasBubbleContent));
         }
     }
-    public bool ShowsChatRoot => ChatRoot is { MessageId: { } id }
-        && (ReplyToMessageId != id || string.IsNullOrEmpty(ReplyToText));
+    public bool ShowsChatRoot => ChatRoot?.MessageId is not null;
+    public bool ShowsReplyToText => !string.IsNullOrEmpty(ReplyToText)
+        && (!ShowsChatRoot || ReplyToMessageId != ChatRoot?.MessageId);
 
     public override bool CanReply => true;
 
-    /// <summary>Replies inside a thread cannot be replied to again (threads are one level deep).</summary>
+    /// <summary>Stored replies can themselves be answered, keeping the same topic root.</summary>
     public bool SupportsReply { get; init; } = true;
 
     /// <summary>Set on a reply: the thread's root message.</summary>
@@ -453,7 +455,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
         {
             if (SetProperty(ref replyToText, value))
             {
-                OnPropertyChanged(nameof(ShowsChatRoot));
+                OnPropertyChanged(nameof(ShowsReplyToText));
                 OnPropertyChanged(nameof(HasMessageReferences));
                 OnPropertyChanged(nameof(HasBubbleContent));
             }

@@ -147,45 +147,12 @@ public sealed partial class GroupViewModel : ObservableObject
             self.OnPropertyChanged(nameof(FolderDisplayPath));
             self.RaiseFolderLock();
         });
-        // 回复 (2026-11-02): a stored message opens its thread inline under itself and the main composer answers into
-        // that thread; a stored reply is answered inside the same thread (one level, no nesting). Demo messages keep the
-        // old inline quote in the main timeline.
+        // Replying uses the main composer. Reading a topic is a separate action.
         ReplyCommand = new RelayCommand(parameter =>
         {
-            if (parameter is not MessageItemViewModel message)
-            {
-                return;
-            }
-
-            if (ThreadOpener is not { } open)
-            {
-                ReplyTarget = message;
-                ComposerFocusRequested?.Invoke();
-                return;
-            }
-
-            // A message still being sent has no thread yet.
-            if (message.MessageId is null)
-            {
-                return;
-            }
-
-            if (ThreadFor(message) is { } existing)
-            {
-                Thread = existing;
-                ReplyTarget = message;
-                ComposerFocusRequested?.Invoke();
-                return;
-            }
-
-            if (message.IsReply)
-            {
-                return;
-            }
-
+            if (parameter is not MessageItemViewModel message || ThreadOpener is not null && !message.IsStored) return;
             ReplyTarget = message;
             ComposerFocusRequested?.Invoke();
-            _ = OpenReplyThreadAsync(open, message);
         });
 
         QuoteCommand = new RelayCommand(parameter =>
@@ -216,11 +183,7 @@ public sealed partial class GroupViewModel : ObservableObject
             }
         });
         CloseThreadCommand = new RelayCommand(() => Thread = null);
-        CancelReplyCommand = new RelayCommand(() =>
-        {
-            RestorePendingThreadReply(notice: null);
-            ReplyTarget = null;
-        });
+        CancelReplyCommand = new RelayCommand(() => ReplyTarget = null);
         OpenMemberCommand = new RelayCommand(parameter =>
         {
             if (parameter is MemberViewModel member)
@@ -1277,6 +1240,14 @@ public sealed partial class GroupViewModel : ObservableObject
 
     internal IReadOnlyCollection<MessageItemViewModel> UnconfirmedTimelineMessages => unconfirmedTimelineMessages;
 
+    // On a flat feed, topic pages are independent of the main history window.
+    private bool flatMessageTimeline;
+    internal bool FlatMessageTimeline
+    {
+        get => flatMessageTimeline;
+        set => SetProperty(ref flatMessageTimeline, value);
+    }
+
     private void TrackTimelineMessageIndex(NotifyCollectionChangedEventArgs changed)
     {
         if (changed.Action == NotifyCollectionChangedAction.Reset)
@@ -1586,7 +1557,6 @@ public sealed partial class GroupViewModel : ObservableObject
                 value.ReplyConfirmed += OnReplyConfirmed;
                 value.ConfigureDeliveryRecovery(() => ContainsInlineThread(value), RestoreDetachedSend, RestoreAfterCanceledUpload);
                 value.Attach();
-                ObserveInlineThread(value);
             }
 
             SetProperty(ref thread, value);
@@ -1595,12 +1565,9 @@ public sealed partial class GroupViewModel : ObservableObject
 
     private void DetachThread(ThreadViewModel item)
     {
-        UnobserveInlineThread(item);
         item.ReplyConfirmed -= OnReplyConfirmed;
         item.Detach();
         item.RecoverFailedSends();
-        if (ReplyTarget is { } target && (ReferenceEquals(item.Root, target) || item.Replies.Contains(target)))
-            ReplyTarget = null;
     }
 
     internal IReadOnlyCollection<ThreadViewModel> InlineThreads => inlineThreads.Values;
@@ -1609,36 +1576,11 @@ public sealed partial class GroupViewModel : ObservableObject
 
     internal bool ContainsInlineThread(ThreadViewModel item) => ReferenceEquals(FindInlineThread(item.RootId), item);
 
-    private ThreadViewModel? ThreadFor(MessageItemViewModel message)
-    {
-        var rootId = message.ParentMessageId ?? message.MessageId;
-        if (rootId is not { } id)
-        {
-            return null;
-        }
-
-        var open = FindInlineThread(id)
-            ?? (Thread?.RootId == id ? Thread : null)
-            ?? (ResolveTimelineLocation(id)?.Target is MessageItemViewModel root ? root.InlineThread : null);
-        if (open is null)
-        {
-            return null;
-        }
-
-        return message.IsReply
-            || ReferenceEquals(open.Root, message)
-            || open.Root.MessageId == message.MessageId
-            || open.Replies.Any(reply => ReferenceEquals(reply, message)
-                || (message.MessageId is not null && reply is MessageItemViewModel item && item.MessageId == message.MessageId))
-            ? open
-            : null;
-    }
-
     internal void RebindOpenThreadRoots()
     {
         foreach (var open in InlineThreads)
         {
-            if (ResolveTimelineLocation(open.RootId) is not { } location)
+            if (ResolveTimelineLocation(open.RootId, expandApproval: false) is not { } location)
             {
                 continue;
             }
@@ -2567,66 +2509,6 @@ public sealed partial class GroupViewModel : ObservableObject
     /// <summary>Pictures and files waiting in this conversation's composer; sent with the next message.</summary>
     public ComposerAttachmentsViewModel Composer { get; }
 
-    private sealed record PendingThreadReply(MessageItemViewModel Target, string Text, string UserDraft,
-        IReadOnlyList<ComposerQuoteViewModel> Quotes,
-        IReadOnlyList<OutgoingAttachment> Outgoing, IReadOnlyList<MessageAttachmentViewModel> Shown,
-        IReadOnlyList<Branches.BranchReferenceViewModel> References,
-        IReadOnlyList<ExtensionReferenceViewModel> Extensions, ComposerMessageSent? OnSent);
-
-    private MessageItemViewModel? openingThreadTarget;
-    private PendingThreadReply? pendingThreadReply;
-
-    private async Task OpenReplyThreadAsync(Func<MessageItemViewModel, Task> open, MessageItemViewModel target)
-    {
-        openingThreadTarget = target;
-        try { await open(target); }
-        finally
-        {
-            if (ReferenceEquals(openingThreadTarget, target)) openingThreadTarget = null;
-            CompletePendingThreadReply(target);
-        }
-    }
-
-    private void CompletePendingThreadReply(MessageItemViewModel target)
-    {
-        if (pendingThreadReply is not { } pending || !ReferenceEquals(pending.Target, target)) return;
-        pendingThreadReply = null;
-        if (ReferenceEquals(ReplyTarget, target) && ThreadFor(target) is { CanSendNow: true } open)
-        {
-            open.ReplyTarget = ReferenceEquals(target, open.Root) ? null : target;
-            open.Send(pending.Text, pending.Outgoing, pending.Shown, pending.References, pending.OnSent, pending.Extensions,
-                pending.UserDraft, pending.Quotes);
-            ReplyTarget = null;
-            Composer.Notice = null;
-            return;
-        }
-        RestorePendingThreadReply(pending, Loc.T("Shell.0067"));
-    }
-
-    private void RestorePendingThreadReply(string? notice)
-    {
-        if (pendingThreadReply is not { } pending) return;
-        pendingThreadReply = null;
-        RestorePendingThreadReply(pending, notice);
-    }
-
-    private void RestorePendingThreadReply(PendingThreadReply pending, string? notice)
-    {
-        var bodyToRestore = pending.Quotes.Count > 0 ? pending.UserDraft : pending.Text;
-        if (!string.IsNullOrWhiteSpace(bodyToRestore))
-            Draft = string.IsNullOrWhiteSpace(Draft) ? bodyToRestore : bodyToRestore + Environment.NewLine + Draft;
-        RestorePendingQuotes(pending.Quotes);
-        foreach (var reference in pending.References)
-            if (BranchReferences.All(item => item.BranchId != reference.BranchId) && Branches?.ViewedBranchId != reference.BranchId
-                && !deletedBranchReferences.Contains(reference.BranchId)
-                && !(Branches is { IsListLoaded: true } known && known.TitleOf(reference.BranchId) is null)
-                && BranchReferences.Count < (Branches?.ContextLimit ?? 0))
-                BranchReferences.Add(reference);
-        foreach (var ext in pending.Extensions) AddExtensionReference(ext);
-        if (pending.Outgoing.Count > 0) Composer.Restore(pending.Outgoing);
-        Composer.Notice = notice;
-    }
-
     internal void SendFromComposer(ComposerMessageSent onSent) => Send(onSent);
 
     private void Send(ComposerMessageSent? onSent = null)
@@ -2658,46 +2540,18 @@ public sealed partial class GroupViewModel : ObservableObject
             BranchNotice = Loc.T("Chat.SideQuestion.OnlyRecipient");
             return;
         }
-        // Answering into a thread: the open thread's own pipeline sends it as a reply (with the reply it answers,
-        // if any), and it appears as an indented bubble under the root.
-        if (ReplyTarget is { } target && ThreadFor(target) is { } open)
-        {
-            open.ReplyTarget = ReferenceEquals(target, open.Root) ? null : target;
-            if (open.CanSendNow && Composer.Take() is var forThread)
-            {
-                open.Send(text, forThread?.Outgoing ?? [], forThread?.Shown ?? [], BranchReferences.ToArray(), onSent, ExtensionReferences.ToArray(),
-                    userDraft, quotes);
-                BranchReferences.Clear();
-                ExtensionReferences.Clear();
-                PendingQuotes.Clear();
-                Draft = string.Empty;
-                ReplyTarget = null;
-            }
-
-            return;
-        }
-
-        // The thread for a stored target is still opening: queue the reply for that thread rather than
-        // dropping the Enter keypress or letting a reply fall into the main timeline.
-        if (ReplyTarget is { MessageId: not null } pendingTarget && ThreadOpener is { } opener)
-        {
-            if (pendingThreadReply is null && Composer.Take() is var queued)
-            {
-                pendingThreadReply = new PendingThreadReply(pendingTarget, text, userDraft, quotes,
-                    queued?.Outgoing ?? [], queued?.Shown ?? [], BranchReferences.ToArray(), ExtensionReferences.ToArray(), onSent);
-                BranchReferences.Clear();
-                ExtensionReferences.Clear();
-                PendingQuotes.Clear();
-                Draft = string.Empty;
-                Composer.Notice = Loc.T("Shell.0068");
-                if (!ReferenceEquals(openingThreadTarget, pendingTarget)) _ = OpenReplyThreadAsync(opener, pendingTarget);
-            }
-            return;
-        }
+        var target = ReplyTarget;
+        var root = target?.ParentMessageId is { } rootId
+            ? FindTimelineMessage(rootId) ?? target.ChatRoot ?? FindInlineThread(rootId)?.Root
+            : target;
         var taken = Composer.Take();
         var message = new MessageItemViewModel(null, text, DateTimeOffset.Now, SendState.Pending)
         {
             IsNew = true,
+            SupportsReply = target?.MessageId is null,
+            ParentMessageId = target?.ParentMessageId ?? target?.MessageId,
+            ReplyToMessageId = target?.MessageId,
+            ChatRoot = root,
             ReplyToText = ReplyPreview,
             MentionIds = ResolveMentions(text),
             IsFirstSideQuestion = GroupSideQuestion is { SideQuestionRecipientAgentId: null },
@@ -2717,7 +2571,7 @@ public sealed partial class GroupViewModel : ObservableObject
         bool CanRetry() => CanSend && message.IsFailed
             && (!message.IsFirstSideQuestion || !message.IsRecoveredToComposer
                 && message.ExpectedBranchId == GroupSideQuestion?.BranchId
-                && message.MentionIds is [var target] && target == SideQuestionRecipientId);
+                && message.MentionIds is [var recipient] && recipient == SideQuestionRecipientId);
         message.RetryCommand = new RelayCommand(parameter =>
         {
             if (CanRetry()) StartMessageDelivery(message, parameter as ComposerMessageSent);
@@ -2766,7 +2620,10 @@ public sealed partial class GroupViewModel : ObservableObject
 
     private Task DeliverToChannelAsync(MessageItemViewModel message) => DeliverAsync(channel, message, Items, RestoreAfterBranchConflict,
         isAttached: () => Items.Contains(message) || message.IsTimelineBuildAttached, onDetachedFailure: RestoreDetachedSend,
-        onRestoreDraft: item => RestoreAfterCanceledUpload(item, null),
+        onRestoreDraft: item => RestoreAfterCanceledUpload(item,
+            item.ReplyToMessageId is { } id ? FindTimelineMessage(id)
+                ?? item.ChatRoot?.InlineThread?.Replies.OfType<MessageItemViewModel>().FirstOrDefault(reply => reply.MessageId == id)
+                ?? (item.ChatRoot?.MessageId == id ? item.ChatRoot : null) : null),
         onWorkspaceSelectionRequired: RecordPreflightWorkspaceSelection,
         onWorkspaceDeliverySucceeded: ClearPreflightWorkspaceFailure);
 

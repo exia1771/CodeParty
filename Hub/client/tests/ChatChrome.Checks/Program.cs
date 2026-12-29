@@ -108,6 +108,13 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--flat-replies-only"))
+            {
+                FlatTimelineDeliveryChecks.Run();
+                FlatReplyPopupChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--thread-blocks-only"))
             {
                 UserThreadChecks.CheckThreadBlocks(output);
@@ -1028,8 +1035,9 @@ internal static class Program
         var friend = new MemberViewModel("合成好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []);
         var group = new GroupViewModel("合成群", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [friend], new Channel());
         var root = new MessageItemViewModel(friend, "固定话题原消息", DateTimeOffset.Now) { MessageId = Guid.NewGuid(), ReplyCount = 3 };
+        group.FlatMessageTimeline = true;
         group.Append(root);
-        // Live groups open threads through the connection; here the thread is set directly, as the opener would.
+        // This fixture has the same replies in the timeline and the open conversation.
         group.ThreadOpener = _ => Task.CompletedTask;
         group.Thread = new ThreadViewModel(root, group.Name, new Channel(), _ => []) { IsLoading = false };
         var parent = root.MessageId;
@@ -1038,7 +1046,9 @@ internal static class Program
         group.Thread.Append(new MessageItemViewModel(friend, string.Concat(Enumerable.Repeat("固定长句应该在话题里自动换行。", 12)), DateTimeOffset.Now)
             { MessageId = Guid.NewGuid(), ParentMessageId = parent, SupportsReply = false });
         group.Thread.Append(new MessageItemViewModel(null, "我的回复", DateTimeOffset.Now) { MessageId = Guid.NewGuid(), ParentMessageId = parent, SupportsReply = false });
-        Assert(root.IsThreadExpanded && ReferenceEquals(root.InlineThread, group.Thread), "open thread did not unfold under its root");
+        foreach (var reply in group.Thread.Replies.OfType<MessageItemViewModel>()) group.Append(reply);
+        Assert(group.ChatItems.OfType<MessageItemViewModel>().Count() == 4,
+            "a reply shared with the thread was missing or appeared twice");
         var view = new ChatView { DataContext = new ChatFixture(group) };
         var window = Show(view, 560, 960);
         try
@@ -1048,8 +1058,8 @@ internal static class Program
             var bodies = Descendants<SelectableMessage>(view).ToArray();
             var rootBody = bodies.Single(item => item.Name == "BodyText" && ReferenceEquals(item.DataContext, root));
             var shortBody = bodies.Single(item => item.Name == "BodyText" && ReferenceEquals(item.DataContext, shortReply));
-            Assert(group.ChatItems.OfType<FlatThreadBarViewModel>().Any(bar => ReferenceEquals(bar.Root, root)),
-                "Phase 1 flat thread summary bar did not render under its root");
+            Assert(Descendants<Button>(view).Any(b => b.Name == "ReplyThreadEntry" && b.IsVisible),
+                "the root lacks a reply preview entry");
             Assert(shortBody.TranslatePoint(new Point(), view).Y > rootBody.TranslatePoint(new Point(), view).Y
                 && Math.Abs(shortBody.TranslatePoint(new Point(), view).X - rootBody.TranslatePoint(new Point(), view).X) <= 6,
                 "Phase 1 flat reply should sit cleanly below its root without legacy nested indentation");
@@ -1063,9 +1073,8 @@ internal static class Program
             CheckMessageRow(shortBody);
             Save(window, output, "chat-thread.png");
 
-            // 回复 on a reply: quoted above the composer, sent into the same thread (no nesting), never the main timeline.
-            var mainCount = group.Items.Count;
-            var replies = group.Thread.Replies.Count;
+            // A reply keeps both identities while appearing once in the conversation.
+            var mainCount = group.Items.OfType<MessageItemViewModel>().Count();
             group.ReplyCommand.Execute(shortReply);
             Assert(ReferenceEquals(group.ReplyTarget, shortReply) && group.ReplyPreview is not null, "回复 did not quote the chosen reply");
             Drain();
@@ -1073,15 +1082,16 @@ internal static class Program
             group.Draft = "固定话题内回复";
             group.SendCommand.Execute(null);
             Drain();
-            var sent = group.Thread.Replies.OfType<MessageItemViewModel>().Last();
-            Assert(group.Items.Count == mainCount && group.Thread.Replies.Count == replies + 1 && sent.Body == "固定话题内回复"
+            var sent = group.Items.OfType<MessageItemViewModel>().Last();
+            Assert(group.Items.OfType<MessageItemViewModel>().Count() == mainCount + 1
+                && group.ChatItems.Count(item => ReferenceEquals(item, sent)) == 1 && sent.Body == "固定话题内回复"
                 && sent.ReplyToMessageId == shortReply.MessageId && sent.ParentMessageId == parent && group.ReplyTarget is null && group.Draft.Length == 0,
                 "answering a reply did not stay inside its thread");
 
-            group.ToggleThreadCommand.Execute(root);
+            group.CloseThreadCommand.Execute(null);
             Drain();
-            Assert(group.Thread is not null && root.IsThreadFolded && !root.IsThreadExpanded && !shortBody.IsVisible,
-                "folding must hide replies while retaining their delivery scope");
+            Assert(group.ChatItems.Contains(shortReply) && group.ChatItems.Contains(sent),
+                "closing the preview removed timeline messages");
         }
         finally { window.Close(); }
     }

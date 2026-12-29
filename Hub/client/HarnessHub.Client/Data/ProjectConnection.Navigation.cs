@@ -24,11 +24,14 @@ public sealed partial class ProjectConnection
             // conversation-branches §4: never jump into (or silently switch to) another branch.
             if (!InShownBranch(target))
                 throw new InvalidOperationException(Loc.F("Conn.0003", (target.BranchId is { } other ? branches.TitleOf(other) : null) ?? Loc.T("Conn.0002")));
-            var rootId = target.ThreadId;
+            // A flat reply has its own location, even if its thread root is outside the loaded window.
+            var direct = group.FlatMessageTimeline || group.FindTimelineMessage(messageId) is not null;
+            var rootId = direct ? target.MessageId : target.ThreadId;
             var rootView = target.MessageId == rootId ? target :
                 await gateway.QueryAsync((queries, ct) => queries.GetMessageAsync(projectId, rootId, ct), token);
             VerifyNavigation(version, token);
-            if (target.ProjectId != projectId || rootView.ProjectId != projectId || rootView.ParentMessageId is not null)
+            if (target.ProjectId != projectId || rootView.ProjectId != projectId || !InShownBranch(rootView)
+                || (!direct && rootView.ParentMessageId is not null))
                 throw new InvalidOperationException(Loc.T("Conn.0004"));
 
             var cursors = new HashSet<string>(StringComparer.Ordinal);

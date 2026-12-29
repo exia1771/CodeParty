@@ -30,7 +30,9 @@ public sealed class ShellLayoutStore(string dataDirectory)
         [property: JsonPropertyName("trace_shade_width")] double? TraceShadeWidth = null,
         [property: JsonPropertyName("trace_shade_height")] double? TraceShadeHeight = null,
         [property: JsonPropertyName("window_sizes")] IReadOnlyDictionary<string, WindowSize>? WindowSizes = null,
-        [property: JsonPropertyName("model_picker_horizontal_offset")] double ModelPickerHorizontalOffset = 0);
+        [property: JsonPropertyName("model_picker_horizontal_offset")] double ModelPickerHorizontalOffset = 0,
+        [property: JsonPropertyName("reply_thread_popup_width")] double? ReplyThreadPopupWidth = null,
+        [property: JsonPropertyName("reply_thread_popup_height")] double? ReplyThreadPopupHeight = null);
 
     public sealed record WindowSize(
         [property: JsonPropertyName("width")] double Width,
@@ -103,6 +105,13 @@ public sealed class ShellLayoutStore(string dataDirectory)
 
     public Task SaveModelPickerLeftWidthAsync(double width) => UpdateAsync(preferences =>
         preferences with { ModelPickerLeftWidth = width });
+
+    /// <summary>The read-only reply-thread popup's user-resized width/height, shared across openings and restarts. Its position is not remembered.</summary>
+    public (double Width, double Height)? ReplyThreadPopupSize =>
+        Current.ReplyThreadPopupWidth is > 0 and var width && Current.ReplyThreadPopupHeight is > 0 and var height ? (width, height) : null;
+
+    public Task SaveReplyThreadPopupSizeAsync(double width, double height) => UpdateAsync(preferences =>
+        preferences with { ReplyThreadPopupWidth = width, ReplyThreadPopupHeight = height });
 
     /// <summary>The trace roll-down shade's user-resized width/height, shared across openings and restarts.</summary>
     public (double? Width, double? Height) TraceShadeSize =>

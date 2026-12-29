@@ -72,6 +72,27 @@ public sealed class DesktopTransportTests(ServerTestFixture fixture) : IClassFix
     }
 
     [Fact]
+    public async Task Flat_message_timeline_is_advertised_only_to_opted_in_desktops()
+    {
+        using var legacy = DesktopRequest(HttpMethod.Get, "/connection");
+        using var receiver = new HttpRequestMessage(HttpMethod.Get, "/api/v1/meta");
+        receiver.Headers.Add(DesktopProtocol.FlatMessageTimelineHeader, DesktopProtocol.Version);
+        foreach (var request in new[] { legacy, receiver })
+        {
+            using var response = await fixture.Client.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+            var entries = json.GetProperty(request == legacy ? "meta" : "data").GetProperty("entries");
+            Assert.False(entries.TryGetProperty("flat_message_timeline", out _));
+            Assert.False(entries.Deserialize<MetaEntriesView>(HarnessJson.Options)!.FlatMessageTimeline);
+        }
+
+        using var client = fixture.App.GetTestClient();
+        await using var remote = Factory(client);
+        Assert.True((await remote.ProbeAsync()).Meta.Entries.FlatMessageTimeline);
+    }
+
+    [Fact]
     public async Task Authenticated_probe_prefetches_metadata_without_synchronous_network_requests()
     {
         using var client = fixture.App.GetTestClient();

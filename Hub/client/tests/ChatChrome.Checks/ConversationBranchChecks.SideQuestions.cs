@@ -259,8 +259,7 @@ internal static partial class ConversationBranchChecks
             CheckSideHeader(first);
             Save(first, screenshots, "side-question-first.png");
 
-            // A reply and the existing side questions share the divider. Only the count
-            // toggles replies, without opening another branch or changing the side list.
+            // The side-question divider is independent of the root's reply preview.
             main.Activate();
             var author = group.Members.Single(member => member.Name == "小岚");
             var reply = new MessageItemViewModel(author, "源分支回复", DateTimeOffset.UtcNow)
@@ -280,20 +279,18 @@ internal static partial class ConversationBranchChecks
             group.Thread = thread;
             source.IsThreadFolded = true;
             group.RefreshChatStream();
-            WaitFor(() => !Bar().IsExpanded && !group.ChatItems.Contains(reply), "folded source reply");
+            WaitFor(() => !Bar().HasReplies && group.ChatItems.Contains(reply), "source reply in the flat timeline");
             main.Width = main.MinWidth;
             chat.Width = 420;
             void CheckNarrowDivider(string label, string screenshot)
             {
                 Drain();
                 var side = BarButton("SideQuestionButton");
-                var count = BarButton("FlatThreadCountButton");
-                var toggle = BarButton("FlatThreadToggleButton");
+                var count = Descendants<Button>(Realize(source)).Single(b => b.Name == "ReplyThreadEntry");
                 double Right(Button button) => button.TranslatePoint(new Point(button.ActualWidth, 0), chat).X;
                 Assert(Descendants<HubIcon>(side).Any(icon => icon is { Kind: "Chat", IsVisible: true })
                     && new ButtonAutomationPeer(side).GetName() == label
-                    && Right(count) <= side.TranslatePoint(default, chat).X
-                    && Right(side) <= toggle.TranslatePoint(default, chat).X && Right(toggle) <= chat.ActualWidth,
+                    && count.IsVisible && Right(count) <= chat.ActualWidth && Right(side) <= chat.ActualWidth,
                     "narrow divider lost the side question or crowded the reply controls");
                 Save(main, screenshots, screenshot);
             }
@@ -309,23 +306,16 @@ internal static partial class ConversationBranchChecks
                 AppLocalization.Current.Apply(previous);
                 Drain();
             }
-            Invoke(BarButton("FlatThreadCountButton"));
-            WaitFor(() => Bar().IsExpanded && group.ChatItems.Contains(reply), "expand via reply count");
-            Invoke(BarButton("FlatThreadCountButton"));
-            WaitFor(() => !Bar().IsExpanded && !group.ChatItems.Contains(reply), "collapse via reply count");
-            Assert(BarButton("SideQuestionButton").IsVisible && main.OpenChatWindows.Count == 1 && hub.CreateCalls.Count == 0,
-                "reply toggle lost side questions or opened a new window");
+            Assert(BarButton("SideQuestionButton").IsVisible && group.ChatItems.Contains(reply)
+                && main.OpenChatWindows.Count == 1 && hub.CreateCalls.Count == 0,
+                "reply preview entry lost side questions or opened a new branch");
             chat.ClearValue(FrameworkElement.WidthProperty);
             main.Width = 1280;
             Drain();
             Save(main, screenshots, "side-question-divider.png");
             main.Activate();
-            Assert(group.ChatItems.OfType<FriendActivityBubbleViewModel>().Any(item => item.HistoryEntries.Any(entry => entry.Message == reply)), "missing source history");
-            var bubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>()
-                .First(item => item.HistoryEntries.Any(entry => entry.Message == reply));
-            Assert(bubble.SelectMessageById(reply.MessageId.Value), "choose the original in activity history");
-            var bubbleView = Descendants<FriendActivityBubbleView>(Realize(bubble)).Single(view => view.DataContext == bubble);
-            var activityDraft = FromAvatar((Button)bubbleView.FindName("FriendAvatarButton"), "小岚");
+            var replyAvatar = Descendants<Button>(Realize(reply)).Single(button => button.Name == "Avatar");
+            var activityDraft = FromAvatar(replyAvatar, "小岚");
             var later = new MessageItemViewModel(null, "开窗后才到的消息", DateTimeOffset.UtcNow.AddSeconds(1))
                 { MessageId = Guid.NewGuid() };
             group.Append(later);
@@ -334,11 +324,11 @@ internal static partial class ConversationBranchChecks
             Submit(activityDraft, 5);
             Assert(attempts[4].Command.SideQuestion!.SourceMessageId == reply.MessageId
                 && attempts[4].Command.SideQuestion!.RecipientAgentId == author.AgentId
-                && branches.SideQuestions.Count == 1 && Bar().HasReplies, "wrong history anchor, recipient or pending divider");
+                && branches.SideQuestions.Count == 1 && source.HasThread, "wrong history anchor, recipient or pending divider");
             var activityId = Commit(4);
-            Assert(group.ChatItems[group.ChatItems.IndexOf(bubble) + 1] is FlatThreadBarViewModel { HasReplies: false, HasSideQuestions: true } hosted
-                && hosted.Root == reply && !group.ChatItems.Contains(reply), "side-only divider must stay with the folded original");
-            Assert(Bar().HasReplies && Bar().HasSideQuestions, "side question on a child replaced the root's divider");
+            Assert(group.ChatItems[group.ChatItems.IndexOf(reply) + 1] is FlatThreadBarViewModel { HasReplies: false, HasSideQuestions: true } hosted
+                && hosted.Root == reply && group.ChatItems.Contains(reply), "side-only divider must stay with the original reply");
+            Assert(source.HasThread && Bar().HasSideQuestions, "side question on a child replaced the root's divider");
             void CheckTarget(ChatWindow pop, Guid id, Guid friendId, int expected)
             {
                 var view = (ChatView)pop.FindName("Chat");

@@ -186,12 +186,13 @@ internal static class ApprovalRunChecks
                 }
                 var reply = Left(child);
                 var nestedLeft = Left(nested);
-                Assert(Math.Abs(reply - body - 32) < 1 && Math.Abs(nestedLeft - reply) < 1
+                Assert(Math.Abs(reply - body) < 1 && Math.Abs(nestedLeft - reply) < 1
                     && list.Items.Cast<object>().Count(item => item == nested) == 1,
                     $"body={body}, reply={reply}, nested={nestedLeft}, child={nested.IsChatChild}, count={list.Items.Cast<object>().Count(item => item == nested)}");
                 root.IsThreadFolded = true;
                 Drain();
-                Assert(!list.Items.Contains(nested) && !list.Items.Contains(child), "fold left a child card visible");
+                Assert(list.Items.Contains(nested) && list.Items.Contains(child),
+                    "an old fold state hid a card or reply from the flat timeline");
                 root.IsThreadFolded = false;
                 Drain();
                 Console.WriteLine($"PASS: card columns width={width} hideAuthors={hideAuthors} body={body:F1} child={reply:F1}");

@@ -755,6 +755,7 @@ internal static partial class Program
         public List<ProjectData> Data { get; } = [];
         public StreamFixture Streams { get; } = new();
         public List<string> SendKeys { get; } = [];
+        public List<Guid?> SendParents { get; } = [];
         public List<RequestReceiverSessionCommand> SessionRequests { get; } = [];
         public List<RevokeInteractionApprovalCommand> RevokeRequests { get; } = [];
         public TaskCompletionSource? BlockProjects;
@@ -763,7 +764,8 @@ internal static partial class Program
         public List<UpdateProjectCommand> ProjectUpdates { get; } = [];
         public ProjectConnection? Connection => (ProjectConnection?)Field(Shell, "connection");
         public ServiceGateway Gateway => (ServiceGateway)Field(Shell, "gateway")!;
-        public Fixture(bool direct = false, UiStateStore? uiState = null, IReadOnlyList<ProjectData>? existingData = null)
+        public Fixture(bool direct = false, UiStateStore? uiState = null, IReadOnlyList<ProjectData>? existingData = null,
+            MetaEntriesView? entries = null)
         {
             var query = ServiceProxy.Make<IQueryService>((method, args) => Query(method.Name, args));
             var commands = ServiceProxy.Make<ICommandService>((method, args) =>
@@ -785,6 +787,7 @@ internal static partial class Program
                 if (method.Name != "SendMessageAsync") throw new NotSupportedException(method.Name);
                 var key = ((CommandOptions)args![2]!).IdempotencyKey;
                 SendKeys.Add(key);
+                SendParents.Add(((SendMessageCommand)args[1]!).ParentMessageId);
                 if (SendKeys.Count == 1) throw new IOException("fixed synthetic send failure");
                 var id = Guid.NewGuid();
                 return Task.FromResult(new CommandResult<SendMessageResult>
@@ -814,7 +817,8 @@ internal static partial class Program
                 }
                 throw new NotSupportedException(method.Name);
             });
-            Shell = new MainWindowViewModel(new Info(), query, commands, admin, Streams, new AvatarStore(Path.GetTempPath())) { UiState = uiState };
+            Shell = new MainWindowViewModel(new Info(), query, commands, admin, Streams, new AvatarStore(Path.GetTempPath()),
+                entries: entries) { UiState = uiState };
             Shell.GetType().GetField("dispatcher", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(Shell, Dispatcher.CurrentDispatcher);
             var groups = (IList)Field(Shell, "serviceGroups")!;
             for (var index = 0; index < 6; index++)
@@ -909,6 +913,7 @@ internal static partial class Program
                 "GetMessageAsync" => MessageByIdAsync(data, (Guid)args![1]!, (CancellationToken)args[2]!),
                 "GetMessagesByIdsAsync" => MessagesByIdsAsync(data, (IReadOnlyList<Guid>)args![1]!, (CancellationToken)args[2]!),
                 "GetMessagesAsync" => MessagesAsync(data, (string?)args![1], (CancellationToken)args[3]!),
+                "GetTimelineMessagesAsync" => MessagesAsync(data, (string?)args![2], (CancellationToken)args[3]!),
                 "GetMembersAsync" => Task.FromResult(new MembersResult { Members = [data.Member] }),
                 "GetInteractionAsync" => InteractionAsync(data),
                 "GetTaskAsync" => Task.FromResult(new TaskDetailView

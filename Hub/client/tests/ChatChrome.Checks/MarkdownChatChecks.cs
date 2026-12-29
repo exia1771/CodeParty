@@ -117,10 +117,11 @@ internal static class MarkdownChatChecks
             }
             return item;
         }
-        var codeMessage = Message(210, code: true, file: false);
-        var plainMessage = Message(211, code: false, file: false);
-        var attachmentMessage = Message(212, code: false, file: true);
-        var tailPlain = Message(213, code: false, file: false);
+        // Give the recycled rows timestamps at their actual positions in the chronological feed.
+        var codeMessage = Message(12, code: true, file: false);
+        var plainMessage = Message(13, code: false, file: false);
+        var attachmentMessage = Message(14, code: false, file: true);
+        var tailPlain = Message(29, code: false, file: false);
         for (var index = 0; index < 30; index++)
             group.Append(index switch
             {

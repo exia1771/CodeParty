@@ -51,29 +51,18 @@ internal static class ComposerReviewChecks
             window.Show();
             var history = (ChatHistoryHost)chat.FindName("MessageHistory");
             ChatSwitchCoverChecks.WaitReady(history);
-            var card = (FrameworkElement)chat.FindName("StickyRoot");
             foreach (var width in new[] { 1100d, 760d, 560d, 480d })
             {
                 window.Width = width;
                 Drain();
-                // Resizing the history correctly recomputes its pinned state; present the fixture after it settles.
-                card.DataContext = root;
-                card.Visibility = Visibility.Visible;
-                Drain();
-                var jump = (Button)chat.FindName("StickyJump");
-                var parts = Descendants<TextBlock>(jump).ToArray();
-                var body = parts.Single(item => item.Text == root.BodyLine);
-                var summary = parts.Single(item => item.Text == "· " + root.ThreadSummary);
-                Assert(card.ActualWidth <= chat.ChatColumnWidth + 1 && body.ActualWidth > 0,
-                    $"pinned reply exceeds the reading column or loses its body at {width}");
-                Assert(summary.TranslatePoint(new Point(summary.ActualWidth, 0), jump).X <= jump.ActualWidth + 1,
-                    $"reply count is outside the pinned reply at {width}");
-                Assert(body.TextTrimming == TextTrimming.CharacterEllipsis && body.ActualWidth <= 380,
-                    $"long pinned body is not constrained for trimming at {width}");
                 var list = history.ActiveList!;
                 list.ScrollIntoView(root);
                 Drain();
                 var row = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(root);
+                var count = Descendants<Button>(row).Single(item => item.Name == "ReplyThreadEntry");
+                Assert(count.IsVisible && count.ActualWidth > 0 && count.ActualWidth <= chat.ChatColumnWidth
+                    && count.TranslatePoint(new Point(count.ActualWidth, 0), chat).X <= chat.ActualWidth + 1,
+                    $"reply count escaped the reading column at {width}");
                 var refs = Descendants<FrameworkElement>(row).Single(item => item.Name == "BranchRefs");
                 var text = Descendants<TextBlock>(refs).Single();
                 Assert(text.ActualWidth > 0 && text.TextTrimming == TextTrimming.CharacterEllipsis
@@ -105,7 +94,7 @@ internal static class ComposerReviewChecks
             InvokeFocused(send);
             Assert(channel.Sent == 1 && group.Draft.Length == 0 && !send.IsEnabled, "send did not clear and disable the draft action");
             AssertComposerFocus("send");
-            Console.WriteLine("PASS: constrained pinned reply/count and branch text down to a 480-DIP window; reply/notice/send Invoke restores composer logical focus");
+            Console.WriteLine("PASS: reply count and branch text fit a 480-DIP window and composer actions restore logical focus");
 
             void InvokeFocused(Button button)
             {

@@ -110,6 +110,7 @@ public sealed class MetaQuery : IMetaQuery
                 ReceiverUsageLedger = true,
                 ReceiverRequestUsage = true,
                 TimelineActivities = true,
+                FlatMessageTimeline = true,
                 ActivityAttributions = true,
                 BranchUsage = true,
                 MemberTurnHistory = true,

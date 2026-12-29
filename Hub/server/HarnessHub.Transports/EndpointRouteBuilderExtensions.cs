@@ -63,6 +63,7 @@ public static class EndpointRouteBuilderExtensions
             (IMetaQuery meta, HttpContext context) =>
             {
                 var view = meta.GetMeta();
+                view = view with { Entries = view.Entries with { FlatMessageTimeline = false } };
                 // Strict older clients reject unfamiliar capability fields.
                 if (context.Request.Headers[DesktopProtocol.NativePrewarmHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { ReceiverNativePrewarm = false } };

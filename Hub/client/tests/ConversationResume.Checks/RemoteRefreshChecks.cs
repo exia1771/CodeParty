@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Contracts;
 using HarnessHub.Contracts.Queries;
 
 internal static partial class Program
@@ -111,6 +112,7 @@ internal static partial class Program
         await CheckMessageRecoveryAsync();
         await CheckReceiverStatusRefreshAsync();
         await CheckIndependentThreadsAsync();
+        await CheckFlatTimelineRepliesAsync();
         Console.WriteLine("PASS: slow project reads merge runtime/messages intents, settle each batch, and fence parked/closed/background results");
     }
 
@@ -249,10 +251,83 @@ internal static partial class Program
             "reopening the second thread discarded its loaded state or folded the first one");
         group.Draft = "fixed reply to the first thread";
         group.SendCommand.Execute(null);
-        Assert(firstThread.Replies.OfType<MessageItemViewModel>().Any(item => item.Body == "fixed reply to the first thread")
-            && secondThread.Replies.OfType<MessageItemViewModel>().All(item => item.Body != "fixed reply to the first thread"),
-            "the composer sent to the most recently opened thread instead of the selected reply target");
-        Console.WriteLine("PASS: inline threads expand, page, refresh, and fold independently");
+        var sent = group.Items.OfType<MessageItemViewModel>().Single(item => item.Body == "fixed reply to the first thread");
+        await Until(() => sent.IsFailed);
+        Assert(sent.ParentMessageId == firstThread.RootId && sent.ReplyToMessageId == first.MessageId
+            && fixture.SendParents.Single() == first.MessageId && !secondThread.Replies.Contains(sent),
+            "the composer sent to the most recently opened topic instead of the selected reply target");
+        Console.WriteLine("PASS: legacy topic pages and refresh remain independent of the main composer target");
+    }
+
+    private static async Task CheckFlatTimelineRepliesAsync()
+    {
+        using var fixture = new Fixture(entries: new MetaEntriesView
+        {
+            Http = true, Mcp = true, A2a = false, EventStream = true, FlatMessageTimeline = true
+        });
+        var group = fixture.Groups[0];
+        var data = fixture.Data[0];
+        var root = data.Messages[0] with { ReplyCount = 2 };
+        var first = data.Messages[1] with
+        {
+            ThreadId = root.MessageId, ParentMessageId = root.MessageId, ReplyToMessageId = root.MessageId,
+            Body = "synthetic first reply"
+        };
+        var other = data.Messages[2];
+        var late = first with
+        {
+            MessageId = Guid.NewGuid(), ReplyToMessageId = first.MessageId,
+            Body = "synthetic late reply", CreatedAt = other.CreatedAt.AddSeconds(1)
+        };
+        data.Messages[0] = root;
+        data.Messages[1] = first;
+        data.Messages.Add(late);
+        fixture.AddEvent(0, "message.created", late.MessageId);
+        var pages = 0;
+        var legacyReads = 0;
+        fixture.QueryOverride = (method, _) =>
+        {
+            if (method == nameof(IQueryService.GetTimelineMessagesAsync)) Interlocked.Increment(ref pages);
+            if (method == nameof(IQueryService.GetMessagesAsync)) Interlocked.Increment(ref legacyReads);
+            return null;
+        };
+        using var connection = new ProjectConnection(fixture.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        await connection.StartAsync();
+        var shown = group.Items.OfType<MessageItemViewModel>().ToArray();
+        Assert(shown.Select(m => m.MessageId).SequenceEqual([other.MessageId, late.MessageId])
+            && shown[1].ChatRoot?.MessageId == root.MessageId && shown[1].ReplyToMessageId == first.MessageId
+            && shown[1].ReplyToText?.Contains(first.Body, StringComparison.Ordinal) == true,
+            "a late reply lost an off-page reference or inserted its quote targets as history");
+
+        var live = first with { MessageId = Guid.NewGuid(), CreatedAt = late.CreatedAt.AddSeconds(1) };
+        lock (data.Sync) data.Messages.Add(live);
+        fixture.AddEvent(0, "message.created", live.MessageId, JsonSerializer.SerializeToElement(new
+        {
+            thread_id = root.MessageId, message_id = live.MessageId, author_agent_id = data.Member.AgentId
+        }));
+        await Until(() => group.Items.OfType<MessageItemViewModel>().Last().MessageId == live.MessageId);
+        Assert(group.Thread is null && pages == 1, "a live reply opened a topic or reloaded the timeline");
+
+        group.ReplyCommand.Execute(shown[1]);
+        group.Draft = "synthetic nested reply";
+        group.SendCommand.Execute(null);
+        var sent = group.Items.OfType<MessageItemViewModel>().Last();
+        await Until(() => sent.IsFailed);
+        Assert(sent.ParentMessageId == root.MessageId && sent.ReplyToMessageId == late.MessageId
+            && fixture.SendParents.Single() == late.MessageId && group.Thread is null,
+            "replying without opening a topic lost the actual target or created a topic");
+        sent.RetryCommand!.Execute(null);
+        await Until(() => sent.IsStored);
+        Assert(fixture.SendKeys.Count == 2 && fixture.SendKeys[0] == fixture.SendKeys[1]
+            && fixture.SendParents.SequenceEqual([late.MessageId, late.MessageId]),
+            "retry changed the reply target or idempotency key");
+
+        var target = await connection.EnsureMessageVisibleAsync(first.MessageId, CancellationToken.None);
+        Assert(target.Thread is null && group.Thread is null && group.Items.Contains(target.Item)
+            && pages == 2 && legacyReads == 0 && group.Items.OfType<MessageItemViewModel>().Select(m => m.MessageId)
+                .SequenceEqual([root.MessageId, first.MessageId, other.MessageId, late.MessageId, live.MessageId, sent.MessageId]),
+            "navigating an older reply duplicated history or used the legacy thread instead of its timeline position");
+        Console.WriteLine("PASS: flat history preserves off-page quotes, direct replies, retries and chronological navigation");
     }
 
     private static TaskCompletionSource HoldSnapshot(ProjectData data)

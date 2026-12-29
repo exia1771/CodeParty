@@ -2,7 +2,7 @@
 
 **简体中文** ｜ [English](README.en.md) ｜ 返回 Hub 文档：[../../README.md](../../README.md)
 
-回复楼使用 `ChatChrome.Checks -- --thread-blocks-only`，验证展开后回复紧随所属主楼、楼内时间校正、晚到回复、折叠与重开、吸顶和相邻阅读位置。轨迹视图继续按时间展示。另用 `--scroll-regression-folded-only` 验证发送确认到达前滚走不会被拉回。
+回复时间线使用 `ChatChrome.Checks -- --flat-replies-only`，检查跨页主楼和回复引用、实时投递、回复去重、查看话题的弹窗、定向回复与阅读位置。加 `--screenshots <绝对目录>` 可导出合成窗口截图。`--thread-blocks-only` 检查时间顺序、晚到回复和话题隔离。`--scroll-regression-folded-only` 保留旧入口名，验证发送确认到达前滚走不会被拉回。
 
 输入框会话总计可单跑 `ChatChrome.Checks -- --composer-usage-only`，检查所查看分支、固定窗口、迟到响应、清空历史、旧网关、币种切换、部分与未知费用、微小金额和发送按钮命中。工具栏宽度低于 410 DIP 时整组隐藏，反复缩放时底栏保持单行。加 `--screenshots <目录>` 可导出 `composer-usage-*.png` 合成图。
 

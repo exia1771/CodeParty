@@ -14,6 +14,7 @@ public sealed partial class GroupViewModel
     private IFriendTurnAnchorResolver? turnAnchorResolver;
     private TimelineActivitiesViewModel? timelineActivities;
     private ChatStreamProjection? chatStream;
+    private int chatStreamRefreshDepth;
 
     // The loader reads Items independently of which rows are visible in ChatItems.
     internal Func<Guid, bool>? AwaitingMessageAttribution { get; set; }
@@ -68,6 +69,24 @@ public sealed partial class GroupViewModel
 
     /// <summary>Rebuilds the Phase 1 chat projection (e.g., after backend turn attributions arrive).</summary>
     public void RefreshChatStream() => chatStream?.Refresh();
+
+    // Keep the source collections and ID index current while applying one synchronous page.
+    // The projection is lazy, so a background conversation needs no extra stream to batch it.
+    internal IDisposable DeferChatStreamRefresh()
+    {
+        chatStreamRefreshDepth++;
+        return new ChatStreamRefreshScope(this);
+    }
+
+    internal bool IsChatStreamRefreshDeferred => chatStreamRefreshDepth > 0;
+
+    private sealed class ChatStreamRefreshScope(GroupViewModel group) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (--group.chatStreamRefreshDepth == 0) group.chatStream?.FlushDeferredRefresh();
+        }
+    }
 
     /// <summary>Locates the index span of an expanded flat thread inside <see cref="ChatItems"/>.</summary>
     internal bool TryGetExpandedChatThreadSpan(ThreadViewModel thread, out int rootIndex, out int lastIndex)
