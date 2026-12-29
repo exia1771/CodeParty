@@ -84,6 +84,10 @@ function activitySourceFor(route, threadId, turnId) {
     && (origin.branchId ?? null) === branchId
     && UUID.test(origin.activitySourceEventId ?? '') ? origin.activitySourceEventId : null;
 }
+function isUserMessage(message) {
+  if (!message || message.author_agent_id) return false;
+  return message.author_kind === 'user' || (message.author_kind == null && message.author_agent_id === null);
+}
 const OBJECT_KEYS = { 'message.created': 'message_id', 'proposal.decided': 'proposal_id',
   'interaction.answered': 'interaction_id', 'interaction.closed': 'interaction_id', 'execution_approval.decided': 'approval_id' };
 const fault = code => Object.assign(new Error(code), { code });
@@ -4141,12 +4145,12 @@ export class Connector {
     return received;
   }
 
-  startSteering(route, source, threadId, execution, operationRef, replies) {
+  startSteering(route, source, threadId, execution, operationRef, replies, onUserSteer = null) {
     if (this.interactionEntries?.turn_steering !== true || this.runtime.steeringUnsupported || typeof this.runtime.steer !== 'function'
       || typeof this.runtime.steerTarget !== 'function') return null;
     const workspace = route.binding.workspace;
     const state = { threadId, source, after: this.store.cursor(source.projectId), rejected: new Set(), operationRef,
-      gate: null, releaseGate: null, replies, execution,
+      gate: null, releaseGate: null, replies, execution, onUserSteer,
       workspace: workspace && { generation: workspace.generation, branchId: workspace.branch_id, requestId: workspace.request_id } };
     replies.beginTurn();
     route.steering = state;
@@ -4367,6 +4371,8 @@ export class Connector {
     const finishing = previous?.approval.close('cancelled');
     let accepted;
     const personaInput = this.preparePersonaInput(route, prompt, { threadId: state.threadId, reference: false, considerPending: true });
+    const userSteer = isUserMessage(message);
+    const planBeforeSteer = userSteer ? route.work?.planObservations : undefined;
     try { accepted = await this.runtime.steer(state.threadId, turnId, personaInput.text,
       { eventId: item.eventId, sourceDigest: createHash('sha256').update(personaInput.text).digest('hex'), ...(images.length ? { images } : {}) }); }
     catch (error) {
@@ -4385,6 +4391,7 @@ export class Connector {
       if (ambiguous) {
         state.submitted = true;
         state.replies.pending = [];
+        if (userSteer) state.onUserSteer?.(planBeforeSteer);
       }
       await this.store.updateEvent(item.eventId, { state: ambiguous ? 'unknown' : 'queued',
         attempts: item.attempts + 1, reason: 'steering_unconfirmed' });
@@ -4404,6 +4411,7 @@ export class Connector {
       && route.binding.workspace?.request_id === state.workspace?.requestId;
     if (bindingValid) {
       state.replies.accepted(message, item.seq);
+      if (userSteer) state.onUserSteer?.(planBeforeSteer);
       if (this.usageSync.memberTurnSnapshots && activitySourceFor(route, state.threadId, turnId) === state.source.eventId) {
         const received = route.nativeSources.get(turnId).receivedEventIds;
         if (received.size < 16 && UUID.test(item.eventId)) received.add(item.eventId);
@@ -5112,12 +5120,14 @@ export class Connector {
     let sourceAttempt = null;
     let nativeInputSubmitted = false;
     let definitelyNotSubmitted = false;
+    let clearDeferredPlanOnSubmit = false;
     // Keep deferred work pending until the native submission boundary. An
     // unmarked failure is uncertain and consumes it too, rather than replaying it.
     const noteInputSubmitted = threadId => {
       if (nativeInputSubmitted) return;
       nativeInputSubmitted = true;
       if (route.threadId === threadId) route.modelFirstInputPending = false;
+      if (clearDeferredPlanOnSubmit) route.planResume = false;
       followup?.onInputSubmitted?.();
     };
     let operation = null;
@@ -5131,6 +5141,7 @@ export class Connector {
     let sourceStopped = false;
     let steerMayHaveSubmitted = false;
     const steeringReplies = new SteeringReplies();
+    let onUserSteer = null;
     let permissionDenied = false;
     let lastExecution = null;
     let reconcilingOutputs = false;
@@ -5178,6 +5189,7 @@ export class Connector {
       const cancel = async target => {
         if (!this.current(route) || !this.turnControls.current(route, target) || route.threadId !== threadId) return 'already_finished';
         sourceStopped = true;
+        route.planResume = false;
         if (operation) await operation.approval.close('cancelled');
         if (!target.nativeStarted || target.nativeEnded) return 'interrupted';
         if (typeof this.runtime.cancel !== 'function') throw fault('CONTROL_UNAVAILABLE');
@@ -5245,7 +5257,7 @@ export class Connector {
         if (this.branchesOn() && route.branch && this.store.binding(this.routeKey(route))?.branchSessions?.[route.branch.branchId]?.noHistory === true) {
           await this.rememberBranchThread(route, threadId, { noHistory: false });
         }
-        steering = this.startSteering(route, item, threadId, execution, followup ? null : operationRef, steeringReplies);
+        steering = this.startSteering(route, item, threadId, execution, followup ? null : operationRef, steeringReplies, onUserSteer);
         // A message's own pictures go with its first input. Follow-up text keeps the original list and status.
         const { prompt: promptText, images, attachmentStatus } = followup && !reviewingSteers
           ? { prompt: this.followupAttachmentNote(route, text), images: [] }
@@ -5398,6 +5410,7 @@ export class Connector {
           recovery.execution.cancel = async () => {
             sourceStopped = true;
             recovery.execution.stopRequested = true;
+            route.planResume = false;
             if (route.currentSource) route.currentSource.stopped = true;
             return 'interrupted';
           };
@@ -5548,6 +5561,7 @@ export class Connector {
       if (!followup) text = await this.finalToolHelpText(route, item, text, preparedHelp);
       // The source of this turn's background tasks and of later follow-ups.
       const sourceMessage = route.sourceMessage;
+      clearDeferredPlanOnSubmit = !followup && item.type === 'message.created' && isUserMessage(sourceMessage);
       route.currentSource = followup?.source ?? { item, taskId: route.sourceTaskId, threadId: route.threadId,
         generation: route.binding.workspace?.generation, stopped: false,
         ...(sourceMessage ? { message: { message_id: sourceMessage.message_id, thread_id: sourceMessage.thread_id,
@@ -5572,7 +5586,13 @@ export class Connector {
       const inputGeneration = route.binding.workspace?.generation;
       const inputPermissionEpoch = route.permissionEpoch ?? 0;
       const work = this.workSync.enabled ? this.workFor(route) : null;
-      const planBefore = work?.planObservations;
+      let planBefore = work?.planObservations;
+      onUserSteer = observedBeforeSteer => {
+        route.planResume = false;
+        if (work && route.work === work && Number.isSafeInteger(observedBeforeSteer)) {
+          planBefore = Math.max(planBefore ?? 0, observedBeforeSteer);
+        }
+      };
       const canContinue = () => !sourceStopped && this.current(route) && route.threadId === inputThread
         && route.binding.workspace?.generation === inputGeneration;
       const baseMemoriedInput = await this.withLocalMemory(route, text);
@@ -5638,6 +5658,7 @@ export class Connector {
           result = await prompt(continuationText, inputThread, inputGeneration);
         }
       }
+      if (!followup && work && route.work === work && work.planObservations > planBefore) route.planResume = false;
       const canRecoverReview = () => !steerMayHaveSubmitted && canContinue() && this.leaseValid()
         && !route.frozen && this.workspaceReady(route) && this.nativePermissionAuthorized(route)
         && !route.waiting.size && !this.queueCounts(route).queued
@@ -5811,7 +5832,12 @@ export class Connector {
       route.turnRetried = false;
       route.protocolViolation = false;
       route.nativeError = null;
-      if (followup && sourceStopped) followup.source.stopped = true;
+      const stopped = sourceStopped || lastExecution?.stopRequested === true;
+      if (stopped) {
+        route.planResume = false;
+        if (route.currentSource) route.currentSource.stopped = true;
+        if (followup) followup.source.stopped = true;
+      }
       if (lastExecution) this.turnControls.complete(route, lastExecution);
       route.followupActive = false;
       route.steerCancelledOperation = false;

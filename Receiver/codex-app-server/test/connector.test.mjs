@@ -3242,29 +3242,93 @@ for (const scenario of ['progress', 'stalled', 'granted', 'denied']) {
   });
 }
 
-test('a plan continuation held back by queued input runs once the route is idle', async t => {
+for (const [scenario, author, newPlan, expected] of [
+  ['peer', ids[9], false, 3],
+  ['user', null, false, 2],
+  ['user with new plan', null, true, 3],
+  ['peer with new plan', ids[9], true, 3],
+  ['manual stop during peer input', ids[9], false, 2],
+]) test(`Codex deferred plan after queued input: ${scenario}`, async t => {
   const hub = recoveryHub(workHub({ workspace: true }));
-  const f = await workspaceSetup(t, { hub });
-  f.runtime.prompt = async (thread, text) => {
-    f.runtime.prompts.push({ thread, text });
-    if (f.runtime.prompts.length === 1) f.runtime.emit('work', { threadId: thread, type: 'plan',
+  const runtime = new Native(), stopped = scenario === 'manual stop during peer input';
+  const second = Promise.withResolvers();
+  runtime.cancel = async () => { second.resolve({ status: 'interrupted' }); return 'interrupted'; };
+  runtime.close = async () => second.resolve({ status: 'interrupted' });
+  runtime.prompt = async (thread, text) => {
+    runtime.prompts.push({ thread, text });
+    if (runtime.prompts.length === 1) runtime.emit('work', { threadId: thread, type: 'plan',
       plan: [{ text: 'FIXED_STEP_A', status: 'completed' }, { text: 'FIXED_STEP_B', status: 'pending' }] });
+    if (runtime.prompts.length === 2) {
+      if (stopped) return second.promise;
+      if (newPlan) runtime.emit('work', { threadId: thread, type: 'plan', plan: [{ text: 'NEW_STEP', status: 'pending' }] });
+    }
     return { status: 'completed' };
   };
+  const f = await workspaceSetup(t, { hub, runtime });
   hub.outputs.set(actionIdOf(eventId), [{ counts_as_reply: true }]);
-  hub.outputs.set(actionIdOf(ids[7]), [{ counts_as_reply: true }]);
+  if (!stopped) hub.outputs.set(actionIdOf(ids[7]), [{ counts_as_reply: true }]);
+  hub.message();
+  hub.message({ event: ids[7], source: ids[8], seq: 2, author });
+  if (author === null) hub.messages.get(ids[8]).author_kind = 'user';
+  const route = f.instance.routes.get(projectId);
+  if (stopped) {
+    await until(() => runtime.prompts.length === 2);
+    assert.equal(route.planResume, true);
+    const active = f.instance.turnControls.active.get(route);
+    hub.stopRequest = { request_id: ids[10], membership_id: membershipId, receiver_instance_id: f.instance.instanceId,
+      generation: 0, execution_id: active.executionId, action_id: active.actionId, state: 'requested' };
+    await f.instance.syncTurnControls();
+    assert.ok(hub.controls.some(body => body.receipt?.state === 'interrupted'));
+  }
+  await until(() => f.store.cursor(projectId) === 2 && !route.busy);
+  assert.equal(f.store.event(eventId).state, 'completed');
+  assert.equal(f.store.event(ids[7]).state, stopped ? 'unknown' : 'completed');
+  assert.match(runtime.prompts[0].text, /另有 1 条发给你的较新事项已在排队/);
+  assert.match(runtime.prompts[1].text, /SYNTHETIC_BODY/);
+  assert.equal(runtime.prompts.length, expected);
+  if (expected === 3) {
+    assert.match(runtime.prompts[2].text, /尚未完成/);
+    assert.equal(runtime.prompts[2].thread, runtime.prompts[0].thread);
+  }
+  assert.equal(route.planResume, false);
+});
+
+for (const scenario of ['user', 'user with new plan', 'peer']) test(`Codex plan after steering: ${scenario}`, async t => {
+  const hub = workHub(), runtime = new Native();
+  const meta = hub.meta;
+  hub.meta = async () => { const result = await meta(); result.entries.turn_steering = true; return result; };
+  const held = Promise.withResolvers();
+  const plan = (threadId, text) => runtime.emit('work', { threadId, type: 'plan', plan: [{ text, status: 'pending' }] });
+  runtime.prompt = async (thread, text) => {
+    runtime.prompts.push({ thread, text });
+    if (runtime.prompts.length === 1) plan(thread, 'DEFERRED_STEP');
+    if (runtime.prompts.length === 2) {
+      plan(thread, 'BEFORE_STEER');
+      await held.promise;
+    }
+    return { status: 'completed' };
+  };
+  runtime.close = async () => held.resolve();
+  runtime.steerTarget = () => runtime.prompts.length === 2 ? 'held-turn' : null;
+  runtime.steer = async thread => {
+    if (scenario === 'user with new plan') plan(thread, 'AFTER_STEER');
+    return true;
+  };
+  const f = await setup(t, { hub, runtime });
   hub.message();
   hub.message({ event: ids[7], source: ids[8], seq: 2 });
-  await until(() => f.runtime.prompts.length === 3);
-  assert.equal(f.store.event(eventId).state, 'completed');
-  assert.equal(f.store.event(ids[7]).state, 'completed');
-  assert.match(f.runtime.prompts[0].text, /另有 1 条发给你的较新事项已在排队/);
-  assert.match(f.runtime.prompts[1].text, /SYNTHETIC_BODY/);
-  assert.match(f.runtime.prompts[2].text, /尚未完成/);
-  assert.equal(f.runtime.prompts[2].thread, f.runtime.prompts[0].thread);
-  await new Promise(resolve => setTimeout(resolve, 80));
-  assert.equal(f.runtime.prompts.length, 3, 'one idle continuation, not a loop');
-  assert.equal(f.store.cursor(projectId), 2);
+  await until(() => runtime.prompts.length === 2);
+  const route = f.instance.routes.get(projectId);
+  assert.equal(route.planResume, true);
+  hub.message({ event: ids[10], source: ids[11], seq: 3, author: scenario === 'peer' ? ids[9] : null, steering: true });
+  await until(() => hub.reports.some(report => report.steered_input?.event_id === ids[10]));
+  if (scenario !== 'peer') assert.equal(route.planResume, false);
+  hub.messages.set(ids[12], { message_id: ids[12], parent_message_id: ids[11] });
+  hub.outputs.set(actionIdOf(ids[7]), [{ counts_as_reply: true, entity_kind: 'message', entity_id: ids[12], created_at: new Date().toISOString() }]);
+  held.resolve();
+  await until(() => f.store.cursor(projectId) === 3 && !route.busy);
+  assert.equal(runtime.prompts.length, scenario === 'user' ? 2 : 3);
+  if (scenario !== 'user') assert.match(runtime.prompts[2].text, /尚未完成/);
 });
 
 test('a background helper ending after its turn wakes the idle route once under the source action', async t => {

@@ -389,3 +389,30 @@ test('model routes defer on a running background task, and on queued work only f
   assert.equal(await connector.ensureModelSettings(route), false, 'a failed selection must hold the queue');
   connector.modelSettings.ensure = ensure;
 });
+
+for (const scenario of ['user input', 'stopped peer input']) {
+  test(`deferred plan cleared by ${scenario} leaves unrelated background wake intact`, async t => {
+    const f = await setup(t, 'background');
+    const { connector, route, runtime } = f;
+    connector.workFor(route).setPlan([{ step: 'Previous task', status: 'pending' }]);
+    route.planResume = true;
+    const stopped = scenario === 'stopped peer input';
+    const messageId = '99999999-9999-4999-8999-999999999991';
+    const get = connector.hub.get.bind(connector.hub);
+    connector.hub.get = async (url, query) => url.endsWith(`/messages/${messageId}`)
+      ? { message_id: messageId, body: 'Synthetic input', kind: 'text', author_agent_id: stopped ? C : null }
+      : get(url, query);
+    await connector.store.ingest({ eventId: '88888888-8888-4888-8888-888888888881', projectId: P, seq: 2,
+      type: 'message.created', entityId: messageId, payload: { message_id: messageId } });
+    if (stopped) runtime.next = 'stopped';
+    await connector.processItem(route, connector.store.nextQueued(P));
+    assert.equal(route.planResume, false);
+    assert.equal(f.pending(), true);
+
+    const prompt = t.mock.method(runtime, 'prompt');
+    await f.wake();
+    assert.equal(prompt.mock.callCount(), 1);
+    assert.match(prompt.mock.calls[0].arguments[1], /后台任务/);
+    assert.equal(f.pending(), false);
+  });
+}

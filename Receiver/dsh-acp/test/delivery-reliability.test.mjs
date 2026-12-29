@@ -200,15 +200,14 @@ test('DSH granted approval keeps the plan continuation; a rejected one stops it'
   }
 });
 
-test('DSH tells the model newer input is queued, and a plan continuation skipped for it is sent once the route is idle', async () => {
+test('DSH tells the model newer input is queued and drops the deferred plan after user input', async () => {
   const h = await harness({ source: [todo('t1', plan), []] });
   try {
     h.state.events = 2;
-    assert.ok(await h.until(async () => (await h.trace()).length === 3));
-    await SLEEP(300);
-    assert.deepEqual(await h.trace(), ['source:queued', 'source', 'continuation']);
+    assert.ok(await h.until(() => h.store.cursor(projectId) === 2 && !h.connector.routes.get(projectId).busy));
+    assert.deepEqual(await h.trace(), ['source:queued', 'source']);
     assert.ok(h.logs.some(([event]) => event === 'plan-continuation-deferred'));
-    assert.ok(h.logs.some(([event]) => event === 'idle-plan-continuation'));
+    assert.ok(!h.logs.some(([event]) => event === 'idle-plan-continuation'));
   } finally { await h.close(); }
 });
 
