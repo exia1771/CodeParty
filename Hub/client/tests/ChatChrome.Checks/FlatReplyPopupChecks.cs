@@ -12,8 +12,10 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
@@ -346,6 +348,7 @@ internal static class FlatReplyPopupChecks
         CheckBranchRefreshAndSwitch(friend);
         CheckVirtualization(friend);
         CheckAttachments(friend, output);
+        CheckBodyFoldAndScrollbar(friend, output);
     }
 
     private static void CheckBranchRefreshAndSwitch(MemberViewModel friend)
@@ -816,6 +819,349 @@ internal static class FlatReplyPopupChecks
     {
         if (PresentationSource.FromVisual(panel) is not HwndSource source) return false;
         return (GetWindowLong(source.Handle, GwlExStyle) & WsExTopmost) != 0;
+    }
+
+    private static void CheckBodyFoldAndScrollbar(MemberViewModel friend, string? output)
+    {
+        var folder = Directory.CreateTempSubdirectory("ReplyFoldScroll-");
+        var layout = Directory.CreateTempSubdirectory("ReplyFoldLayout-");
+        var previousLayout = ShellLayoutStore.Shared;
+        var prevPreviewCache = WebArtifactPackage.PreviewCacheRootOverride;
+        var prevCardRenderer = WebCardPreviewRenderer.RendererOverride;
+        var prevWebLauncher = WebPreviewLauncher.Override;
+        var prevOpenDefault = WorkspaceIndex.OpenWithDefaultAppOverride;
+        ShellLayoutStore.Shared = new ShellLayoutStore(layout.FullName);
+        try
+        {
+            WebArtifactPackage.PreviewCacheRootOverride = Path.Combine(folder.FullName, "preview-cache");
+            WebCardPreviewRenderer.ResetForTests();
+            WebCardPreviewRenderer.RendererOverride = new SyntheticCardSnapshotRenderer();
+
+            var cache = new AttachmentFiles(folder.FullName);
+            var image = SampleImage(folder.FullName, cache, Colors.SeaGreen, 0);
+            var filePath = Path.Combine(folder.FullName, "长文附件说明.md");
+            File.WriteAllText(filePath, "# 长文附件说明\n折叠态仍可点击打开。", Encoding.UTF8);
+            var file = new MessageAttachmentViewModel("file", "长文附件说明.md", "text/markdown",
+                new FileInfo(filePath).Length, null, null, filePath, null);
+            var htmlPath = Path.Combine(folder.FullName, "折叠测试预览.html");
+            File.WriteAllText(htmlPath,
+                "<!doctype html><html><head><meta charset=\"utf-8\" /><title>折叠测试预览</title></head><body><h1>预览页</h1></body></html>",
+                Encoding.UTF8);
+            var html = new MessageAttachmentViewModel("file", "折叠测试预览.html", "text/html",
+                new FileInfo(htmlPath).Length, null, null, htmlPath, null);
+
+            static string ExplicitLines(string prefix, int count) =>
+                string.Join("\n", Enumerable.Range(1, count).Select(i => $"{prefix} 第 {i} 行内容"));
+
+            var channel = new Channel();
+            var group = new GroupViewModel("折叠与滚动条检查", "", [Colors.Teal], [friend], channel) { FlatMessageTimeline = true };
+            var now = DateTimeOffset.Now.AddMinutes(-30);
+
+            var root = new MessageItemViewModel(friend, ExplicitLines("主楼正文", 11), now)
+                { MessageId = Guid.NewGuid(), SupportsReply = true };
+            MessageItemViewModel Reply(MemberViewModel? author, string body, int offsetSeconds,
+                IReadOnlyList<MessageAttachmentViewModel>? attachments = null) =>
+                new(author, body, now.AddSeconds(offsetSeconds))
+                {
+                    MessageId = Guid.NewGuid(),
+                    ParentMessageId = root.MessageId,
+                    ReplyToMessageId = root.MessageId,
+                    ChatRoot = root,
+                    SupportsReply = false,
+                    Attachments = attachments ?? []
+                };
+
+            var exactTen = Reply(friend, ExplicitLines("十行回复", 10), 10);
+            var elevenWithAttachments = Reply(friend, ExplicitLines("十一行附带附件", 11), 20, [image, file, html]);
+            var naturalWrapText = string.Concat(Enumerable.Repeat("这是一段没有换行符的自然排版长文用于验证回复浮窗缩放后的行数折叠，", 8));
+            var naturalWrap = Reply(friend, naturalWrapText, 30);
+            var mineShort = Reply(null, "可以", 600);
+            var mineLong = Reply(null, ExplicitLines("自己发送的长回复", 12), 610, [image, file, html]);
+
+            var fillers = Enumerable.Range(1, 70).Select(i => Reply(
+                i % 5 == 0 ? null : friend,
+                i % 10 == 0 ? ExplicitLines($"回收检查长消息-{i}", 12) : $"回收检查短消息 {i}",
+                60 + i * 5)).ToArray();
+
+            var allReplies = new List<MessageItemViewModel> { exactTen, elevenWithAttachments, naturalWrap };
+            allReplies.AddRange(fillers);
+            allReplies.Add(mineShort);
+            allReplies.Add(mineLong);
+            root.ReplyCount = allReplies.Count;
+
+            group.Append(root);
+            group.Append(mineShort);
+            var topic = new ThreadViewModel(root, group.Name, channel, _ => []) { IsLoading = false };
+            foreach (var item in allReplies) topic.Append(item);
+            group.ThreadOpener = _ => { group.Thread = topic; return Task.CompletedTask; };
+
+            var openedDefaults = new List<string>();
+            WorkspaceIndex.OpenWithDefaultAppOverride = path => { openedDefaults.Add(path); return true; };
+            var launchedWeb = new List<(WebPreviewTarget Target, Window? Opener)>();
+            WebPreviewLauncher.Override = (target, _, opener) => launchedWeb.Add((target, opener));
+
+            var chat = new ChatView { DataContext = new ChatFixture(group) };
+            chat.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+            var window = new Window { Content = chat, Width = 920, Height = 760, ShowInTaskbar = false };
+            try
+            {
+                window.Show();
+                window.Activate();
+                ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+
+                Button OpenEntry() => Program.Descendants<Button>(chat).First(b => b.Name == "ReplyThreadEntry" && b.IsVisible);
+                Click(OpenEntry());
+                var panel = WaitPopup();
+                var popupControl = FindPopup(panel);
+                var popupList = Program.Descendants<ListBox>(panel).Single(c => c.Name == "ReplyThreadPopupList");
+
+                (ListBoxItem Row, Border Bubble, StackPanel Viewport, SelectableMessage Body, ToggleButton Toggle) RowOf(MessageItemViewModel item)
+                {
+                    popupList.ScrollIntoView(item);
+                    Drain();
+                    popupList.UpdateLayout();
+                    Drain();
+                    Until(() => popupList.ItemContainerGenerator.ContainerFromItem(item) is ListBoxItem { IsVisible: true } r
+                        && Program.Descendants<SelectableMessage>(r).FirstOrDefault(b => b.Name == "BodyText") is { ActualWidth: > 0 } body
+                        && !RichText.GetIsPreparing(body));
+                    popupList.UpdateLayout();
+                    Drain();
+                    var row = (ListBoxItem)popupList.ItemContainerGenerator.ContainerFromItem(item);
+                    var bubble = Program.Descendants<Border>(row).Single(b => b.Name == "Bubble");
+                    var body = Program.Descendants<SelectableMessage>(row).Single(b => b.Name == "BodyText");
+                    var viewport = (StackPanel)body.Parent;
+                    var toggle = Program.Descendants<ToggleButton>(row).Single(t => t.Name == "BodyToggle");
+                    return (row, bubble, viewport, body, toggle);
+                }
+
+                static double VisibleHeight(StackPanel viewport, SelectableMessage body) =>
+                    LayoutInformation.GetLayoutClip(viewport)?.Bounds.Height ?? body.ActualHeight;
+
+                ScrollBar VerticalBar()
+                {
+                    var scroller = Program.Descendants<ScrollViewer>(popupList).First();
+                    return (ScrollBar)scroller.Template.FindName("PART_VerticalScrollBar", scroller);
+                }
+
+                void AssertClearOfScrollBar(FrameworkElement element, string label)
+                {
+                    var bar = VerticalBar();
+                    Check(bar.IsVisible && bar.ActualWidth > 0, $"vertical scrollbar should be visible for {label}");
+                    var right = element.TranslatePoint(new Point(element.ActualWidth, 0), popupList).X;
+                    var barLeft = bar.TranslatePoint(new Point(0, 0), popupList).X;
+                    Check(right <= barLeft - 6, $"{label} overlapped vertical scrollbar: right={right:F1}, barLeft={barLeft:F1}");
+                }
+
+                // 1. Root message (11 lines) folds and expands/collapses cleanly without closing popup.
+                var rootRow = RowOf(root);
+                Until(() => rootRow.Toggle.IsVisible);
+                Check(Equals(rootRow.Toggle.Content, Loc.T("Chat.Thread.ExpandAll"))
+                    && VisibleHeight(rootRow.Viewport, rootRow.Body) < rootRow.Body.ActualHeight - 1,
+                    "11-line root message did not fold at 10 lines");
+                Toggle(rootRow.Toggle);
+                Check(root.IsBodyExpanded && Equals(rootRow.Toggle.Content, Loc.T("Chat.Activity.CollapseBody"))
+                    && double.IsPositiveInfinity(rootRow.Viewport.MaxHeight)
+                    && VisibleHeight(rootRow.Viewport, rootRow.Body) >= rootRow.Body.ActualHeight - 1
+                    && ReferenceEquals(PopupView(), panel),
+                    "expanding root message failed or closed the popup");
+                Toggle(rootRow.Toggle);
+                Check(!root.IsBodyExpanded && Equals(rootRow.Toggle.Content, Loc.T("Chat.Thread.ExpandAll"))
+                    && VisibleHeight(rootRow.Viewport, rootRow.Body) < rootRow.Body.ActualHeight - 1,
+                    "collapsing root message did not restore 10-line fold");
+
+                // 2. Exact 10-line reply must NOT fold; measure its exact 10-line height.
+                var tenRow = RowOf(exactTen);
+                Check(!tenRow.Toggle.IsVisible && VisibleHeight(tenRow.Viewport, tenRow.Body) >= tenRow.Body.ActualHeight - 1,
+                    $"10-line reply unexpectedly folded: toggle={tenRow.Toggle.IsVisible}, vis={VisibleHeight(tenRow.Viewport, tenRow.Body):F1}, full={tenRow.Body.ActualHeight:F1}");
+                var tenHeight = tenRow.Body.ActualHeight;
+
+                // 3. 11-line reply folds to exact 10 lines while keeping image, file and HTML attachments clickable below toggle.
+                var elevenRow = RowOf(elevenWithAttachments);
+                Until(() => elevenRow.Toggle.IsVisible && image.HasThumbnail && html.HasInlinePreviewImage);
+                Check(Math.Abs(elevenRow.Viewport.DesiredSize.Height - tenHeight) <= 2
+                    && VisibleHeight(elevenRow.Viewport, elevenRow.Body) < elevenRow.Body.ActualHeight - 1,
+                    $"11-line reply did not fold to exact 10 lines: {elevenRow.Viewport.DesiredSize.Height:F1} vs {tenHeight:F1}");
+                var bubbleGallery = Program.Descendants<AttachmentGallery>(elevenRow.Bubble).Single(g => g.IsVisible);
+                var webGallery = Program.Descendants<AttachmentGallery>(elevenRow.Row)
+                    .Single(g => g.IsVisible && !ReferenceEquals(g, bubbleGallery));
+                Check(bubbleGallery.TranslatePoint(default, elevenRow.Bubble).Y
+                    >= elevenRow.Toggle.TranslatePoint(default, elevenRow.Bubble).Y + elevenRow.Toggle.ActualHeight - 1,
+                    "bubble attachments overlapped or were clipped by BodyToggle");
+                var imgBtn = Program.Descendants<Button>(bubbleGallery)
+                    .First(b => ReferenceEquals(b.Command, image.OpenCommand));
+                var fileBtn = Program.Descendants<Button>(bubbleGallery)
+                    .First(b => ReferenceEquals(b.Command, file.OpenCommand));
+                var htmlPopOut = Program.Descendants<Button>(webGallery).Single(b => b.Name == "WebPopOutButton");
+                Invoke(imgBtn);
+                Until(() => openedDefaults.Count == 1);
+                Invoke(fileBtn);
+                Until(() => openedDefaults.Count == 2);
+                Invoke(htmlPopOut);
+                Drain();
+                Check(string.Equals(openedDefaults[0], image.FullPath, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(openedDefaults[1], file.FullPath, StringComparison.OrdinalIgnoreCase)
+                    && launchedWeb.Count == 1 && ReferenceEquals(launchedWeb[0].Opener, window)
+                    && ReferenceEquals(PopupView(), panel),
+                    "attachments on a folded 11-line reply failed to open or closed the popup");
+                AssertClearOfScrollBar(elevenRow.Bubble, "wide friend 11-line bubble");
+                AssertClearOfScrollBar(webGallery, "wide friend HTML card");
+
+                // 4. Natural wrapping reacts to live popup resize: wide (<=10 lines, unfolded) <-> narrow (>10 lines, folded).
+                var edges = Program.Descendants<PopupResizeEdges>(panel).Single();
+                var dpi = VisualTreeHelper.GetDpi(panel);
+                void ResizePopupWidthTo(double targetWidth)
+                {
+                    var corner = panel.PointToScreen(new Point(panel.ActualWidth, panel.ActualHeight));
+                    edges.BeginResize("Right", corner);
+                    edges.ResizeTo(corner + new Vector((targetWidth - panel.ActualWidth) * dpi.DpiScaleX, 0));
+                    edges.CompleteResize();
+                    Drain();
+                    popupList.UpdateLayout();
+                    Drain();
+                }
+
+                ResizePopupWidthTo(680);
+                var wrapRow = RowOf(naturalWrap);
+                Check(!wrapRow.Toggle.IsVisible && VisibleHeight(wrapRow.Viewport, wrapRow.Body) >= wrapRow.Body.ActualHeight - 1,
+                    $"natural-wrap paragraph should fit within 10 lines at wide popup (width={panel.ActualWidth:F1}, bodyH={wrapRow.Body.ActualHeight:F1})");
+
+                ResizePopupWidthTo(380);
+                wrapRow = RowOf(naturalWrap);
+                Until(() => wrapRow.Toggle.IsVisible);
+                Check(VisibleHeight(wrapRow.Viewport, wrapRow.Body) < wrapRow.Body.ActualHeight - 1
+                    && ReferenceEquals(PopupView(), panel) && popupControl.StaysOpen,
+                    "natural-wrap paragraph did not fold after resizing popup narrower");
+                Toggle(wrapRow.Toggle);
+                Check(naturalWrap.IsBodyExpanded && double.IsPositiveInfinity(wrapRow.Viewport.MaxHeight),
+                    "natural-wrap paragraph did not expand at narrow width");
+                Toggle(wrapRow.Toggle);
+                Check(!naturalWrap.IsBodyExpanded && VisibleHeight(wrapRow.Viewport, wrapRow.Body) < wrapRow.Body.ActualHeight - 1,
+                    "natural-wrap paragraph did not collapse at narrow width");
+
+                ResizePopupWidthTo(680);
+                wrapRow = RowOf(naturalWrap);
+                Until(() => !wrapRow.Toggle.IsVisible);
+                Check(VisibleHeight(wrapRow.Viewport, wrapRow.Body) >= wrapRow.Body.ActualHeight - 1,
+                    "natural-wrap paragraph did not hide BodyToggle after resizing popup wider");
+                Save(panel, output, "replies-fold-wide.png");
+
+                // 5. Scroll recycling preserves expanded/collapsed/unfolded states across virtualized containers.
+                rootRow = RowOf(root);
+                Toggle(rootRow.Toggle);
+                Check(root.IsBodyExpanded, "root did not expand before recycling check");
+
+                var mineShortRow = RowOf(mineShort);
+                var mineLongRow = RowOf(mineLong);
+                Until(() => mineLongRow.Toggle.IsVisible);
+                Check(popupList.ItemContainerGenerator.ContainerFromItem(root) is null
+                    && popupList.ItemContainerGenerator.ContainerFromItem(exactTen) is null
+                    && popupList.ItemContainerGenerator.ContainerFromItem(elevenWithAttachments) is null,
+                    "scroll recycling check did not virtualize top containers off-screen");
+                Check(!mineShortRow.Toggle.IsVisible && VisibleHeight(mineShortRow.Viewport, mineShortRow.Body) >= mineShortRow.Body.ActualHeight - 1,
+                    "short user bubble inherited fold toggle after container recycling");
+                Check(!mineLong.IsBodyExpanded && Equals(mineLongRow.Toggle.Content, Loc.T("Chat.Thread.ExpandAll"))
+                    && VisibleHeight(mineLongRow.Viewport, mineLongRow.Body) < mineLongRow.Body.ActualHeight - 1,
+                    "12-line user reply did not fold cleanly after container recycling");
+
+                // Check scrollbar clearance for user short bubble, time, long bubble and attachments at wide width.
+                mineShortRow = RowOf(mineShort);
+                var mineShortTime = Program.Descendants<TextBlock>(mineShortRow.Row).Single(t => t.Name == "MineTime");
+                AssertClearOfScrollBar(mineShortRow.Bubble, "wide user short bubble");
+                AssertClearOfScrollBar(mineShortTime, "wide user short time");
+
+                mineLongRow = RowOf(mineLong);
+                var mineLongTime = Program.Descendants<TextBlock>(mineLongRow.Row).Single(t => t.Name == "MineTime");
+                var mineWebGallery = Program.Descendants<AttachmentGallery>(mineLongRow.Row)
+                    .Single(g => g.IsVisible && !Program.Descendants<AttachmentGallery>(mineLongRow.Bubble).Contains(g));
+                AssertClearOfScrollBar(mineLongRow.Bubble, "wide user long bubble");
+                AssertClearOfScrollBar(mineLongTime, "wide user long time");
+                AssertClearOfScrollBar(mineWebGallery, "wide user HTML card");
+
+                // Scroll back to top: expanded root, unfolded 10-line, collapsed 11-line must all restore accurately.
+                rootRow = RowOf(root);
+                Until(() => rootRow.Toggle.IsVisible && rootRow.Toggle.IsChecked == true);
+                Check(root.IsBodyExpanded && double.IsPositiveInfinity(rootRow.Viewport.MaxHeight)
+                    && VisibleHeight(rootRow.Viewport, rootRow.Body) >= rootRow.Body.ActualHeight - 1,
+                    "expanded root lost its expanded state after scroll recycling");
+                tenRow = RowOf(exactTen);
+                Check(!tenRow.Toggle.IsVisible, "10-line reply gained a toggle after scroll recycling");
+                elevenRow = RowOf(elevenWithAttachments);
+                Until(() => elevenRow.Toggle.IsVisible);
+                Check(!elevenWithAttachments.IsBodyExpanded && elevenRow.Toggle.IsChecked == false
+                    && VisibleHeight(elevenRow.Viewport, elevenRow.Body) < elevenRow.Body.ActualHeight - 1,
+                    "11-line reply lost its collapsed state after scroll recycling");
+
+                // 6. Narrow window (440 DIP): user short bubble ("可以"), time, long bubble & attachments stay clear of scrollbar.
+                Click(Program.Descendants<Button>(panel).Single(b => b.Name == "ReplyThreadPopupClose"));
+                Until(() => PopupView() is null);
+                window.Width = 440;
+                window.UpdateLayout();
+                Drain();
+                Click(OpenEntry());
+                panel = WaitPopup();
+                popupList = Program.Descendants<ListBox>(panel).Single(c => c.Name == "ReplyThreadPopupList");
+
+                mineShortRow = RowOf(mineShort);
+                mineShortTime = Program.Descendants<TextBlock>(mineShortRow.Row).Single(t => t.Name == "MineTime");
+                AssertClearOfScrollBar(mineShortRow.Bubble, "narrow user short bubble");
+                AssertClearOfScrollBar(mineShortTime, "narrow user short time");
+
+                mineLongRow = RowOf(mineLong);
+                Until(() => mineLongRow.Toggle.IsVisible);
+                mineLongTime = Program.Descendants<TextBlock>(mineLongRow.Row).Single(t => t.Name == "MineTime");
+                var mineBubbleGallery = Program.Descendants<AttachmentGallery>(mineLongRow.Bubble).Single(g => g.IsVisible);
+                mineWebGallery = Program.Descendants<AttachmentGallery>(mineLongRow.Row)
+                    .Single(g => g.IsVisible && !ReferenceEquals(g, mineBubbleGallery));
+                AssertClearOfScrollBar(mineLongRow.Bubble, "narrow user long bubble (collapsed)");
+                AssertClearOfScrollBar(mineLongTime, "narrow user long time");
+                AssertClearOfScrollBar(mineBubbleGallery, "narrow user bubble attachments");
+                AssertClearOfScrollBar(mineWebGallery, "narrow user HTML card");
+                Save(panel, output, "replies-fold-narrow-scrollbar.png");
+
+                Toggle(mineLongRow.Toggle);
+                Check(mineLong.IsBodyExpanded && double.IsPositiveInfinity(mineLongRow.Viewport.MaxHeight),
+                    "narrow user long bubble failed to expand");
+                AssertClearOfScrollBar(mineLongRow.Bubble, "narrow user long bubble (expanded)");
+
+                elevenRow = RowOf(elevenWithAttachments);
+                Until(() => elevenRow.Toggle.IsVisible);
+                bubbleGallery = Program.Descendants<AttachmentGallery>(elevenRow.Bubble).Single(g => g.IsVisible);
+                webGallery = Program.Descendants<AttachmentGallery>(elevenRow.Row)
+                    .Single(g => g.IsVisible && !ReferenceEquals(g, bubbleGallery));
+                AssertClearOfScrollBar(elevenRow.Bubble, "narrow friend long bubble");
+                AssertClearOfScrollBar(bubbleGallery, "narrow friend bubble attachments");
+                AssertClearOfScrollBar(webGallery, "narrow friend HTML card");
+
+                Click(Program.Descendants<Button>(panel).Single(b => b.Name == "ReplyThreadPopupClose"));
+                Until(() => PopupView() is null);
+                Console.WriteLine("PASS: reply popup 10/11-line fold (root & replies), natural-wrap resize, scroll recycling, clickable folded attachments, and wide/narrow scrollbar clearance");
+            }
+            finally
+            {
+                WebPreviewWindow.CloseAll();
+                window.Close();
+            }
+        }
+        finally
+        {
+            WebPreviewWindow.CloseAll();
+            WebCardPreviewRenderer.ResetForTests();
+            Drain();
+            ShellLayoutStore.Shared = previousLayout;
+            WebArtifactPackage.PreviewCacheRootOverride = prevPreviewCache;
+            WebCardPreviewRenderer.RendererOverride = prevCardRenderer;
+            WebPreviewLauncher.Override = prevWebLauncher;
+            WorkspaceIndex.OpenWithDefaultAppOverride = prevOpenDefault;
+            try { folder.Delete(recursive: true); } catch (IOException) { }
+            try { layout.Delete(recursive: true); } catch (IOException) { }
+        }
+    }
+
+    private static void Toggle(ToggleButton toggle)
+    {
+        Check(toggle.IsEnabled && toggle.IsVisible, "toggle disabled or hidden: " + toggle.Name);
+        ((IToggleProvider)new ToggleButtonAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)!).Toggle();
+        Drain();
     }
 
     private static void CheckReadOnlyBody(FrameworkElement panel, GroupViewModel group)

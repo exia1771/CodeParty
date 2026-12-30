@@ -58,6 +58,7 @@ public partial class ReplyThreadPopupView : UserControl
 
     private ThreadViewModel? observedThread;
     private MessageItemViewModel? observedRoot;
+    private ScrollViewer? listScroller;
     private bool moving;
     private bool resizing;
     private bool locatingQuote;
@@ -189,11 +190,25 @@ public partial class ReplyThreadPopupView : UserControl
         HasStatus = !string.IsNullOrWhiteSpace(text);
     }
 
+    private void OnListScrollChanged(object sender, ScrollChangedEventArgs args)
+    {
+        if (sender is not ScrollViewer viewer) return;
+        listScroller = viewer;
+        if (Math.Abs(args.ViewportWidthChange) > 0.5 || BubbleMaxWidth <= 1)
+            UpdateDerivedSizes();
+    }
+
     private void UpdateDerivedSizes()
     {
+        if (listScroller is { ViewportWidth: > 0 } viewer)
+        {
+            BubbleMaxWidth = Math.Max(1, viewer.ViewportWidth - 62);
+            return;
+        }
+
         var width = ReplyThreadPopup.ActualWidth > 0 ? ReplyThreadPopup.ActualWidth : ReplyThreadPopup.Width;
         if (double.IsNaN(width) || width <= 0) return;
-        BubbleMaxWidth = Math.Max(1, width - 100);
+        BubbleMaxWidth = Math.Max(1, width - 104);
     }
 
     /// <summary>只在拖拽结束时记住宽高；位置不记。</summary>
@@ -362,6 +377,7 @@ public partial class ReplyThreadPopupView : UserControl
         Thread = null;
         if (observedRoot is not null) observedRoot.PropertyChanged -= OnRootPropertyChanged;
         observedRoot = null;
+        listScroller = null;
         Items = null;
         moving = false;
         resizing = false;

@@ -59,14 +59,19 @@
                                     </TextBlock>
                                 </DockPanel>
                             </Button>
-                            <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}"
-                                                        FontFamily="{DynamicResource Font.ChatBody}" FontWeight="Normal" FontSize="{DynamicResource Size.ChatBody}" LineHeight="{DynamicResource Line.ChatBody}"
-                                                        behaviors:RichText.Text="{Binding DisplayBody}" behaviors:RichText.IsPlainText="{Binding IsMine}"
-                                                        behaviors:RichText.Names="{Binding Group.MentionMembers, RelativeSource={RelativeSource AncestorType=chatViews:ReplyThreadPopupView}}"
-                                                        behaviors:RichText.SelfName="{Binding Group.UserSelfName, RelativeSource={RelativeSource AncestorType=chatViews:ReplyThreadPopupView}}"
-                                                        behaviors:RichText.Folder="{Binding Group.ResourceFolder, RelativeSource={RelativeSource AncestorType=chatViews:ReplyThreadPopupView}}"
-                                                        AutomationProperties.Name="{loc:T Chat.0592}" FocusVisualStyle="{x:Null}"
-                                                        Visibility="{Binding HasDisplayBody, Converter={StaticResource VisibleWhen}}" />
+                            <StackPanel x:Name="BodyViewport" ClipToBounds="True" VerticalAlignment="Top">
+                                <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}"
+                                                            FontFamily="{DynamicResource Font.ChatBody}" FontWeight="Normal" FontSize="{DynamicResource Size.ChatBody}" LineHeight="{DynamicResource Line.ChatBody}"
+                                                            behaviors:RichText.Text="{Binding DisplayBody}" behaviors:RichText.IsPlainText="{Binding IsMine}"
+                                                            behaviors:RichText.Names="{Binding Group.MentionMembers, RelativeSource={RelativeSource AncestorType=chatViews:ReplyThreadPopupView}}"
+                                                            behaviors:RichText.SelfName="{Binding Group.UserSelfName, RelativeSource={RelativeSource AncestorType=chatViews:ReplyThreadPopupView}}"
+                                                            behaviors:RichText.Folder="{Binding Group.ResourceFolder, RelativeSource={RelativeSource AncestorType=chatViews:ReplyThreadPopupView}}"
+                                                            AutomationProperties.Name="{loc:T Chat.0592}" FocusVisualStyle="{x:Null}"
+                                                            Visibility="{Binding HasDisplayBody, Converter={StaticResource VisibleWhen}}" />
+                            </StackPanel>
+                            <ToggleButton x:Name="BodyToggle" Style="{StaticResource MessageBodyDisclosure}"
+                                          behaviors:MessageBodyFold.Body="{Binding ElementName=BodyText}"
+                                          IsChecked="{Binding IsBodyExpanded, Mode=TwoWay}" />
                             <ContentControl x:Name="AttachmentContent" Focusable="False" IsTabStop="False"
                                             HorizontalContentAlignment="Stretch" Visibility="Collapsed" />
                             <ContentControl Content="{Binding}" ContentTemplate="{StaticResource CodeBlockTemplate}"
@@ -143,6 +148,7 @@
         <Style x:Key="ReplyThreadRowStyle" TargetType="ListBoxItem">
             <Setter Property="Focusable" Value="False" />
             <Setter Property="IsTabStop" Value="False" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
@@ -194,13 +200,22 @@
                 <ListBox x:Name="ReplyThreadPopupList" ItemsSource="{Binding Items, ElementName=Root}"
                          ItemTemplateSelector="{StaticResource ReplyThreadItemSelector}"
                          ItemContainerStyle="{StaticResource ReplyThreadRowStyle}"
-                         Margin="15,2,9,12"
+                         HorizontalContentAlignment="Stretch"
+                         Margin="14,2,6,12"
                          VirtualizingStackPanel.IsVirtualizing="True" VirtualizingStackPanel.VirtualizationMode="Recycling"
-                         VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLengthUnit="Item" VirtualizingPanel.CacheLength="2,2"
+                         VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0"
                          ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          ScrollViewer.VerticalScrollBarVisibility="Auto"
                          Background="Transparent" BorderThickness="0" Focusable="False"
                          AutomationProperties.Name="{Binding TitleText, ElementName=Root}">
+                    <ListBox.Template>
+                        <ControlTemplate TargetType="ListBox">
+                            <ScrollViewer Style="{StaticResource DialogScrollViewer}" CanContentScroll="True"
+                                          Focusable="False" Padding="0,0,2,0" ScrollChanged="OnListScrollChanged">
+                                <ItemsPresenter />
+                            </ScrollViewer>
+                        </ControlTemplate>
+                    </ListBox.Template>
                     <ListBox.ItemsPanel>
                         <ItemsPanelTemplate>
                             <VirtualizingStackPanel />
