@@ -1,6 +1,9 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.Localization;
@@ -22,9 +25,8 @@ public partial class AttachmentGallery : UserControl
         nameof(Attachments), typeof(IReadOnlyList<MessageAttachmentViewModel>), typeof(AttachmentGallery),
         new PropertyMetadata(null, (element, _) => ((AttachmentGallery)element).Rebuild()));
 
-    public static readonly DependencyProperty IsReadOnlyProperty = DependencyProperty.Register(
-        nameof(IsReadOnly), typeof(bool), typeof(AttachmentGallery),
-        new PropertyMetadata(false, (element, _) => ((AttachmentGallery)element).Rebuild()));
+    public static readonly DependencyProperty WrapImagesProperty = DependencyProperty.Register(
+        nameof(WrapImages), typeof(bool), typeof(AttachmentGallery), new PropertyMetadata(false));
 
     private MessageAttachmentViewModel[] images = [];
     private MessageAttachmentViewModel[] webItems = [];
@@ -45,13 +47,13 @@ public partial class AttachmentGallery : UserControl
         set => SetValue(AttachmentsProperty, value);
     }
 
-    public bool IsReadOnly
+    public bool WrapImages
     {
-        get => (bool)GetValue(IsReadOnlyProperty);
-        set => SetValue(IsReadOnlyProperty, value);
+        get => (bool)GetValue(WrapImagesProperty);
+        set => SetValue(WrapImagesProperty, value);
     }
 
-    private bool ShouldAttachWebCards => !IsReadOnly && IsLoaded && IsVisible;
+    private bool ShouldAttachWebCards => IsLoaded && IsVisible;
 
     /// <summary>Images whose thumbnail cannot be read are listed with the files, so nothing shows as a blank tile.</summary>
     private void Rebuild()
@@ -60,8 +62,8 @@ public partial class AttachmentGallery : UserControl
 
         var all = Attachments ?? [];
         images = all.Where(item => item.IsImage && !item.ThumbnailFailed).ToArray();
-        webItems = IsReadOnly ? [] : all.Where(item => item.IsWebPreviewable).ToArray();
-        var files = all.Where(item => !images.Contains(item) && (IsReadOnly || !item.IsWebPreviewable)).ToArray();
+        webItems = all.Where(item => item.IsWebPreviewable).ToArray();
+        var files = all.Where(item => !images.Contains(item) && !item.IsWebPreviewable).ToArray();
         page = 0;
         WebCards.ItemsSource = webItems;
         WebCards.Visibility = webItems.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -146,11 +148,24 @@ public partial class AttachmentGallery : UserControl
         ShowPage();
     }
 
+    private Window? ResolveHostWindow()
+    {
+        if (Window.GetWindow(this) is { } direct) return direct;
+        for (DependencyObject? current = this; current is not null;
+             current = current is Visual or Visual3D ? VisualTreeHelper.GetParent(current) : null)
+        {
+            if (LogicalTreeHelper.GetParent(current) is Popup { PlacementTarget: { } target })
+                return Window.GetWindow(target);
+        }
+
+        return null;
+    }
+
     private void OnWebPopOutClick(object sender, RoutedEventArgs args)
     {
         if (sender is FrameworkElement { DataContext: MessageAttachmentViewModel attachment })
         {
-            attachment.OpenPreview(attachment.ActiveInlineTab, Window.GetWindow(this));
+            attachment.OpenPreview(attachment.ActiveInlineTab, ResolveHostWindow());
         }
     }
 
@@ -158,7 +173,7 @@ public partial class AttachmentGallery : UserControl
     {
         if (sender is FrameworkElement { DataContext: MessageAttachmentViewModel attachment })
         {
-            attachment.OpenPreview(WebPreviewTab.Preview, Window.GetWindow(this));
+            attachment.OpenPreview(WebPreviewTab.Preview, ResolveHostWindow());
         }
     }
 
@@ -166,7 +181,7 @@ public partial class AttachmentGallery : UserControl
     {
         if (sender is FrameworkElement { DataContext: MessageAttachmentViewModel attachment })
         {
-            _ = await attachment.SaveAsAsync(Window.GetWindow(this));
+            _ = await attachment.SaveAsAsync(ResolveHostWindow());
         }
     }
 
@@ -174,7 +189,7 @@ public partial class AttachmentGallery : UserControl
     {
         if (sender is FrameworkElement { DataContext: MessageAttachmentViewModel attachment })
         {
-            _ = await attachment.SaveArtifactFolderAsync(Window.GetWindow(this));
+            _ = await attachment.SaveArtifactFolderAsync(ResolveHostWindow());
         }
     }
 }

@@ -13,8 +13,8 @@
              FontWeight="Normal" Focusable="True" FocusVisualStyle="{x:Null}"
              PreviewKeyDown="OnPreviewKeyDown">
     <UserControl.Resources>
-        <DataTemplate x:Key="ReadOnlyAttachments">
-            <chatViews:AttachmentGallery Attachments="{Binding}" IsReadOnly="True" />
+        <DataTemplate x:Key="ReplyAttachments">
+            <chatViews:AttachmentGallery Attachments="{Binding}" WrapImages="True" />
         </DataTemplate>
 
         <!-- 气泡沿用时间线配色与圆角：好友左对齐、「我」右对齐；不依赖时间线模板里的 ListBox 祖先绑定。 -->
@@ -74,17 +74,35 @@
                                             Visibility="{Binding HasCode, Converter={StaticResource VisibleWhen}}" />
                         </StackPanel>
                     </Border>
+                    <ContentControl x:Name="StandaloneWebCardsHost" Focusable="False" IsTabStop="False"
+                                    HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" Margin="0,4,0,0"
+                                    MaxWidth="{Binding BubbleMaxWidth, RelativeSource={RelativeSource AncestorType=chatViews:ReplyThreadPopupView}}"
+                                    Visibility="Collapsed" />
                     <TextBlock x:Name="MineTime" Text="{Binding TimeText}" FontSize="11" Margin="0,3,5,0"
                                HorizontalAlignment="Right" Foreground="{DynamicResource Brush.TextSubtle}"
                                Visibility="Collapsed" />
                 </StackPanel>
             </Grid>
             <DataTemplate.Triggers>
-                <DataTrigger Binding="{Binding HasAttachments}" Value="True">
-                    <Setter TargetName="AttachmentContent" Property="Content" Value="{Binding Attachments}" />
-                    <Setter TargetName="AttachmentContent" Property="ContentTemplate" Value="{StaticResource ReadOnlyAttachments}" />
+                <DataTrigger Binding="{Binding HasBubbleAttachments}" Value="True">
+                    <Setter TargetName="AttachmentContent" Property="Content" Value="{Binding BubbleAttachments}" />
+                    <Setter TargetName="AttachmentContent" Property="ContentTemplate" Value="{StaticResource ReplyAttachments}" />
                     <Setter TargetName="AttachmentContent" Property="Visibility" Value="Visible" />
                 </DataTrigger>
+                <DataTrigger Binding="{Binding HasWebAttachments}" Value="True">
+                    <Setter TargetName="StandaloneWebCardsHost" Property="Content" Value="{Binding WebAttachments}" />
+                    <Setter TargetName="StandaloneWebCardsHost" Property="ContentTemplate" Value="{StaticResource ReplyAttachments}" />
+                    <Setter TargetName="StandaloneWebCardsHost" Property="Visibility" Value="Visible" />
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding HasDisplayBody}" Value="False" />
+                        <Condition Binding="{Binding HasBubbleAttachments}" Value="False" />
+                        <Condition Binding="{Binding HasCode}" Value="False" />
+                        <Condition Binding="{Binding ShowsReplyToText}" Value="False" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="Bubble" Property="Visibility" Value="Collapsed" />
+                </MultiDataTrigger>
                 <MultiDataTrigger>
                     <MultiDataTrigger.Conditions>
                         <Condition Binding="{Binding IsReply}" Value="True" />
@@ -107,6 +125,7 @@
                     <Setter TargetName="Bubble" Property="Background" Value="{DynamicResource Brush.Bubble.Mine}" />
                     <Setter TargetName="Bubble" Property="BorderBrush" Value="{DynamicResource Brush.Bubble.MineBorder}" />
                     <Setter TargetName="BodyText" Property="Foreground" Value="{DynamicResource Brush.Bubble.MineText}" />
+                    <Setter TargetName="StandaloneWebCardsHost" Property="HorizontalAlignment" Value="Right" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
@@ -142,7 +161,7 @@
         </Style>
     </UserControl.Resources>
 
-    <!-- 只读浮窗：整棵子树关掉右键菜单，气泡与附件都不带操作菜单。
+    <!-- 只读正文浮窗：气泡与回复正文不提供消息操作右键菜单，附件区按主聊天方式允许点击和右键查看。
          外边距留给阴影与边缘拖拽区；宽高由 ApplyHostBounds 和 PopupResizeEdges 设置，只在拖拽结束时记住，位置不记。 -->
     <Grid x:Name="ReplyThreadPopup" Margin="12"
           ContextMenuService.IsEnabled="False"

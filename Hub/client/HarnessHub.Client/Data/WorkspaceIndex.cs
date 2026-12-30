@@ -215,12 +215,20 @@ public sealed class WorkspaceIndex
     public static bool IsPrivatePath(string path) => path.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries)
         .Any(segment => string.Equals(segment, ".harness", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Test seam: intercepts file/image default-app launches during automated checks.</summary>
+    internal static Func<string, bool>? OpenWithDefaultAppOverride { get; set; }
+
     /// <summary>Opens an existing file or directory, only as a path, never a command line.</summary>
     public static bool OpenWithDefaultApp(string fullPath)
     {
         if (IsPrivatePath(fullPath) || (!File.Exists(fullPath) && !Directory.Exists(fullPath)))
         {
             return false;
+        }
+
+        if (OpenWithDefaultAppOverride is { } overrideOpen)
+        {
+            return overrideOpen(fullPath);
         }
 
         try

@@ -10,7 +10,8 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
-             x:Name="Root" Focusable="False">
+             xmlns:chatViews="clr-namespace:HarnessHub.Client.Views.Chat"
+             x:Name="Root" Focusable="False" ContextMenuService.IsEnabled="True">
     <UserControl.Resources>
         <ContextMenu x:Key="AttachmentMenu" x:Shared="False">
             <MenuItem Header="{loc:T Chat.0058}" Command="{Binding OpenCommand}" />
@@ -60,6 +61,11 @@
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding WrapImages, RelativeSource={RelativeSource AncestorType=chatViews:AttachmentGallery}}" Value="True">
+                    <Setter Property="Margin" Value="0,0,6,6" />
+                </DataTrigger>
+            </Style.Triggers>
         </Style>
 
         <DataTemplate x:Key="ImageTileContent">
@@ -75,12 +81,6 @@
             <Button Style="{StaticResource TileButton}" Command="{Binding OpenCommand}" AutomationProperties.Name="{Binding AccessibleName}"
                     ContextMenu="{StaticResource AttachmentMenu}" behaviors:Motion.RevealOffsetY="6"
                     Content="{Binding}" ContentTemplate="{StaticResource ImageTileContent}" />
-        </DataTemplate>
-
-        <DataTemplate x:Key="ReadOnlyImageTile">
-            <ContentControl Style="{StaticResource ImageTile}" Margin="0,0,6,6" Focusable="False" IsHitTestVisible="False"
-                            AutomationProperties.Name="{Binding AccessibleName}"
-                            Content="{Binding}" ContentTemplate="{StaticResource ImageTileContent}" />
         </DataTemplate>
 
         <Style x:Key="PagerButton" TargetType="Button">
@@ -306,11 +306,6 @@
                     AutomationProperties.Name="{Binding AccessibleName}" ContextMenu="{StaticResource AttachmentMenu}"
                     Content="{Binding}" ContentTemplate="{StaticResource FileRowContent}" />
         </DataTemplate>
-
-        <DataTemplate x:Key="ReadOnlyFileRow">
-            <ContentPresenter Margin="6,4" Content="{Binding}" ContentTemplate="{StaticResource FileRowContent}"
-                              AutomationProperties.Name="{Binding AccessibleName}" ToolTip="{Binding Name}" />
-        </DataTemplate>
     </UserControl.Resources>
 
     <StackPanel>
@@ -326,7 +321,8 @@
                     <controls:HubIcon Kind="ChevronRight" Width="11" Height="11" />
                 </Button>
             </StackPanel>
-            <ItemsControl x:Name="ImageTiles" Focusable="False" AutomationProperties.Name="{loc:T Chat.0540}">
+            <ItemsControl x:Name="ImageTiles" Focusable="False" AutomationProperties.Name="{loc:T Chat.0540}"
+                          ItemTemplate="{StaticResource OpenImageTile}">
                 <ItemsControl.Style>
                     <Style TargetType="ItemsControl">
                         <Setter Property="ItemsPanel">
@@ -334,15 +330,13 @@
                                 <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
                             </Setter.Value>
                         </Setter>
-                        <Setter Property="ItemTemplate" Value="{StaticResource OpenImageTile}" />
                         <Style.Triggers>
-                            <DataTrigger Binding="{Binding IsReadOnly, ElementName=Root}" Value="True">
+                            <DataTrigger Binding="{Binding WrapImages, ElementName=Root}" Value="True">
                                 <Setter Property="ItemsPanel">
                                     <Setter.Value>
                                         <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
                                     </Setter.Value>
                                 </Setter>
-                                <Setter Property="ItemTemplate" Value="{StaticResource ReadOnlyImageTile}" />
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
@@ -626,18 +620,8 @@
         <Border x:Name="FileArea" Margin="0,6,0,0" CornerRadius="10" Padding="2" MaxWidth="420" HorizontalAlignment="Left"
                 Background="{DynamicResource Brush.Surface.Sunken}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Visibility="Collapsed">
             <ScrollViewer MaxHeight="168" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-                <ItemsControl x:Name="FileRows" Focusable="False" AutomationProperties.Name="{loc:T Background.0052}">
-                    <ItemsControl.Style>
-                        <Style TargetType="ItemsControl">
-                            <Setter Property="ItemTemplate" Value="{StaticResource OpenFileRow}" />
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsReadOnly, ElementName=Root}" Value="True">
-                                    <Setter Property="ItemTemplate" Value="{StaticResource ReadOnlyFileRow}" />
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </ItemsControl.Style>
-                </ItemsControl>
+                <ItemsControl x:Name="FileRows" Focusable="False" AutomationProperties.Name="{loc:T Background.0052}"
+                              ItemTemplate="{StaticResource OpenFileRow}" />
             </ScrollViewer>
         </Border>
     </StackPanel>
