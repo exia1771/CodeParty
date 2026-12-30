@@ -14,6 +14,7 @@ public partial class PopupResizeEdges : Grid
     private FrameworkElement Card => (FrameworkElement)Parent;
     internal event Action? Resizing;
     internal event Action? SizeCommitted;
+    internal event Action<Rect, bool>? BoundsCommitted;
 
     private ResizeDrag? resizeDrag;
     private Rect resizeBounds;
@@ -131,7 +132,11 @@ public partial class PopupResizeEdges : Grid
         resizeDrag = null;
         if (resizeBounds == drag.Bounds) return;
 
+        var committed = resizeBounds;
+        var originMoved = Math.Abs(committed.Left - drag.Bounds.Left) >= 0.5
+            || Math.Abs(committed.Top - drag.Bounds.Top) >= 0.5;
         SizeCommitted?.Invoke();
+        BoundsCommitted?.Invoke(committed, originMoved);
     }
 
     private sealed record ResizeDrag(Rect Bounds, Point Pointer, Rect WorkArea, Size Minimum, Size Padding, DpiScale Dpi,

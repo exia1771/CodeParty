@@ -4,7 +4,9 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
+using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
@@ -66,16 +68,26 @@ internal sealed class ReplyThreadPopupHost
         content.SetStatus(Loc.T("Chat.Thread.PopupLoading"));
         content.CloseRequested += () => Close();
 
+        var savedPosition = ShellLayoutStore.Shared?.ReplyThreadPopupPosition;
         var created = new ThreadPopup(() => Window.GetWindow(owner))
         {
             PlacementTarget = owner,
             Placement = PlacementMode.Custom,
-            CustomPopupPlacementCallback = (size, target, _) => Place(size, target, entryBounds),
             StaysOpen = true,
             AllowsTransparency = true,
             PopupAnimation = PopupAnimation.Fade,
             Child = content
         };
+        if (savedPosition is { } saved)
+        {
+            var savedOrigin = new Point(saved.Left, saved.Top);
+            created.CustomPopupPlacementCallback = (size, _, _) => PlaceAtSaved(created, owner, savedOrigin, size);
+        }
+        else
+        {
+            created.CustomPopupPlacementCallback = (size, target, _) =>
+                Place(size, target, entryBounds, VisualTreeHelper.GetDpi(owner));
+        }
         created.Dismissed += () =>
         {
             // 外部关闭兜底：立刻清理（不等 Closed）。
@@ -100,7 +112,14 @@ internal sealed class ReplyThreadPopupHost
 
         owner.Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
-            if (ReferenceEquals(this.popup, created)) created.IsOpen = true;
+            if (!ReferenceEquals(this.popup, created)) return;
+            if (savedPosition is { } saved && PresentationSource.FromVisual(owner) is not null)
+            {
+                var initialOrigin = ClampOriginToVisibleWorkArea(new Point(saved.Left, saved.Top),
+                    content.EstimatedPhysicalSize(owner), owner);
+                created.PlacementRectangle = new Rect(owner.PointFromScreen(initialOrigin), new Size());
+            }
+            created.IsOpen = true;
         });
 
         _ = LoadAsync(token, group, root, rootId, branchAtOpen, content, cancellation.Token);
@@ -218,16 +237,54 @@ internal sealed class ReplyThreadPopupHost
         args.Handled = true;
     }
 
-    private static CustomPopupPlacement[] Place(Size size, Size target, Rect entry)
+    internal static CustomPopupPlacement[] Place(Size size, Size target, Rect entry, DpiScale dpi)
     {
+        var scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+        var scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+        var entryPx = new Rect(entry.X * scaleX, entry.Y * scaleY, entry.Width * scaleX, entry.Height * scaleY);
         var space = Math.Max(0, target.Width - size.Width);
-        var inset = Math.Min(12, space / 2);
-        var left = Math.Clamp(entry.X - 32, inset, space - inset);
+        var inset = Math.Min(12 * scaleX, space / 2);
+        var left = Math.Clamp(entryPx.X - 32 * scaleX, inset, space - inset);
+        var gap = 6 * scaleY;
         return
         [
-            new CustomPopupPlacement(new Point(left, entry.Bottom + 6), PopupPrimaryAxis.Vertical),
-            new CustomPopupPlacement(new Point(left, entry.Top - size.Height - 6), PopupPrimaryAxis.Vertical)
+            new CustomPopupPlacement(new Point(left, entryPx.Bottom + gap), PopupPrimaryAxis.Vertical),
+            new CustomPopupPlacement(new Point(left, entryPx.Top - size.Height - gap), PopupPrimaryAxis.Vertical)
         ];
+    }
+
+    private static CustomPopupPlacement[] PlaceAtSaved(Popup popup, FrameworkElement owner, Point savedOrigin, Size popupSize)
+    {
+        var origin = ClampOriginToVisibleWorkArea(savedOrigin, popupSize, owner);
+        var dragOffset = new Vector(popup.HorizontalOffset, popup.VerticalOffset);
+        var targetPoint = popup.PlacementRectangle.IsEmpty ? new Point() : popup.PlacementRectangle.Location;
+        var reference = owner.PointToScreen(targetPoint + dragOffset);
+        var offset = origin - reference;
+        return [new CustomPopupPlacement(new Point(offset.X, offset.Y), PopupPrimaryAxis.None)];
+    }
+
+    internal static Point ClampOriginToVisibleWorkArea(Point origin, Size size, Visual reference) =>
+        ClampOriginToWorkArea(origin, size, ResolveWorkArea(new Rect(origin, size), reference));
+
+    internal static Point ClampOriginToWorkArea(Point origin, Size size, Rect work)
+    {
+        var maxLeft = Math.Max(work.Left, work.Right - size.Width);
+        var maxTop = Math.Max(work.Top, work.Bottom - size.Height);
+        return new Point(
+            Math.Clamp(origin.X, work.Left, maxLeft),
+            Math.Clamp(origin.Y, work.Top, maxTop));
+    }
+
+    internal static Rect ResolveWorkArea(Rect physicalRect, Visual reference)
+    {
+        if (WindowMonitor.FromRect(physicalRect) is { } nearest) return nearest.WorkArea;
+        if (PresentationSource.FromVisual(reference) is HwndSource source && WindowMonitor.FromHandle(source.Handle) is { } current)
+            return current.WorkArea;
+        var dpi = VisualTreeHelper.GetDpi(reference);
+        var scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+        var scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+        var fallback = SystemParameters.WorkArea;
+        return new Rect(fallback.X * scaleX, fallback.Y * scaleY, fallback.Width * scaleX, fallback.Height * scaleY);
     }
 
     /// <summary>浮窗：IsOpen 变成 false 的那一刻同步通知（Closed 要等淡出动画才触发），并去掉默认 WS_EX_TOPMOST。</summary>

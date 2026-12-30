@@ -23,6 +23,12 @@ internal static class MessageBodyFold
     public static readonly DependencyProperty BodyProperty = DependencyProperty.RegisterAttached(
         "Body", typeof(SelectableMessage), typeof(MessageBodyFold), new PropertyMetadata(null, OnBodyChanged));
 
+    /// <summary>
+    /// 设为 True 时仅以按钮自身的 IsChecked 为准，不读取消息对象的 IsBodyExpanded，避免浮窗与主聊天互相联动。
+    /// </summary>
+    public static readonly DependencyProperty IsolateExpandedStateProperty = DependencyProperty.RegisterAttached(
+        "IsolateExpandedState", typeof(bool), typeof(MessageBodyFold), new PropertyMetadata(false));
+
     private static readonly DependencyProperty IsAttachedProperty = DependencyProperty.RegisterAttached(
         "IsAttached", typeof(bool), typeof(MessageBodyFold), new PropertyMetadata(false));
 
@@ -47,6 +53,10 @@ internal static class MessageBodyFold
     public static SelectableMessage? GetBody(DependencyObject element) => (SelectableMessage?)element.GetValue(BodyProperty);
 
     public static void SetBody(DependencyObject element, SelectableMessage? value) => element.SetValue(BodyProperty, value);
+
+    public static bool GetIsolateExpandedState(DependencyObject element) => (bool)element.GetValue(IsolateExpandedStateProperty);
+
+    public static void SetIsolateExpandedState(DependencyObject element, bool value) => element.SetValue(IsolateExpandedStateProperty, value);
 
     private static void OnBodyChanged(DependencyObject element, DependencyPropertyChangedEventArgs args)
     {
@@ -82,7 +92,7 @@ internal static class MessageBodyFold
         double previewHeight = double.PositiveInfinity;
 
         bool IsExpanded() => toggle.IsChecked == true
-            || body.DataContext is MessageItemViewModel { IsBodyExpanded: true };
+            || (!GetIsolateExpandedState(toggle) && body.DataContext is MessageItemViewModel { IsBodyExpanded: true });
 
         void Apply(bool holdScroll)
         {
