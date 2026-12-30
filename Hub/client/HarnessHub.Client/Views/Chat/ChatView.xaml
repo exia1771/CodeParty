@@ -1503,12 +1503,23 @@
 
         <DataTemplate x:Key="ChatHistoryTemplate">
             <!-- 2026-11-16 定稿：所有条目（气泡、卡片、系统条目、日期）共用居中阅读列 ChatColumnWidth；两侧留白，导航条留在右侧空白里 -->
-            <ListBox x:Name="MessageList" Style="{StaticResource ChatList}" Padding="0,4,0,14"
+            <ListBox x:Name="MessageList"
                      VirtualizingPanel.CacheLength="2,2" VirtualizingPanel.CacheLengthUnit="Item"
                      ItemsSource="{Binding SelectedGroup.ChatItems}"
                      behaviors:ChatScroll.IsEnabled="True"
                      behaviors:ChatScroll.SmoothWheel="True"
                      AutomationProperties.Name="{loc:T Chat.0634}">
+                <ListBox.Style>
+                    <Style TargetType="ListBox" BasedOn="{StaticResource ChatList}">
+                        <Setter Property="Padding" Value="0,4,0,14" />
+                        <Style.Triggers>
+                            <!-- 三点在贴底时仍可见，给末条消息留出完整阅读空间。 -->
+                            <DataTrigger Binding="{Binding ActivityLayout.HasWorkingRows, RelativeSource={RelativeSource AncestorType=chatViews:ChatView}}" Value="True">
+                                <Setter Property="Padding" Value="0,4,0,48" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </ListBox.Style>
                 <ListBox.ItemContainerStyle>
                     <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
                         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
@@ -1604,58 +1615,65 @@
             </Setter>
         </Style>
 
-        <!-- 主会话运行提示：输入框上方居中的三点动效药丸，遵循浅/深/高对比度主题与键盘焦点环 -->
-        <Style x:Key="WorkingIndicatorButtonStyle" TargetType="Button">
-            <Setter Property="Width" Value="48" />
-            <Setter Property="Height" Value="24" />
-            <Setter Property="Padding" Value="10,0" />
+        <!-- 共享外框内各按钮独立命中。Padding 仅收紧高亮，给分割线留白。 -->
+        <Style x:Key="ConversationPillAction" TargetType="Button">
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Focusable" Value="True" />
             <Setter Property="IsTabStop" Value="True" />
-            <Setter Property="HorizontalContentAlignment" Value="Center" />
-            <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Grid>
-                            <Border x:Name="Shadow" CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}"
-                                    Effect="{DynamicResource Effect.Card}" IsHitTestVisible="False" />
-                            <Border x:Name="Surface" CornerRadius="12"
-                                    Background="{TemplateBinding Background}"
-                                    BorderBrush="{TemplateBinding BorderBrush}"
-                                    BorderThickness="{TemplateBinding BorderThickness}">
-                                <Grid>
-                                    <Border x:Name="StateFill" CornerRadius="11" Background="{DynamicResource Brush.Hover}" Opacity="0" IsHitTestVisible="False" />
-                                    <Border x:Name="OpenOutline" CornerRadius="11" BorderBrush="Transparent" BorderThickness="1" IsHitTestVisible="False" />
-                                    <ContentPresenter Margin="{TemplateBinding Padding}"
-                                                      HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                                      VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
-                                </Grid>
-                            </Border>
+                        <Grid Background="Transparent">
+                            <Border x:Name="ActionHighlight" Margin="{TemplateBinding Padding}" CornerRadius="16"
+                                    Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="1" IsHitTestVisible="False" />
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="StateFill" Property="Opacity" Value="1" />
-                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                                <Setter TargetName="ActionHighlight" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                <Setter TargetName="ActionHighlight" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="StateFill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
-                                <Setter TargetName="StateFill" Property="Opacity" Value="1" />
+                                <Setter TargetName="ActionHighlight" Property="Background" Value="{DynamicResource Brush.Pressed}" />
                             </Trigger>
-                            <DataTrigger Binding="{Binding IsWorkingMembersOpen, RelativeSource={RelativeSource AncestorType=chatViews:ChatView}}" Value="True">
-                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                                <Setter TargetName="OpenOutline" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
-                            </DataTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+        <Style x:Key="WorkingIndicatorButtonStyle" TargetType="Button" BasedOn="{StaticResource ConversationPillAction}">
+            <Setter Property="Width" Value="46" />
+            <Setter Property="Padding" Value="3" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Visibility, ElementName=NewMessagesButton}" Value="Visible">
+                    <Setter Property="Width" Value="52" />
+                    <Setter Property="Padding" Value="4,3" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsWorkingMembersOpen, RelativeSource={RelativeSource AncestorType=chatViews:ChatView}}" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="JumpToEndButtonStyle" TargetType="Button" BasedOn="{StaticResource ConversationPillAction}">
+            <Setter Property="MinWidth" Value="36" />
+            <Setter Property="Padding" Value="3" />
+            <Setter Property="AutomationProperties.Name" Value="{loc:T Chat.JumpToEnd}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Visibility, ElementName=WorkingIndicatorButton}" Value="Visible">
+                    <Setter Property="MinWidth" Value="38" />
+                    <Setter Property="Padding" Value="5,4" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Visibility, ElementName=NewMessagesText}" Value="Visible">
+                    <Setter Property="Padding" Value="5,3,3,3" />
+                    <Setter Property="AutomationProperties.Name" Value="{loc:F Chat.NewMessagesJumpFormat, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}" />
+                </DataTrigger>
+            </Style.Triggers>
         </Style>
     </UserControl.Resources>
 
@@ -1868,23 +1886,34 @@
                     <chatViews:ChatNavigator x:Name="Navigator" Grid.Row="1" Margin="0,6,4,10" Panel.ZIndex="4"
                                              List="{Binding ActiveList, ElementName=MessageHistory}" Group="{Binding SelectedGroup}" />
 
-                    <Grid Grid.Row="1" Panel.ZIndex="10">
-                        <StackPanel VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,10">
-                            <Button x:Name="NewMessagesButton" Style="{StaticResource SoftButton}" HorizontalAlignment="Center"
-                                    Margin="0,0,0,4" Click="OnNewMessagesClick"
-                                    AutomationProperties.Name="{loc:F Chat.NewMessagesJumpFormat, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}"
-                                    Background="{DynamicResource Brush.Glass.FillDense}"
-                                    Visibility="{Binding ActiveUnseenCount, ElementName=MessageHistory, Converter={StaticResource VisibleWhen}}"
-                                    behaviors:Motion.RevealOffsetY="12">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="&#xE74B;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,0,6,0" />
-                                    <TextBlock Text="{loc:F Branch.0161, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}" />
-                                </StackPanel>
-                            </Button>
-
-                            <!-- 主会话运行提示：当前分支有人工作时在输入框正上方居中展示；作为 ReadingViewport 覆盖层保持输入框与消息区位置稳定 -->
+                    <!-- 两个独立操作共享同一个浮动外框，状态变化不挤动阅读区。 -->
+                    <Grid x:Name="ConversationPill" Grid.Row="1" Panel.ZIndex="10" Height="38"
+                          VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,10"
+                          SizeChanged="OnWorkingPopupRootSizeChanged">
+                        <Grid.Style>
+                            <Style TargetType="Grid">
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Visibility, ElementName=WorkingIndicatorButton}" Value="Collapsed" />
+                                            <Condition Binding="{Binding Visibility, ElementName=NewMessagesButton}" Value="Collapsed" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Grid.Style>
+                        <Border CornerRadius="19" Background="{DynamicResource Brush.Surface.Card}"
+                                Effect="{DynamicResource Effect.Card}" IsHitTestVisible="False" />
+                        <Border x:Name="ConversationPillFrame" CornerRadius="19" Background="{DynamicResource Brush.Surface.Card}"
+                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" IsHitTestVisible="False" />
+                        <Grid x:Name="ConversationPillActions" Margin="1" HorizontalAlignment="Center"
+                              SizeChanged="OnConversationPillActionsSizeChanged">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
                             <Button x:Name="WorkingIndicatorButton" Style="{StaticResource WorkingIndicatorButtonStyle}"
-                                    HorizontalAlignment="Center"
                                     Click="OnWorkingIndicatorClick"
                                     LostKeyboardFocus="OnComposerActionLostFocus"
                                     ToolTip="{loc:T Chat.WorkingIndicator.Tip}"
@@ -1908,7 +1937,49 @@
                                     </Ellipse>
                                 </StackPanel>
                             </Button>
-                        </StackPanel>
+                            <Button x:Name="NewMessagesButton" Grid.Column="1" Style="{StaticResource JumpToEndButtonStyle}"
+                                    Click="OnNewMessagesClick" ToolTip="{loc:T Chat.JumpToEnd}"
+                                    Visibility="{Binding ActiveList.(behaviors:ChatScroll.CanScrollToEnd), ElementName=MessageHistory, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock x:Name="NewMessagesText" Margin="12,0,10,0" VerticalAlignment="Center"
+                                               FontSize="13" FontWeight="SemiBold"
+                                               Text="{loc:F Chat.NewMessagesCountFormat, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}"
+                                               Visibility="{Binding ActiveUnseenCount, ElementName=MessageHistory, Converter={StaticResource VisibleWhen}}" />
+                                    <Border x:Name="JumpArrow" Width="24" Height="24" CornerRadius="12">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Visibility, ElementName=NewMessagesText}" Value="Visible">
+                                                        <Setter Property="Margin" Value="0,0,6,0" />
+                                                        <Setter Property="Background" Value="{DynamicResource Brush.AccentStrong}" />
+                                                        <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.OnAccent}" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                        <controls:HubIcon Kind="ArrowDown" Width="16" Height="16" />
+                                    </Border>
+                                </StackPanel>
+                            </Button>
+                            <Border x:Name="ConversationPillDivider" Grid.Column="1" HorizontalAlignment="Left"
+                                    Width="1" Height="14" Background="{DynamicResource Brush.BorderStrong}"
+                                    SnapsToDevicePixels="True" IsHitTestVisible="False">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <MultiDataTrigger>
+                                                <MultiDataTrigger.Conditions>
+                                                    <Condition Binding="{Binding Visibility, ElementName=WorkingIndicatorButton}" Value="Visible" />
+                                                    <Condition Binding="{Binding Visibility, ElementName=NewMessagesButton}" Value="Visible" />
+                                                </MultiDataTrigger.Conditions>
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </MultiDataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                            </Border>
+                        </Grid>
                     </Grid>
                 </Grid>
 

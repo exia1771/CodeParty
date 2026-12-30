@@ -4172,6 +4172,7 @@
   "Settings.PresetNoMatches": "没有匹配的预设",
   "Chat.NewMessagesJumpFormat": "{0} 条新消息，跳到最新",
   "Chat.NewMessagesCountFormat": "{0} 条新消息",
+  "Chat.JumpToEnd": "回到底部",
   "Shell.UnreadCountFormat": "{0} 条未读",
   "Settings.McpJsonHint": "支持直接形状（保存时就是 CreateSharedMcpCommand 的 mcp 形状）：\n{\n  \"display_name\": \"示例 MCP\",\n  \"description\": \"可选\",\n  \"mcp\": {\n    \"transport\": \"http\",\n    \"url\": \"https://example.com/mcp\",\n    \"bearer_token_env\": \"EXAMPLE_TOKEN\",\n    \"headers_env\": { \"X-Api-Key\": \"EXAMPLE_API_KEY\" }\n  }\n}\n\n也支持常见的 mcpServers 包装；一次只能粘贴 1 个：\n{\"mcpServers\":{\"示例\":{\"type\":\"http\",\"url\":\"https://example.com/mcp\"}}}\n\n· url + type http / streamable-http => HTTP；command + args => 本机程序。\n· command 必须是接收端上的绝对路径；npx/node 等相对命令会被拒绝，Hub 不会执行粘贴的命令。\n· env、headers 与 headers_env 的值只能填接收端环境变量名（如 GITHUB_TOKEN），不能填字面值、Token 或凭据。\n· 未识别的字段会报错并列出，不会被静默丢弃。",
   "Update.Launcher.UntrustedPath": "安装包路径不在受信任的客户端更新目录中。",

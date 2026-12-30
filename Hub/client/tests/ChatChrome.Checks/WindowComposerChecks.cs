@@ -471,7 +471,8 @@ internal static class WindowComposerChecks
         var channel = new CapturingChannel();
         var member = new MemberViewModel("合成滚动", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []) { AgentId = Guid.NewGuid() };
         var group = new GroupViewModel("合成滚动会话", "滚动检查", [Colors.CadetBlue, Colors.SteelBlue], [member], channel);
-        for (var index = 0; index < 30; index++) group.Append(new MessageItemViewModel(member, $"固定滚动消息 {index}", DateTimeOffset.Now.AddMinutes(index)));
+        // A newly confirmed send must sort after the fixture's history.
+        for (var index = 0; index < 30; index++) group.Append(new MessageItemViewModel(member, $"固定滚动消息 {index}", DateTimeOffset.Now.AddMinutes(index - 30)));
         var chat = new ChatView { DataContext = new ChatFixture(group) };
         var window = new Window { Content = chat, Width = 640, Height = 520, ShowActivated = false, ShowInTaskbar = false };
         window.Show();
@@ -496,8 +497,15 @@ internal static class WindowComposerChecks
             // Attachment-only top-level send while reading history also scrolls to the bottom after chip insertion/bar collapse.
             var attachmentPath = Path.Combine(folder, "direct-send-only-attachment.png");
             File.WriteAllBytes(attachmentPath, Picture(Colors.DarkCyan, Colors.White));
+            // The reader's Home gesture cancels any outstanding reveal of the preceding send.
+            var source = PresentationSource.FromVisual(list)!;
+            list.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, Key.Home)
+            {
+                RoutedEvent = Keyboard.PreviewKeyDownEvent
+            });
             viewer.ScrollToTop();
             Drain();
+            WaitFor(() => !ChatScroll.FollowsEnd(list));
             group.Composer.AddFiles([attachmentPath]);
             WaitFor(() => group.Composer.Items.Count == 1 && group.Composer.HasReady);
             Drain();
@@ -512,7 +520,6 @@ internal static class WindowComposerChecks
                 "attachment-only top-level send did not settle at the bottom");
 
             // A quoted post that goes into the main timeline follows its own new bubble.
-            var source = PresentationSource.FromVisual(list)!;
             list.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, Key.Home)
             {
                 RoutedEvent = Keyboard.PreviewKeyDownEvent

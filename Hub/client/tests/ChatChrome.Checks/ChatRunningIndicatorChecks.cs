@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -10,6 +11,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
@@ -82,6 +84,11 @@ internal static partial class ConversationBranchChecks
             Drain();
 
             var trigger = (Button)view.FindName("WorkingIndicatorButton");
+            var frame = (Border)view.FindName("ConversationPillFrame");
+            var pill = (Grid)view.FindName("ConversationPill");
+            var jump = (Button)view.FindName("NewMessagesButton");
+            var count = (TextBlock)view.FindName("NewMessagesText");
+            var divider = (Border)view.FindName("ConversationPillDivider");
             var popup = (Popup)view.FindName("WorkingMembersPopup");
             var popupRoot = (FrameworkElement)view.FindName("WorkingPopupFrame");
             var popupCard = (Border)view.FindName("WorkingPopupCard");
@@ -89,7 +96,7 @@ internal static partial class ConversationBranchChecks
             var popupArrow = (FrameworkElement)view.FindName("WorkingPopupArrow");
             var composerCard = (FrameworkElement)view.FindName("ComposerCardHost");
             var composer = (TextBox)view.FindName("Composer");
-            var history = (FrameworkElement)view.FindName("MessageHistory");
+            var history = (ChatHistoryHost)view.FindName("MessageHistory");
             var dot1 = (Ellipse)view.FindName("WorkingDot1");
             var dot2 = (Ellipse)view.FindName("WorkingDot2");
             var dot3 = (Ellipse)view.FindName("WorkingDot3");
@@ -99,7 +106,7 @@ internal static partial class ConversationBranchChecks
 
             // 1. Idle branch: button is hidden, WorkingRows empty, baseline composer & message list bounds captured.
             WaitFor(() => view.ActivityLayout is not null, "activity layout ready");
-            Assert(!trigger.IsVisible && !popup.IsOpen && !view.ActivityLayout!.HasWorkingRows
+            Assert(!pill.IsVisible && !trigger.IsVisible && !popup.IsOpen && !view.ActivityLayout!.HasWorkingRows
                 && view.ActivityLayout.WorkingRows.Count == 0,
                 "running indicator should be collapsed when all members on the current branch are idle");
 
@@ -170,7 +177,7 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => trigger.IsVisible && view.ActivityLayout!.WorkingRows.Count == 1, "first working member visible");
 
             Assert(trigger.Focusable && trigger.IsTabStop && trigger.FocusVisualStyle is not null
-                && trigger.BorderThickness.Left > 0,
+                && frame.BorderThickness.Left > 0,
                 "running indicator trigger must be keyboard-focusable with FocusRing and border");
 
             var workingHistoryBounds = BoundsInChat(history);
@@ -355,7 +362,7 @@ internal static partial class ConversationBranchChecks
                 Drain();
                 Assert(popupCard.Background is SolidColorBrush bg && bg.Color.A > 0
                     && popupCard.BorderBrush is SolidColorBrush border && border.Color.A > 0
-                    && trigger.BorderBrush is SolidColorBrush trigBorder && trigBorder.Color.A > 0,
+                    && frame.BorderBrush is SolidColorBrush trigBorder && trigBorder.Color.A > 0,
                     $"invalid theme brush in {palette}");
                 AssertRowThemeBrushes(popupCard, popupList, 0, palette);
                 SaveComposite(window, popup, popupRoot, output, $"running-indicator-{palette.ToLowerInvariant()}-open.png");
@@ -449,6 +456,8 @@ internal static partial class ConversationBranchChecks
             Assert(ReferenceEquals(Keyboard.FocusedElement, composer),
                 $"clicking composer while popup open did not focus composer ({Keyboard.FocusedElement?.GetType().Name ?? "null"})");
 
+            CheckSplitPill();
+
             trigger.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             WaitFor(() => popup.IsOpen && PresentationSource.FromVisual(popupCard) is not null, "clicking 3-dot button right after outside dismiss failed to reopen");
 
@@ -484,7 +493,91 @@ internal static partial class ConversationBranchChecks
             Assert(ReferenceEquals(Keyboard.FocusedElement, composer),
                 $"idle collapse did not move focus safely to Composer ({Keyboard.FocusedElement?.GetType().Name ?? "null"})");
 
-            Console.WriteLine("PASS: main-chat running indicator (idle collapse, centered 3-dot pill, reduced-motion pause/resume, live add/step/finish/branch-switch resets, outside/Esc/toggle dismiss, composer & history layout stability, Light/Dark/HighContrast, keyboard FocusRing, narrow layout)");
+            Console.WriteLine("PASS: main-chat running indicator (independent actions, fixed height, width transition, idle collapse, centered 3-dot pill, reduced-motion pause/resume, live add/step/finish/branch-switch resets, outside/Esc/toggle dismiss, composer & history layout stability, Light/Dark/HighContrast, keyboard FocusRing, narrow layout)");
+
+            void CheckSplitPill()
+            {
+                var list = history.ActiveList!;
+                var viewer = Descendants<ScrollViewer>(list).First();
+                for (var i = 0; i < 28; i++)
+                    conversation.Append(new MessageItemViewModel(i % 2 == 0 ? xiaolan : ache, $"合成记录 {i}", DateTimeOffset.Now));
+                Drain();
+                WaitFor(() => viewer.ScrollableHeight > 500 && viewer.ScrollableHeight - viewer.VerticalOffset < 2,
+                    "follow appended rows to the bottom");
+                Assert(!jump.IsVisible && !divider.IsVisible && history.ActiveUnseenCount == 0, "pinned arrival raised a hint");
+                var initial = BoundsInChat(pill);
+                Assert(Math.Abs(initial.Height - 38) < 1 && Math.Abs(initial.Width - 48) < 1, $"working pill bounds: {initial}");
+                var widths = new List<double>();
+                void TrackWidth(object sender, SizeChangedEventArgs e) => widths.Add(e.NewSize.Width);
+                pill.SizeChanged += TrackWidth;
+                viewer.ScrollToVerticalOffset(viewer.ScrollableHeight / 3);
+                WaitFor(() => jump.IsVisible && divider.IsVisible && double.IsNaN(pill.Width), "jump without unread rows");
+                pill.SizeChanged -= TrackWidth;
+                var split = BoundsInChat(pill);
+                Assert(!count.IsVisible && split.Top == initial.Top && split.Height == initial.Height
+                    && AutomationProperties.GetName(jump) == Loc.T("Chat.JumpToEnd"), "plain jump changed height or announced a count");
+                Assert(Motion.IsReduced || widths.Any(w => w > initial.Width && w < split.Width),
+                    $"missing intermediate width: {string.Join(", ", widths)}");
+                Assert(jump.IsTabStop && jump.Focusable && !divider.IsHitTestVisible, "split button focus or hit testing");
+                var left = (Border)trigger.Template.FindName("ActionHighlight", trigger);
+                var right = (Border)jump.Template.FindName("ActionHighlight", jump);
+                Assert(BoundsInChat(left).Right <= BoundsInChat(divider).Left - 3
+                    && BoundsInChat(right).Left >= BoundsInChat(divider).Right + 3, "hover touches divider");
+                CheckHover(trigger, left, right, "running-indicator-split.png");
+                CheckHover(jump, right, left, "running-indicator-arrow.png");
+                var before = viewer.VerticalOffset;
+                conversation.Append(new MessageItemViewModel(xiaolan, "合成新消息", DateTimeOffset.Now));
+                Drain();
+                WaitFor(() => history.ActiveUnseenCount == 1 && count.IsVisible && double.IsNaN(pill.Width), "unread button");
+                Assert(Math.Abs(pill.ActualWidth - trigger.ActualWidth - jump.ActualWidth - 2) < 1,
+                    $"unread action clipped: pill={pill.ActualWidth}, actions={trigger.ActualWidth}+{jump.ActualWidth}");
+                CheckHover(jump, right, left, "running-indicator-unread.png");
+                Assert(BoundsInChat(pill).Height == initial.Height && BoundsInChat(pill).Top == initial.Top
+                    && pill.ActualWidth > split.Width && AutomationProperties.GetName(jump) == Loc.F("Chat.NewMessagesJumpFormat", 1),
+                    "unread action did not expand horizontally or has an incorrect accessible name");
+                Invoke(trigger);
+                WaitFor(() => popup.IsOpen && popupCard.IsVisible, "working details while browsing");
+                Assert(Math.Abs(viewer.VerticalOffset - before) < 1 && history.ActiveUnseenCount == 1,
+                    "the working action moved the reader or consumed new messages");
+                AssertPopupRow(popupList, 0, "阿澈", "Step 2 of 3", "仅剩阿澈继续运行", expectTopDivider: false);
+                SaveComposite(window, popup, popupRoot, output, "running-indicator-split-open.png");
+                Invoke(jump);
+                WaitFor(() => !popup.IsOpen && viewer.ScrollableHeight - viewer.VerticalOffset < 2
+                    && !jump.IsVisible && double.IsNaN(pill.Width), "return from split pill");
+                Assert(trigger.IsVisible && !divider.IsVisible && history.ActiveUnseenCount == 0, "jump lost working state or left unread rows");
+                AssertRectClose(initial, BoundsInChat(pill), "working pill after jump");
+                Motion.SetUserReduced(true);
+                viewer.ScrollToVerticalOffset(viewer.ScrollableHeight / 3);
+                Drain();
+                Assert(jump.IsVisible && double.IsNaN(pill.Width) && Math.Abs(pill.ActualWidth - split.Width) < 1,
+                    "reduced motion did not apply the compact width immediately");
+                Invoke(jump);
+                WaitFor(() => !jump.IsVisible && viewer.ScrollableHeight - viewer.VerticalOffset < 2, "plain jump");
+                Motion.SetUserReduced(false);
+
+                void CheckHover(Button hovered, Border active, Border inactive, string image)
+                {
+                    // Exercise the WPF triggers without moving the user's pointer.
+                    var key = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey",
+                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+                    var oldLeft = trigger.IsMouseOver;
+                    var oldRight = jump.IsMouseOver;
+                    try
+                    {
+                        trigger.SetValue(key, hovered == trigger);
+                        jump.SetValue(key, hovered == jump);
+                        Drain();
+                        Assert(active.Background == hovered.FindResource("Brush.AccentSoft")
+                            && inactive.Background is SolidColorBrush { Color.A: 0 }, "the two hover areas were not independent");
+                        SaveComposite(window, popup, popupRoot, output, image);
+                    }
+                    finally
+                    {
+                        trigger.SetValue(key, oldLeft);
+                        jump.SetValue(key, oldRight);
+                    }
+                }
+            }
         }
         finally
         {
@@ -545,7 +638,10 @@ internal static partial class ConversationBranchChecks
                 $"row {index} divider top thickness mismatch (expected {expectedBorder}, got {row.Separator.BorderThickness.Top})");
             var avatar = Descendants<Avatar>(container!).Single();
             Assert(avatar.IsVisible && avatar.ActualWidth >= 20, $"row {index} avatar not rendered");
-            var nameText = Descendants<TextBlock>(container!).First(t => t.Name == "WorkingMemberName").Text;
+            var memberName = Descendants<TextBlock>(container!).First(t => t.Name == "WorkingMemberName");
+            var nameText = memberName.Text;
+            Assert(Grid.GetColumn(avatar) == 0 && Grid.GetColumn(memberName) == 1
+                && Grid.GetColumn(row.Badge) == 2 && Grid.GetColumn(row.Marquee) == 3, "working member field order changed");
             Assert(nameText == expectedName && row.Badge.Text == expectedStepBadge && row.Detail.Text == expectedStepText,
                 $"row {index} mismatch: expected ({expectedName}, {expectedStepBadge}, {expectedStepText}), got ({nameText}, {row.Badge.Text}, {row.Detail.Text})");
         }
