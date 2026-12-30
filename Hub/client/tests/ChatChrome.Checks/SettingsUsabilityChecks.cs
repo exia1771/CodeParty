@@ -100,20 +100,22 @@ internal static class SettingsUsabilityChecks
         var chars = (ComboBox)window.FindName("PasteCharacterLimit");
         var lines = (ComboBox)window.FindName("PasteLineLimit");
         var branch = (ComboBox)window.FindName("BranchQuickListLimit");
-        Assert(model.AllSettings.IsInput && limits.IsVisible && branch.IsVisible && limits.Columns == (narrow ? 1 : 2),
-            "paste limits must reflow while all three selectors stay accessible");
+        var foldLines = (ComboBox)window.FindName("MessageFoldLines");
+        Assert(model.AllSettings.IsInput && limits.IsVisible && branch.IsVisible && foldLines.IsVisible && limits.Columns == (narrow ? 1 : 2),
+            "paste limits must reflow while all selectors stay accessible");
+        Assert((int)foldLines.SelectedItem == 10, "message auto-collapse lines must default to 10");
         var first = chars.TranslatePoint(new Point(0, 0), limits);
         var second = lines.TranslatePoint(new Point(0, 0), limits);
         Assert(narrow ? second.Y >= first.Y + chars.ActualHeight && Math.Abs(second.X - first.X) <= 1
             : second.X >= first.X + chars.ActualWidth && Math.Abs(second.Y - first.Y) <= 1,
             "paste controls overlap or have different baselines");
-        CheckIconRows(window, 3);
+        CheckIconRows(window, 4);
         SaveElement(window, screenshots, narrow ? "settings-input-narrow.png" : "settings-input.png");
         if (narrow)
         {
             model.Settings.MenuFont.Size = 18;
             Drain();
-            CheckIconRows(window, 3);
+            CheckIconRows(window, 4);
             Save(window, screenshots, "settings-icons-input-560-large.png");
             model.Settings.MenuFont.Size = 13;
             Drain();

@@ -1635,6 +1635,19 @@
                                         <TextBlock Text="{loc:T Settings.0442}" Style="{StaticResource RowLabel}" VerticalAlignment="Center" />
                                     </DockPanel>
                                 </Border>
+                                <Border Style="{StaticResource CardRow}">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <controls:HubIcon Kind="Chat" Style="{StaticResource SectionIcon}" />
+                                            <ComboBox x:Name="MessageFoldLines" DockPanel.Dock="Right" Style="{StaticResource Settings.ComboBox}" Width="104"
+                                                      VerticalAlignment="Center" Margin="12,0,0,0" ItemsSource="{Binding MessageFoldLinesChoices}"
+                                                      SelectedItem="{Binding MessageFoldLines}" AutomationProperties.Name="{loc:T Settings.MessageFoldLines}"
+                                                      AutomationProperties.HelpText="{loc:T Settings.MessageFoldLinesHint}" />
+                                            <TextBlock Text="{loc:T Settings.MessageFoldLines}" Style="{StaticResource RowLabel}" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                        <TextBlock Text="{loc:T Settings.MessageFoldLinesHint}" Style="{StaticResource RowSub}" Margin="26,4,0,0" />
+                                    </StackPanel>
+                                </Border>
                             </StackPanel>
                         </Border>
 

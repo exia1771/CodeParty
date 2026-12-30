@@ -22,6 +22,8 @@
   "Settings.AttachLongPastesHint": "Pastes beyond either limit become text files and can be restored to the message.",
   "Settings.PasteCharacterLimit": "Character limit",
   "Settings.PasteLineLimit": "Line limit",
+  "Settings.MessageFoldLines": "Auto-collapse message lines",
+  "Settings.MessageFoldLinesHint": "Messages are collapsed only when they exceed this many lines, and can be expanded anytime; applies to the main chat and reply popups.",
   "Common.Ok": "OK",
   "Common.Cancel": "Cancel",
   "Common.Close": "Close",

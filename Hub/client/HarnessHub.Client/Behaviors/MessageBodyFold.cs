@@ -10,13 +10,39 @@ namespace HarnessHub.Client.Behaviors;
 
 internal static class MessageBodyFold
 {
-    private const int PreviewLines = 10;
+    /// <summary>默认自动收起行数；「全部设置 → 聊天输入」可改并保存。</summary>
+    public const int DefaultPreviewLines = 10;
+
+    /// <summary>可保存的最小 / 最大行数；超出范围的值不生效。</summary>
+    public const int MinPreviewLines = 2;
+
+    public const int MaxPreviewLines = 200;
+
+    private static int previewLines = DefaultPreviewLines;
 
     public static readonly DependencyProperty BodyProperty = DependencyProperty.RegisterAttached(
         "Body", typeof(SelectableMessage), typeof(MessageBodyFold), new PropertyMetadata(null, OnBodyChanged));
 
     private static readonly DependencyProperty IsAttachedProperty = DependencyProperty.RegisterAttached(
         "IsAttached", typeof(bool), typeof(MessageBodyFold), new PropertyMetadata(false));
+
+    /// <summary>
+    /// 当前生效的自动收起行数：主聊天与回复浮窗共用同一份，修改后已显示的长消息按新值重新测量。
+    /// </summary>
+    public static int PreviewLines
+    {
+        get => previewLines;
+        set
+        {
+            var next = Math.Clamp(value, MinPreviewLines, MaxPreviewLines);
+            if (next == previewLines) return;
+            previewLines = next;
+            LinesChanged?.Invoke(null, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>行数变化通知；每个已加载的消息体订阅，卸载时退订。</summary>
+    public static event EventHandler? LinesChanged;
 
     public static SelectableMessage? GetBody(DependencyObject element) => (SelectableMessage?)element.GetValue(BodyProperty);
 
@@ -30,7 +56,7 @@ internal static class MessageBodyFold
         }
     }
 
-    private static double EstimatedPreviewHeight(SelectableMessage body)
+    private static double EstimatedPreviewHeight(SelectableMessage body, int lines)
     {
         var lineHeight = double.IsFinite(body.LineHeight) && body.LineHeight > 0
             ? body.LineHeight
@@ -38,7 +64,7 @@ internal static class MessageBodyFold
         var extras = body.Padding.Top + body.Padding.Bottom
             + body.BorderThickness.Top + body.BorderThickness.Bottom
             + body.Document.PagePadding.Top + body.Document.PagePadding.Bottom;
-        return PreviewLines * lineHeight + extras;
+        return lines * lineHeight + extras;
     }
 
     private static bool AreClose(double left, double right) =>
@@ -65,7 +91,7 @@ internal static class MessageBodyFold
                 : Visibility.Collapsed;
             var nextMaxHeight = IsExpanded()
                 ? double.PositiveInfinity
-                : (measured ? previewHeight : EstimatedPreviewHeight(body));
+                : (measured ? previewHeight : EstimatedPreviewHeight(body, PreviewLines));
             if (toggle.Visibility == nextVisibility && AreClose(viewport.MaxHeight, nextMaxHeight)) return;
             if (holdScroll)
             {
@@ -86,25 +112,26 @@ internal static class MessageBodyFold
         {
             pending = false;
             if (!body.IsVisible || body.ActualWidth <= 0) return;
+            var lines = PreviewLines;
             // The StackPanel measures its child at full height even when the preview
             // is clipped. A short single paragraph already fits the provisional cap.
             // Avoid asking PTS to format its lines again or changing the cap on scroll.
-            if (body.ActualHeight > 0 && body.ActualHeight < EstimatedPreviewHeight(body)
+            if (body.ActualHeight > 0 && body.ActualHeight < EstimatedPreviewHeight(body, lines)
                 && body.Document.Blocks.FirstBlock is Paragraph { NextBlock: null } paragraph
-                && body.ActualHeight < PreviewLines * paragraph.LineHeight)
+                && body.ActualHeight < lines * paragraph.LineHeight)
             {
                 measured = false;
                 Apply(holdScroll: toggle.IsVisible);
                 return;
             }
             var start = body.Document.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
-            var next = start.GetLineStartPosition(PreviewLines, out var moved);
-            var rect = moved == PreviewLines && next is not null
+            var next = start.GetLineStartPosition(lines, out var moved);
+            var rect = moved == lines && next is not null
                 ? next.GetCharacterRect(LogicalDirection.Forward) : Rect.Empty;
             var finite = !rect.IsEmpty && rect.Top > 0;
             if (!finite && RichText.GetIsPreparing(body))
             {
-                // Keep the provisional ten-line cap while progressive rendering has not yet filled ten lines.
+                // Keep the provisional cap while progressive rendering has not yet filled the configured lines.
                 Apply(holdScroll: false);
                 return;
             }
@@ -120,7 +147,36 @@ internal static class MessageBodyFold
             body.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, MeasureLines);
         }
 
-        body.Loaded += (_, _) => Schedule();
+        var subscribed = false;
+        void Subscribe()
+        {
+            if (subscribed) return;
+            subscribed = true;
+            LinesChanged += OnLinesChanged;
+        }
+
+        void Unsubscribe()
+        {
+            if (!subscribed) return;
+            subscribed = false;
+            LinesChanged -= OnLinesChanged;
+        }
+
+        // A saved setting change re-measures the messages already on screen instead of waiting for a reload.
+        void OnLinesChanged(object? sender, EventArgs args)
+        {
+            measured = false;
+            previewHeight = double.PositiveInfinity;
+            Apply(holdScroll: false);
+            Schedule();
+        }
+
+        body.Loaded += (_, _) =>
+        {
+            Subscribe();
+            Schedule();
+        };
+        body.Unloaded += (_, _) => Unsubscribe();
         body.IsVisibleChanged += (_, _) => Schedule();
         body.SizeChanged += (_, _) => Schedule();
         body.TextChanged += (_, _) => Schedule();
@@ -133,6 +189,7 @@ internal static class MessageBodyFold
         };
         toggle.Checked += OnToggled;
         toggle.Unchecked += OnToggled;
+        Subscribe();
         Apply(holdScroll: false);
         Schedule();
         void OnToggled(object sender, RoutedEventArgs args)
