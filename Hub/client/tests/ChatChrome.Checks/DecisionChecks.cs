@@ -147,8 +147,8 @@ internal static class DecisionChecks
             main.AllSettings.IsDecisionApiEnabled = true;
             chat.SetListMode(true);
             Drain();
-            Assert(browser.IsVisible && !((Button)chat.FindName("BranchPopOutButton")).IsVisible,
-                "pinned group should offer enabled labs but no duplicate pop-out");
+            Assert(browser.IsVisible && chat.FindName("BranchPopOutButton") is null,
+                "pinned group should offer enabled labs and no removed header pop-out");
             FlatShellChecks.AssertHeaderHitTargets(window, chat);
             Save(window, screenshots, "popout-actions.png");
             var shortTitle = group.Name;
