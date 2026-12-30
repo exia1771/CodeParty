@@ -22,6 +22,8 @@
   "Settings.AttachLongPastesHint": "超过任一阈值时转为文本文件，可恢复为正文。",
   "Settings.PasteCharacterLimit": "字符数阈值",
   "Settings.PasteLineLimit": "行数阈值",
+  "Settings.MessageFoldLines": "消息自动收起行数",
+  "Settings.MessageFoldLinesHint": "消息超过该行数才自动折叠，可随时展开；主聊天与回复浮窗同步生效。",
   "Common.Ok": "确定",
   "Common.Cancel": "取消",
   "Common.Close": "关闭",

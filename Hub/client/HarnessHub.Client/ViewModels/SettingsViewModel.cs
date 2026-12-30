@@ -1,4 +1,5 @@
 using HarnessHub.Client.Appearance;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
 
@@ -22,6 +23,8 @@ public sealed class SettingsViewModel : ObservableObject
     public const int DefaultTimelineRenderCount = 20;
     private int timelineRenderCount = DefaultTimelineRenderCount;
     private int pasteLineLimit = 50;
+    public const int DefaultMessageFoldLines = MessageBodyFold.DefaultPreviewLines;
+    private int messageFoldLines = DefaultMessageFoldLines;
     private string materialStatus = string.Empty;
     private string seeThroughStatus = string.Empty;
 
@@ -273,6 +276,24 @@ public sealed class SettingsViewModel : ObservableObject
     {
         get => pasteLineLimit;
         set { if (PasteLineLimitChoices.Contains(value)) SetProperty(ref pasteLineLimit, value); }
+    }
+
+    public IReadOnlyList<int> MessageFoldLinesChoices { get; } = [5, 10, 15, 20, 30, 50];
+
+    /// <summary>
+    /// 消息自动收起行数（默认 10，超出才折叠）。改动后主聊天与回复浮窗里已显示的长消息按新值重新测量。
+    /// 超出可保存范围的值不生效，保留当前值。
+    /// </summary>
+    public int MessageFoldLines
+    {
+        get => messageFoldLines;
+        set
+        {
+            if (value < MessageBodyFold.MinPreviewLines || value > MessageBodyFold.MaxPreviewLines) return;
+            SetProperty(ref messageFoldLines, value);
+            // 每次赋值都同步共享值：恢复保存的偏好时即使与当前值相同，也要让共享折叠行为回到该值。
+            MessageBodyFold.PreviewLines = value;
+        }
     }
 
     /// <summary>Rows of the ⌄ branch quick list (default 10); the branch window always lists every branch.</summary>
