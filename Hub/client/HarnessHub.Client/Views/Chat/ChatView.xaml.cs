@@ -965,7 +965,7 @@ public partial class ChatView : UserControl
 
     private static double ReplyTopInset() => 56;
 
-    internal Task NavigateReplyCueAsync(Guid messageId) => OnJumpRequestedAsync(messageId, CancellationToken.None);
+    internal Task NavigateReplyCueAsync(Guid messageId) => JumpToMessageByIdSafeAsync(messageId);
 
 
     private void OnSideQuestionsClick(object sender, RoutedEventArgs args)

@@ -1543,7 +1543,7 @@ internal static class UserThreadChecks
         Console.WriteLine("PASS: cold A/B/C, paging, reconnect, same-sequence update, late page, legacy A, branch and membership isolation.");
     }
 
-    private static void CheckMessageMarkers(string? output)
+    internal static void CheckMessageMarkers(string? output)
     {
         var friend = WorkPanelChecks.Friend("Alex", Colors.Teal, Colors.SlateBlue);
         var group = new GroupViewModel("Navigator", "", [Colors.Teal], [friend], new Channel());
@@ -1562,6 +1562,9 @@ internal static class UserThreadChecks
                 action, root.MessageId, root.MessageId);
         Bind(old, "old", a);
         Bind(mention, "edit", a);
+        // The rail is intentionally hidden when the full conversation fits on one screen.
+        for (var i = 0; i < 10; i++)
+            group.Append(new MessageItemViewModel(friend, $"Earlier note {i}", now.AddMinutes(i - 12)) { MessageId = Guid.NewGuid() });
         group.Append(a);
         group.Append(old);
         group.Append(b);

@@ -313,6 +313,7 @@ internal static class Program
             if (args.Contains("--navigator-only"))
             {
                 UiPhase1Checks.CheckNavigator(output);
+                UserThreadChecks.CheckMessageMarkers(output);
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }

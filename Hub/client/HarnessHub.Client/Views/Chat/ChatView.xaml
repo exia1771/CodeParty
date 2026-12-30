@@ -1864,7 +1864,7 @@
                         </controls:ChatHistoryHost.ContextMenu>
                     </controls:ChatHistoryHost>
                     <!-- 右侧留白显示我的消息及涉及我的消息标记。 -->
-                    <chatViews:ChatNavigator x:Name="Navigator" Grid.Row="1" Margin="0,6,4,10" Panel.ZIndex="4"
+                    <chatViews:ChatNavigator x:Name="Navigator" Grid.Row="1" Margin="0,6,10,10" Panel.ZIndex="4"
                                              List="{Binding ActiveList, ElementName=MessageHistory}" Group="{Binding SelectedGroup}" />
 
                     <!-- 两个独立操作共享同一个浮动外框，状态变化不挤动阅读区。 -->

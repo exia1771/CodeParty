@@ -75,10 +75,7 @@ public partial class ChatView
         var column = ColumnFor(area, area);
         if (Math.Abs(column - ChatColumnWidth) >= 0.5) ChatColumnWidth = column;
         if (Math.Abs(column - ActivityWidth) >= 0.5) ActivityWidth = column;
-        if (Navigator is not null)
-        {
-            Navigator.Visibility = area >= ChatNavigator.MinimumVisibleAreaWidth ? Visibility.Visible : Visibility.Collapsed;
-        }
+        Navigator?.SetAvailableWidth(area);
         UpdateActivityCapacity();
         UpdateTraceShadeLayout();
     }
