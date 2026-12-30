@@ -1,9 +1,9 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Media3D;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
@@ -13,32 +13,31 @@ namespace HarnessHub.Client.Views.Chat;
 
 /// <summary>
 /// 回复楼的轻量气泡浮窗宿主（2026-12-29 Exia）：点「主楼」引用或回复数入口原地打开，不跳转、不折叠、不吸顶。
-/// 读取走 group.ThreadOpener(root) → group.FindInlineThread(rootId)；读取期间关闭、换会话或换分支都会作废本次令牌，
-/// 迟到的结果只丢弃，不会把浮窗重新打开。收起一律走同一个 teardown，不等 Closed（淡出动画会拖住清理）。
+/// 读取走 group.ThreadPreviewOpener / group.ThreadOpener → group.FindInlineThread(rootId)；读取期间关闭、换会话或真正换分支都会作废本次令牌，
+/// 迟到的结果只丢弃，不会把浮窗重新打开。浮窗保持 StaysOpen=True，不随主窗失焦、鼠标捕获变化、静置、打开预览或同分支属性刷新收起，
+/// 仅在关闭按钮、Esc、同入口再次点击、切会话、真正切换分支或宿主卸载/隐藏时统一 teardown。
 /// </summary>
 internal sealed class ReplyThreadPopupHost
 {
-    private static readonly TimeSpan PressGuardTimeout = TimeSpan.FromSeconds(2);
-
     private readonly ChatView owner;
     private ThreadPopup? popup;
     private ReplyThreadPopupView? view;
     private WeakReference<FrameworkElement>? entry;
     private object? entryContext;
+    private string? entryName;
+    private Guid? currentRootId;
+    private Guid? openedBranchId;
     private CancellationTokenSource? loadCancellation;
     private GroupViewModel? group;
     private int generation;
     private bool closing;
-    private bool interacting;
-    private FrameworkElement? dismissedAnchor;
-    private Action? clearPressGuard;
     private FrameworkElement? host;
     private KeyEventHandler? hostKeyDown;
 
     public ReplyThreadPopupHost(ChatView owner)
     {
         this.owner = owner;
-        owner.Unloaded += (_, _) => { Close(restoreFocus: false); DetachHost(); ClearPressGuard(); };
+        owner.Unloaded += (_, _) => { Close(restoreFocus: false); DetachHost(); };
         owner.IsVisibleChanged += (_, args) => { if (args.NewValue is false) Close(restoreFocus: false); };
     }
 
@@ -48,15 +47,8 @@ internal sealed class ReplyThreadPopupHost
     {
         if (root.MessageId is not { } rootId) return;
 
-        // 这次按下先把浮窗收起、抬起又落到同一个入口上：保持收起，不重开。
-        if (ReferenceEquals(dismissedAnchor, anchor))
-        {
-            ClearPressGuard();
-            return;
-        }
-
-        // 浮窗还开着：这次点击是收起。
-        if (ReferenceEquals(CurrentEntry(), anchor) && popup is not null)
+        // 浮窗还开着且再次点击同一入口：收起。
+        if (IsSameEntry(anchor, rootId))
         {
             Close();
             return;
@@ -73,24 +65,21 @@ internal sealed class ReplyThreadPopupHost
         content.ApplyHostBounds(HostWidth(), HostHeight());
         content.SetStatus(Loc.T("Chat.Thread.PopupLoading"));
         content.CloseRequested += () => Close();
-        content.InteractionStarted += BeginInteraction;
-        content.InteractionEnded += EndInteraction;
 
-        var created = new ThreadPopup
+        var created = new ThreadPopup(() => Window.GetWindow(owner))
         {
             PlacementTarget = owner,
             Placement = PlacementMode.Custom,
             CustomPopupPlacementCallback = (size, target, _) => Place(size, target, entryBounds),
-            StaysOpen = false,
+            StaysOpen = true,
             AllowsTransparency = true,
             PopupAnimation = PopupAnimation.Fade,
             Child = content
         };
         created.Dismissed += () =>
         {
-            // 外点收起：记下是哪个入口，并立刻清理（不等 Closed）。
+            // 外部关闭兜底：立刻清理（不等 Closed）。
             if (closing || !ReferenceEquals(this.popup, created)) return;
-            if (CurrentEntry() is { } element) ArmPressGuard(element);
             Teardown();
         };
         created.Opened += (_, _) =>
@@ -102,11 +91,13 @@ internal sealed class ReplyThreadPopupHost
         this.view = content;
         entry = new(anchor);
         entryContext = anchor.DataContext;
+        entryName = anchor.Name;
+        currentRootId = rootId;
+        openedBranchId = branchAtOpen;
         this.group = group;
         group.ViewedBranchChanged += OnViewedBranchChanged;
         AttachHost();
 
-        // 等这次按下结束再打开：按下途中打开的浮窗拿不到鼠标捕获，外点收起会失效。
         owner.Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
             if (ReferenceEquals(this.popup, created)) created.IsOpen = true;
@@ -158,30 +149,10 @@ internal sealed class ReplyThreadPopupHost
 
     private double HostHeight() => Window.GetWindow(owner) is { ActualHeight: > 0 } window ? window.ActualHeight : owner.ActualHeight;
 
-    /// <summary>拖标题或拖边缘期间不收起：先关掉外点收起，窗口失焦也等拖拽结束再判断。</summary>
-    private void BeginInteraction()
-    {
-        interacting = true;
-        if (popup is { IsOpen: true } current) current.StaysOpen = true;
-    }
-
-    private void EndInteraction()
-    {
-        interacting = false;
-        if (popup is not { IsOpen: true } current) return;
-        owner.Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
-        {
-            if (!ReferenceEquals(popup, current) || !current.IsOpen) return;
-            current.StaysOpen = false;
-            if (host is Window { IsActive: false }) Close(restoreFocus: false);
-        });
-    }
-
     /// <summary>收起的统一清理：作废令牌，解绑 anchor / host 窗口 / 分支事件，并让视图解除 root 与线程订阅。</summary>
     private void Teardown()
     {
         generation++;
-        interacting = false;
         loadCancellation?.Cancel();
         loadCancellation?.Dispose();
         loadCancellation = null;
@@ -191,17 +162,32 @@ internal sealed class ReplyThreadPopupHost
         // Older gateways still use the open topic to supply rows to the timeline.
         var previousGroup = group;
         var rootId = view?.RootMessage?.MessageId;
+        popup?.DetachWindowHook();
         view?.Detach();
         group = null;
         view = null;
         popup = null;
         entry = null;
         entryContext = null;
+        entryName = null;
+        currentRootId = null;
+        openedBranchId = null;
         if (previousGroup is { FlatMessageTimeline: true, Thread: { } active } && active.RootId == rootId)
             previousGroup.Thread = null;
     }
 
-    private void OnViewedBranchChanged() => Close(restoreFocus: false);
+    private void OnViewedBranchChanged()
+    {
+        if (group is null || group.Branches?.ViewedBranchId == openedBranchId) return;
+        Close(restoreFocus: false);
+    }
+
+    private bool IsSameEntry(FrameworkElement anchor, Guid rootId) =>
+        popup is not null && (ReferenceEquals(CurrentEntry(), anchor)
+            || (currentRootId == rootId
+                && !string.IsNullOrEmpty(entryName)
+                && string.Equals(entryName, anchor.Name, StringComparison.Ordinal)
+                && ReferenceEquals(anchor.DataContext, entryContext)));
 
     private FrameworkElement? CurrentEntry() =>
         entry?.TryGetTarget(out var element) == true && element.IsLoaded && element.IsVisible
@@ -215,23 +201,14 @@ internal sealed class ReplyThreadPopupHost
         host = target;
         hostKeyDown = OnHostPreviewKeyDown;
         host.AddHandler(UIElement.PreviewKeyDownEvent, hostKeyDown, true);
-        if (host is Window window) window.Deactivated += OnHostDeactivated;
     }
 
     private void DetachHost()
     {
         if (host is not { } target) return;
         if (hostKeyDown is { } key) target.RemoveHandler(UIElement.PreviewKeyDownEvent, key);
-        if (target is Window window) window.Deactivated -= OnHostDeactivated;
         host = null;
         hostKeyDown = null;
-    }
-
-    private void OnHostDeactivated(object? sender, EventArgs args)
-    {
-        // 拖拽途中切走窗口不算误关；拖拽结束后由 EndInteraction 补上。
-        if (interacting) return;
-        Close(restoreFocus: false);
     }
 
     private void OnHostPreviewKeyDown(object sender, KeyEventArgs args)
@@ -239,33 +216,6 @@ internal sealed class ReplyThreadPopupHost
         if (args.Key != Key.Escape || popup is null) return;
         Close();
         args.Handled = true;
-    }
-
-    private void ArmPressGuard(FrameworkElement element)
-    {
-        ClearPressGuard();
-        dismissedAnchor = element;
-        FrameworkElement window = Window.GetWindow(owner) is { } ownerWindow ? ownerWindow : owner;
-        MouseButtonEventHandler up = (_, _) => ClearPressGuard();
-        MouseButtonEventHandler down = (_, args) => { if (!IsWithin(args.OriginalSource, element)) ClearPressGuard(); };
-        var timer = new DispatcherTimer(DispatcherPriority.Normal, owner.Dispatcher) { Interval = PressGuardTimeout };
-        clearPressGuard = () =>
-        {
-            timer.Stop();
-            window.RemoveHandler(UIElement.MouseLeftButtonUpEvent, up);
-            window.RemoveHandler(UIElement.MouseLeftButtonDownEvent, down);
-        };
-        window.AddHandler(UIElement.MouseLeftButtonUpEvent, up, true);
-        window.AddHandler(UIElement.MouseLeftButtonDownEvent, down, true);
-        timer.Tick += (_, _) => ClearPressGuard();
-        timer.Start();
-    }
-
-    private void ClearPressGuard()
-    {
-        dismissedAnchor = null;
-        clearPressGuard?.Invoke();
-        clearPressGuard = null;
     }
 
     private static CustomPopupPlacement[] Place(Size size, Size target, Rect entry)
@@ -280,31 +230,125 @@ internal sealed class ReplyThreadPopupHost
         ];
     }
 
-    private static bool IsWithin(object? source, DependencyObject ancestor)
+    /// <summary>浮窗：IsOpen 变成 false 的那一刻同步通知（Closed 要等淡出动画才触发），并去掉默认 WS_EX_TOPMOST。</summary>
+    private sealed class ThreadPopup(Func<Window?> resolveOwnerWindow) : Popup
     {
-        for (var node = source as DependencyObject; node is not null; node = node switch
+        private const int WmWindowPosChanging = 0x0046;
+        private const int GwlpHwndParent = -8;
+        private const int GwlExStyle = -20;
+        private const int WsExTopmost = 0x00000008;
+        private const uint GwOwner = 4;
+        private const uint SwpNoSize = 0x0001;
+        private const uint SwpNoMove = 0x0002;
+        private const uint SwpNoZOrder = 0x0004;
+        private const uint SwpNoActivate = 0x0010;
+        private const uint SwpNoOwnerZOrder = 0x0200;
+        private static readonly IntPtr HwndTopmost = new(-1);
+        private static readonly IntPtr HwndNoTopmost = new(-2);
+
+        private HwndSource? source;
+        private bool appliedOwner;
+        private IntPtr previousOwner;
+
+        public event Action? Dismissed;
+
+        protected override void OnOpened(EventArgs e)
         {
-            Visual or Visual3D => VisualTreeHelper.GetParent(node),
-            FrameworkContentElement content => content.Parent,
-            ContentElement content => ContentOperations.GetParent(content),
-            _ => null
-        })
-        {
-            if (ReferenceEquals(node, ancestor)) return true;
+            AttachWindowHook();
+            base.OnOpened(e);
         }
 
-        return false;
-    }
-
-    /// <summary>浮窗：IsOpen 变成 false 的那一刻同步通知（Closed 要等淡出动画才触发）。</summary>
-    private sealed class ThreadPopup : Popup
-    {
-        public event Action? Dismissed;
+        protected override void OnClosed(EventArgs e)
+        {
+            DetachWindowHook();
+            base.OnClosed(e);
+        }
 
         protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
         {
             base.OnPropertyChanged(e);
             if (e.Property == IsOpenProperty && e.NewValue is false) Dismissed?.Invoke();
         }
+
+        private bool IsOwnerTopmost() => resolveOwnerWindow()?.Topmost == true;
+
+        private void AttachWindowHook()
+        {
+            DetachWindowHook();
+            if (Child is null || PresentationSource.FromVisual(Child) is not HwndSource hwndSource) return;
+            source = hwndSource;
+            source.AddHook(WndProc);
+
+            var ownerWindow = resolveOwnerWindow();
+            var ownerHandle = ownerWindow is not null ? new WindowInteropHelper(ownerWindow).Handle : IntPtr.Zero;
+            if (ownerHandle != IntPtr.Zero && GetWindow(source.Handle, GwOwner) != ownerHandle)
+            {
+                previousOwner = SetWindowOwner(source.Handle, ownerHandle);
+                appliedOwner = true;
+            }
+
+            if (ownerWindow?.Topmost != true && (GetWindowLong(source.Handle, GwlExStyle) & WsExTopmost) != 0)
+            {
+                _ = SetWindowPos(source.Handle, HwndNoTopmost, 0, 0, 0, 0,
+                    SwpNoMove | SwpNoSize | SwpNoActivate | SwpNoOwnerZOrder);
+            }
+        }
+
+        public void DetachWindowHook()
+        {
+            if (source is null) return;
+            if (appliedOwner && source.Handle != IntPtr.Zero)
+                _ = SetWindowOwner(source.Handle, previousOwner);
+            appliedOwner = false;
+            previousOwner = IntPtr.Zero;
+            source.RemoveHook(WndProc);
+            source = null;
+        }
+
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == WmWindowPosChanging && lParam != IntPtr.Zero && !IsOwnerTopmost())
+            {
+                var wp = Marshal.PtrToStructure<WindowPos>(lParam);
+                if ((wp.flags & SwpNoZOrder) == 0 && wp.hwndInsertAfter == HwndTopmost)
+                {
+                    if ((GetWindowLong(hwnd, GwlExStyle) & WsExTopmost) != 0)
+                        wp.hwndInsertAfter = HwndNoTopmost;
+                    else
+                        wp.flags |= SwpNoZOrder;
+                    Marshal.StructureToPtr(wp, lParam, fDeleteOld: false);
+                }
+            }
+
+            return IntPtr.Zero;
+        }
+
+        private static IntPtr SetWindowOwner(IntPtr hwnd, IntPtr owner) =>
+            IntPtr.Size == 8 ? SetWindowLongPtr64(hwnd, GwlpHwndParent, owner) : new IntPtr(SetWindowLong32(hwnd, GwlpHwndParent, owner.ToInt32()));
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WindowPos
+        {
+            public IntPtr hwnd;
+            public IntPtr hwndInsertAfter;
+            public int x, y, cx, cy;
+            public uint flags;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hwnd, int index);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+        private static extern int SetWindowLong32(IntPtr hwnd, int index, int value);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+        private static extern IntPtr SetWindowLongPtr64(IntPtr hwnd, int index, IntPtr value);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
     }
 }
