@@ -1563,7 +1563,7 @@
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
             </Border>
-            <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected}" DisplayMemberPath="DisplayName" MinHeight="34"
+            <ComboBox Style="{DynamicResource Secondary.ComboBox}" ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected}" DisplayMemberPath="DisplayName" MinHeight="34"
                       AutomationProperties.Name="{loc:T Ui.0126}" Visibility="{Binding UsesComboBox, Converter={StaticResource VisibleWhen}}" />
         </Grid>
     </DataTemplate>
