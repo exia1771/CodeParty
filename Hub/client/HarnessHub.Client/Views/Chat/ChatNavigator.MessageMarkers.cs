@@ -1,8 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
-using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
@@ -13,8 +11,6 @@ namespace HarnessHub.Client.Views.Chat;
 
 public partial class ChatNavigator
 {
-    private const double MarkerPitch = 14;
-    private const double MarkerWidth = 24;
     private const int MaxMarkerReadAttempts = 3;
     private readonly HashSet<Guid> markerRoots = [];
     private readonly HashSet<Guid> pendingMarkerRoots = [];
@@ -24,10 +20,25 @@ public partial class ChatNavigator
     private CancellationTokenSource? markerRead;
     private bool markerRetriesPaused;
 
-    private sealed record MarkerTarget(Guid? Id, int Index, bool IsMine, string Description, object? LocalItem);
-    private sealed record MarkerBucket(Button Button, Border Shape, MarkerTarget[] Targets, bool IsMine)
+    private enum MarkerKind { Mine, Mention, Reply }
+
+    private sealed record MarkerTarget(Guid? Id, Guid? RootId, int Index, MarkerKind Kind, string Description, MessageItemViewModel? LocalItem);
+
+    private sealed class MarkerBucket(MarkerTarget first)
     {
-        public bool Highlighted { get; set; }
+        public List<MarkerTarget> Targets { get; } = [first];
+        public int Position { get; set; }
+        public MarkerTarget Current => Targets[Position];
+        public bool HasMore => Targets.Count > 1;
+        public bool IsMine => first.Kind == MarkerKind.Mine;
+        public string Icon => first.Kind == MarkerKind.Reply ? "Reply" : "AtSign";
+        public string CountText => Targets.Count > 99 ? "99+" : Targets.Count.ToString();
+        public string BrushKey => first.Kind switch
+        {
+            MarkerKind.Mine => "Brush.AccentStrong",
+            MarkerKind.Mention => "Brush.Warning",
+            _ => "Brush.Info",
+        };
     }
 
     private void AttachMarkerGroup()
@@ -139,42 +150,39 @@ public partial class ChatNavigator
     private void RebuildMarkers(ListBox list, int count)
     {
         markersDirty = false;
-        Markers.Children.Clear();
-        markerBuckets.Clear();
         var rootPositions = new Dictionary<Guid, int>();
-        var targets = new List<MarkerTarget>();
-        var seen = new HashSet<Guid>();
-        void AddMessage(MessageItemViewModel message, int index)
-        {
-            if (message.MessageId is { } id) rootPositions.TryAdd(id, index);
-            if (!message.IsMine && !MentionText.MentionsSelf(message.Body, markerGroup?.UserCallName)) return;
-            if (message.MessageId is { } stored && !seen.Add(stored)) return;
-            var preview = message.BodyLine;
-            if (preview.Length > 60) preview = preview[..60] + "\u2026";
-            targets.Add(new MarkerTarget(message.MessageId, index, message.IsMine, preview, message));
-        }
-
-        int? ParentIndex(Guid id)
-        {
-            while (markerGroup?.ChatStream.DisplayParent(id)?.MessageId is { } parent)
-            {
-                if (rootPositions.TryGetValue(parent, out var position)) return position;
-                id = parent;
-            }
-            return null;
-        }
-
+        var loaded = new Dictionary<Guid, (MessageItemViewModel Message, int Index)>();
         for (var index = 0; index < count; index++)
         {
-            var item = list.Items[index];
-            if (item is ApprovalRunViewModel run)
+            switch (list.Items[index])
             {
-                foreach (var card in run.Cards) rootPositions.TryAdd(card.MessageId, index);
+                case ApprovalRunViewModel run:
+                    foreach (var card in run.Cards) rootPositions.TryAdd(card.MessageId, index);
+                    break;
+                case InteractionCardViewModel interaction:
+                    rootPositions.TryAdd(interaction.MessageId, index);
+                    break;
+                case DecisionCardViewModel decision:
+                    rootPositions.TryAdd(decision.MessageId, index);
+                    break;
+                case MessageItemViewModel { MessageId: { } id } message:
+                    loaded.TryAdd(id, (message, index));
+                    if (!message.IsReply) rootPositions.TryAdd(id, index);
+                    break;
             }
-            else if (item is InteractionCardViewModel interaction) rootPositions.TryAdd(interaction.MessageId, index);
-            else if (item is DecisionCardViewModel decision) rootPositions.TryAdd(decision.MessageId, index);
-            else if (item is MessageItemViewModel { IsReply: false } message)
-                AddMessage(message, index);
+        }
+
+        var targets = new List<MarkerTarget>();
+        var seen = new HashSet<Guid>();
+        for (var index = 0; index < count; index++)
+        {
+            if (list.Items[index] is not MessageItemViewModel message) continue;
+            var kind = message.IsMine ? MarkerKind.Mine
+                : MentionText.MentionsSelf(message.Body, markerGroup?.UserCallName) ? MarkerKind.Mention
+                : message.ReplyToMessageId is { } replyTo && loaded.TryGetValue(replyTo, out var parent) && parent.Message.IsMine
+                    ? MarkerKind.Reply : (MarkerKind?)null;
+            if (kind is null || message.MessageId is { } id && !seen.Add(id)) continue;
+            targets.Add(LocalTarget(message, index, kind.Value));
         }
 
         foreach (var removed in markerRoots.Where(root => !rootPositions.ContainsKey(root)).ToArray())
@@ -189,26 +197,43 @@ public partial class ChatNavigator
             if (!rootMarkers.TryGetValue(root, out var marks)) continue;
             foreach (var mark in marks)
             {
-                if (seen.Add(mark.MessageId))
-                    targets.Add(new MarkerTarget(mark.MessageId, ParentIndex(mark.MessageId) ?? index, mark.AuthorAgentId is null, DescribeMarker(mark), null));
+                if (!seen.Add(mark.MessageId)) continue;
+                var kind = mark.AuthorAgentId is null ? MarkerKind.Mine
+                    : mark.MentionsSelf ? MarkerKind.Mention : MarkerKind.Reply;
+                // A flat reply has its own row. Only off-page replies use their thread as a position estimate.
+                targets.Add(loaded.TryGetValue(mark.MessageId, out var row)
+                    ? LocalTarget(row.Message, row.Index, kind)
+                    : new MarkerTarget(mark.MessageId, root, index, kind, DescribeMarker(mark), null));
             }
         }
-        if (targets.Count == 0) return;
 
-        var indices = targets.Select(target => target.Index).Distinct().Order().ToArray();
-        var pitch = indices.Length > 1 ? Math.Min(MarkerPitch, TrackHeight / (indices.Length - 1)) : MarkerPitch;
-        var start = (ActualHeight - pitch * (indices.Length - 1)) / 2;
-        var buckets = targets.OrderBy(target => target.Index).GroupBy(target => (target.IsMine,
-            Slot: (int)Math.Round(Array.BinarySearch(indices, target.Index) * pitch / MarkerPitch)));
-        foreach (var grouping in buckets)
+        var anchor = SelectedTarget;
+        markerBuckets.Clear();
+        canGroup = false;
+        foreach (var target in targets.OrderBy(target => target.Index))
         {
-            var bucket = CreateMarker(grouping.Key.IsMine, grouping.ToArray());
-            markerBuckets.Add(bucket);
-            Markers.Children.Add(bucket.Button);
-            var center = bucket.IsMine ? 13 : RailWidth - 13;
-            Canvas.SetLeft(bucket.Button, center - MarkerWidth / 2);
-            Canvas.SetTop(bucket.Button, start + grouping.Key.Slot * MarkerPitch - MarkerPitch / 2);
+            var previous = markerBuckets.LastOrDefault();
+            if (target.RootId is { } root && previous?.Current.RootId == root && previous.Current.Kind == target.Kind)
+            {
+                canGroup = true;
+                if (grouped)
+                {
+                    previous.Targets.Add(target);
+                    continue;
+                }
+            }
+            markerBuckets.Add(new MarkerBucket(target));
         }
+        RestoreSelection(anchor);
+        ResetPageLayout();
+    }
+
+    private static MarkerTarget LocalTarget(MessageItemViewModel message, int index, MarkerKind kind)
+    {
+        var line = message.ListPreviewLine;
+        if (line.Length > 60) line = line[..60] + "\u2026";
+        var preview = message.IsMine ? $"{message.TimeText}  {line}" : $"{message.AuthorName} · {message.TimeText}  {line}";
+        return new(message.MessageId, message.ParentMessageId ?? message.MessageId, index, kind, preview, message);
     }
 
     private string DescribeMarker(MessageMarkerView mark)
@@ -222,87 +247,4 @@ public partial class ChatNavigator
         return $"{author} · {where}{relation} · {mark.CreatedAt.ToLocalTime():MM-dd HH:mm:ss}";
     }
 
-    private MarkerBucket CreateMarker(bool isMine, MarkerTarget[] targets)
-    {
-        var shape = new Border
-        {
-            Width = isMine ? 15 : 7,
-            Height = isMine ? 3 : 7,
-            CornerRadius = new CornerRadius(4),
-            Opacity = 0.55
-        };
-        shape.SetResourceReference(Border.BackgroundProperty, isMine ? "Brush.AccentStrong" : "Brush.Warning");
-        var button = new Button
-        {
-            Width = MarkerWidth,
-            Height = MarkerPitch,
-            Style = (Style)FindResource("MessageMarkerButton"),
-            Content = shape
-        };
-        var category = isMine ? Loc.T("Chat.0568") : Loc.T("Chat.0569");
-        var title = targets.Length == 1 ? category + targets[0].Description : Loc.F("Chat.0570", category, targets.Length, targets[0].Description);
-        AutomationProperties.SetName(button, title);
-        button.ToolTip = title;
-        if (targets.Length == 1)
-        {
-            button.Click += (_, _) => JumpToMarker(targets[0]);
-        }
-        else
-        {
-            button.Click += (_, _) =>
-            {
-                if (button.ContextMenu is null)
-                {
-                    var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Left, MaxHeight = 360 };
-                    foreach (var target in targets)
-                    {
-                        var option = new MenuItem { Header = target.Description };
-                        option.Click += (_, _) => JumpToMarker(target);
-                        menu.Items.Add(option);
-                    }
-                    button.ContextMenu = menu;
-                }
-                button.ContextMenu.IsOpen = true;
-            };
-        }
-        return new MarkerBucket(button, shape, targets, isMine);
-    }
-
-    private async void JumpToMarker(MarkerTarget target)
-    {
-        if (target.LocalItem is { } item)
-        {
-            JumpTo(item);
-        }
-        else if (target.Id is { } id && FindAncestor<ChatView>(this) is { } view)
-        {
-            StopGlide();
-            try { await view.NavigateReplyCueAsync(id); }
-            catch (OperationCanceledException) { }
-            catch (Exception) { /* The marker remains available for a retry. */ }
-        }
-    }
-
-    private void HighlightMarkers(int first, int last)
-    {
-        foreach (var bucket in markerBuckets)
-        {
-            // A bucket can contain non-adjacent messages. Check the actual targets
-            // without allocating a predicate or invalidating unchanged marker shapes.
-            var current = false;
-            foreach (var target in bucket.Targets)
-            {
-                if (target.Index > last) break;
-                if (target.Index < first) continue;
-                current = true;
-                break;
-            }
-            if (current == bucket.Highlighted) continue;
-            bucket.Highlighted = current;
-            bucket.Shape.Opacity = current ? 1 : 0.55;
-            bucket.Shape.Width = bucket.IsMine ? current ? 22 : 15 : current ? 9 : 7;
-            bucket.Shape.Height = bucket.IsMine ? 3 : bucket.Shape.Width;
-            AutomationProperties.SetItemStatus(bucket.Button, current ? Loc.T("Chat.0571") : "");
-        }
-    }
 }

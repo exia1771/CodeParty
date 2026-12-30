@@ -489,8 +489,88 @@ internal static class UiPhase1Checks
         }
     }
 
+    private static void ClickMarker(Button button)
+    {
+        Assert(button.IsVisible && button.IsEnabled, "navigation action unavailable");
+        ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+        Pause(120);
+    }
+
+    private static void CheckNavigatorOverflow(string? screenshots)
+    {
+        var friend = WorkPanelChecks.Friend("合成好友", Colors.Teal, Colors.SteelBlue);
+        var group = new GroupViewModel("合成导航", "", Palette, [friend], new Channel());
+        group.SetUserCallName("Exia");
+        var now = DateTimeOffset.Now.AddMinutes(-50);
+        void Append(int i) => group.Append(new MessageItemViewModel(i % 2 == 0 ? null : friend,
+            i % 2 == 0 ? $"合成记录 {i}" : $"@Exia 合成进度 {i}", now.AddMinutes(i)) { MessageId = Guid.NewGuid() });
+        Append(0);
+        var chat = new ChatView { DataContext = new NavigatorHost(group) };
+        var window = Show(chat, 900, 710, "Synthetic compact navigator");
+        try
+        {
+            var history = (ChatHistoryHost)chat.FindName("MessageHistory");
+            ChatSwitchCoverChecks.WaitReady(history);
+            var list = history.ActiveList!;
+            var viewer = Descendants<ScrollViewer>(list).First();
+            var nav = (ChatNavigator)chat.FindName("Navigator");
+            var rail = (Grid)nav.FindName("Rail");
+            var marks = (Canvas)nav.FindName("Markers");
+            Assert(viewer.ScrollableHeight == 0 && !nav.IsVisible, "one screen of messages must not show navigation");
+            for (var i = 1; i < 4; i++) Append(i);
+            Pause(150);
+            Assert(viewer.ScrollableHeight == 0 && !nav.IsVisible, "a short chat showed navigation");
+            Phase1MainWindowFixture.SaveElement(chat, screenshots, "chat-navigator-one-screen.png");
+            window.Height = 360;
+            WaitFor(() => nav.IsVisible && marks.Children.Count > 0);
+            Assert(viewer.ScrollableHeight > 0 && rail.IsVisible,
+                $"shrinking the window did not reveal navigation: range={viewer.ScrollableHeight}, viewport={viewer.ViewportHeight}, nav={nav.Visibility}, height={nav.ActualHeight}, marks={marks.Children.Count}, rows={list.Items.Count}");
+            window.Height = 710;
+            WaitFor(() => !nav.IsVisible);
+            Assert(viewer.ScrollableHeight == 0 && !nav.IsVisible, "enlarging the viewport left a redundant rail");
+            for (var i = 4; i < 36; i++) Append(i);
+            WaitFor(() => nav.IsVisible && marks.Children.Count == 9);
+            var earlier = (Button)nav.FindName("Earlier");
+            var later = (Button)nav.FindName("Later");
+            Assert(rail.IsVisible && rail.ActualHeight <= 345 && marks.Children.Count == 9
+                && marks.Children.OfType<Button>().All(b => b.ActualWidth == 48 && b.ActualHeight == 30),
+                $"unexpected compact navigation dimensions: height={rail.ActualHeight}, rows={marks.Children.Count}");
+            var before = viewer.VerticalOffset;
+            ClickMarker(earlier);
+            Assert(later.IsEnabled && Math.Abs(viewer.VerticalOffset - before) < 1, "paging the rail moved the chat");
+            var first = (Button)marks.Children[0];
+            first.Focus();
+            Drain();
+            Assert(((Border)nav.FindName("Preview")).IsVisible, "keyboard focus did not provide a single preview");
+            Phase1MainWindowFixture.SaveElement(chat, screenshots, "chat-navigator-compact.png");
+            first.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(first)!, Environment.TickCount, Key.Home)
+                { RoutedEvent = UIElement.PreviewKeyDownEvent });
+            Drain();
+            Assert(!earlier.IsEnabled && ReferenceEquals(Keyboard.FocusedElement, marks.Children[0]),
+                "Home did not move keyboard focus to the first marker");
+            ClickMarker(later);
+            Assert(earlier.IsEnabled && Math.Abs(viewer.VerticalOffset - before) < 1, "paging forward moved the chat");
+            var anchorName = AutomationProperties.GetName(marks.Children[0]);
+            group.InvalidateMessageMarkers();
+            Pause(120);
+            Assert(AutomationProperties.GetName(marks.Children[0]) == anchorName, "refresh lost the page being browsed");
+            var wheel = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, 120)
+                { RoutedEvent = UIElement.PreviewMouseWheelEvent };
+            marks.RaiseEvent(wheel);
+            Drain();
+            Assert(wheel.Handled && AutomationProperties.GetName(marks.Children[0]) != anchorName
+                && Math.Abs(viewer.VerticalOffset - before) < 1, "rail wheel did not page independently");
+            group.Items.Clear();
+            Append(0);
+            WaitFor(() => viewer.ScrollableHeight == 0 && !nav.IsVisible);
+            Assert(viewer.ScrollableHeight == 0 && !nav.IsVisible, "contracting history left a stale rail");
+        }
+        finally { window.Close(); }
+    }
+
     internal static void CheckNavigator(string? screenshots)
     {
+        CheckNavigatorOverflow(screenshots);
         var friend = WorkPanelChecks.Friend("合成好友", Colors.CadetBlue, Colors.SteelBlue);
         var group = new GroupViewModel("合成导航群", "", Palette, [friend], new Channel()) { ProjectId = Guid.NewGuid() };
         var root = new MessageItemViewModel(friend, "固定根消息：请看这里的回复。", DateTimeOffset.Now.AddMinutes(-60)) { MessageId = Guid.NewGuid() };
@@ -525,13 +605,13 @@ internal static class UiPhase1Checks
             window.Width = 500;
             WaitFor(() => !navigator.IsVisible);
             Assert(!navigator.IsVisible, "navigator stayed visible in a narrow chat");
-            var oldMarker = markers.Children[0];
+            var oldMarker = ((Button)markers.Children[0]).Content;
             group.InvalidateMessageMarkers();
             Pause(100);
-            Assert(ReferenceEquals(markers.Children[0], oldMarker), "hidden navigator rebuilt its markers");
+            Assert(ReferenceEquals(((Button)markers.Children[0]).Content, oldMarker), "hidden navigator rebuilt its markers");
             window.Width = 760;
-            WaitFor(() => navigator.IsVisible && markers.Children.Count == mine && !ReferenceEquals(markers.Children[0], oldMarker));
-            Assert(navigator.IsVisible && markers.Children.Count == mine && !ReferenceEquals(markers.Children[0], oldMarker),
+            WaitFor(() => navigator.IsVisible && markers.Children.Count == mine && !ReferenceEquals(((Button)markers.Children[0]).Content, oldMarker));
+            Assert(navigator.IsVisible && markers.Children.Count == mine && !ReferenceEquals(((Button)markers.Children[0]).Content, oldMarker),
                 "navigator did not apply pending changes when the chat widened");
             var rootId = root.MessageId!.Value;
             var laterRoot = list.Items.OfType<MessageItemViewModel>().ElementAt(15).MessageId!.Value;
@@ -569,7 +649,8 @@ internal static class UiPhase1Checks
             var involved = new List<MessageMarkerView>
             {
                 new(Guid.NewGuid(), rootId, friend.AgentId, DateTimeOffset.Now, MentionsSelf: true, RepliesToSelf: false),
-                new(Guid.NewGuid(), rootId, friend.AgentId, DateTimeOffset.Now.AddSeconds(1), MentionsSelf: false, RepliesToSelf: true)
+                new(Guid.NewGuid(), rootId, friend.AgentId, DateTimeOffset.Now.AddSeconds(1), MentionsSelf: true, RepliesToSelf: true),
+                new(Guid.NewGuid(), rootId, friend.AgentId, DateTimeOffset.Now.AddSeconds(2), MentionsSelf: false, RepliesToSelf: true)
             };
             var queried = new List<Guid[]>();
             var failuresBeforeSuccess = 1;
@@ -600,66 +681,103 @@ internal static class UiPhase1Checks
             WaitFor(() => queried.Count >= 2 && markers.Children.OfType<Button>().Any(marker =>
                 AutomationProperties.GetName(marker).StartsWith("跳到涉及我的消息：", StringComparison.Ordinal)));
             Nav($"after retry markers={markers.Children.Count} queries={queried.Count}");
-            var foldedMarker = markers.Children.OfType<Button>().Single(marker =>
-                AutomationProperties.GetName(marker).StartsWith("跳到涉及我的消息：", StringComparison.Ordinal));
-            var ownMarker = markers.Children.OfType<Button>().First(marker =>
-                AutomationProperties.GetName(marker).StartsWith("跳到我的消息：", StringComparison.Ordinal));
-            Assert(queried.Count == 2 && queried[0].ToHashSet().SetEquals(queried[1])
-                && !root.IsThreadExpanded && Canvas.GetLeft(foldedMarker) > Canvas.GetLeft(ownMarker)
-                && AutomationProperties.GetName(foldedMarker).Contains("2 条"),
-                "initial folded reply marks did not recover after a transient read failure");
-            ((IInvokeProvider)new ButtonAutomationPeer(foldedMarker).GetPattern(PatternInterface.Invoke)!).Invoke();
-            Pause(150);
-            Assert(foldedMarker.ContextMenu is { IsOpen: true } menu && menu.Items.OfType<MenuItem>().Count() == 2,
-                "combined navigation mark lost one of its two targets");
-            foldedMarker.ContextMenu!.IsOpen = false;
-
-            queried.Clear();
-            involved.Add(involved[0]);
-            involved.Add(new(Guid.NewGuid(), rootId, friend.AgentId, DateTimeOffset.Now.AddSeconds(2), MentionsSelf: true, RepliesToSelf: true));
-            group.InvalidateMessageMarkers(rootId);
-            WaitFor(() => queried.Count > 0 && markers.Children.OfType<Button>().Any(marker =>
-                AutomationProperties.GetName(marker).StartsWith("跳到涉及我的消息：", StringComparison.Ordinal)
-                && AutomationProperties.GetName(marker).Contains("3 条")));
-            var updated = markers.Children.OfType<Button>().Single(marker =>
-                AutomationProperties.GetName(marker).StartsWith("跳到涉及我的消息：", StringComparison.Ordinal));
-            Assert(queried.Count == 1 && queried[0].SequenceEqual([rootId])
-                && AutomationProperties.GetName(updated).Contains("3 条"),
-                "a live folded reply did not update its corresponding mark or introduced a duplicate");
-
-            // 折叠话题里的回复仍可通过普通提及标记定位。
-            var thread = new ThreadViewModel(root, group.Name, new Channel(), _ => []) { IsLoading = false };
-            var reply = new MessageItemViewModel(friend, "固定合成回复：需要展开话题才能看到。", DateTimeOffset.Now.AddMinutes(-58))
-            { MessageId = Guid.NewGuid(), ParentMessageId = rootId, ReplyToMessageId = rootId };
-            thread.Append(reply);
-            root.ReplyCount = 1;
-            root.InlineThread = thread;
-            root.IsThreadFolded = true;
-            group.Thread = thread;
+            var related = markers.Children.OfType<Button>().Where(marker =>
+                AutomationProperties.GetName(marker).StartsWith("跳到涉及我的消息：", StringComparison.Ordinal)).ToArray();
+            Assert(queried.Count == 2 && queried[0].ToHashSet().SetEquals(queried[1]) && !root.IsThreadExpanded,
+                "marker query did not recover from a transient error");
+            Assert(related.Length == 2 && related.All(b => b.ContextMenu is null)
+                && AutomationProperties.GetName(related[0]).Contains("2 条")
+                && AutomationProperties.GetName(related[1]).Contains("回复我"), "mixed marker types or popup list");
             Guid? requested = null;
             host.Navigate = (id, _) =>
             {
                 requested = id;
-                return Task.FromResult(new MessageNavigationTarget(group, reply, thread));
+                return Task.FromResult(new MessageNavigationTarget(group, root, null));
             };
-            group.NoteFriendReply(rootId, friend, reply.MessageId);
-            involved.Clear();
-            involved.Add(new(reply.MessageId!.Value, rootId, friend.AgentId, reply.CreatedAt, MentionsSelf: true, RepliesToSelf: false));
+            ClickMarker(related[0]);
+            var pager = (Grid)navigator.FindName("Pager");
+            Assert(requested == involved[0].MessageId && pager.IsVisible, "first click did not jump directly to the first item");
+            ClickMarker((Button)navigator.FindName("Next"));
+            Assert(requested == involved[1].MessageId, "next did not use the second reply ID");
+            ClickMarker((Button)navigator.FindName("Previous"));
+            Assert(requested == involved[0].MessageId, "previous did not restore the first item");
+
+            queried.Clear();
+            involved.Insert(1, involved[0]);
+            var added = new MessageMarkerView(Guid.NewGuid(), rootId, friend.AgentId, DateTimeOffset.Now, true, false);
+            involved.Insert(3, added);
             group.InvalidateMessageMarkers(rootId);
-            Button? MentionMarker() => markers.Children.OfType<Button>().SingleOrDefault(marker =>
-                AutomationProperties.GetName(marker).StartsWith("跳到涉及我的消息：", StringComparison.Ordinal));
-            WaitFor(() => MentionMarker() is { } mark && !AutomationProperties.GetName(mark).Contains("3 条"));
+            bool HasThree() => markers.Children.OfType<Button>().Any(b => AutomationProperties.GetName(b).Contains("3 条"));
+            WaitFor(HasThree);
+            Assert(queried.Count == 1 && queried[0].SequenceEqual([rootId]) && HasThree(),
+                "live folded reply did not update its group or introduced a duplicate");
+            ClickMarker((Button)navigator.FindName("PositionButton"));
+            var editor = (TextBox)navigator.FindName("PositionEditor");
+            Assert(editor.IsVisible, "ordinal input was not shown");
+            editor.Text = "3";
+            editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor)!, Environment.TickCount, Key.Enter)
+                { RoutedEvent = UIElement.PreviewKeyDownEvent });
+            WaitFor(() => requested == added.MessageId);
+            Assert(requested == added.MessageId && !editor.IsVisible, "ordinal did not jump to the third reply");
+            Save(chat, screenshots, "chat-navigator-group.png");
+            var dark = new ResourceDictionary
+            {
+                Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Palette.Dark.xaml")
+            };
+            Application.Current.Resources.MergedDictionaries.Add(dark);
+            try
+            {
+                Drain();
+                Assert(related[0].Background == navigator.FindResource("Brush.Warning")
+                    && related[1].Foreground == navigator.FindResource("Brush.Info"), "marker colors did not follow the theme");
+                Save(chat, screenshots, "chat-navigator-dark.png");
+            }
+            finally { Application.Current.Resources.MergedDictionaries.Remove(dark); }
+            window.Width = 1540;
+            window.Height = 720;
+            Pause(220);
+            var rail = (Grid)navigator.FindName("Rail");
+            Assert(pager.VerticalAlignment == VerticalAlignment.Center && rail.IsVisible
+                && Bounds(pager, chat).Right < Bounds(rail, chat).Left, "wide group controls did not sit beside the marker");
+            Save(chat, screenshots, "chat-navigator-wide.png");
+            window.Width = 760;
+            window.Height = 600;
+            Pause(220);
+            Assert(pager.VerticalAlignment == VerticalAlignment.Bottom && Bounds(pager, chat).Top > Bounds(rail, chat).Bottom,
+                "group controls overlapped the compact rail after resizing");
+            var mode = (Button)navigator.FindName("ModeButton");
+            ClickMarker(mode);
+            Assert(!pager.IsVisible && !HasThree(), "individual mode kept a grouped marker");
+            ClickMarker(mode);
+            Assert(pager.IsVisible && ((Button)navigator.FindName("PositionButton")).Content?.ToString() == "3 / 3",
+                "switching modes lost the current reply");
+
+            // Loaded flat replies navigate to their own row without opening the thread or fetching it again.
+            var reply = new MessageItemViewModel(friend, "@Synthetic Ming 合成定位回复", DateTimeOffset.Now.AddMinutes(-58))
+                { MessageId = Guid.NewGuid(), ParentMessageId = rootId, ReplyToMessageId = rootId };
+            group.FlatMessageTimeline = true;
+            root.ReplyCount = 1;
+            group.Append(reply);
+            requested = null;
+            involved.Clear();
+            involved.Add(new(reply.MessageId!.Value, rootId, friend.AgentId, reply.CreatedAt, true, false));
+            group.InvalidateMessageMarkers(rootId);
+            Button? ReplyMarker() => markers.Children.OfType<Button>().SingleOrDefault(b =>
+                AutomationProperties.GetName(b).Contains("合成定位回复", StringComparison.Ordinal));
+            WaitFor(() => ReplyMarker() is not null);
             AssertNoFloatingReply();
-            Assert(root.IsThreadFolded && root.ReplyCount == 1 && MentionMarker() is { IsVisible: true },
-                "a hidden reply reminder changed the folded thread or removed its mention marker");
-            ((IInvokeProvider)new ButtonAutomationPeer(MentionMarker()!).GetPattern(PatternInterface.Invoke)!).Invoke();
-            WaitFor(() => requested == reply.MessageId && !root.IsThreadFolded);
-            Assert(requested == reply.MessageId && !root.IsThreadFolded && root.ReplyCount == 1,
-                "the mention marker did not locate the folded reply or changed its count");
+            Assert(ReplyMarker() is { IsVisible: true }, "loaded reply lost its mention marker");
+            ConversationLocationHighlight.Clear(list);
+            ClickMarker(ReplyMarker()!);
+            bool Located() => list.ItemContainerGenerator.ContainerFromItem(reply) is FrameworkElement { IsVisible: true } row
+                && row.TranslatePoint(default, scroll).Y >= -1 && row.TranslatePoint(default, scroll).Y < scroll.ViewportHeight
+                && (AdornerLayer.GetAdornerLayer(list)?.GetAdorners(list) ?? []).Any(a => a.GetType().Name == "LocationAdorner");
+            WaitFor(Located);
+            Assert(requested is null && Located() && root.ReplyCount == 1, "flat mention failed to locate its row or changed the reply count");
             AssertNoFloatingReply();
         }
         finally { window.Close(); }
-        Console.WriteLine("PASS: chat navigator anchors own messages in order, glides to an anchor and locates folded mentions without floating reply avatars");
+        Console.WriteLine("PASS: compact navigation, one-screen hiding, paging, grouping, ordinal input, flat reply highlight and smooth jumps");
     }
 
     private static void CheckMergedOverview(string? screenshots)
