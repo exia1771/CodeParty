@@ -1731,25 +1731,6 @@
                                     Visibility="{Binding SelectedGroup.ShowsLegacySessionExtensions, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                                 <controls:HubIcon Kind="Extensions" Width="16" Height="16" />
                             </Button>
-                            <Button x:Name="BranchPopOutButton" Width="34" Height="34" ToolTip="{loc:T Chat.0638}"
-                                    Command="{Binding SelectedGroup.Branches.OpenWindowCommand}" CommandParameter="{Binding SelectedGroup.Branches.ViewedBranch}"
-                                    AutomationProperties.Name="{loc:T Chat.0639}">
-                                <Button.Style>
-                                    <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
-                                        <Setter Property="Visibility" Value="Collapsed" />
-                                        <Style.Triggers>
-                                            <MultiDataTrigger>
-                                                <MultiDataTrigger.Conditions>
-                                                    <Condition Binding="{Binding SelectedGroup.Branches.IsSupported, FallbackValue=False}" Value="True" />
-                                                    <Condition Binding="{Binding SelectedGroup.Branches.IsPinned, FallbackValue=True}" Value="False" />
-                                                </MultiDataTrigger.Conditions>
-                                                <Setter Property="Visibility" Value="Visible" />
-                                            </MultiDataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </Button.Style>
-                                <controls:HubIcon Kind="PopOut" Width="16" Height="16" />
-                            </Button>
                             <Button x:Name="BrowserPreviewButton" Style="{StaticResource IconButton}" Width="34" Height="34"
                                     Click="OnOpenBrowserPreviews" ToolTip="{loc:T Chat.0640}"
                                     AutomationProperties.Name="{loc:T Chat.0641}" Visibility="Collapsed">

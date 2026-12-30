@@ -100,7 +100,7 @@ internal static partial class ConversationBranchChecks
         CheckWorkFilter();
         CheckHeaderTitleFallback();
         CheckModelPicker(screenshots);
-        Console.WriteLine("PASS: conversation branches (local viewing without switch, branch_id sends, branch title header + fallback, session status in branch list, 新窗口 in the right button group, per-branch 运行中/后台剩余/未开启, send hint, send-to-activate progress, member rows idle/pending/failed + base retry, unsupported friends + 设为主分支 gates, unread marks, pinned branch windows + ShownBranchChanged + deleted branch, per-branch history, late reads dropped, BRANCH_CONFLICT keeps draft, @branch chips + payload + limit, create/rename/delete, work filter) and the model picker");
+        Console.WriteLine("PASS: conversation branches (local viewing without switch, branch_id sends, branch title header + fallback, session status in branch list, header pop-out removed, per-branch 运行中/后台剩余/未开启, send hint, send-to-activate progress, member rows idle/pending/failed + base retry, unsupported friends + 设为主分支 gates, unread marks, pinned branch windows + ShownBranchChanged + deleted branch, per-branch history, late reads dropped, BRANCH_CONFLICT keeps draft, @branch chips + payload + limit, create/rename/delete, work filter) and the model picker");
     }
 
     public static void RunMemberSessions(string? screenshots = null)
@@ -263,9 +263,13 @@ internal static partial class ConversationBranchChecks
                 && titlePos.X + title.ActualWidth < toolsPos.X,
                 $"long title overlapped the header tools: title={title.RenderSize}, tools={toolsPos}");
             Save(window, screenshots, "branch-title-long.png");
+            Assert(chat.FindName("BranchPopOutButton") is null, "removed header branch pop-out button still exists");
+            var narrowVisibleWidth = ((Panel)headerTools).Children.OfType<FrameworkElement>().Where(c => c.IsVisible).Sum(c => c.ActualWidth);
+            Assert(Math.Abs(headerTools.ActualWidth - narrowVisibleWidth) <= 1,
+                $"removed BranchPopOutButton left blank space in narrow HeaderTools: tools={headerTools.ActualWidth:F1}, visibleSum={narrowVisibleWidth:F1}");
             Guid? requested = null;
             branches.OpenWindowRequested += id => requested = id;
-            Invoke((Button)chat.FindName("BranchPopOutButton"));
+            branches.OpenWindowCommand.Execute(b1Row);
             WaitFor(() => requested == hub.B1, "pop out the viewed branch");
             Invoke((Button)chat.FindName("ExtensionsButton"));
             WaitFor(() => window.OwnedWindows.OfType<ConversationExtensionsWindow>().Any(), "open session extensions");
@@ -343,9 +347,9 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => branches.IsListLoaded && branches.ViewedSession is not null, "session list");
             Drain();
             Assert(chat.FindName("BranchSessionText") is null && chat.FindName("BranchSessionDot") is null
-                && chat.FindName("BranchWindowTag") is null && chat.FindName("DirectStatusLine") is null,
-                "redundant header status labels still exist in ChatView");
-            var popOut = (Button)chat.FindName("BranchPopOutButton");
+                && chat.FindName("BranchWindowTag") is null && chat.FindName("DirectStatusLine") is null
+                && chat.FindName("BranchPopOutButton") is null,
+                "redundant header status labels or removed BranchPopOutButton still exist in ChatView");
             // 2026-11-07 user: “会话开启这个提示，作为输入框 PlaceHolder”.
             var hint = (TextBlock)chat.FindName("ComposerPlaceholder");
             Assert(chat.FindName("BranchSendHint") is null, "the send hint still has its own banner above the composer");
@@ -354,12 +358,17 @@ internal static partial class ConversationBranchChecks
             Assert(branches.SessionStateText == "已开启 · 5 位好友" && branches.SessionTone == "run" && branches.HeaderTag is null
                 && title.Text == branches.ViewedBranch!.Title && chat.FindName("BranchUnreadBadge") is null,
                 "running primary branch title changed or the removed branch unread badge still exists");
-            Assert(popOut.IsVisible && popOut.IsEnabled && AutomationProperties.GetName(popOut) == "在新窗口打开当前会话分支", "新窗口 button missing in the main window");
-            // 2026-11-05 user: the 新窗口 entry belongs to the header's right-hand button group, not the branch line under the title.
+            var headerTools = (Panel)chat.FindName("HeaderTools");
+            var membersButton = (FrameworkElement)chat.FindName("MembersAndTasksButton");
             var extensions = (FrameworkElement)chat.FindName("ExtensionsButton");
-            Assert(popOut.Parent is Panel tools && ReferenceEquals(tools, extensions.Parent) && tools.Children.IndexOf(popOut) == tools.Children.IndexOf(extensions) + 1
-                && popOut.TranslatePoint(new Point(), chat).X > heading.TranslatePoint(new Point(), chat).X + 200,
-                "新窗口 is not in the right-hand header button group after 会话扩展");
+            var browserButton = (FrameworkElement)chat.FindName("BrowserPreviewButton");
+            Assert(membersButton.IsVisible && extensions.IsVisible
+                && ReferenceEquals(headerTools, extensions.Parent) && ReferenceEquals(headerTools, membersButton.Parent)
+                && ReferenceEquals(headerTools, browserButton.Parent)
+                && headerTools.Children.IndexOf(browserButton) == headerTools.Children.IndexOf(extensions) + 1
+                && Math.Abs(headerTools.ActualWidth - headerTools.Children.OfType<FrameworkElement>().Where(c => c.IsVisible).Sum(c => c.ActualWidth)) <= 1
+                && extensions.TranslatePoint(new Point(), chat).X > heading.TranslatePoint(new Point(), chat).X + 200,
+                "right-hand header tools did not drop BranchPopOutButton cleanly without blank space");
             var permissions = (Button)chat.FindName("SessionPermissionsButton");
             Assert(permissions.IsVisible && ReferenceEquals(permissions.Parent, chat.FindName("ComposerLeftSlot")),
                 "session permissions is missing from the composer toolbar");
@@ -884,9 +893,10 @@ internal static partial class ConversationBranchChecks
             window.Width = 560;
             Drain();
             Assert(chat.FindName("BranchUnreadBadge") is null
+                && chat.FindName("BranchPopOutButton") is null
                 && title.TranslatePoint(new Point(), window).X + title.ActualWidth <= window.ActualWidth
-                && popOut.TranslatePoint(new Point(), window).X + popOut.ActualWidth <= window.ActualWidth,
-                "narrow header clipped the branch title or pop-out button, or retained the removed unread badge");
+                && headerTools.TranslatePoint(new Point(), window).X + headerTools.ActualWidth <= window.ActualWidth,
+                "narrow header clipped the branch title or header tools, or retained removed header controls");
             Save(window, screenshots, "branch-chat-narrow.png");
             branchWindow.Close();
             Assert(reported is null, "service error surfaced during branch checks: " + reported?.Message);
@@ -934,7 +944,7 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => branches.IsListLoaded && branches.ViewedSession is not null, "pinned session list");
             Drain();
             Assert(((TextBlock)chat.FindName("ConversationTitle")).Text == branches.ViewedBranch!.Title
-                && !((FrameworkElement)chat.FindName("BranchPopOutButton")).IsVisible
+                && chat.FindName("BranchPopOutButton") is null
                 && chat.FindName("BranchWindowTag") is null && chat.FindName("BranchSessionText") is null
                 && chat.FindName("BranchHeaderLine") is null
                 && chat.FindName("BranchUnreadBadge") is null,
