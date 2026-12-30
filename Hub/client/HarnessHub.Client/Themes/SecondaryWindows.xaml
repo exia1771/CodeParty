@@ -422,15 +422,20 @@
                         <ContentPresenter TextElement.Foreground="{TemplateBinding Foreground}" />
                     </Border>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsHighlighted" Value="True">
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsHighlighted" Value="True" />
+                                <Condition Property="IsEnabled" Value="True" />
+                            </MultiTrigger.Conditions>
                             <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                        </Trigger>
+                        </MultiTrigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
                             <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
                             <Setter Property="FontWeight" Value="Medium" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Cursor" Value="Arrow" />
                             <Setter Property="Opacity" Value="0.48" />
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -449,7 +454,7 @@
         <Setter Property="Padding" Value="10,5,28,5" />
         <Setter Property="MinHeight" Value="34" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
-        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Cursor" Value="Arrow" />
         <Setter Property="IsTextSearchEnabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{DynamicResource FocusRing}" />
         <Setter Property="ItemContainerStyle" Value="{DynamicResource Secondary.ComboBoxItem}" />
@@ -514,9 +519,9 @@
                         <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
                                AllowsTransparency="True" Focusable="False" PopupAnimation="None">
                             <Border x:Name="DropDownFrame" Margin="0,4,0,0" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
-                                    CornerRadius="10" Background="{DynamicResource Brush.Surface.Card}"
+                                    CornerRadius="10" Background="{DynamicResource Brush.Surface.Card}" Cursor="Arrow"
                                     BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1" Padding="2">
-                                <Grid Cursor="{TemplateBinding Cursor}">
+                                <Grid Cursor="Arrow">
                                     <ScrollViewer x:Name="DropScroll" SnapsToDevicePixels="True" VerticalScrollBarVisibility="Auto">
                                         <ItemsPresenter x:Name="ItemsPresenter" KeyboardNavigation.DirectionalNavigation="Contained" />
                                     </ScrollViewer>
@@ -578,6 +583,14 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+        <Style.Triggers>
+            <Trigger Property="IsDropDownOpen" Value="False">
+                <Setter Property="Cursor" Value="Hand" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Cursor" Value="Arrow" />
+            </Trigger>
+        </Style.Triggers>
     </Style>
 
     <Style x:Key="Settings.ComboBox" TargetType="ComboBox" BasedOn="{StaticResource Secondary.ComboBox}">
@@ -606,9 +619,13 @@
                         </DockPanel>
                     </Border>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsHighlighted" Value="True">
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsHighlighted" Value="True" />
+                                <Condition Property="IsEnabled" Value="True" />
+                            </MultiTrigger.Conditions>
                             <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                        </Trigger>
+                        </MultiTrigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
                             <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
@@ -616,6 +633,10 @@
                         </Trigger>
                         <Trigger Property="controls:ComboBoxFilter.IsCandidate" Value="True">
                             <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Cursor" Value="Arrow" />
+                            <Setter Property="Opacity" Value="0.48" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -685,7 +706,7 @@
                         <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
                                AllowsTransparency="True" Focusable="False" PopupAnimation="None">
                             <Border x:Name="DropDownFrame" Width="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
-                                    CornerRadius="0,0,5,5" Background="{DynamicResource Brush.Surface.Card}"
+                                    CornerRadius="0,0,5,5" Background="{DynamicResource Brush.Surface.Card}" Cursor="Arrow"
                                     BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1,0,1,1" Padding="2">
                                 <ScrollViewer SnapsToDevicePixels="True" VerticalScrollBarVisibility="Auto">
                                     <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
