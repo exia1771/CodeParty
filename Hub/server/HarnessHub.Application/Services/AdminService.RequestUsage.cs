@@ -15,9 +15,10 @@ public sealed partial class AdminService
     {
         RequireDesktopAdmin();
         query ??= new();
+        var timeZone = ResolveUsageTimeZone(query.TimeZoneId);
         if (query.Offset < 0 || query.Limit is < 1 or > 500)
             throw Fail.Validation("Request usage requires offset >= 0 and limit 1..500.", "limit");
-        if (query.From is { } from && query.To is { } to && (to <= from || to - from > TimeSpan.FromDays(366)))
+        if (query.From is { } from && query.To is { } to && (to <= from || UsageRangeTooLong(from, to, query.TimeZoneId, timeZone)))
             throw Fail.Validation("The date range must be positive and at most 366 days.", "to");
         if (query.AgentIds is { Count: > 100 })
             throw Fail.Validation("At most 100 friends can be queried at once.", "agent_ids");
@@ -63,7 +64,7 @@ public sealed partial class AdminService
                 .OrderBy(group => group.Key.Provider, StringComparer.Ordinal).ThenBy(group => group.Key.ModelId, StringComparer.Ordinal)
                 .Select(group => new RequestUsageGroup { Provider = group.Key.Provider, ModelId = group.Key.ModelId,
                     Totals = SummarizeRequests(group.ToArray()) }).ToArray(),
-            ByDay = rows.GroupBy(row => row.Entry.OccurredAt is { } at ? DateOnly.FromDateTime(at.UtcDateTime) : (DateOnly?)null)
+            ByDay = rows.GroupBy(row => row.Entry.OccurredAt is { } at ? UsageDate(at, timeZone) : (DateOnly?)null)
                 .OrderBy(group => group.Key).Select(group => new RequestUsageGroup { Date = group.Key, Totals = SummarizeRequests(group.ToArray()) }).ToArray(),
             Rows = rows.OrderByDescending(row => row.Entry.OccurredAt).ThenBy(row => row.ConnectorId)
                 .ThenBy(row => row.Entry.RequestId, StringComparer.Ordinal).Skip(query.Offset).Take(query.Limit).ToArray(),

@@ -650,8 +650,8 @@ internal static class LocalizationChecks
         Assert(placeholderNode.Children![0].Name == "正在读取…", $"expected zh FileNodeViewModel placeholder, got '{placeholderNode.Children[0].Name}'");
         Assert(usage.FriendOptions[0].DisplayName == "全部好友" && usage.ModelOptions[0].DisplayName == "全部模型"
             && usage.DimensionOptions[0].Label == "按好友"
-            && usage.TimePresetOptions[0].Label == "今天 · UTC"
-            && usage.TimePresetOptions[1].Label == "近 7 天 · UTC",
+            && usage.TimePresetOptions[0].Label == "今天"
+            && usage.TimePresetOptions[1].Label == "近 7 天",
             "expected zh UsageDashboard filter options");
 
         // Switch live to English -> every cached singleton and pre-created UsageDashboard option must flip to English!

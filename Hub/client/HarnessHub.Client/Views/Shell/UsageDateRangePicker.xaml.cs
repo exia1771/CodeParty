@@ -1,0 +1,280 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using HarnessHub.Client.Localization;
+using HarnessHub.Client.ViewModels;
+
+namespace HarnessHub.Client.Views.Shell;
+
+public partial class UsageDateRangePicker : UserControl
+{
+    private UsageDashboardViewModel Model => (UsageDashboardViewModel)DataContext;
+    private readonly List<Button> dayButtons = [];
+    private DateOnly firstMonth;
+    private DateOnly focusDate;
+    private DateOnly? anchor;
+    private bool compact;
+    private bool settingFields;
+
+    public UsageDateRangePicker() => InitializeComponent();
+
+    public event EventHandler? Dismissed;
+
+    internal void Prepare(bool compact)
+    {
+        this.compact = compact;
+        Width = compact ? 380 : 558;
+        SecondMonthColumn.Width = compact ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        SecondMonth.Visibility = SecondMonthTitle.Visibility = MonthDivider.Visibility =
+            compact ? Visibility.Collapsed : Visibility.Visible;
+        FirstMonth.Margin = compact ? default : new Thickness(0, 0, 12, 0);
+        FirstMonthTitle.Margin = FirstMonth.Margin;
+        SecondMonthTitle.Margin = SecondMonth.Margin;
+
+        QuickDateRanges.Children.Clear();
+        foreach (var preset in Model.QuickTimePresetOptions)
+        {
+            var button = new Button { Content = preset.Label, Tag = preset.Value, Style = (Style)FindResource("Preset") };
+            QuickDateRanges.Children.Add(button);
+        }
+        MarkPreset(Model.TimePreset);
+        anchor = null;
+        RangeError.Visibility = Visibility.Collapsed;
+        var (from, to) = Model.GetDateRangeDraft();
+        SetFields(from, to);
+        focusDate = ParseDate(to) ?? DateOnly.FromDateTime(DateTime.Today);
+        var endMonth = new DateOnly(focusDate.Year, focusDate.Month, 1);
+        ShowMonths(compact || endMonth == DateOnly.MinValue ? endMonth : endMonth.AddMonths(-1));
+    }
+
+    private void MarkPreset(UsageDashboardTimePreset preset)
+    {
+        foreach (Button button in QuickDateRanges.Children)
+        {
+            var active = Equals(button.Tag, preset);
+            button.SetResourceReference(BackgroundProperty, active ? "Brush.AccentSoft" : "Brush.Surface.Card");
+            button.SetResourceReference(ForegroundProperty, active ? "Brush.AccentStrong" : "Brush.Text");
+            button.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+    }
+
+    private void SelectPreset(object sender, RoutedEventArgs e)
+    {
+        Model.TimePreset = (UsageDashboardTimePreset)((Button)sender).Tag;
+        Dismissed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void ChangeMonth(object sender, RoutedEventArgs e)
+    {
+        ShowMonths(firstMonth.AddMonths(sender == PreviousMonth ? -1 : 1));
+    }
+
+    private void ShowMonths(DateOnly start)
+    {
+        firstMonth = start;
+        var last = compact ? start : start.AddMonths(1);
+        PreviousMonth.IsEnabled = start > DateOnly.MinValue;
+        NextMonth.IsEnabled = last < new DateOnly(9999, 12, 1);
+        dayButtons.Clear();
+        PopulateMonth(start, FirstMonthTitle, FirstWeekdays, FirstDays);
+        if (compact) SecondDays.Children.Clear();
+        else PopulateMonth(last, SecondMonthTitle, SecondWeekdays, SecondDays);
+        SetTabStop(focusDate);
+        ShowSelection();
+    }
+
+    private void PopulateMonth(DateOnly month, TextBlock title, UniformGrid weekdays, UniformGrid days)
+    {
+        title.Text = month.ToString("Y", Loc.Culture);
+        weekdays.Children.Clear();
+        for (var i = 1; i <= 7; i++)
+        {
+            var label = new TextBlock
+            {
+                Text = Loc.Culture.DateTimeFormat.GetShortestDayName((DayOfWeek)(i % 7)),
+                TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontSize = 12
+            };
+            label.SetResourceReference(ForegroundProperty, "Brush.TextMuted");
+            weekdays.Children.Add(label);
+        }
+        days.Children.Clear();
+        days.FirstColumn = ((int)month.DayOfWeek + 6) % 7;
+        var count = DateTime.DaysInMonth(month.Year, month.Month);
+        var style = (Style)FindResource("RangeDay");
+        for (var i = 0; i < count; i++)
+        {
+            var date = month.AddDays(i);
+            var button = new Button
+            {
+                Style = style, Content = date.Day.ToString(CultureInfo.InvariantCulture), DataContext = date
+            };
+            AutomationProperties.SetName(button, date.ToString("D", Loc.Culture));
+            days.Children.Add(button);
+            dayButtons.Add(button);
+        }
+    }
+
+    private static string FormatDate(DateOnly date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    private static DateOnly? ParseDate(string text) =>
+        DateOnly.TryParseExact(text.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var value)
+            ? value : null;
+
+    private void SetFields(string from, string to)
+    {
+        settingFields = true;
+        CustomFromBox.Text = from;
+        CustomToBox.Text = to;
+        settingFields = false;
+    }
+
+    private void EditDate(object sender, TextChangedEventArgs e)
+    {
+        if (settingFields || !IsVisible) return;
+        anchor = ParseDate(CustomToBox.Text) is null ? ParseDate(CustomFromBox.Text) : null;
+        RangeError.Visibility = Visibility.Collapsed;
+        MarkPreset(UsageDashboardTimePreset.CustomRange);
+        ShowSelection();
+        if (!anchor.HasValue) RangeSummary.Text = Loc.T("Usage.Range.Enter");
+    }
+
+    private void SelectDay(object sender, RoutedEventArgs e)
+    {
+        var date = (DateOnly)((Button)sender).DataContext;
+        RangeError.Visibility = Visibility.Collapsed;
+        SetTabStop(date);
+        if (anchor is not { } first)
+        {
+            anchor = date;
+            MarkPreset(UsageDashboardTimePreset.CustomRange);
+            SetFields(FormatDate(date), string.Empty);
+            ShowSelection();
+            return;
+        }
+        var (start, end) = first <= date ? (first, date) : (date, first);
+        SetFields(FormatDate(start), FormatDate(end));
+        anchor = null;
+        ShowSelection();
+        Commit();
+    }
+
+    private void Commit()
+    {
+        if (Model.TryApplyCustomRange(CustomFromBox.Text, CustomToBox.Text))
+            Dismissed?.Invoke(this, EventArgs.Empty);
+        else
+        {
+            RangeError.Text = Model.ValidationError;
+            RangeError.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void PreviewDay(object sender, RoutedEventArgs e)
+    {
+        if (anchor.HasValue) ShowSelection((DateOnly)((Button)sender).DataContext);
+    }
+
+    private void EndPreview(object sender, RoutedEventArgs e)
+    {
+        if (anchor.HasValue) ShowSelection();
+    }
+
+    private void ShowSelection(DateOnly? preview = null)
+    {
+        var start = ParseDate(CustomFromBox.Text);
+        var end = ParseDate(CustomToBox.Text);
+        if (anchor.HasValue && preview.HasValue)
+            (start, end) = preview < anchor ? (preview, anchor) : (anchor, preview);
+        else if (anchor.HasValue && !end.HasValue)
+            end = start;
+        else if (!start.HasValue || !end.HasValue || start > end)
+            start = end = null;
+
+        foreach (var button in dayButtons)
+        {
+            var date = (DateOnly)button.DataContext;
+            button.Tag = date == start && date == end ? "single"
+                : date == start ? "start"
+                : date == end ? "end"
+                : date > start && date < end ? "middle" : null;
+        }
+
+        if (anchor.HasValue && preview is null && string.IsNullOrWhiteSpace(CustomToBox.Text))
+            RangeSummary.Text = Loc.T("Usage.Range.PickEnd");
+        else if (start is { } from && end is { } to)
+            RangeSummary.Text = from == to ? Loc.T("Usage.Range.OneDay") : Loc.F("Usage.Range.Days", to.DayNumber - from.DayNumber + 1);
+        else
+            RangeSummary.Text = Model.IsAllHistory ? Loc.T("Usage.0068") : string.Empty;
+    }
+
+    private void SetTabStop(DateOnly date)
+    {
+        focusDate = DateOnly.FromDayNumber(Math.Clamp(date.DayNumber,
+            ((DateOnly)dayButtons[0].DataContext).DayNumber, ((DateOnly)dayButtons[^1].DataContext).DayNumber));
+        foreach (var button in dayButtons) button.IsTabStop = (DateOnly)button.DataContext == focusDate;
+    }
+
+    internal void FocusCurrentDay() => dayButtons.First(button => button.IsTabStop).Focus();
+
+    private void NavigateTo(DateOnly date)
+    {
+        if (date < firstMonth || date > (DateOnly)dayButtons[^1].DataContext)
+        {
+            var month = new DateOnly(date.Year, date.Month, 1);
+            ShowMonths(!compact && date > firstMonth ? month.AddMonths(-1) : month);
+        }
+        SetTabStop(date);
+        FocusCurrentDay();
+    }
+
+    private void OnPickerKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            Dismissed?.Invoke(this, EventArgs.Empty);
+        }
+        else if (e.OriginalSource is TextBox box)
+        {
+            if (e.Key == Key.Down)
+            {
+                var from = ParseDate(CustomFromBox.Text);
+                var to = ParseDate(CustomToBox.Text);
+                anchor = box == CustomToBox || to is null ? from : to;
+                NavigateTo(ParseDate(box.Text) ?? anchor ?? focusDate);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Enter)
+            {
+                Commit();
+                e.Handled = true;
+            }
+        }
+        else if (e.OriginalSource is Button { DataContext: DateOnly date })
+        {
+            var step = e.Key switch
+            {
+                Key.Left => -1,
+                Key.Right => 1,
+                Key.Up => -7,
+                Key.Down => 7,
+                _ => 0
+            };
+            if (step != 0)
+            {
+                NavigateTo(DateOnly.FromDayNumber(Math.Clamp(date.DayNumber + step, 0, DateOnly.MaxValue.DayNumber)));
+                e.Handled = true;
+            }
+            else if (e.Key is Key.PageUp or Key.PageDown)
+            {
+                var direction = e.Key == Key.PageUp ? -1 : 1;
+                if ((direction < 0 && date > new DateOnly(1, 1, 31)) || (direction > 0 && date < new DateOnly(9999, 12, 1)))
+                    NavigateTo(date.AddMonths(direction));
+                e.Handled = true;
+            }
+        }
+    }
+}

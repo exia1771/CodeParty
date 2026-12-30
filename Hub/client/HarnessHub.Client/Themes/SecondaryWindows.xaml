@@ -532,6 +532,7 @@
                             <Setter TargetName="FilterNoMatches" Property="Text" Value="{loc:T Settings.FontSearchEmpty}" />
                         </Trigger>
                         <Trigger Property="controls:ComboBoxFilter.IsFilterEnabled" Value="True">
+                            <Setter TargetName="DropScroll" Property="Style" Value="{DynamicResource DialogScrollViewer}" />
                             <Setter TargetName="DropScroll" Property="CanContentScroll" Value="True" />
                             <Setter TargetName="DropScroll" Property="HorizontalScrollBarVisibility" Value="Disabled" />
                             <Setter TargetName="InlineFilter" Property="Content" Value="{Binding RelativeSource={RelativeSource TemplatedParent}}" />

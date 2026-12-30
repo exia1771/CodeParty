@@ -6,7 +6,7 @@
 
 分支克隆的用量按来源链归入源好友，`friends` 每个源好友只返回一条记录。好友筛选可传源好友 ID，旧客户端传克隆 ID 时也归到对应源好友。同一好友的归档克隆仍计入历史和终身累计。`include_archived` 控制是否包含已归档的源好友。全局好友清单只返回登记好友，当前分支的成员查询仍包含该分支的克隆。
 
-`from` 含边界，`to` 不含边界，时间统一为 UTC。自定义日期范围最长 366 天。两个边界都省略时查询全部历史。普通聊天按可用的原生轮次完成时间归日，遗留 Run 按可用的开始时间归日。缺日期的记录归入全历史查询的未知日期桶，带时间边界时在说明中报告被排除的条目。
+`from` 含边界，`to` 不含边界，传输绝对时间。桌面用本地日的起点计算这两个边界，并附上可选 `time_zone_id`（Windows 或 IANA 时区 ID）。网关按该时区生成用量和请求的日分组，并按当地日期校验最多 366 天。未传时区 ID 的查询沿用 UTC 日分组和原有范围校验。两个边界都省略时查询全部历史。普通聊天按原生轮次完成时间归日，遗留 Run 按开始时间归日。缺日期的记录在全历史查询中归入未知日期，带时间边界时排除并在说明中报告。
 
 `friends`、`by_model` 和 `by_day` 采用同一用量度量。token 用已有 `UsageMetricSummary` 表达，明确区分已报告零值、未知值和部分统计。缓存输入与推理输出沿用各 Harness 的计数口径，聚合时避免重复加计。
 
@@ -48,7 +48,7 @@ Receiver 优先上报触发该轮次的投递分支。旧 Receiver 省略 `branc
 - `request_key`：SHA-256 小写十六进制，带来源命名空间的稳定 native request/response ID 的散列；不允许凭轮 ID、SDK 合成 UUID 或单次轮内计数猜测身份。`request_id=SHA256(session_key + ":" + request_key)`，以 authenticated connector + request_id 去重，与重连/receiver instance 无关。
 - `revision`：正 JS 安全整数，首次为 1，更新内容才递增。完整快照；相同 revision+相同内容 ACK，相同 revision+不同内容冲突，旧 revision 不覆盖新数据（ACK 返回当前 revision）。父轮、request_key、source 不可变。重发不得重新生成 observed_at 或 revision。
 - `source`：固定、可追溯的本机投影标识；不含 native ID/路径/凭据/请求或响应正文。`model` 仅真实该请求模型；缺省未知。
-- `started_at` / `occurred_at`：确实可观测到的请求开始/终止时间（原生事件可观测终止，非 HTTP 服务端时间），未知 null。`observed_at` 是采样时间，不能替代请求时间。普通请求日期按 occurred_at，UTC [from,to)。缺时间全历史保留、日期筛选排除并统计 unknown_dates_excluded。
+- `started_at` / `occurred_at`：确实可观测到的请求开始/终止时间（原生事件可观测终止，非 HTTP 服务端时间），未知 null。`observed_at` 是采样时间，不能替代请求时间。普通请求日期按 occurred_at，按绝对时间比较 [from,to)。缺时间全历史保留、日期筛选排除并统计 unknown_dates_excluded。
 - `usage`：现有 ReceiverRuntimeUsage, coverage=self，逐请求 counter 含 value/quality/source，未提供为 unknown/unsupported+null，真实 0 可报告。缓存和推理分别为子集，不重复叠加。禁止用 session/turn 累积值或相邻快照差冒充请求。
 - `duration_ms`、`ttft_ms`、`http_status`：nullable CounterValue。非空值只接受 reported；duration 是真实完整请求开始到结束，TTFT 是真实请求开始到首 token，HTTP status 仅真实 100–599。缺数据 null；不使用轮耗时、首条 Hub 文字、响应阶段耗时、轮完成->200。status=unknown/succeeded/failed/cancelled，须有该请求真实终态证据，与 HTTP code 独立。
 - `cost`：可空 ReceiverCostEstimate，仅真实逐请求 token 和配置计价快照计算的估算；不是 provider 实际账单。不分摊轮总价，未知 null。
@@ -75,7 +75,7 @@ ACK 为 `{connector_id,accepted:[{request_id,revision}]}`。失败 ACK 不删本
 
 桌面 opt-in：`X-HarnessHub-Cache-Usage: 1`，meta `entries.usage_cache_hits=true`。未声明 header 的旧端在 meta 及所有嵌套用量响应中均不接收新字段。旧 Hub 不返回能力或摘要时显示未知，不影响既有请求、轮与 Run 数据。
 
-`UsageDashboardTotals` 与 `RequestUsageTotals` 新增可空 `cache_hits`（`UsageCacheHitSummary`），适用于当前筛选范围整体及各好友、模型、UTC 日分组：
+`UsageDashboardTotals` 与 `RequestUsageTotals` 新增可空 `cache_hits`（`UsageCacheHitSummary`），适用于当前筛选范围整体及各好友、模型、日分组：
 
 - `hit_rate` 为 0..1 的加权比例（非逐行百分比平均），`input_tokens` 和 `cached_input_tokens` 是配对样本的精确非负整数字符串。仅同一观测记录有 reported/estimated 的两项且 input>0、0<=cached<=input 才计入；真实缓存读 0 合法，缓存写不计命中。无样本时三者 null。
 - `sample_count` / `record_count` 是有效配对 / 当前范围观测记录数；`estimated_sample_count` 是至少一项估算的配对数；`quality` 为 reported、estimated（至少一个估算样本）或 unknown；`completeness` 为 complete、partial 或 unknown，仅描述已观测记录的配对覆盖，不代表全部 native 请求。 `sources` / `estimated_sources` 分别列出参与有效配对 / 估算配对的数据来源（receiver_usage_ledger、run_telemetry、receiver_request_usage）。

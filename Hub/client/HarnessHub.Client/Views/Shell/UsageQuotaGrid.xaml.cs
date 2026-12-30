@@ -55,7 +55,7 @@ public partial class UsageQuotaGrid : UserControl
     {
         var button = (ToggleButton)sender;
         ClosePopup();
-        if (button.IsChecked != true || button.DataContext is not UsageQuotaPeriod { HasReset: true } period) return;
+        if (button.IsChecked != true || button.DataContext is not UsageQuotaPeriod period) return;
         var group = (FrameworkElement)ItemsControl.ContainerFromElement(Pools, button);
         owner = Window.GetWindow(this);
         owner.PreviewMouseDown += OutsideClick;

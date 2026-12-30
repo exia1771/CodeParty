@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -164,7 +165,7 @@ internal static partial class UsageDashboardChecks
             var titleBadge = (FrameworkElement)window.FindName("WindowTitleBadge");
             SecondaryWindowsChecks.AssertCaptionVisuals(titleBar, (ContentControl)titleBadge,
                 (FrameworkElement)window.FindName("WindowCaptionButtons"), "用量统计", "BarChart");
-            var timeCombo = (ComboBox)window.FindName("TimePresetSelector");
+            var dateRange = (Button)window.FindName("TimePresetSelector");
             var friendCombo = (ComboBox)window.FindName("FriendSelector");
             var modelCombo = (ComboBox)window.FindName("ModelSelector");
             var currencyCombo = (ComboBox)window.FindName("CurrencySelector");
@@ -172,7 +173,53 @@ internal static partial class UsageDashboardChecks
                 && window.FindName("IncludeArchivedCheck") is null && !vm.IncludeArchived,
                 "Obsolete dashboard actions or archive selector returned");
 
-            Assert(timeCombo.IsVisible && friendCombo.IsVisible && modelCombo.IsVisible && currencyCombo.IsVisible,
+            var captionButtons = new[] { "MinimizeButton", "MaximizeButton", "CloseButton" }
+                .Select(name => (Button)window.FindName(name)).ToArray();
+            var filters = new FrameworkElement[] { dateRange, friendCombo, modelCombo, currencyCombo };
+
+            void CheckWideCaption()
+            {
+                Assert(captionButtons.All(button => Math.Abs(button.ActualHeight - titleBar.ActualHeight) < 1
+                    && Math.Abs(button.TranslatePoint(new Point(), titleBar).Y) < 1),
+                    "Caption button highlighting must span the entire title bar height");
+                var range = (TextBlock)window.FindName("LedgerRangeText");
+                var filterPanel = (FrameworkElement)window.FindName("DashboardFilters");
+                var overview = (FrameworkElement)window.FindName("OverviewCard");
+                Assert(titleBar.IsAncestorOf(range) && range.IsVisible && range.Text == vm.LedgerRange
+                    && range.TranslatePoint(new Point(), titleBar).X >= titleBadge.TranslatePoint(new Point(titleBadge.ActualWidth, 0), titleBar).X,
+                    "The actual date range must be visible next to the window title");
+                Assert(filters.All(filter => filterPanel.IsAncestorOf(filter)) && !titleBar.IsAncestorOf(filterPanel)
+                    && Math.Abs(dateRange.TranslatePoint(new Point(), overview).X) < 1
+                    && dateRange.TranslatePoint(new Point(), titleBar).Y >= titleBar.ActualHeight + 6,
+                    "The filter row must sit in the content area aligned with the overview");
+                var positions = filters.Select(filter => filter.TranslatePoint(new Point(), titleBar)).ToArray();
+                Assert(positions.All(point => Math.Abs(point.Y - positions[0].Y) < 1 && point.Y >= titleBar.ActualHeight)
+                    && positions.Select(point => point.X).SequenceEqual(positions.Select(point => point.X).Order()),
+                    "The wide dashboard must place the four filters under the caption in reading order");
+            }
+
+            CheckWideCaption();
+            ((IInvokeProvider)new ButtonAutomationPeer(captionButtons[1]).GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitFor(() => window.WindowState == WindowState.Maximized, "maximize usage window");
+            CheckWideCaption();
+            ((IInvokeProvider)new ButtonAutomationPeer(captionButtons[1]).GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitFor(() => window.WindowState == WindowState.Normal, "restore usage window");
+            var clicks = typeof(MouseButtonEventArgs).GetProperty(nameof(MouseButtonEventArgs.ClickCount),
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)!;
+            foreach (var state in new[] { WindowState.Maximized, WindowState.Normal })
+            {
+                var doubleClick = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                {
+                    RoutedEvent = UIElement.MouseLeftButtonDownEvent,
+                    Source = titleBar
+                };
+                clicks.SetValue(doubleClick, 2);
+                titleBar.RaiseEvent(doubleClick);
+                WaitFor(() => window.WindowState == state, $"title bar double-click to {state}");
+            }
+
+
+            Assert(dateRange.IsVisible && friendCombo.IsVisible && modelCombo.IsVisible && currencyCombo.IsVisible,
                 "The wide dashboard must expose the time, friend, model and currency filters");
             Assert(vm.SummaryRunCountText == "24" && vm.SummaryCacheHitPrimaryText == "≈72.2%"
                 && vm.SummaryCacheHitBadge == "部分"
@@ -193,7 +240,7 @@ internal static partial class UsageDashboardChecks
 
             Assert(currencyCombo.IsVisible && currencyCombo.Items.Count == 3 && Equals(currencyCombo.SelectedItem, "CNY"),
                 "The primary currency selector must show the active currency");
-            foreach (var box in new[] { timeCombo, friendCombo, modelCombo, currencyCombo })
+            foreach (var box in new[] { friendCombo, modelCombo, currencyCombo })
                 CheckDropdownGap(box);
 
             currencyCombo.SetCurrentValue(ComboBox.SelectedItemProperty, "USD");
@@ -346,17 +393,17 @@ internal static partial class UsageDashboardChecks
             vm.IsDailyMetricTurns = true;
             Drain();
 
-            // Clicking a trend / column point drills down to UTC single-day detail cleanly.
+            // Clicking a trend / column point drills down to local single-day detail cleanly.
             var peakPoint = vm.TrendPoints.First(p => p.Date == hub.HighlightDay);
             vm.SelectTrendPointCommand.Execute(peakPoint);
             Drain();
-            Assert(vm.SelectedDetail is { ScopeBadge: "UTC 单日明细" } && vm.SelectedDetail.Title.StartsWith(hub.HighlightDay.ToString("yyyy-MM-dd"), StringComparison.Ordinal),
-                "trend chart click did not drill down to selected UTC day");
+            Assert(vm.SelectedDetail is { ScopeBadge: "单日明细" } && vm.SelectedDetail.Title.StartsWith(hub.HighlightDay.ToString("yyyy-MM-dd"), StringComparison.Ordinal),
+                "trend chart click did not drill down to selected local day");
             var peakCol = vm.DailyStackedColumns.First(p => p.Date == hub.HighlightDay);
             vm.SelectColumnPointCommand.Execute(peakCol);
             Drain();
-            Assert(vm.SelectedDetail is { ScopeBadge: "UTC 单日明细" } && vm.SelectedDetail.Title.StartsWith(hub.HighlightDay.ToString("yyyy-MM-dd"), StringComparison.Ordinal),
-                "daily column click did not drill down to selected UTC day");
+            Assert(vm.SelectedDetail is { ScopeBadge: "单日明细" } && vm.SelectedDetail.Title.StartsWith(hub.HighlightDay.ToString("yyyy-MM-dd"), StringComparison.Ordinal),
+                "daily column click did not drill down to selected local day");
 
             var rowA = vm.TableRows.Single(r => r.Name == "小岚");
             var rowZero = vm.TableRows.Single(r => r.Name == "阿澈");
@@ -433,15 +480,22 @@ internal static partial class UsageDashboardChecks
             var targetDayCell = vm.HeatmapWeeks.SelectMany(w => w.Days).First(c => c.HasData && c.Date == hub.HighlightDay);
             vm.SelectHeatmapCellCommand.Execute(targetDayCell);
             Drain();
-            Assert(vm.SelectedDetail is { ScopeBadge: "UTC 单日明细" } detail
+            Assert(vm.SelectedDetail is { ScopeBadge: "单日明细" } detail
                 && detail.Title.StartsWith(hub.HighlightDay.ToString("yyyy-MM-dd"), StringComparison.Ordinal),
-                "heatmap day click did not drill down into UTC day details");
+                "heatmap day click did not drill down into local day details");
 
-            // 4. Time presets: Today · UTC, Last7Days, AllHistory (unbounded + DateUnknown bucket), CustomUtc (>366d validation & <=366d query).
-            var expectedTodayUtcStart = new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
-            var timestampInsideToday = expectedTodayUtcStart;
-            var timestampJustBeforeToday = expectedTodayUtcStart.AddTicks(-1);
-            var timestampTomorrowStart = expectedTodayUtcStart.AddDays(1);
+            // 4. Time presets: Today, Last7Days, AllHistory (unbounded + DateUnknown bucket), CustomRange (>366d validation & <=366d query).
+            var newYork = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+            var spring = new DateOnly(2026, 3, 8);
+            var fall = new DateOnly(2026, 11, 1);
+            Assert(UsageDashboardViewModel.UsageDayStart(spring.AddDays(1), newYork) - UsageDashboardViewModel.UsageDayStart(spring, newYork) == TimeSpan.FromHours(23)
+                && UsageDashboardViewModel.UsageDayStart(fall.AddDays(1), newYork) - UsageDashboardViewModel.UsageDayStart(fall, newYork) == TimeSpan.FromHours(25),
+                "The day query must follow both local midnights on daylight-saving transition days");
+
+            var expectedTodayStart = UsageDashboardViewModel.UsageDayStart(DateOnly.FromDateTime(DateTime.Today), TimeZoneInfo.Local);
+            var timestampInsideToday = expectedTodayStart;
+            var timestampJustBeforeToday = expectedTodayStart.AddTicks(-1);
+            var timestampTomorrowStart = UsageDashboardViewModel.UsageDayStart(DateOnly.FromDateTime(DateTime.Today.AddDays(1)), TimeZoneInfo.Local);
             UsageDashboardQuery? todayBoundaryQuery = null;
             var todayBoundaryCalls = 0;
             hub.CustomQueryHandler = q =>
@@ -499,42 +553,42 @@ internal static partial class UsageDashboardChecks
                 });
             };
             vm.IsToday = true;
-            WaitFor(() => !vm.IsLoading && todayBoundaryCalls > 0, "today UTC boundary reload");
+            WaitFor(() => !vm.IsLoading && todayBoundaryCalls > 0, "today local boundary reload");
             hub.CustomQueryHandler = null;
-            Assert(todayBoundaryQuery is { From: { } todayFrom, To: { } todayTo }
-                && todayFrom == expectedTodayUtcStart
+            Assert(todayBoundaryQuery is { From: { } todayFrom, To: { } todayTo } && todayBoundaryQuery.TimeZoneId == TimeZoneInfo.Local.Id
+                && todayFrom == expectedTodayStart
                 && todayTo == timestampTomorrowStart
-                && vm.TimeWindowBadge == "UTC 今天"
+                && vm.TimeWindowBadge == "今天"
                 && vm.ActiveFilterSummaryText.Contains("今天", StringComparison.Ordinal)
                 && vm.SummaryTurnCountText == "1"
                 && vm.SummaryRunCountText == "0"
                 && vm.SummaryCacheHitPrimaryText == "—"
                 && vm.SummaryCacheHitBadge == "未知"
                 && !vm.SummaryHasCacheHitBar,
-                $"Today UTC bounds or boundary count mismatch: from={todayBoundaryQuery?.From:O}, to={todayBoundaryQuery?.To:O}, turns='{vm.SummaryTurnCountText}', runs='{vm.SummaryRunCountText}', cache='{vm.SummaryCacheHitPrimaryText}', badge='{vm.TimeWindowBadge}'");
+                $"Today local bounds or boundary count mismatch: from={todayBoundaryQuery?.From:O}, to={todayBoundaryQuery?.To:O}, turns='{vm.SummaryTurnCountText}', runs='{vm.SummaryRunCountText}', cache='{vm.SummaryCacheHitPrimaryText}', badge='{vm.TimeWindowBadge}'");
 
-            // Today · UTC empty day + interaction with friend & model filters.
+            // Today empty day + interaction with friend & model filters.
             hub.ForceEmptyResponse = true;
             vm.RefreshCommand.Execute(null);
-            WaitFor(() => !vm.IsLoading && vm.IsToday && vm.ShowEmptyState, "today UTC empty state");
+            WaitFor(() => !vm.IsLoading && vm.IsToday && vm.ShowEmptyState, "today local empty state");
             hub.ForceEmptyResponse = false;
             vm.SelectedFriend = vm.FriendOptions.Single(o => o.AgentId == hub.FriendAId);
-            WaitFor(() => !vm.IsLoading && hub.LastQuery?.AgentIds?.SequenceEqual([hub.FriendAId]) == true, "today UTC + friend filter");
-            Assert(vm.IsToday && hub.LastQuery!.To!.Value - hub.LastQuery.From!.Value == TimeSpan.FromDays(1),
-                "filtering friend dropped Today · UTC range");
+            WaitFor(() => !vm.IsLoading && hub.LastQuery?.AgentIds?.SequenceEqual([hub.FriendAId]) == true, "today local + friend filter");
+            Assert(vm.IsToday && HasCalendarDays(hub.LastQuery, 1),
+                "filtering friend dropped Today range");
             var todayModelTarget = vm.ModelOptions.First(o => o.ModelId == "gpt-5");
             vm.SelectedModelOption = todayModelTarget;
-            WaitFor(() => !vm.IsLoading && hub.LastQuery?.ModelId == "gpt-5", "today UTC + friend + model filter");
+            WaitFor(() => !vm.IsLoading && hub.LastQuery?.ModelId == "gpt-5", "today local + friend + model filter");
             Assert(vm.IsToday && hub.LastQuery!.AgentIds?.SequenceEqual([hub.FriendAId]) == true
-                && hub.LastQuery.To!.Value - hub.LastQuery.From!.Value == TimeSpan.FromDays(1),
-                "filtering model dropped Today · UTC or friend filter");
+                && HasCalendarDays(hub.LastQuery, 1),
+                "filtering model dropped Today or friend filter");
             vm.ResetFiltersCommand.Execute(null);
-            WaitFor(() => !vm.IsLoading && hub.LastQuery?.AgentIds is null && hub.LastQuery?.ModelId is null && vm.IsLast30Days, "reset after today UTC filter test");
+            WaitFor(() => !vm.IsLoading && hub.LastQuery?.AgentIds is null && hub.LastQuery?.ModelId is null && vm.IsLast30Days, "reset after today local filter test");
 
             vm.IsLast7Days = true;
             WaitFor(() => !vm.IsLoading && hub.LastQuery?.From is not null, "last 7 days reload");
-            Assert(hub.LastQuery!.To!.Value - hub.LastQuery.From!.Value == TimeSpan.FromDays(7),
-                "last 7 days query did not span exact 7 UTC days");
+            Assert(HasCalendarDays(hub.LastQuery, 7),
+                "last 7 days query did not span exact 7 local days");
             Assert(vm.HeatmapChartWeeks.Count <= 2,
                 $"Last7Days heatmap should adapt to 1-2 weeks (got {vm.HeatmapChartWeeks.Count})");
             Assert(vm.SummaryLifetimeCosts.Count == 2, "lifetime cost should remain available when filtering time range");
@@ -560,13 +614,12 @@ internal static partial class UsageDashboardChecks
                 "Details TableScope=Days missed >182d history or DateUnknown row");
             vm.IsTableFriends = true;
 
-            vm.IsCustomUtc = true;
             vm.CustomFromText = "2026-11-15";
             vm.CustomToText = "2026-11-01";
             vm.ApplyCustomRangeCommand.Execute(null);
             Drain();
             Assert(vm.HasValidationError && vm.ValidationError!.Contains("不能早于", StringComparison.Ordinal),
-                "invalid custom UTC range was not caught");
+                "invalid custom range was not caught");
 
             // > 366 days must be proactively blocked with a clear validation message.
             vm.CustomFromText = "2025-11-01";
@@ -574,17 +627,17 @@ internal static partial class UsageDashboardChecks
             vm.ApplyCustomRangeCommand.Execute(null);
             Drain();
             Assert(vm.HasValidationError && vm.ValidationError!.Contains("366", StringComparison.Ordinal),
-                $"custom UTC range > 366 days was not proactively validated (err='{vm.ValidationError}')");
+                $"custom range > 366 days was not proactively validated (err='{vm.ValidationError}')");
 
             // <= 366 days (200 days) succeeds and aggregates cleanly by week.
             vm.CustomFromText = "2026-05-05";
             vm.CustomToText = "2026-11-20";
             var callsBeforeCustom = hub.QueriesCount;
             vm.ApplyCustomRangeCommand.Execute(null);
-            WaitFor(() => !vm.IsLoading && hub.QueriesCount > callsBeforeCustom && !vm.HasValidationError, "valid 200-day custom UTC query");
+            WaitFor(() => !vm.IsLoading && hub.QueriesCount > callsBeforeCustom && !vm.HasValidationError, "valid 200-day custom query");
             Assert(vm.HeatmapChartWeeks.Count >= 28 && vm.IsTrendAggregatedByWeek
                 && vm.ChartRangeTooltip.Contains("2026-05-05 ~ 2026-11-20", StringComparison.Ordinal),
-                $"valid 200-day custom UTC charts did not cover expected range: '{vm.ChartRangeTooltip}'");
+                $"valid 200-day custom charts did not cover expected range: '{vm.ChartRangeTooltip}'");
 
             // 5. Friend selector (single friend vs all friends + archived toggle), preserving all options!
             var friendCountAll = vm.FriendOptions.Count;
@@ -752,14 +805,14 @@ internal static partial class UsageDashboardChecks
                 AppLocalization.Current.Apply(LanguageChoice.EnUs);
                 Drain();
                 vm.IsToday = true;
-                WaitFor(() => !vm.IsLoading && vm.IsToday, "en-US Today UTC reload");
+                WaitFor(() => !vm.IsLoading && vm.IsToday, "en-US Today local reload");
                 Drain();
-                Assert(vm.TimePresetOptions[0].Label == "Today · UTC"
-                    && vm.TimeWindowBadge == "Today (UTC)"
+                Assert(vm.TimePresetOptions[0].Label == "Today"
+                    && vm.TimeWindowBadge == "Today"
                     && vm.SummaryCacheHitPrimaryText == "≈72.2%"
                     && vm.SummaryCacheHitBadge == "Partial"
                     && vm.SummaryCacheHitSubtitle == "240k / 332k · 42/54",
-                    "Changing language did not refresh the UTC preset and cache coverage");
+                    "Changing language did not refresh the local-date preset and cache coverage");
             }
             finally
             {
@@ -803,7 +856,7 @@ internal static partial class UsageDashboardChecks
             VerifyRequestUsage(hub, fixedRates, screenshots);
             VerifySharedFilters(fixedRates);
 
-            Console.WriteLine("PASS: single-page usage, metrics, UTC day selection, filters, cost conversion, model rows, sorting, request compatibility and themes");
+            Console.WriteLine("PASS: single-page usage, metrics, local day selection, filters, cost conversion, model rows, sorting, request compatibility and themes");
         }
         finally
         {
@@ -815,6 +868,8 @@ internal static partial class UsageDashboardChecks
     private static void CheckDropdownGap(ComboBox box)
     {
         var count = box.Items.Count;
+        var maxHeight = box.MaxDropDownHeight;
+        box.MaxDropDownHeight = 66;
         var original = box.SelectedItem;
         var needle = box.Items.Cast<object>().First(item => !Equals(item, original));
         box.IsDropDownOpen = true;
@@ -831,6 +886,14 @@ internal static partial class UsageDashboardChecks
             var second = Row(1);
             var gap = second.TranslatePoint(default, first).Y - first.ActualHeight;
             Assert(Math.Abs(gap - 4) < 0.5, $"{box.Name} leaves {gap:0.##} DIP between highlighted rows");
+            if (count >= 3)
+            {
+                var scroll = (ScrollViewer)box.Template.FindName("DropScroll", box);
+                var bar = (ScrollBar)scroll.Template.FindName("PART_VerticalScrollBar", scroll);
+                var rowRight = first.TranslatePoint(new Point(first.ActualWidth, 0), scroll).X;
+                Assert(bar.IsVisible && bar.TranslatePoint(new Point(), scroll).X - rowRight >= 4,
+                    $"{box.Name} scrollbar must have its own space beyond the highlight");
+            }
             var search = Descendants<TextBox>(box).Single(t => t.Name == "FontSearchBox");
             var selected = (ComboBoxItem)box.ItemContainerGenerator.ContainerFromIndex(box.SelectedIndex);
             Assert(search.IsVisible && box.Tag is null
@@ -849,6 +912,7 @@ internal static partial class UsageDashboardChecks
         finally
         {
             box.IsDropDownOpen = false;
+            box.MaxDropDownHeight = maxHeight;
             Drain();
         }
         Assert(box.Items.Count == count && Equals(box.SelectedItem, original) && !ComboBoxFilter.GetHideSelection(box),
@@ -873,12 +937,20 @@ internal static partial class UsageDashboardChecks
         try
         {
             WaitFor(() => vm.HasLoadedView && !vm.IsLoading, "shared filter dashboard");
-            var time = Find<ComboBox>("TimePresetSelector");
             var friend = Find<ComboBox>("FriendSelector");
             var model = Find<ComboBox>("ModelSelector");
 
-            // The legacy period commands still resolve exact UTC bounds for callers.
-            time.SetCurrentValue(ComboBox.SelectedItemProperty, vm.TimePresetOptions.Single(p => p.Value == UsageDashboardTimePreset.AllHistory));
+            void PickPreset(UsageDashboardTimePreset preset)
+            {
+                Invoke("TimePresetSelector");
+                var quick = (UniformGrid)Find<UsageDateRangePicker>("DatePicker").FindName("QuickDateRanges");
+                var button = Descendants<Button>(quick).Single(candidate => Equals(candidate.Tag, preset));
+                ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+                Drain();
+                Assert(!Find<Popup>("DatePopup").IsOpen, "Date range popup must close after a quick selection");
+            }
+
+            PickPreset(UsageDashboardTimePreset.AllHistory);
             WaitFor(() => !vm.IsLoading && vm.IsTrendAggregatedByWeek, "weekly trend");
             var week = vm.TrendPoints.First(p => p.RangeEndDate.HasValue && p.RangeEndDate.Value.DayNumber - p.Date.DayNumber == 6
                 && p.Date <= hub.HighlightDay && p.RangeEndDate >= hub.HighlightDay.AddDays(-16));
@@ -890,9 +962,9 @@ internal static partial class UsageDashboardChecks
 
             vm.ViewPeriodCommand.Execute(null);
             WaitFor(() => vm.IsTableDays && vm.IsDetailsTab && !vm.IsLoading, "weekly detail drilldown");
-            Assert(hub.LastQuery?.From?.UtcDateTime.Date == week.Date.ToDateTime(TimeOnly.MinValue)
-                && hub.LastQuery.To?.UtcDateTime.Date == week.RangeEndDate!.Value.AddDays(1).ToDateTime(TimeOnly.MinValue),
-                "weekly drilldown must query the whole UTC interval");
+            Assert(hub.LastQuery?.From?.LocalDateTime.Date == week.Date.ToDateTime(TimeOnly.MinValue)
+                && hub.LastQuery.To?.LocalDateTime.Date == week.RangeEndDate!.Value.AddDays(1).ToDateTime(TimeOnly.MinValue),
+                "weekly drilldown must query the whole local interval");
 
             vm.IsTableFriends = true;
             vm.SelectTableRowCommand.Execute(vm.TableRows.First(row => row.FriendData?.AgentId == hub.FriendAId));
@@ -911,7 +983,7 @@ internal static partial class UsageDashboardChecks
 
             vm.ViewPeriodCommand.Execute(null);
             WaitFor(() => vm.IsDetailsTab && !vm.IsLoading, "day drilldown");
-            Assert(vm.IsTableDays && hub.LastQuery?.To - hub.LastQuery?.From == TimeSpan.FromDays(1)
+            Assert(vm.IsTableDays && HasCalendarDays(hub.LastQuery, 1)
                 && vm.SelectedTableRow?.DateSortValue == hub.HighlightDay, "calendar drilldown lost day selection");
             friend.SetCurrentValue(ComboBox.SelectedItemProperty, vm.FriendOptions.Single(o => o.AgentId == hub.FriendAId));
             WaitFor(() => !vm.IsLoading, "friend filter");
@@ -927,13 +999,13 @@ internal static partial class UsageDashboardChecks
             hub.CustomRequestQueryHandler = _ => delayed.Task;
             var stale = vm.RefreshRequestsAsync();
             vm.IsOverviewTab = true;
-            time.SetCurrentValue(ComboBox.SelectedItemProperty, vm.TimePresetOptions.Single(p => p.Value == UsageDashboardTimePreset.Last7Days));
-            WaitFor(() => !vm.IsLoading && hub.LastQuery?.To - hub.LastQuery?.From == TimeSpan.FromDays(7), "changed scope");
+            PickPreset(UsageDashboardTimePreset.Last7Days);
+            WaitFor(() => !vm.IsLoading && HasCalendarDays(hub.LastQuery, 7), "changed scope");
             delayed.SetResult(old);
             Pump(stale);
             hub.CustomRequestQueryHandler = null;
             vm.IsRequestsTab = true;
-            WaitFor(() => !vm.IsRequestsLoading && hub.LastRequestQuery?.To - hub.LastRequestQuery?.From == TimeSpan.FromDays(7),
+            WaitFor(() => !vm.IsRequestsLoading && HasCalendarDays(hub.LastRequestQuery, 7),
                 "a late request result replaced the current scope");
             Assert(vm.SelectedFriend.AgentId == hub.FriendAId && vm.SelectedModelOption.ModelId == "gpt-5",
                 "request reload dropped friend/model selections");
@@ -942,25 +1014,123 @@ internal static partial class UsageDashboardChecks
             Invoke("ResetFiltersButton");
             WaitFor(() => !vm.IsLoading && vm.IsLast30Days && !vm.HasActiveFilterSummary, "reset after request return");
 
-            // Enter a custom inclusive range through the real date popups.
-            time.SetCurrentValue(ComboBox.SelectedItemProperty, vm.TimePresetOptions.Single(p => p.Value == UsageDashboardTimePreset.CustomUtc));
-            Drain();
-            Invoke("PickFromButton");
-            var calendar = Find<Calendar>("RangeCalendar");
-            Assert(calendar.IsVisible, "calendar did not open");
-            calendar.SelectedDate = DateTime.UtcNow.Date.AddDays(-8);
-            Drain();
-            Invoke("PickToButton");
-            calendar.SelectedDate = DateTime.UtcNow.Date.AddDays(-1);
-            Drain();
-            Invoke("ApplyDatesButton");
-            WaitFor(() => !vm.IsLoading && hub.LastQuery?.To - hub.LastQuery?.From == TimeSpan.FromDays(8), "calendar dates");
+            var popup = Find<Popup>("DatePopup");
+            var picker = Find<UsageDateRangePicker>("DatePicker");
+            var fromField = (TextBox)picker.FindName("CustomFromBox");
+            var toField = (TextBox)picker.FindName("CustomToBox");
+            var summary = (TextBlock)picker.FindName("RangeSummary");
+            Button Day(DateOnly date) => Descendants<Button>(picker).Single(button => Equals(button.DataContext, date));
 
-            Assert(!Find<Popup>("DatePopup").IsOpen,
-                "The calendar stayed open after applying a date range");
+            void ClickDay(DateOnly date)
+            {
+                ((IInvokeProvider)new ButtonAutomationPeer(Day(date)).GetPattern(PatternInterface.Invoke)!).Invoke();
+                Drain();
+            }
+
+            void KeyOn(UIElement element, Key key)
+            {
+                element.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(element)!, 0, key)
+                    { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+                Drain();
+            }
+
+            window.Activate();
+            Invoke("TimePresetSelector");
+            var today = DateOnly.FromDateTime(DateTime.Today);
+            var start = today.AddDays(-29);
+            Assert(picker.IsVisible && picker.ActualWidth > picker.ActualHeight
+                && ((FrameworkElement)picker.FindName("SecondMonth")).IsVisible
+                && summary.Text == Loc.F("Usage.Range.Days", 30), "The wide popup must show two months and the active day count");
+            var displayed = Descendants<Button>(picker).Where(button => button.DataContext is DateOnly).ToArray();
+            var selected = displayed.Where(button => (DateOnly)button.DataContext >= start && (DateOnly)button.DataContext <= today).ToArray();
+            Assert(Equals(Day(today).Tag, "end") && selected.Length >= 29 && selected.All(button =>
+            {
+                var date = (DateOnly)button.DataContext;
+                return Equals(button.Tag, date == start ? "start" : date == today ? "end" : "middle");
+            }), "The applied interval must mark every visible date and both visible endpoints");
+            foreach (var endpoint in selected.Where(button => button.Tag is "start" or "end"))
+            {
+                var circle = (FrameworkElement)endpoint.Template.FindName("Endpoint", endpoint);
+                var position = circle.TranslatePoint(new Point(), endpoint);
+                Assert(circle.ActualWidth == circle.ActualHeight && circle.ActualWidth >= 26
+                    && position.X >= 0 && position.Y >= 0 && position.X + circle.ActualWidth <= endpoint.ActualWidth
+                    && position.Y + circle.ActualHeight <= endpoint.ActualHeight, "Date endpoint clipped by its day cell");
+            }
+
+            int before = hub.QueriesCount;
+            ClickDay(today.AddDays(-8));
+            Assert(popup.IsOpen && vm.IsLast30Days && hub.QueriesCount == before && toField.Text.Length == 0,
+                "The first click must start a draft without changing the dashboard");
+            KeyOn(Day(today.AddDays(-8)), Key.Right);
+            Assert(Day(today.AddDays(-7)).IsKeyboardFocused && Equals(Day(today.AddDays(-7)).Tag, "end")
+                && hub.QueriesCount == before, "Keyboard preview committed the draft or missed the next day");
+            PopupEscapeChecks.Press(Day(today.AddDays(-7)));
+            Drain();
+            Assert(!popup.IsOpen && window.IsVisible && Find<Button>("TimePresetSelector").IsKeyboardFocused
+                && vm.IsLast30Days && hub.QueriesCount == before, "Escape must discard the draft and restore focus");
+
+            Invoke("TimePresetSelector");
+            var monthStart = new DateOnly(today.Year, today.Month, 1);
+            ClickDay(monthStart.AddDays(3));
+            ClickDay(monthStart.AddDays(-4));
+            WaitFor(() => !vm.IsLoading && !popup.IsOpen && HasCalendarDays(hub.LastQuery, 8), "reverse cross-month date selection");
+            Assert(hub.QueriesCount == before + 1 && hub.LastQuery!.From!.Value.LocalDateTime.Date
+                == monthStart.AddDays(-4).ToDateTime(TimeOnly.MinValue), "A date pair must commit exactly one inclusive query");
+
+            Invoke("TimePresetSelector");
+            Assert(Equals(Day(monthStart.AddDays(-4)).Tag, "start") && Equals(Day(monthStart.AddDays(3)).Tag, "end"),
+                "Reopening a cross-month selection must restore both endpoints");
+            ClickDay(monthStart);
+            ClickDay(monthStart);
+            WaitFor(() => !vm.IsLoading && !popup.IsOpen && HasCalendarDays(hub.LastQuery, 1), "same-day range");
+
+            window.Width = 420;
+            Drain();
+            Invoke("TimePresetSelector");
+            Assert(picker.ActualWidth <= window.ActualWidth && !((FrameworkElement)picker.FindName("SecondMonth")).IsVisible
+                && Equals(Day(monthStart).Tag, "single"), "Compact picker must show one complete month and a single-day circle");
+            var compactCircle = (FrameworkElement)Day(monthStart).Template.FindName("Endpoint", Day(monthStart));
+            var bounds = compactCircle.TransformToAncestor(picker).TransformBounds(new Rect(compactCircle.RenderSize));
+            Assert(bounds.Width == 28 && bounds.Height == 28 && bounds.Right < picker.ActualWidth,
+                "The compact calendar must preserve circular date endpoints");
+            var previous = (Button)picker.FindName("PreviousMonth");
+            var next = (Button)picker.FindName("NextMonth");
+            ((IInvokeProvider)new ButtonAutomationPeer(previous).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            Assert(Day(monthStart.AddDays(-1)).IsVisible, "Month back must reveal the previous month");
+            ((IInvokeProvider)new ButtonAutomationPeer(next).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            Assert(Equals(Day(monthStart).Tag, "single"), "Month forward must restore the applied interval");
+            fromField.Text = "2026-12-10";
+            toField.Text = "2026-12-01";
+            KeyOn(toField, Key.Enter);
+            Assert(popup.IsOpen && vm.HasValidationError && HasCalendarDays(hub.LastQuery, 1),
+                "An invalid typed draft must stay open and preserve the applied range");
+            toField.Text = "2026-12-17";
+            KeyOn(toField, Key.Enter);
+            WaitFor(() => !vm.IsLoading && !popup.IsOpen && HasCalendarDays(hub.LastQuery, 8), "typed calendar dates");
+
+            Invoke("TimePresetSelector");
+            KeyOn(toField, Key.Down);
+            var endDate = new DateOnly(2026, 12, 17);
+            KeyOn(Day(endDate), Key.Right);
+            ClickDay(endDate.AddDays(1));
+            WaitFor(() => !vm.IsLoading && !popup.IsOpen && HasCalendarDays(hub.LastQuery, 9), "change just the end date");
+
+            PickPreset(UsageDashboardTimePreset.AllHistory);
+            Invoke("TimePresetSelector");
+            Assert(fromField.Text.Length == 0 && toField.Text.Length == 0, "All history must not invent a date range");
+            fromField.Text = "2026-12-10";
+            KeyOn(fromField, Key.Down);
+            ClickDay(endDate);
+            WaitFor(() => !vm.IsLoading && !popup.IsOpen && HasCalendarDays(hub.LastQuery, 8), "type the start and pick the end");
         }
         finally { window.Close(); }
     }
+
+    private static bool HasCalendarDays(UsageDashboardQuery? query, int days) =>
+        query is { From: { } start, To: { } end } &&
+        (end.LocalDateTime.Date - start.LocalDateTime.Date).Days == days;
 
     private static void VerifyAdaptiveDetails()
     {
@@ -1361,7 +1531,7 @@ internal static partial class UsageDashboardChecks
         public readonly Guid FriendCId = Guid.NewGuid();
         public readonly Guid CloneId = Guid.NewGuid();
         public readonly Guid ArchivedId = Guid.NewGuid();
-        public readonly DateOnly HighlightDay = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-2).Date);
+        public readonly DateOnly HighlightDay = DateOnly.FromDateTime(DateTime.Today.AddDays(-2));
 
         public UsageDashboardQuery? LastQuery;
         public int QueriesCount;
@@ -1843,7 +2013,7 @@ internal static partial class UsageDashboardChecks
                 Friends = friends,
                 ByModel = models,
                 ByDay = FilterSyntheticDays && query.From is { } start && query.To is { } end
-                    ? days.Where(d => d.Date >= DateOnly.FromDateTime(start.UtcDateTime) && d.Date < DateOnly.FromDateTime(end.UtcDateTime)).ToList()
+                    ? days.Where(d => d.Date >= DateOnly.FromDateTime(start.LocalDateTime) && d.Date < DateOnly.FromDateTime(end.LocalDateTime)).ToList()
                     : days,
                 Performance = new UsageDashboardPerformanceView
                 {
@@ -2129,7 +2299,7 @@ internal static partial class UsageDashboardChecks
                 ],
                 ByDay =
                 [
-                    new RequestUsageGroup { Date = DateOnly.FromDateTime(now.UtcDateTime), Totals = combinedTotals }
+                    new RequestUsageGroup { Date = DateOnly.FromDateTime(now.LocalDateTime), Totals = combinedTotals }
                 ],
                 Rows = pagedRows,
                 Offset = query.Offset,
@@ -2508,8 +2678,9 @@ internal static partial class UsageDashboardChecks
             var undatedRow = reqVm.RequestRows[0];
             Assert(undatedRow.TimeText == "—"
                 && undatedRow.TimeTooltip.Contains("occurred_at: 未知", StringComparison.Ordinal)
-                && undatedRow.TimeTooltip.Contains("started_at: 2026-12-10 14:01:02 UTC", StringComparison.Ordinal)
-                && undatedRow.TimeTooltip.Contains("observed_at: 2026-12-10 14:02:03 UTC", StringComparison.Ordinal),
+                && undatedRow.TimeTooltip.Contains($"started_at: {new DateTimeOffset(2026, 12, 10, 14, 1, 2, TimeSpan.Zero).ToLocalTime():yyyy-MM-dd HH:mm:ss}", StringComparison.Ordinal)
+                && undatedRow.TimeTooltip.Contains($"observed_at: {new DateTimeOffset(2026, 12, 10, 14, 2, 3, TimeSpan.Zero).ToLocalTime():yyyy-MM-dd HH:mm:ss}", StringComparison.Ordinal)
+                && !undatedRow.TimeTooltip.Contains("UTC", StringComparison.Ordinal),
                 $"Undated row leaked fallback time or missed explicit sources: text='{undatedRow.TimeText}', tip='{undatedRow.TimeTooltip}'");
             Assert(undatedRow.DurationText == "—"
                 && undatedRow.TtftText == "—"
@@ -2658,7 +2829,7 @@ internal static partial class UsageDashboardChecks
         Drain();
     }
 
-    private static void SaveWindow(Window window, string folder, string name, ComboBox? openPicker = null)
+    private static void SaveWindow(Window window, string folder, string name, FrameworkElement? openPicker = null)
     {
         if (window.ActualWidth < 1 || window.ActualHeight < 1) return;
         Directory.CreateDirectory(folder);
@@ -2672,12 +2843,21 @@ internal static partial class UsageDashboardChecks
         // field in off-screen captures without capturing any other desktop windows.
         if (openPicker is not null)
         {
-            var popup = (Popup)openPicker.Template.FindName("PART_Popup", openPicker);
+            var popup = openPicker is ComboBox combo
+                ? (Popup)combo.Template.FindName("PART_Popup", combo)
+                : (Popup)window.FindName("DatePopup");
             var list = (FrameworkElement)popup.Child;
-            var position = openPicker.TranslatePoint(new Point(0, openPicker.ActualHeight), window);
+            var position = openPicker.TranslatePoint(new Point(0, openPicker.ActualHeight + popup.VerticalOffset), window);
             var layer = new DrawingVisual();
+            // Keep the popup at its measured size when a previously shown month is collapsed.
+            var brush = new VisualBrush(list);
+            if (list is UsageDateRangePicker)
+            {
+                brush.ViewboxUnits = BrushMappingMode.Absolute;
+                brush.Viewbox = new Rect(list.RenderSize);
+            }
             using (var drawing = layer.RenderOpen())
-                drawing.DrawRectangle(new VisualBrush(list), null, new Rect(position, list.RenderSize));
+                drawing.DrawRectangle(brush, null, new Rect(position, list.RenderSize));
             bitmap.Render(layer);
         }
         var encoder = new PngBitmapEncoder();

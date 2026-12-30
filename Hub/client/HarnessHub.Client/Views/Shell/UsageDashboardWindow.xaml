@@ -68,34 +68,6 @@
             </Setter>
         </Style>
 
-        <Style x:Key="CompactIconAction" TargetType="ButtonBase">
-            <Setter Property="Width" Value="32" />
-            <Setter Property="Height" Value="32" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderBrush" Value="Transparent" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ButtonBase">
-                        <Border x:Name="Box" CornerRadius="8" Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Opacity" Value="0.45" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
         <Style x:Key="LedgerMetricButton" TargetType="RadioButton">
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
             <Setter Property="Cursor" Value="Hand"/>
@@ -268,152 +240,107 @@
         <Grid x:Name="RootLayoutGrid" controls:ChartHover.IsOverlayHost="True">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <Border x:Name="FilterCard" Grid.Row="0" Panel.ZIndex="10"
-                    Background="{DynamicResource Brush.Surface.Card}"
-                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1">
-                <StackPanel>
+            <Border Grid.Row="0" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1">
+                <Border x:Name="TitleBar" Style="{StaticResource Secondary.CaptionBar}" BorderThickness="0" VerticalAlignment="Center" Background="{DynamicResource Brush.Surface.Card}"
+                        behaviors:WindowDrag.IsEnabled="True">
                     <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/>
-                        </Grid.RowDefinitions>
-                        <Border x:Name="TitleBar" Style="{StaticResource Secondary.CaptionBar}" BorderThickness="0" VerticalAlignment="Center" Background="{DynamicResource Brush.Surface.Card}"
-                                behaviors:WindowDrag.IsEnabled="True">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
 
-                                <ContentControl x:Name="WindowTitleBadge" Grid.Column="0" Style="{StaticResource Secondary.CaptionTitle}" HorizontalAlignment="Left"
-                                            Content="{loc:T Usage.0269}" behaviors:HubWindowChrome.TitleIcon="BarChart"
-                                                    AutomationProperties.HelpText="{Binding DashboardInfoTooltip}" />
+                        <ContentControl x:Name="WindowTitleBadge" Grid.Column="0" Style="{StaticResource Secondary.CaptionTitle}" HorizontalAlignment="Left"
+                                    Content="{loc:T Usage.0269}" behaviors:HubWindowChrome.TitleIcon="BarChart"
+                                    AutomationProperties.HelpText="{Binding DashboardInfoTooltip}" />
 
-                                <StackPanel x:Name="WindowCaptionButtons" Grid.Column="1" Orientation="Horizontal"
-                                            VerticalAlignment="Stretch" AutomationProperties.Name="{loc:T Ui.0122}">
-                                    <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="&#xE921;" Click="OnMinimizeClick"
-                                            VerticalAlignment="Center" ToolTip="{loc:T Ui.0123}" AutomationProperties.Name="{loc:T Ui.0123}" />
-                                    <Button x:Name="MaximizeButton" Click="OnMaximizeClick" VerticalAlignment="Center">
-                                        <Button.Style>
-                                            <Style TargetType="Button" BasedOn="{StaticResource CaptionButton}">
-                                                <Setter Property="Content" Value="&#xE922;" />
-                                                <Setter Property="ToolTip" Value="{loc:T Ui.0124}" />
-                                                <Setter Property="AutomationProperties.Name" Value="{loc:T Ui.0124}" />
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Maximized">
-                                                        <Setter Property="Content" Value="&#xE923;" />
-                                                        <Setter Property="ToolTip" Value="{loc:T Ui.0125}" />
-                                                        <Setter Property="AutomationProperties.Name" Value="{loc:T Ui.0125}" />
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </Button.Style>
-                                    </Button>
-                                    <Button x:Name="CloseButton" Style="{StaticResource CaptionCloseButton}" Content="&#xE8BB;" Click="OnCloseClick"
-                                            VerticalAlignment="Center" ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}" />
-                                </StackPanel>
-                            </Grid>
-                        </Border>
-                        <Grid x:Name="ToolbarGrid" behaviors:ScopedPalette.Key="Palette.Usage" Grid.Row="1" VerticalAlignment="Center">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-
-                            <Grid x:Name="ScopeHost" VerticalAlignment="Center" Margin="0,0,12,0">
-                                <TextBlock x:Name="LedgerRangeText" Margin="0,0,5,0" Text="{Binding LedgerRange}" FontSize="12"
-                                           Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
-                                           Visibility="{Binding HasLedgerDay, Converter={StaticResource CollapsedWhen}}"/>
-                                <Button x:Name="ClearLedgerDay" Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Click="OnClearDay"
-                                        Background="{DynamicResource Brush.AccentSoft}" Foreground="{DynamicResource Brush.AccentStrong}"
-                                        Padding="10,4" AutomationProperties.Name="{loc:T Usage.Ledger.DayClear}"
-                                        Visibility="{Binding HasLedgerDay, Converter={StaticResource VisibleWhen}}">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="{Binding LedgerDayText}" FontSize="12" VerticalAlignment="Center"/>
-                                        <controls:HubIcon Kind="Close" Width="14" Height="14" Margin="8,0,0,0"/>
-                                    </StackPanel>
-                                </Button>
-                            </Grid>
-                            <Grid x:Name="FilterWrapPanel" Grid.Column="1" HorizontalAlignment="Right" Width="485" VerticalAlignment="Center">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="1.16*" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="1.15*" />
-                                </Grid.ColumnDefinitions>
-                                <ComboBox x:Name="TimePresetSelector" Style="{StaticResource DashboardFilter}"
-                                          controls:ComboBoxFilter.SearchHint="{loc:T Usage.Search.Period}"
-                                          ItemsSource="{Binding TimePresetOptions, Converter={StaticResource PickerListView}}" SelectedItem="{Binding SelectedTimePresetOption}"
-                                          AutomationProperties.Name="{loc:T Usage.0276}" />
-                                <ComboBox x:Name="FriendSelector" Grid.Column="1" Style="{StaticResource DashboardFilter}"
-                                          controls:ComboBoxFilter.SearchHint="{loc:T Usage.Search.Friend}"
-                                          ItemsSource="{Binding FriendOptions, Converter={StaticResource PickerListView}}" SelectedItem="{Binding SelectedFriend}"
-                                          AutomationProperties.Name="{loc:T Usage.0277}" />
-                                <ComboBox x:Name="ModelSelector" Grid.Column="2" Style="{StaticResource DashboardFilter}" Margin="0"
-                                          controls:ComboBoxFilter.SearchHint="{loc:T Usage.Search.Model}"
-                                          ItemsSource="{Binding ModelOptions, Converter={StaticResource PickerListView}}" SelectedItem="{Binding SelectedModelOption}"
-                                          ToolTip="{Binding ModelSelectorFullTooltip}"
-                                          AutomationProperties.Name="{loc:T Usage.0073}" AutomationProperties.HelpText="{Binding ModelSelectorFullTooltip}" />
-                            </Grid>
-                            <ComboBox x:Name="CurrencySelector" Grid.Column="2" Width="100" Margin="9,0,0,0" Style="{StaticResource DashboardFilter}"
-                                      controls:ComboBoxFilter.SearchHint="{loc:T Usage.Search.Currency}"
-                                      ItemsSource="{Binding DisplayCurrencyOptions, Converter={StaticResource PickerListView}}" SelectedItem="{Binding SelectedDisplayCurrency, Mode=TwoWay}"
-                                      AutomationProperties.Name="{loc:T Usage.0287}" ToolTip="{Binding ExchangeRateTooltip}" />
-                        </Grid>
-
-                    </Grid>
-                    <StackPanel x:Name="ToolbarPanel" Margin="18,0">
-                        <!-- 当前生效的非默认筛选状态提示（默认态完全折叠，零干扰） -->
-                        <DockPanel x:Name="ActiveFilterBar" Margin="0,3,0,6"
-                                   Visibility="{Binding HasActiveFilterSummary, Converter={StaticResource VisibleWhen}}">
-                            <Button x:Name="ResetFiltersButton" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="{loc:T Usage.0283}" FontSize="12"
-                                    Padding="6,1" MinHeight="20" Command="{Binding ResetFiltersCommand}"
-                                    Foreground="{DynamicResource Brush.AccentStrong}" AutomationProperties.Name="{loc:T Usage.0284}" />
-                            <DockPanel LastChildFill="True" VerticalAlignment="Center">
-                                <TextBlock DockPanel.Dock="Left" Text="{loc:T Usage.0285}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                                <TextBlock Text="{Binding ActiveFilterSummaryText}" FontSize="12" TextTrimming="CharacterEllipsis"
-                                           Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
-                            </DockPanel>
-                        </DockPanel>
-
-                        <StackPanel x:Name="DateRangeEditor" Margin="0,4,0,8" Visibility="{Binding IsCustomUtc, Converter={StaticResource VisibleWhen}}">
-                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,2">
-                                    <TextBox x:Name="CustomFromBox" Style="{StaticResource FormTextBox}" Width="111" Padding="6,3" MinHeight="30"
-                                             Text="{Binding CustomFromText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{loc:T Usage.0291}" />
-                                    <Button x:Name="PickFromButton" Style="{StaticResource CompactIconAction}" Width="25" Height="30"
-                                            Click="OnPickDate" AutomationProperties.Name="{loc:T Usage.0291}" ToolTip="{loc:T Usage.0291}">
-                                        <controls:HubIcon Kind="ChevronDown" Width="13" Height="13" />
-                                    </Button>
-                                    <TextBlock Text="–" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="5,0" />
-                                    <TextBox x:Name="CustomToBox" Style="{StaticResource FormTextBox}" Width="111" Padding="6,3" MinHeight="30"
-                                             Text="{Binding CustomToText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{loc:T Usage.0292}" />
-                                    <Button x:Name="PickToButton" Style="{StaticResource CompactIconAction}" Width="25" Height="30"
-                                            Click="OnPickDate" AutomationProperties.Name="{loc:T Usage.0292}" ToolTip="{loc:T Usage.0292}">
-                                        <controls:HubIcon Kind="ChevronDown" Width="13" Height="13" />
-                                    </Button>
-                                    <Button x:Name="ApplyDatesButton" Style="{StaticResource CardSecondaryButton}" Content="{loc:T Chat.0359}" MinHeight="30" Padding="8,3"
-                                            Command="{Binding ApplyCustomRangeCommand}" Margin="6,0,0,0" AutomationProperties.Name="{loc:T Usage.0293}" />
-                                </WrapPanel>
-
-                            <Popup x:Name="DatePopup" StaysOpen="False" Placement="Bottom" AllowsTransparency="True">
-                                <Calendar x:Name="RangeCalendar" SelectionMode="SingleDate" SelectedDatesChanged="OnDatePicked"
-                                          Background="{DynamicResource Brush.Surface.Card}" Foreground="{DynamicResource Brush.Text}" />
-                            </Popup>
-                            <TextBlock Text="{Binding ValidationError}" Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" FontSize="12" Margin="2,4,0,0"
-                                       Visibility="{Binding HasValidationError, Converter={StaticResource VisibleWhen}}" />
+                        <TextBlock x:Name="LedgerRangeText" Grid.Column="1" Margin="0,0,8,0" HorizontalAlignment="Left" Text="{Binding LedgerRange}"
+                                   ToolTip="{Binding LedgerRange}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        <StackPanel x:Name="WindowCaptionButtons" Grid.Column="2" Orientation="Horizontal"
+                                    VerticalAlignment="Stretch" AutomationProperties.Name="{loc:T Ui.0122}">
+                            <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="&#xE921;" Click="OnMinimizeClick"
+                                    Height="Auto" VerticalAlignment="Stretch" ToolTip="{loc:T Ui.0123}" AutomationProperties.Name="{loc:T Ui.0123}" />
+                            <Button x:Name="MaximizeButton" Click="OnMaximizeClick" Height="Auto" VerticalAlignment="Stretch">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource CaptionButton}">
+                                        <Setter Property="Content" Value="&#xE922;" />
+                                        <Setter Property="ToolTip" Value="{loc:T Ui.0124}" />
+                                        <Setter Property="AutomationProperties.Name" Value="{loc:T Ui.0124}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Maximized">
+                                                <Setter Property="Content" Value="&#xE923;" />
+                                                <Setter Property="ToolTip" Value="{loc:T Ui.0125}" />
+                                                <Setter Property="AutomationProperties.Name" Value="{loc:T Ui.0125}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                            <Button x:Name="CloseButton" Style="{StaticResource CaptionCloseButton}" Content="&#xE8BB;" Click="OnCloseClick"
+                                    Height="Auto" VerticalAlignment="Stretch" ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}" />
                         </StackPanel>
-                    </StackPanel>
-                </StackPanel>
+                    </Grid>
+                </Border>
             </Border>
 
-            <ScrollViewer x:Name="DashboardScroll" Grid.Row="1" behaviors:ScopedPalette.Key="Palette.Usage"
+            <StackPanel x:Name="DashboardFilters" Grid.Row="1" Margin="18,10,18,0" behaviors:ScopedPalette.Key="Palette.Usage">
+                <WrapPanel x:Name="FilterWrapPanel">
+                    <Button x:Name="TimePresetSelector" Width="202" Height="32" Margin="0,0,7,6" Padding="10,0"
+                            Style="{StaticResource CardSecondaryButton}" Click="OnOpenDateRange" BorderBrush="{DynamicResource Brush.Border}"
+                            ToolTip="{Binding TimeWindowBadge}" AutomationProperties.Name="{loc:T Usage.0276}"
+                            AutomationProperties.HelpText="{Binding TimeWindowBadge}">
+                        <DockPanel Width="182">
+                            <controls:HubIcon DockPanel.Dock="Right" Kind="ChevronDown" Width="13" Height="13" Margin="6,0,0,0" />
+                            <TextBlock Text="{Binding TimeWindowBadge}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        </DockPanel>
+                    </Button>
+                    <ComboBox x:Name="FriendSelector" Width="145" Margin="0,0,7,6" Style="{StaticResource DashboardFilter}"
+                              controls:ComboBoxFilter.SearchHint="{loc:T Usage.Search.Friend}"
+                              ItemsSource="{Binding FriendOptions, Converter={StaticResource PickerListView}}" SelectedItem="{Binding SelectedFriend}"
+                              AutomationProperties.Name="{loc:T Usage.0277}" />
+                    <ComboBox x:Name="ModelSelector" Width="170" Margin="0,0,7,6" Style="{StaticResource DashboardFilter}"
+                              controls:ComboBoxFilter.SearchHint="{loc:T Usage.Search.Model}"
+                              ItemsSource="{Binding ModelOptions, Converter={StaticResource PickerListView}}" SelectedItem="{Binding SelectedModelOption}"
+                              ToolTip="{Binding ModelSelectorFullTooltip}"
+                              AutomationProperties.Name="{loc:T Usage.0073}" AutomationProperties.HelpText="{Binding ModelSelectorFullTooltip}" />
+                    <ComboBox x:Name="CurrencySelector" Width="100" Margin="0,0,7,6" Style="{StaticResource DashboardFilter}"
+                              controls:ComboBoxFilter.SearchHint="{loc:T Usage.Search.Currency}"
+                              ItemsSource="{Binding DisplayCurrencyOptions, Converter={StaticResource PickerListView}}" SelectedItem="{Binding SelectedDisplayCurrency, Mode=TwoWay}"
+                              AutomationProperties.Name="{loc:T Usage.0287}" ToolTip="{Binding ExchangeRateTooltip}" />
+                    <Button x:Name="ClearLedgerDay" Margin="0,0,0,6" Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Click="OnClearDay"
+                            Background="{DynamicResource Brush.AccentSoft}" Foreground="{DynamicResource Brush.AccentStrong}"
+                            Padding="10,4" AutomationProperties.Name="{loc:T Usage.Ledger.DayClear}"
+                            Visibility="{Binding HasLedgerDay, Converter={StaticResource VisibleWhen}}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding LedgerDayText}" FontSize="12" VerticalAlignment="Center"/>
+                            <controls:HubIcon Kind="Close" Width="14" Height="14" Margin="8,0,0,0"/>
+                        </StackPanel>
+                    </Button>
+                </WrapPanel>
+                <Popup x:Name="DatePopup" StaysOpen="False" PlacementTarget="{Binding ElementName=TimePresetSelector}"
+                       Placement="Bottom" VerticalOffset="4" AllowsTransparency="True" Opened="OnDatePopupOpened">
+                    <shell:UsageDateRangePicker x:Name="DatePicker" Dismissed="OnDateRangeDismissed" />
+                </Popup>
+                <!-- 当前生效的非默认筛选状态提示（默认态完全折叠，零干扰） -->
+                <DockPanel x:Name="ActiveFilterBar" Margin="0,3,0,6"
+                           Visibility="{Binding HasActiveFilterSummary, Converter={StaticResource VisibleWhen}}">
+                    <Button x:Name="ResetFiltersButton" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="{loc:T Usage.0283}" FontSize="12"
+                            Padding="6,1" MinHeight="20" Command="{Binding ResetFiltersCommand}"
+                            Foreground="{DynamicResource Brush.AccentStrong}" AutomationProperties.Name="{loc:T Usage.0284}" />
+                    <DockPanel LastChildFill="True" VerticalAlignment="Center">
+                        <TextBlock DockPanel.Dock="Left" Text="{loc:T Usage.0285}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding ActiveFilterSummaryText}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                   Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
+                    </DockPanel>
+                </DockPanel>
+            </StackPanel>
+
+            <ScrollViewer x:Name="DashboardScroll" Grid.Row="2" behaviors:ScopedPalette.Key="Palette.Usage"
                           Background="{DynamicResource Brush.Surface.ReadingSolid}" Foreground="{DynamicResource Brush.Text}" Style="{StaticResource PageScrollViewer}"
                           VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                           Visibility="{Binding IsRequestsTab, Converter={StaticResource CollapsedWhen}}">
@@ -461,29 +388,29 @@
                                     <Border BorderThickness="1,0,0,0" BorderBrush="{DynamicResource Brush.BorderHairline}"/>
                                     <Border BorderThickness="1,0,0,0" BorderBrush="{DynamicResource Brush.BorderHairline}"/>
                                 </UniformGrid>
-                                <UniformGrid x:Name="LedgerMetrics" Columns="4" Margin="4,6" KeyboardNavigation.DirectionalNavigation="Cycle">
+                                <UniformGrid x:Name="LedgerMetrics" Columns="4" Margin="4,4" KeyboardNavigation.DirectionalNavigation="Cycle">
                                     <RadioButton x:Name="Metric0" Tag="tokens" GroupName="UsageMetric" Style="{StaticResource LedgerMetricButton}"
                                                  DataContext="{Binding LedgerTokens}" AutomationProperties.Name="{Binding Title}"
                                                  Checked="OnMetricChecked"/>
-                                    <RadioButton x:Name="Metric1" Tag="cost" GroupName="UsageMetric" Style="{StaticResource LedgerMetricButton}"
+                                    <RadioButton x:Name="Metric1" Tag="rate" GroupName="UsageMetric" Style="{StaticResource LedgerMetricButton}"
+                                                 DataContext="{Binding LedgerCache}" AutomationProperties.Name="{Binding Title}"
+                                                 Checked="OnMetricChecked"/>
+                                    <RadioButton x:Name="Metric2" Tag="cost" GroupName="UsageMetric" Style="{StaticResource LedgerMetricButton}"
                                                  DataContext="{Binding LedgerEstimate}" AutomationProperties.Name="{Binding Title}"
                                                  Checked="OnMetricChecked"/>
-                                    <RadioButton x:Name="Metric2" Tag="turns" GroupName="UsageMetric" Style="{StaticResource LedgerMetricButton}"
+                                    <RadioButton x:Name="Metric3" Tag="turns" GroupName="UsageMetric" Style="{StaticResource LedgerMetricButton}"
                                                  DataContext="{Binding LedgerTurns}" AutomationProperties.Name="{Binding Title}"
-                                                 Checked="OnMetricChecked"/>
-                                    <RadioButton x:Name="Metric3" Tag="rate" GroupName="UsageMetric" Style="{StaticResource LedgerMetricButton}"
-                                                 DataContext="{Binding LedgerCache}" AutomationProperties.Name="{Binding Title}"
                                                  Checked="OnMetricChecked"/>
                                 </UniformGrid>
                             </Grid>
                             <shell:UsageActivityView x:Name="ActivityView"/>
                         </StackPanel>
                     </Border>
-                    <shell:UsageQuotaGrid x:Name="QuotaGrid" Margin="0,10,0,0"/>
-                    <Border x:Name="LedgerCard" Style="{StaticResource SurfacePanel}" Padding="16,9,16,8" Margin="0,10,0,0"
+                    <shell:UsageQuotaGrid x:Name="QuotaGrid" Margin="0,7,0,0"/>
+                    <Border x:Name="LedgerCard" Style="{StaticResource SurfacePanel}" Padding="16,9,16,8" Margin="0,7,0,0"
                             Visibility="{Binding HasChartContent, Converter={StaticResource VisibleWhen}}">
                         <StackPanel>
-                            <DockPanel Margin="2,0,2,8">
+                            <DockPanel Margin="2,0,2,6">
                                 <TextBlock DockPanel.Dock="Left" Text="{loc:T Usage.Ledger.Title}" FontSize="16" FontWeight="SemiBold"/>
                                 <TextBlock Text="{loc:T Usage.0295}" HorizontalAlignment="Right" VerticalAlignment="Center"
                                            Visibility="{Binding LedgerDayLoading, Converter={StaticResource VisibleWhen}}" Foreground="{DynamicResource Brush.TextMuted}"/>
@@ -527,15 +454,15 @@
                     </DockPanel>
                 </StackPanel>
             </ScrollViewer>
-                <shell:UsageDashboardRequestsView x:Name="RequestsViewHost" Grid.Row="1" Margin="16,0,16,16"
+            <shell:UsageDashboardRequestsView x:Name="RequestsViewHost" Grid.Row="2" Margin="16,4,16,16"
                                                   Visibility="{Binding IsRequestsTab, Converter={StaticResource VisibleWhen}}" />
-            <Canvas x:Name="TooltipOverlayCanvas" Grid.RowSpan="2" Panel.ZIndex="100" IsHitTestVisible="False" ClipToBounds="True">
+            <Canvas x:Name="TooltipOverlayCanvas" Grid.RowSpan="3" Panel.ZIndex="100" IsHitTestVisible="False" ClipToBounds="True">
                 <controls:ChartTooltipOverlay x:Name="ChartTooltipOverlay" />
             </Canvas>
 
-            <Border Grid.RowSpan="2" Style="{StaticResource SideResizeStrip}" HorizontalAlignment="Left"
+            <Border Grid.RowSpan="3" Style="{StaticResource SideResizeStrip}" HorizontalAlignment="Left"
                     Width="{Binding Path=(WindowChrome.WindowChrome).ResizeBorderThickness.Left, RelativeSource={RelativeSource AncestorType=Window}}" />
-            <Border Grid.RowSpan="2" Style="{StaticResource SideResizeStrip}" HorizontalAlignment="Right"
+            <Border Grid.RowSpan="3" Style="{StaticResource SideResizeStrip}" HorizontalAlignment="Right" Margin="0,40,0,0"
                     Width="{Binding Path=(WindowChrome.WindowChrome).ResizeBorderThickness.Right, RelativeSource={RelativeSource AncestorType=Window}}" />
         </Grid>
     </Border>

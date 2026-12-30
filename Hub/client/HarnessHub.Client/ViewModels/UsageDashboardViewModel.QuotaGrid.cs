@@ -13,11 +13,11 @@ public sealed record UsageQuotaPeriod(
     string Label, string Value, double Ratio, UsageQuotaGridOrder Period, DateTimeOffset? Reset, bool IsInactive)
 {
     public bool HasReset => Reset.HasValue;
-    public string ResetDate => Reset?.UtcDateTime.ToString("yyyy/MM/dd", CultureInfo.InvariantCulture) ?? "";
-    public string ResetTime => Reset?.UtcDateTime.ToString("HH:mm", CultureInfo.InvariantCulture) ?? "";
+    public string ResetText => Reset?.ToLocalTime().ToString("yyyy/MM/dd HH:mm", CultureInfo.InvariantCulture)
+        ?? Loc.T("Usage.Quota.Grid.ResetUnavailable");
     public string AccessibleText => HasReset
-        ? $"{Label} {Value} · {Loc.T("Usage.Quota.Grid.Reset")} · {ResetDate} {ResetTime} UTC"
-        : $"{Label} {Value}";
+        ? $"{Label} {Value} · {Loc.T("Usage.Quota.Grid.Reset")} · {ResetText}"
+        : $"{Label} {Value} · {ResetText}";
 }
 
 public sealed record UsageQuotaPool(

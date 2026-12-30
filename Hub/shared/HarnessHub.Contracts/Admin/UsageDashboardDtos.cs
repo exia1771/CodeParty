@@ -15,6 +15,11 @@ public record UsageDashboardQuery
     [JsonPropertyName("to")]
     public DateTimeOffset? To { get; init; }
 
+    /// <summary>Time zone for calendar-day groups. Omitted queries group by UTC.</summary>
+    [JsonPropertyName("time_zone_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TimeZoneId { get; init; }
+
     [JsonPropertyName("agent_ids")]
     public IReadOnlyList<Guid>? AgentIds { get; init; }
 

@@ -26,9 +26,10 @@ public sealed partial class AdminService
     {
         RequireDesktopAdmin();
         query ??= new();
+        var timeZone = ResolveUsageTimeZone(query.TimeZoneId);
         if (query.From is { } from && query.To is { } to && to <= from)
             throw Fail.Validation("to must be later than from.", "to");
-        if (query.From is { } start && query.To is { } end && end - start > TimeSpan.FromDays(366))
+        if (query.From is { } start && query.To is { } end && UsageRangeTooLong(start, end, query.TimeZoneId, timeZone))
             throw Fail.Validation("A dashboard range may span at most 366 days.", "to");
         if (query.AgentIds is { Count: > 100 })
             throw Fail.Validation("At most 100 friends can be queried at once.", "agent_ids");
@@ -81,7 +82,7 @@ public sealed partial class AdminService
             foreach (var row in rows) total.Add(row);
             foreach (var run in agentRuns) total.AddRun(run.Usage, run.CachePair, run.Provider, run.ModelId, run.StartedAt, run.EndedAt, RunTelemetrySource);
             var byModel = BuildModels(rows, agentRuns);
-            var byDay = BuildDays(rows, agentRuns);
+            var byDay = BuildDays(rows, agentRuns, timeZone);
             var lifetimeView = SumLifetime(group.Select(id => lifetime[id]));
             friends.Add(total.ToFriend(agents[group.Key], lifetimeView, byModel, byDay,
                 rows.Length == 0 ? null : rows.Max(row => row.ReceivedAt)));
@@ -91,7 +92,7 @@ public sealed partial class AdminService
         foreach (var row in entries) all.Add(row);
         foreach (var run in runRows) all.AddRun(run.Usage, run.CachePair, run.Provider, run.ModelId, run.StartedAt, run.EndedAt, RunTelemetrySource);
         var allModels = BuildModels(entries, runRows);
-        var allDays = BuildDays(entries, runRows);
+        var allDays = BuildDays(entries, runRows, timeZone);
 
         var lifetimeTotal = SumLifetime(lifetime.Values);
         var notes = Localization.ServerText.UsageDashboardNotes(unknownDatesExcluded, entries.Count == 0);
@@ -99,6 +100,21 @@ public sealed partial class AdminService
         var view = all.ToView(teamId, query, generatedAt, lifetimeTotal);
         return view with { Friends = friends, ByModel = allModels, ByDay = allDays, Notes = notes };
     }
+
+    private static TimeZoneInfo ResolveUsageTimeZone(string? id)
+    {
+        if (id is null) return TimeZoneInfo.Utc;
+        if (TimeZoneInfo.TryFindSystemTimeZoneById(id, out var timeZone)) return timeZone;
+        throw Fail.Validation("Specify a recognized time zone ID.", "time_zone_id");
+    }
+
+    private static DateOnly UsageDate(DateTimeOffset instant, TimeZoneInfo timeZone) =>
+        DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(instant, timeZone).DateTime);
+
+    private static bool UsageRangeTooLong(DateTimeOffset from, DateTimeOffset to, string? timeZoneId, TimeZoneInfo timeZone) =>
+        timeZoneId is null
+            ? to - from > TimeSpan.FromDays(366)
+            : UsageDate(to.AddTicks(-1), timeZone).DayNumber - UsageDate(from, timeZone).DayNumber >= 366;
 
     private static Guid DashboardSource(Guid id, IReadOnlyDictionary<Guid, Agent> agents, IReadOnlyDictionary<Guid, Guid> cloneSources)
     {
@@ -133,11 +149,12 @@ public sealed partial class AdminService
     }
 
     private static IReadOnlyList<UsageDashboardDayView> BuildDays(
-        IReadOnlyList<ReceiverUsageEntryState> rows, IReadOnlyList<RunUsageRow> runs)
+        IReadOnlyList<ReceiverUsageEntryState> rows, IReadOnlyList<RunUsageRow> runs, TimeZoneInfo timeZone)
     {
         var groups = new Dictionary<string, (DateOnly? Date, TotalsBuilder Builder)>(StringComparer.Ordinal);
-        void Add(string key, DateOnly? date, string source, Action<TotalsBuilder> add)
+        void Add(DateOnly? date, string source, Action<TotalsBuilder> add)
         {
+            var key = date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty;
             if (!groups.TryGetValue(key, out var entry))
             {
                 entry = (date, new TotalsBuilder(source));
@@ -147,15 +164,13 @@ public sealed partial class AdminService
         }
         foreach (var row in rows)
         {
-            var key = row.OccurredAt is { } at ? at.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : string.Empty;
-            Add(key, row.OccurredAt is { } at2 ? DateOnly.FromDateTime(at2.UtcDateTime) : null, LedgerSource,
+            Add(row.OccurredAt is { } at ? UsageDate(at, timeZone) : null, LedgerSource,
                 builder => builder.Add(row));
         }
         foreach (var run in runs)
         {
             var started = run.StartedAt;
-            var key = started.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            Add(key, DateOnly.FromDateTime(started.UtcDateTime), RunTelemetrySource, builder =>
+            Add(UsageDate(started, timeZone), RunTelemetrySource, builder =>
                 builder.AddRun(run.Usage, run.CachePair, run.Provider, run.ModelId, started, run.EndedAt, RunTelemetrySource));
         }
         return groups.OrderBy(pair => pair.Key, StringComparer.Ordinal)
@@ -425,7 +440,7 @@ public sealed partial class AdminService
         public UsageDashboardView ToView(Guid teamId, UsageDashboardQuery query, DateTimeOffset generatedAt,
             IReadOnlyList<UsageDashboardCostSummary> lifetime)
         {
-            var bases = Localization.ServerText.UsageDashboardBases();
+            var bases = Localization.ServerText.UsageDashboardBases(clientTimeZone: query.TimeZoneId is not null);
             return new()
             {
                 TeamId = teamId,

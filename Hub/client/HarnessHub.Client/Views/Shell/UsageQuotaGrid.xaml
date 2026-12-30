@@ -8,7 +8,7 @@
     <UserControl.Resources>
         <DataTemplate x:Key="QuotaPeriod">
             <ToggleButton x:Name="PeriodButton" Margin="0,2" Height="22" Style="{x:Null}" HorizontalAlignment="Stretch"
-                          IsEnabled="{Binding HasReset}" FocusVisualStyle="{StaticResource FocusRing}"
+                          FocusVisualStyle="{StaticResource FocusRing}"
                           AutomationProperties.Name="{Binding AccessibleText}" Checked="ToggleReset" Unchecked="DismissReset">
                 <ToggleButton.Template>
                     <ControlTemplate TargetType="ToggleButton">
@@ -177,9 +177,7 @@
                             <Path Data="M5 1V4M11 1V4M2 6H14M2 3H14V14H2ZM5 9H6M8 9H9M11 9H12M5 11H6M8 11H9"
                                   Width="16" Height="16" Stroke="{DynamicResource Brush.AccentStrong}" StrokeThickness="1.2"
                                   VerticalAlignment="Center" StrokeLineJoin="Round" Margin="0,0,9,0" />
-                            <TextBlock Text="{Binding ResetDate}" FontWeight="SemiBold" Margin="0,0,10,0" />
-                            <TextBlock Text="{Binding ResetTime}" />
-                            <TextBlock Text="UTC" FontSize="11" Margin="4,0,0,0" VerticalAlignment="Bottom" Foreground="{DynamicResource Brush.TextMuted}" />
+                            <TextBlock Text="{Binding ResetText}" FontWeight="SemiBold" />
                         </StackPanel>
                     </Border>
                     <Path x:Name="Tip" Data="M0 0L6 6L12 0" Stroke="{DynamicResource Brush.Border}" Fill="{DynamicResource Brush.Surface.Card}"

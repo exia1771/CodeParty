@@ -19,9 +19,9 @@ public sealed partial class UsageDashboardViewModel
         if (CurrentView is not { } view) return null;
         var dated = view.ByDay.Where(day => !day.DateUnknown && day.Date.HasValue)
             .ToDictionary(day => day.Date!.Value);
-        var start = view.From is { } from ? DateOnly.FromDateTime(from.UtcDateTime)
-            : dated.Count > 0 ? dated.Keys.Min() : DateOnly.FromDateTime(view.GeneratedAt.UtcDateTime);
-        var end = view.To is { } to ? DateOnly.FromDateTime(to.AddTicks(-1).UtcDateTime)
+        var start = view.From is { } from ? DateOnly.FromDateTime(from.LocalDateTime)
+            : dated.Count > 0 ? dated.Keys.Min() : DateOnly.FromDateTime(view.GeneratedAt.LocalDateTime);
+        var end = view.To is { } to ? DateOnly.FromDateTime(to.AddTicks(-1).LocalDateTime)
             : dated.Count > 0 ? dated.Keys.Max() : start;
         var lastSunday = end.DayNumber + (7 - (int)end.DayOfWeek) % 7;
         var length = lastSunday - start.DayNumber + 1;
@@ -33,7 +33,7 @@ public sealed partial class UsageDashboardViewModel
         for (var i = 0; i < pageSize; i++)
         {
             var date = DateOnly.FromDayNumber(pageStart + i);
-            var title = $"{date:yyyy-MM-dd} · UTC";
+            var title = $"{date:yyyy-MM-dd}";
             days[i] = date < start || date > end
                 ? new(date, false, null, title)
                 : dated.TryGetValue(date, out var data)

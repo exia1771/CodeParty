@@ -45,7 +45,7 @@ public enum UsageDashboardTimePreset
     Last7Days,
     Last30Days,
     AllHistory,
-    CustomUtc
+    CustomRange
 }
 
 public enum UsageDailyBarMetric
@@ -291,8 +291,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     private CurrencyConversionResult? summaryConvertedCost;
     private CurrencyConversionResult? summaryConvertedLifetime;
     private (string From, string To)? appliedDates;
-    private string customFromText = DateTime.UtcNow.AddDays(-29).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-    private string customToText = DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    private string customFromText = DateTime.Now.AddDays(-29).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    private string customToText = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     private string? activeModelProvider;
     private string? activeModelId;
     private string? activeModelLabel;
@@ -371,7 +371,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => !IsAnyLoading);
         ResetFiltersCommand = new RelayCommand(() => _ = ResetFiltersAsync());
-        ApplyCustomRangeCommand = new RelayCommand(() => _ = RefreshAsync());
+        ApplyCustomRangeCommand = new RelayCommand(() => TryApplyCustomRange(CustomFromText, CustomToText));
         ViewPeriodCommand = new RelayCommand(() => _ = ViewPeriodAsync());
         ClearPeriodCommand = new RelayCommand(ClearPeriod);
         ClearModelFilterCommand = new RelayCommand(() => _ = SetModelFilterAsync(null, null, null));
@@ -565,7 +565,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         new(UsageDashboardTimePreset.Last7Days, Loc.T("Usage.0066")),
         new(UsageDashboardTimePreset.Last30Days, Loc.T("Usage.0067")),
         new(UsageDashboardTimePreset.AllHistory, Loc.T("Usage.0068")),
-        new(UsageDashboardTimePreset.CustomUtc, Loc.T("Usage.0069"))
+        new(UsageDashboardTimePreset.CustomRange, Loc.T("Usage.0069"))
     ];
 
     private void RefreshLocalizedText()
@@ -582,6 +582,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         OnPropertyChanged(nameof(DailyActivityChartTitle));
         OnPropertyChanged(nameof(PeriodLabel));
         OnPropertyChanged(nameof(TimePresetOptions));
+        OnPropertyChanged(nameof(QuickTimePresetOptions));
         OnPropertyChanged(nameof(SelectedTimePresetOption));
         OnPropertyChanged(nameof(ModelSelectorTooltip));
         OnPropertyChanged(nameof(ModelSelectorFullTooltip));
@@ -612,6 +613,9 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         RefreshRequestLocalizedText();
         RefreshQuotaLocalizedText();
     }
+
+    public IEnumerable<UsageFilterOption<UsageDashboardTimePreset>> QuickTimePresetOptions =>
+        TimePresetOptions.Where(option => option.Value != UsageDashboardTimePreset.CustomRange);
 
     public IReadOnlyList<UsageFilterOption<UsageDashboardDimension>> DimensionOptions => dimensionOptions;
 
@@ -650,7 +654,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     public bool HasLowFrequencyFilters => IsQuotasTab
         ? HasQuotaNonDefaultPrefs
         : IncludeArchived
-            || IsCustomUtc
+            || IsCustomRange
             || HasValidationError
             || !string.Equals(SelectedDisplayCurrency, "CNY", StringComparison.Ordinal);
 
@@ -671,7 +675,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             if (TimePreset == UsageDashboardTimePreset.Today) parts.Add(Loc.T("Usage.TimeTodaySummary"));
             else if (TimePreset == UsageDashboardTimePreset.Last7Days) parts.Add(Loc.T("Usage.0070"));
             else if (TimePreset == UsageDashboardTimePreset.AllHistory) parts.Add(Loc.T("Usage.0068"));
-            else if (IsCustomUtc && appliedDates is { } dates) parts.Add($"UTC {dates.From} ~ {dates.To}");
+            else if (IsCustomRange && appliedDates is { } dates) parts.Add(Loc.F("Usage.0083", dates.From, dates.To));
             if (IncludeArchived) parts.Add(Loc.T("Usage.0071"));
             if (!string.Equals(SelectedDisplayCurrency, "CNY", StringComparison.Ordinal)) parts.Add(SelectedDisplayCurrency);
             return string.Join(" · ", parts);
@@ -903,19 +907,18 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             if (SetProperty(ref timePreset, value))
             {
                 appliedDates = null;
-                if (value == UsageDashboardTimePreset.CustomUtc) IsMoreFiltersOpen = true;
                 OnPropertyChanged(nameof(IsToday));
                 OnPropertyChanged(nameof(IsLast7Days));
                 OnPropertyChanged(nameof(IsLast30Days));
                 OnPropertyChanged(nameof(IsAllHistory));
-                OnPropertyChanged(nameof(IsCustomUtc));
+                OnPropertyChanged(nameof(IsCustomRange));
                 OnPropertyChanged(nameof(SelectedTimePresetOption));
                 OnPropertyChanged(nameof(HasLowFrequencyFilters));
                 OnPropertyChanged(nameof(ShowSecondaryFilterRow));
                 OnPropertyChanged(nameof(TimeWindowBadge));
                 OnPropertyChanged(nameof(ActiveFilterSummaryText));
                 OnPropertyChanged(nameof(HasActiveFilterSummary));
-                if (!suppressFilterReload && value != UsageDashboardTimePreset.CustomUtc)
+                if (!suppressFilterReload && value != UsageDashboardTimePreset.CustomRange)
                 {
                     ValidationError = null;
                     selectedDrilldownKey = null;
@@ -929,7 +932,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     public bool IsLast7Days { get => TimePreset == UsageDashboardTimePreset.Last7Days; set { if (value) TimePreset = UsageDashboardTimePreset.Last7Days; } }
     public bool IsLast30Days { get => TimePreset == UsageDashboardTimePreset.Last30Days; set { if (value) TimePreset = UsageDashboardTimePreset.Last30Days; } }
     public bool IsAllHistory { get => TimePreset == UsageDashboardTimePreset.AllHistory; set { if (value) TimePreset = UsageDashboardTimePreset.AllHistory; } }
-    public bool IsCustomUtc { get => TimePreset == UsageDashboardTimePreset.CustomUtc; set { if (value) TimePreset = UsageDashboardTimePreset.CustomUtc; } }
+    public bool IsCustomRange { get => TimePreset == UsageDashboardTimePreset.CustomRange; set { if (value) TimePreset = UsageDashboardTimePreset.CustomRange; } }
 
     public string CustomFromText
     {
@@ -1031,8 +1034,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         UsageDashboardTimePreset.Last7Days => Loc.T("Usage.0080"),
         UsageDashboardTimePreset.Last30Days => Loc.T("Usage.0081"),
         UsageDashboardTimePreset.AllHistory => Loc.T("Usage.0082"),
-        UsageDashboardTimePreset.CustomUtc when appliedDates is { } dates => Loc.F("Usage.0083", dates.From, dates.To),
-        UsageDashboardTimePreset.CustomUtc => Loc.T("Usage.0069"),
+        UsageDashboardTimePreset.CustomRange when appliedDates is { } dates => Loc.F("Usage.0083", dates.From, dates.To),
+        UsageDashboardTimePreset.CustomRange => Loc.T("Usage.0069"),
         _ => Loc.T("Usage.0084")
     };
 
@@ -1798,7 +1801,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             return;
         }
 
-        if (!TryResolveUtcRange(out var fromUtc, out var toUtc, out var rangeError))
+        if (!TryResolveUsageRange(out var fromUtc, out var toUtc, out var rangeError))
         {
             ValidationError = rangeError;
             return;
@@ -1825,6 +1828,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             {
                 From = fromUtc,
                 To = toUtc,
+                TimeZoneId = TimeZoneInfo.Local.Id,
                 AgentIds = SelectedFriend.AgentId is { } aid ? [aid] : null,
                 ModelProvider = activeModelProvider,
                 ModelId = activeModelId,
@@ -1853,13 +1857,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
                 IReadOnlyList<UsageDashboardModelView>? catalogModels = null;
                 try
                 {
-                    var unfilteredQuery = new UsageDashboardQuery
-                    {
-                        From = fromUtc,
-                        To = toUtc,
-                        AgentIds = query.AgentIds,
-                        IncludeArchived = effectiveIncludeArchived
-                    };
+                    var unfilteredQuery = query with { ModelProvider = null, ModelId = null };
                     var catalogView = await gateway.AdminAsync(admin => admin.GetUsageDashboardAsync(team.TeamId, unfilteredQuery));
                     if (seq != querySequence) return;
                     catalogModels = catalogView.ByModel;
@@ -2122,64 +2120,94 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             && string.Equals(opt.Provider ?? string.Empty, provider ?? string.Empty, StringComparison.Ordinal);
     }
 
-    private bool TryResolveUtcRange(out DateTimeOffset? from, out DateTimeOffset? to, out string? validationMessage)
+    internal bool TryApplyCustomRange(string fromText, string toText)
     {
-        validationMessage = null;
-        var todayUtc = DateTimeOffset.UtcNow.UtcDateTime.Date;
-        switch (TimePreset)
+        if (!TryParseCustomRange(fromText, toText, out _, out _, out var error))
         {
-            case UsageDashboardTimePreset.Today:
-                from = new DateTimeOffset(todayUtc, TimeSpan.Zero);
-                to = new DateTimeOffset(todayUtc.AddDays(1), TimeSpan.Zero);
-                return true;
-            case UsageDashboardTimePreset.Last7Days:
-                from = new DateTimeOffset(todayUtc.AddDays(-6), TimeSpan.Zero);
-                to = new DateTimeOffset(todayUtc.AddDays(1), TimeSpan.Zero);
-                return true;
-            case UsageDashboardTimePreset.Last30Days:
-                from = new DateTimeOffset(todayUtc.AddDays(-29), TimeSpan.Zero);
-                to = new DateTimeOffset(todayUtc.AddDays(1), TimeSpan.Zero);
-                return true;
-            case UsageDashboardTimePreset.AllHistory:
-                from = null;
-                to = null;
-                return true;
-            case UsageDashboardTimePreset.CustomUtc:
-                if (!DateOnly.TryParseExact(CustomFromText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var startDate)
-                    || !DateOnly.TryParseExact(CustomToText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var endDate)
-                    || endDate == DateOnly.MaxValue)
-                {
-                    from = null;
-                    to = null;
-                    validationMessage = Loc.T("Usage.0125");
-                    return false;
-                }
-                if (endDate < startDate)
-                {
-                    from = null;
-                    to = null;
-                    validationMessage = Loc.T("Usage.0126");
-                    return false;
-                }
-                if (endDate.DayNumber - startDate.DayNumber + 1 > 366)
-                {
-                    from = null;
-                    to = null;
-                    validationMessage = Loc.T("Usage.0127");
-                    return false;
-                }
-                appliedDates = (CustomFromText.Trim(), CustomToText.Trim());
-                OnPropertyChanged(nameof(TimeWindowBadge));
-                OnPropertyChanged(nameof(HasActiveFilterSummary));
-                OnPropertyChanged(nameof(ActiveFilterSummaryText));
-                from = new DateTimeOffset(startDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
-                to = new DateTimeOffset(endDate.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
-                return true;
-            default:
-                from = null;
-                to = null;
-                return true;
+            ValidationError = error;
+            return false;
         }
+
+        ValidationError = null;
+        CustomFromText = fromText;
+        CustomToText = toText;
+        TimePreset = UsageDashboardTimePreset.CustomRange;
+        _ = RefreshAsync();
+        return true;
+    }
+
+    internal (string From, string To) GetDateRangeDraft()
+    {
+        ValidationError = null;
+        if (IsAllHistory) return (string.Empty, string.Empty);
+        if (IsCustomRange) return (CustomFromText, CustomToText);
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        return (today.AddDays(1 - PresetCalendarDays).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+    }
+
+    private int PresetCalendarDays => TimePreset switch
+    {
+        UsageDashboardTimePreset.Today => 1,
+        UsageDashboardTimePreset.Last7Days => 7,
+        UsageDashboardTimePreset.Last30Days => 30,
+        _ => 0
+    };
+
+    private bool TryResolveUsageRange(out DateTimeOffset? from, out DateTimeOffset? to, out string? validationMessage)
+    {
+        from = null;
+        to = null;
+        validationMessage = null;
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var timeZone = TimeZoneInfo.Local;
+        if (TimePreset == UsageDashboardTimePreset.CustomRange)
+        {
+            if (!TryParseCustomRange(CustomFromText, CustomToText, out var start, out var end, out validationMessage))
+                return false;
+            from = UsageDayStart(start, timeZone);
+            to = UsageDayStart(end.AddDays(1), timeZone);
+            if (to <= from)
+            {
+                validationMessage = Loc.T("Usage.0126");
+                return false;
+            }
+            appliedDates = (CustomFromText.Trim(), CustomToText.Trim());
+            OnPropertyChanged(nameof(TimeWindowBadge));
+            OnPropertyChanged(nameof(HasActiveFilterSummary));
+            OnPropertyChanged(nameof(ActiveFilterSummaryText));
+            return true;
+        }
+
+        var days = PresetCalendarDays;
+        if (days > 0)
+        {
+            from = UsageDayStart(today.AddDays(1 - days), timeZone);
+            to = UsageDayStart(today.AddDays(1), timeZone);
+        }
+        return true;
+    }
+
+    private static bool TryParseCustomRange(string fromText, string toText, out DateOnly from, out DateOnly to, out string? error)
+    {
+        var startValid = DateOnly.TryParseExact(fromText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out from);
+        var endValid = DateOnly.TryParseExact(toText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out to);
+        error = !startValid || !endValid || to == DateOnly.MaxValue ? Loc.T("Usage.0125")
+            : to < from ? Loc.T("Usage.0126")
+            : to.DayNumber - from.DayNumber >= 366 ? Loc.T("Usage.0127")
+            : null;
+        return error is null;
+    }
+
+    internal static DateTimeOffset UsageDayStart(DateOnly date, TimeZoneInfo timeZone)
+    {
+        var midnight = date.ToDateTime(TimeOnly.MinValue);
+        // Some zones advance the clock at midnight. Start at the first valid minute.
+        while (timeZone.IsInvalidTime(midnight)) midnight = midnight.AddMinutes(1);
+        var offset = timeZone.IsAmbiguousTime(midnight)
+            ? timeZone.GetAmbiguousTimeOffsets(midnight).Max()
+            : timeZone.GetUtcOffset(midnight);
+        return new DateTimeOffset(midnight, offset).ToUniversalTime();
     }
 
     private void ApplyView()
@@ -2463,7 +2491,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
                 IsZeroRecorded = zero,
                 Ratio = ratio,
                 TooltipText = $"{label} · {primaryText}\n{converted.TooltipText}",
-                RichTooltip = BuildRankingRichTooltip(day.DateUnknown ? Loc.T("Usage.0132") : $"{label} (UTC)", statusTag ?? (day.DateUnknown ? Loc.T("Usage.0133") : null), day, converted, null),
+                RichTooltip = BuildRankingRichTooltip(day.DateUnknown ? Loc.T("Usage.0132") : $"{label}", statusTag ?? (day.DateUnknown ? Loc.T("Usage.0133") : null), day, converted, null),
                 DayData = day
             });
         }
@@ -2486,8 +2514,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         DateOnly startDate;
         if (view.From is { } vf && view.To is { } vt)
         {
-            startDate = DateOnly.FromDateTime(vf.UtcDateTime.Date);
-            var inclusiveEnd = DateOnly.FromDateTime(vt.AddTicks(-1).UtcDateTime.Date);
+            startDate = DateOnly.FromDateTime(vf.LocalDateTime.Date);
+            var inclusiveEnd = DateOnly.FromDateTime(vt.AddTicks(-1).LocalDateTime.Date);
             endDate = inclusiveEnd < startDate ? startDate : inclusiveEnd;
         }
         else if (dated.Count > 0)
@@ -2497,12 +2525,12 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         }
         else
         {
-            var today = DateOnly.FromDateTime(DateTime.UtcNow.Date);
+            var today = DateOnly.FromDateTime(DateTime.Now.Date);
             endDate = today;
             startDate = today.AddDays(-27);
         }
 
-        // Align to Monday..Sunday UTC weeks for the full selected/history date range (never truncated at 182 days).
+        // Align to Monday..Sunday weeks for the full selected/history date range (never truncated at 182 days).
         var startDelta = ((int)startDate.DayOfWeek + 6) % 7;
         var gridStart = startDate.AddDays(-startDelta);
         var endDelta = (7 - (((int)endDate.DayOfWeek + 6) % 7 + 1));
@@ -2575,7 +2603,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     {
         if (day is null)
         {
-            var emptyTitle = date is not null ? $"{date:yyyy-MM-dd} (UTC)" : Loc.T("Usage.0132");
+            var emptyTitle = date is not null ? $"{date:yyyy-MM-dd}" : Loc.T("Usage.0132");
             var emptyRich = new ChartTooltipModel(
                 emptyTitle,
                 inRange ? Loc.T("Usage.0135") : Loc.T("Usage.0136"),
@@ -2611,7 +2639,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         var tokenSummary = FormatTokenMetric(Loc.T("Usage.0056"), day.TotalTokens, day.TurnCount, day.RunCount, day.Completeness).PrimaryText;
         var convertedCost = ExchangeRateConverter.ConvertCosts(day.CostByCurrency, zero, day.Completeness, SelectedDisplayCurrency, ExchangeRateSnapshot);
         var costSummary = FormatBarCostLine(convertedCost);
-        var header = dateUnknown ? Loc.T("Usage.0143") : $"{date:yyyy-MM-dd} (UTC)";
+        var header = dateUnknown ? Loc.T("Usage.0143") : $"{date:yyyy-MM-dd}";
         var partialHint = day.Completeness == "partial" ? Loc.T("Usage.0144") : string.Empty;
 
         var levelSwatch = level switch
@@ -2689,7 +2717,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     public string PeriodLabel => SelectedPeriod switch
     {
         { Start: { } start, End: { } end } => Loc.F("Usage.0165", start, end),
-        { Start: { } day } => $"{day:yyyy-MM-dd} (UTC)",
+        { Start: { } day } => $"{day:yyyy-MM-dd}",
         _ => Loc.T("Usage.0237")
     };
 
@@ -2703,7 +2731,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             SelectDateDrilldown(start);
             return;
         }
-        // A weekly point represents the entire clipped UTC interval, even when its first days are empty.
+        // A weekly point represents the entire clipped interval, even when its first days are empty.
         SelectedPeriod = new(start, end);
         selectedDrilldownKey = $"day:{start:yyyy-MM-dd}";
         SelectedDetail = null;
@@ -2727,7 +2755,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         if (period.Start is not { } start) return; // Unknown dates exist only in the all-history list.
         CustomFromText = start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         CustomToText = (period.End ?? start).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        TimePreset = UsageDashboardTimePreset.CustomUtc;
+        TimePreset = UsageDashboardTimePreset.CustomRange;
         IsMoreFiltersOpen = false;
         await RefreshAsync();
     }
@@ -2796,7 +2824,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
     private UsageDrilldownDetail BuildEmptyDayDetail(DateOnly? date) => new(
         Loc.T("Usage.0154"),
-        date is { } d ? $"{d:yyyy-MM-dd} (UTC)" : Loc.T("Usage.0155"),
+        date is { } d ? $"{d:yyyy-MM-dd}" : Loc.T("Usage.0155"),
         Loc.F("Usage.0156", TimeWindowBadge),
         new UsageMetricDisplay(Loc.T("Usage.0157"), "0", null, false, false, true, Loc.T("Usage.0158")),
         new UsageMetricDisplay("0", "0", null, false, false, true, "0"),
@@ -2895,8 +2923,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         DateOnly endDate;
         if (view.From is { } vf && view.To is { } vt)
         {
-            startDate = DateOnly.FromDateTime(vf.UtcDateTime.Date);
-            var inclusiveEnd = DateOnly.FromDateTime(vt.AddTicks(-1).UtcDateTime.Date);
+            startDate = DateOnly.FromDateTime(vf.LocalDateTime.Date);
+            var inclusiveEnd = DateOnly.FromDateTime(vt.AddTicks(-1).LocalDateTime.Date);
             endDate = inclusiveEnd < startDate ? startDate : inclusiveEnd;
         }
         else
@@ -2945,7 +2973,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             return (buckets, startDate, endDate, false, rangeTooltip);
         }
 
-        // Long spans (>120d): aggregate across the FULL range by Monday..Sunday UTC weeks without truncating any history.
+        // Long spans (>120d): aggregate across the FULL range by Monday..Sunday weeks without truncating any history.
         var startDelta = ((int)startDate.DayOfWeek + 6) % 7;
         var cursor = startDate.AddDays(-startDelta);
         while (cursor <= endDate)
@@ -3041,7 +3069,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     {
         var header = b.IsAggregated
             ? Loc.F("Usage.0165", b.Start, b.End)
-            : $"{b.Start:yyyy-MM-dd} (UTC)";
+            : $"{b.Start:yyyy-MM-dd}";
         var rangeSuffix = b.IsAggregated ? $"\n{rangeTooltip}" : string.Empty;
 
         if (!b.HasAnyRecord)
@@ -3099,7 +3127,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             var selected = IsKeyInBucket(selectedDrilldownKey, b.Start, endOpt);
             var header = b.IsAggregated
                 ? Loc.F("Usage.0165", b.Start, b.End)
-                : $"{b.Start:yyyy-MM-dd} (UTC)";
+                : $"{b.Start:yyyy-MM-dd}";
             var rangeSuffix = b.IsAggregated ? $"\n{rangeTooltip}" : string.Empty;
 
             var actVal = showRuns ? (double)b.RunCount : (double)b.TurnCount;
@@ -3297,7 +3325,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             UsageTableScope.Days,
             label,
             d.DateUnknown ? Loc.T("Usage.0133") : null,
-            d.DateUnknown ? Loc.T("Usage.0151") : $"{label} (UTC)",
+            d.DateUnknown ? Loc.T("Usage.0151") : $"{label}",
             d.TotalTokens.Value,
             FormatTableCount(d.TotalTokens.Value),
             total.TooltipText,
@@ -3509,7 +3537,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
             var sparkTitle = b.IsAggregated
                 ? $"{b.Start:yyyy-MM-dd} ~ {b.End:yyyy-MM-dd}"
-                : $"{b.Start:yyyy-MM-dd} (UTC)";
+                : $"{b.Start:yyyy-MM-dd}";
             var sparkBadge = b.IsAggregated ? Loc.T("Usage.0181") : null;
             var tokVal = b.TotalTokens ?? double.NaN;
             tokSpark.Add(tokVal);
@@ -3604,7 +3632,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     {
         var title = b.IsAggregated
             ? $"{b.Start:yyyy-MM-dd} ~ {b.End:yyyy-MM-dd}"
-            : $"{b.Start:yyyy-MM-dd} (UTC)";
+            : $"{b.Start:yyyy-MM-dd}";
         var unsplit = b.HasAnyRecord && b.InputTokens is null && b.OutputTokens is null && b.TotalTokens is > 0;
         var unknown = b.HasAnyRecord && b.InputTokens is null && b.OutputTokens is null && b.TotalTokens is null;
         var badge = b.IsAggregated
@@ -3650,7 +3678,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     {
         var title = b.IsAggregated
             ? $"{b.Start:yyyy-MM-dd} ~ {b.End:yyyy-MM-dd}"
-            : $"{b.Start:yyyy-MM-dd} (UTC)";
+            : $"{b.Start:yyyy-MM-dd}";
         var badge = b.IsAggregated ? Loc.T("Usage.0185") : !b.HasAnyRecord ? Loc.T("Usage.0135") : b.HasPartial ? Loc.T("Usage.0106") : (showRuns ? Loc.T("Usage.0188") : Loc.T("Usage.0100"));
 
         var entries = new List<ChartTooltipEntry>
@@ -3945,7 +3973,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     {
         var costs = BuildCurrencyChips(d.CostByCurrency);
         var zero = IsExplicitZeroUsage(d);
-        var title = d.DateUnknown ? Loc.T("Usage.0237") : $"{d.Date:yyyy-MM-dd} (UTC)";
+        var title = d.DateUnknown ? Loc.T("Usage.0237") : $"{d.Date:yyyy-MM-dd}";
         var sub = d.DateUnknown
             ? Loc.T("Usage.0238")
             : Loc.T("Usage.0239");

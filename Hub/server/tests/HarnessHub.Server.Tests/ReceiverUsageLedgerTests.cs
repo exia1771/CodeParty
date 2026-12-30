@@ -539,6 +539,45 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         Assert.Contains(ranged.Notes, note => note.Contains("no native completion time", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("China Standard Time", 2026, 1, 1, 2025, 12, 31, 16, 0, 24)]
+    [InlineData("America/New_York", 2026, 11, 1, 2026, 11, 1, 4, 0, 25)]
+    public async Task Usage_groups_and_filters_by_the_client_calendar_day(
+        string timeZoneId, int localYear, int localMonth, int localDay,
+        int utcYear, int utcMonth, int utcDay, int utcHour, int utcMinute, int dayHours)
+    {
+        var receiver = await CreateAsync();
+        await Renew(receiver);
+        var date = new DateOnly(localYear, localMonth, localDay);
+        var start = new DateTimeOffset(utcYear, utcMonth, utcDay, utcHour, utcMinute, 0, TimeSpan.Zero);
+        var end = start.AddHours(dayHours);
+        var before = Entry(receiver, "before-day", 1, 1, occurredAt: start.AddTicks(-1));
+        var first = Entry(receiver, "day-start", 2, 2, occurredAt: start);
+        var last = Entry(receiver, "day-end-minus-one", 3, 3, occurredAt: end.AddTicks(-1));
+        var after = Entry(receiver, "after-day", 4, 4, occurredAt: end);
+        await Accept(receiver, before, first, last, after);
+        await AcceptRequests(receiver, Request(before, "before-day", 1, 1, start.AddTicks(-1)),
+            Request(first, "day-start", 2, 2, start), Request(last, "day-end-minus-one", 3, 3, end.AddTicks(-1)),
+            Request(after, "after-day", 4, 4, end));
+
+        var defaultDashboard = await Admin.GetUsageDashboardAsync(receiver.TeamId, new());
+        Assert.Equal(2L, defaultDashboard.ByDay.Single(day => day.Date == DateOnly.FromDateTime(start.UtcDateTime)).TurnCount);
+
+        var dashboard = await Admin.GetUsageDashboardAsync(receiver.TeamId, new() { TimeZoneId = timeZoneId });
+        Assert.Equal(new[] { date.AddDays(-1), date, date.AddDays(1) }, dashboard.ByDay.Select(day => day.Date!.Value));
+        Assert.Equal(2L, dashboard.ByDay[1].TurnCount);
+        Assert.Equal(dashboard.ByDay[1].TotalTokens.Value, Assert.Single(dashboard.Friends).ByDay[1].TotalTokens.Value);
+
+        var selected = await Admin.GetUsageDashboardAsync(receiver.TeamId, new() { TimeZoneId = timeZoneId, From = start, To = end });
+        Assert.Equal(date, Assert.Single(selected.ByDay).Date);
+        Assert.Equal(dashboard.ByDay[1].TotalTokens.Value, selected.TotalTokens.Value);
+        Assert.Equal(2L, selected.TurnCount);
+
+        var requests = await Admin.GetRequestUsageAsync(receiver.TeamId, new() { TimeZoneId = timeZoneId, From = start, To = end });
+        Assert.Equal(date, Assert.Single(requests.ByDay).Date);
+        Assert.Equal(2, requests.Totals.RequestCount);
+    }
+
     [Fact]
     public async Task Model_provider_grouping_and_unknown_model_are_separate()
     {

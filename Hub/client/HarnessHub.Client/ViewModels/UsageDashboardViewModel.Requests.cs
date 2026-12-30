@@ -439,7 +439,7 @@ public sealed partial class UsageDashboardViewModel
             return;
         }
 
-        if (!TryResolveUtcRange(out var fromUtc, out var toUtc, out var rangeError))
+        if (!TryResolveUsageRange(out var fromUtc, out var toUtc, out var rangeError))
         {
             ValidationError = rangeError;
             return;
@@ -474,6 +474,7 @@ public sealed partial class UsageDashboardViewModel
             {
                 From = fromUtc,
                 To = toUtc,
+                TimeZoneId = TimeZoneInfo.Local.Id,
                 AgentIds = SelectedFriend.AgentId is { } aid ? [aid] : null,
                 ModelProvider = activeModelProvider,
                 ModelId = activeModelId,
@@ -756,7 +757,7 @@ public sealed partial class UsageDashboardViewModel
     {
         var entry = row.Entry;
         var timeText = entry.OccurredAt is { } ts
-            ? ts.ToUniversalTime().ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+            ? ts.ToLocalTime().ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
             : "—";
         var timeTooltip = FormatRowTimeTooltip(entry);
 
@@ -927,7 +928,7 @@ public sealed partial class UsageDashboardViewModel
         if (group.Date is { } day)
         {
             var label = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            return (label, null, $"{label} (UTC)");
+            return (label, null, label);
         }
         return (Loc.T("Usage.0133"), Loc.T("Usage.0133"), Loc.T("Usage.0151"));
     }
@@ -1035,11 +1036,11 @@ public sealed partial class UsageDashboardViewModel
         var parts = new List<string>(3)
         {
             entry.OccurredAt is { } o
-                ? $"occurred_at: {o.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC"
+                ? $"occurred_at: {o.ToLocalTime():yyyy-MM-dd HH:mm:ss}"
                 : $"occurred_at: {Loc.T("Update.0057")}"
         };
-        if (entry.StartedAt is { } s) parts.Add($"started_at: {s.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC");
-        if (entry.ObservedAt != default) parts.Add($"observed_at: {entry.ObservedAt.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC");
+        if (entry.StartedAt is { } s) parts.Add($"started_at: {s.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+        if (entry.ObservedAt != default) parts.Add($"observed_at: {entry.ObservedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
         return string.Join(" | ", parts);
     }
 }

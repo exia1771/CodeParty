@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
@@ -65,7 +66,6 @@ internal static partial class UsageDashboardChecks
             Fit(1100, 3, "light");
             var periods = Descendants<ToggleButton>(pools).Where(b => b.Name == "PeriodButton").ToArray();
             Assert(periods.Length == Descendants<QuotaBar>(pools).Count()
-                && periods.Any(b => !b.IsEnabled && b.DataContext is UsageQuotaPeriod { HasReset: false })
                 && periods.Any(b => b.DataContext is UsageQuotaPeriod p && double.IsNaN(p.Ratio) && p.Value == Loc.T("Update.0057")),
                 "missing reset, unknown ratio, or balance bar");
             var first = periods[0];
@@ -74,15 +74,25 @@ internal static partial class UsageDashboardChecks
             Assert(gap >= 4 && Descendants<QuotaBar>(first).Single().ActualWidth > 120
                 && Math.Abs(Descendants<QuotaBar>(first).Single().ActualWidth
                 - Descendants<QuotaBar>(second).Single().ActualWidth) <= 1, "spacing or alignment of adjacent periods");
-            ((IToggleProvider)new ToggleButtonAutomationPeer(second).GetPattern(PatternInterface.Toggle)!).Toggle();
-            Drain();
-            var row = (UsageQuotaPeriod)second.DataContext;
-            var text = string.Join(" ", Descendants<TextBlock>(popup.Child).Select(t => t.Text));
-            Assert(popup.IsOpen && second.IsChecked == true && text == $"{row.ResetDate} {row.ResetTime} UTC",
-                $"UTC reset date popup should omit duration and balance (open {popup.IsOpen}, checked {second.IsChecked}, '{text}')");
-            PopupEscapeChecks.Press(second);
-            Drain();
-            Assert(!popup.IsOpen && second.IsChecked == false && window.IsVisible, "Escape did not dismiss reset date alone");
+            var claude = vm.QuotaPools.Single(pool => pool.Name == "Claude/GPT");
+            var claudeButtons = periods.Where(button => button.DataContext is UsageQuotaPeriod period && claude.Periods.Contains(period)).ToArray();
+            Assert(claudeButtons.Length == 2 && claudeButtons.All(button => button.IsEnabled && button.DataContext is UsageQuotaPeriod { Value: "100%" })
+                && claudeButtons.Count(button => button.DataContext is UsageQuotaPeriod { HasReset: true }) == 1,
+                "Full Claude/GPT quota periods must be clickable with or without a reset date");
+            foreach (var button in claudeButtons)
+            {
+                ((IToggleProvider)new ToggleButtonAutomationPeer(button).GetPattern(PatternInterface.Toggle)!).Toggle();
+                Drain();
+                var row = (UsageQuotaPeriod)button.DataContext;
+                var expected = row.Reset?.ToLocalTime().ToString("yyyy/MM/dd HH:mm", CultureInfo.InvariantCulture)
+                    ?? Loc.T("Usage.Quota.Grid.ResetUnavailable");
+                var text = Descendants<TextBlock>(popup.Child).Single().Text;
+                Assert(popup.IsOpen && button.IsChecked == true && text == expected,
+                    $"Quota reset popup: expected '{expected}', found '{text}'");
+                PopupEscapeChecks.Press(button);
+                Drain();
+                Assert(!popup.IsOpen && button.IsChecked == false && window.IsVisible, "Escape did not dismiss only the reset popup");
+            }
             ((IInvokeProvider)new ButtonAutomationPeer(sort).GetPattern(PatternInterface.Invoke)!).Invoke();
             Drain();
             var entries = sort.ContextMenu.Items.Cast<MenuItem>().ToArray();
@@ -223,9 +233,9 @@ internal static partial class UsageDashboardChecks
                         { Id = "balance", Label = "余额", Kind = "balance", Unit = "currency", Currency = "CNY", Remaining = "12.50", Quality = "reported" }),
                     Source(4, null,
                         Period("5 小时", "91", 3) with { LabelKey = "group_five_hours", LabelSubject = "Gemini" },
-                        Period("本周", "98", 104) with { LabelKey = "group_weekly", LabelSubject = "Gemini" },
+                        Period("本周", null, 104) with { LabelKey = "group_weekly", LabelSubject = "Gemini" },
                         Period("5 小时", "100", 4) with { LabelKey = "group_five_hours", LabelSubject = "Claude/GPT" },
-                        Period("本周", null, 127) with { LabelKey = "group_weekly", LabelSubject = "Claude/GPT", ResetsAt = null },
+                        Period("本周", "100", 127) with { LabelKey = "group_weekly", LabelSubject = "Claude/GPT", ResetsAt = null },
                         new ReceiverQuotaMeter { Id = "ai_credits", Label = "AI 积分", LabelKey = "ai_credits",
                             Kind = "credits", Unit = "credits", Remaining = "0", Quality = "reported" }),
                     Source(5, null)

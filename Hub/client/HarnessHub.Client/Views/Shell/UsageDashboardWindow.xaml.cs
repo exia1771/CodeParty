@@ -1,12 +1,10 @@
 using System.ComponentModel;
-using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
-using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Shell;
 
@@ -67,7 +65,7 @@ public partial class UsageDashboardWindow : Window
             ChartTooltipOverlay.Hide(e.AnchorElement);
             return;
         }
-        var topSafe = FilterCard.ActualHeight + 6d;
+        var topSafe = DashboardScroll.TranslatePoint(new Point(), RootLayoutGrid).Y + 6d;
         ChartTooltipOverlay.Show(e.Tooltip, e.AnchorElement, e.Anchor, TooltipOverlayCanvas, topSafe, e.Placement);
     }
 
@@ -110,11 +108,11 @@ public partial class UsageDashboardWindow : Window
         if (QuotaGrid.ClosePopup()) e.Handled = true;
         else if (DatePopup.IsOpen)
         {
-            DatePopup.IsOpen = false;
+            CloseDateRange();
             e.Handled = true;
         }
         else if (viewModel.HasLedgerDay && Keyboard.FocusedElement is not ComboBox { IsDropDownOpen: true }
-            && !TimePresetSelector.IsDropDownOpen && !ModelSelector.IsDropDownOpen
+            && !ModelSelector.IsDropDownOpen
             && !FriendSelector.IsDropDownOpen && !CurrencySelector.IsDropDownOpen)
         {
             viewModel.SelectLedgerDay(null);
@@ -126,11 +124,10 @@ public partial class UsageDashboardWindow : Window
     {
         if (e.PropertyName == nameof(UsageDashboardViewModel.TimePresetOptions))
         {
-            // Localization replaces all three lists. Restore the selected records after WPF
+            // Localization replaces the picker lists. Restore the selected records after WPF
             // has finished resetting the item collections, including translated “All” rows.
             Dispatcher.InvokeAsync(() =>
             {
-                TimePresetSelector.SelectedIndex = TimePresetSelector.Items.IndexOf(viewModel.SelectedTimePresetOption);
                 FriendSelector.SelectedIndex = FriendSelector.Items.IndexOf(viewModel.SelectedFriend);
                 ModelSelector.SelectedIndex = ModelSelector.Items.IndexOf(viewModel.SelectedModelOption);
             }, System.Windows.Threading.DispatcherPriority.DataBind);
@@ -187,22 +184,9 @@ public partial class UsageDashboardWindow : Window
     {
         var narrow = width < 860;
         RequestsViewHost.ApplyResponsiveMode(width < 900, width < 760);
-        var inline = width >= 1040;
-        var stacked = width < 750;
-        Grid.SetRow(ToolbarGrid, inline ? 0 : 1);
-        ToolbarGrid.Margin = inline ? new Thickness(166, 10, 155, 10)
-            : new Thickness(stacked ? 10 : 18, 0, stacked ? 10 : 18, 7);
-        WindowTitleBadge.Margin = new Thickness(inline ? 23 : 14, 0, 12, 0);
-        WindowTitleBadge.LayoutTransform = inline ? new System.Windows.Media.ScaleTransform(1.23, 1.23)
-            : System.Windows.Media.Transform.Identity;
-        Grid.SetRow(FilterWrapPanel, stacked ? 1 : 0);
-        Grid.SetColumn(FilterWrapPanel, stacked ? 0 : 1);
-        Grid.SetColumnSpan(FilterWrapPanel, stacked ? 3 : 1);
-        FilterWrapPanel.HorizontalAlignment = stacked ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
-        FilterWrapPanel.Width = stacked ? double.NaN : Math.Min(510, width - (inline ? 590 : 330));
-        FilterWrapPanel.Margin = stacked ? new Thickness(0, 5, 0, 0) : default;
-        var inset = stacked ? 10 : Math.Clamp(width * .0225, 16, 34);
-        ScrollContentHost.Margin = new Thickness(inset, 12, inset, 14);
+        var inset = width < 750 ? 10 : Math.Clamp(width * .0225, 16, 34);
+        DashboardFilters.Margin = new Thickness(inset, 10, inset, 0);
+        ScrollContentHost.Margin = new Thickness(inset, 4, inset, 14);
         LedgerMetrics.Columns = width < 805 ? 2 : 4;
         MetricDividers.Visibility = width < 805 ? Visibility.Collapsed : Visibility.Visible;
         if (compact == narrow) return;
@@ -231,25 +215,20 @@ public partial class UsageDashboardWindow : Window
         }
     }
 
-    private void OnPickDate(object sender, RoutedEventArgs e)
+    private void OnOpenDateRange(object sender, RoutedEventArgs e)
     {
-        DatePopup.IsOpen = false;
-        var box = sender == PickFromButton ? CustomFromBox : CustomToBox;
-        DatePopup.PlacementTarget = box;
-        RangeCalendar.DisplayMode = CalendarMode.Month;
-        RangeCalendar.SelectedDate = DateTime.TryParseExact(box.Text.Trim(), "yyyy-MM-dd",
-            CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? date : null;
-        RangeCalendar.DisplayDate = RangeCalendar.SelectedDate ?? DateTime.UtcNow.Date;
+        DatePicker.Prepare(ActualWidth < 610);
         DatePopup.IsOpen = true;
     }
 
-    private void OnDatePicked(object sender, SelectionChangedEventArgs e)
+    private void OnDatePopupOpened(object? sender, EventArgs e) => DatePicker.FocusCurrentDay();
+
+    private void OnDateRangeDismissed(object? sender, EventArgs e) => CloseDateRange();
+
+    private void CloseDateRange()
     {
-        if (!DatePopup.IsOpen || RangeCalendar.SelectedDate is not { } date) return;
-        var text = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        if (DatePopup.PlacementTarget == CustomFromBox) viewModel.CustomFromText = text;
-        else viewModel.CustomToText = text;
         DatePopup.IsOpen = false;
+        TimePresetSelector.Focus();
     }
 
     private void OnMinimizeClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;

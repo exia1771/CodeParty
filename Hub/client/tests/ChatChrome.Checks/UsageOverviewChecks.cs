@@ -105,7 +105,7 @@ internal static class UsageOverviewChecks
             Assert(!pager.IsVisible && calendar.Columns == 7 && calendar.Children.Count % 7 == 0 && bars.Children.Count == 30
                 && calendar.Children.OfType<ToggleButton>().Count(button => button.IsEnabled) == 30
                 && calendar.Children.IndexOf(cell) % 7 == ((int)peak.DayOfWeek + 6) % 7,
-                "Calendar columns must start on Monday and align with the 30 UTC bars");
+                "Calendar columns must start on Monday and align with the 30 local bars");
             Assert(initial.Days.Single(d => d.Date == peak.AddDays(2)) is { Value: 0m, HasRecord: true }
                 && initial.Days.First(d => d.InRange) is { Value: null, HasRecord: false },
                 "A missing date was filled with a reported zero or a recorded zero was discarded");
@@ -246,7 +246,7 @@ internal static class UsageOverviewChecks
         public Guid FriendCId { get; } = Guid.NewGuid();
         public Guid FriendZeroId { get; } = Guid.NewGuid();
         public Guid FriendUnknownId { get; } = Guid.NewGuid();
-        public DateOnly PeakDay { get; } = DateOnly.FromDateTime(DateTime.UtcNow.Date).AddDays(-3);
+        public DateOnly PeakDay { get; } = DateOnly.FromDateTime(DateTime.Today).AddDays(-3);
         public bool ForceCompleteSummary { get; set; }
         public bool WithoutCacheSamples { get; set; }
         private IReadOnlyList<UsageDashboardDayView> periodDays = [];
@@ -294,10 +294,10 @@ internal static class UsageOverviewChecks
 
         private UsageDashboardView BuildView(UsageDashboardQuery query)
         {
-            if (query.From is { } from && query.To == from.AddDays(1))
+            if (query.From is { } from && query.To?.LocalDateTime.Date == from.LocalDateTime.Date.AddDays(1))
             {
                 // A day query has its own totals. Keep the period response for paging and cancellation.
-                var day = periodDays.Single(d => d.Date == DateOnly.FromDateTime(from.UtcDateTime));
+                var day = periodDays.Single(d => d.Date == DateOnly.FromDateTime(from.LocalDateTime));
                 return new UsageDashboardView
                 {
                     TeamId = TeamId, From = query.From, To = query.To, GeneratedAt = DateTimeOffset.UtcNow,

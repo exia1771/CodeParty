@@ -58,11 +58,11 @@ public sealed partial class UsageDashboardViewModel
     public string? LedgerDayError { get; private set; }
     public bool HasLedgerDayError => !string.IsNullOrEmpty(LedgerDayError);
     public bool HasLedgerDay => LedgerDay.HasValue;
-    public string LedgerDayText => LedgerDay?.ToString("yyyy/MM/dd", CultureInfo.InvariantCulture) + " · UTC";
+    public string LedgerDayText => LedgerDay?.ToString("yyyy/MM/dd", CultureInfo.InvariantCulture) ?? string.Empty;
     public string LedgerRange => currentView is { From: { } from, To: { } to }
-        ? from.UtcDateTime.Year == to.UtcDateTime.AddTicks(-1).Year
-            ? $"{from.UtcDateTime:MM/dd} – {to.UtcDateTime.AddTicks(-1):MM/dd} · UTC"
-            : $"{from.UtcDateTime:yyyy/MM/dd} – {to.UtcDateTime.AddTicks(-1):yyyy/MM/dd} · UTC"
+        ? from.LocalDateTime.Year == to.LocalDateTime.AddTicks(-1).Year
+            ? $"{from.LocalDateTime:MM/dd} – {to.LocalDateTime.AddTicks(-1):MM/dd}"
+            : $"{from.LocalDateTime:yyyy/MM/dd} – {to.LocalDateTime.AddTicks(-1):yyyy/MM/dd}"
         : TimeWindowBadge;
     public IReadOnlyList<UsageLedgerRow> LedgerRows { get; private set; } = [];
     public UsageLedgerRow? LedgerTotal { get; private set; }
@@ -134,10 +134,12 @@ public sealed partial class UsageDashboardViewModel
             return;
         }
         LedgerDay = selected;
-        var from = new DateTimeOffset(selected.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
+        var timeZone = TimeZoneInfo.Local;
+        var from = UsageDayStart(selected, timeZone);
+        var to = UsageDayStart(selected.AddDays(1), timeZone);
         dayRequest = new CancellationTokenSource();
         RebuildLedger();
-        _ = LoadLedgerDayAsync(currentView.TeamId, ledgerQuery with { From = from, To = from.AddDays(1) }, dayRequest);
+        _ = LoadLedgerDayAsync(currentView.TeamId, ledgerQuery with { From = from, To = to }, dayRequest);
     }
 
     private void ResetLedgerDay()

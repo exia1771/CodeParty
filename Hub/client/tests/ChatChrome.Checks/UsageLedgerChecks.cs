@@ -67,7 +67,8 @@ internal static partial class UsageDashboardChecks
                 && queries.Count > priorQueries, "F5 reloads usage and quota");
             Assert(refresh.Handled && !vm.IncludeArchived, "F5 must stay local to the current unarchived team");
             var selectors = metrics.Children.OfType<RadioButton>().ToArray();
-            Assert(selectors.Select(button => button.Tag).SequenceEqual(new[] { "tokens", "cost", "turns", "rate" })
+            Assert(selectors.Select(button => button.Tag).SequenceEqual(new[] { "tokens", "rate", "cost", "turns" })
+                && ReferenceEquals(selectors[1].DataContext, vm.LedgerCache)
                 && metrics.Columns == 4 && selectors[0].IsChecked == true, "Missing or misordered metric selectors");
             void CheckCenteredMetrics()
             {
@@ -92,7 +93,7 @@ internal static partial class UsageDashboardChecks
             var bars = (UniformGrid)activity.FindName("Bars");
             var calendar = (UniformGrid)activity.FindName("Calendar");
             Assert(bars.Children.Count == 30 && calendar.Children.OfType<ToggleButton>().Count(b => b.IsEnabled) == 30,
-                "Trend and calendar must display the same 30 UTC days");
+                "Trend and calendar must display the same 30 local days");
             CaptureThemes(window, screenshots);
 
             var queryCount = queries.Count;
@@ -129,16 +130,16 @@ internal static partial class UsageDashboardChecks
 
             var range = vm.LedgerRange;
             var end = queries[0].To!.Value;
-            var lastDay = DateOnly.FromDateTime(end.AddTicks(-1).UtcDateTime);
+            var lastDay = DateOnly.FromDateTime(end.AddTicks(-1).LocalDateTime);
             var lastTile = calendar.Children.OfType<ToggleButton>().Last(b => b.IsEnabled);
             var lastBar = bars.Children.OfType<ToggleButton>().Last();
             ((IToggleProvider)new ToggleButtonAutomationPeer(lastTile).GetPattern(PatternInterface.Toggle)!).Toggle();
             WaitFor(() => vm.LedgerDay == lastDay && !vm.LedgerDayLoading, "calendar day selection");
-            Assert(queries.Count == queryCount + 1 && queries[^1].From == end.AddDays(-1) && queries[^1].To == end
+            Assert(queries.Count == queryCount + 1 && queries[^1].From == UsageDashboardViewModel.UsageDayStart(lastDay, TimeZoneInfo.Local) && queries[^1].To == end
                 && lastBar.IsChecked == true && lastTile.IsChecked == true && vm.IsLast30Days && vm.LedgerRange == range
                 && vm.LedgerTotal is { Tokens: 620_128_500, TurnsText: "111" }
                 && vm.LedgerRows[0].Tokens == 306_105_000 && vm.LedgerTurns?.Value == "111",
-                "Day selection must query a single UTC day and update the cards and ledger without shrinking the charts");
+                "Day selection must query a single local day and update the cards and ledger without shrinking the charts");
             CheckCenteredMetrics();
             if (screenshots is not null) SaveWindow(window, screenshots, "usage-dashboard-day.png");
             ((IToggleProvider)new ToggleButtonAutomationPeer(lastBar).GetPattern(PatternInterface.Toggle)!).Toggle();
@@ -168,6 +169,11 @@ internal static partial class UsageDashboardChecks
             Drain();
             foreach (var name in new[] { "TimePresetSelector", "FriendSelector", "ModelSelector", "CurrencySelector" })
                 AssertHitTarget(window, Find<FrameworkElement>(name));
+            var rangeButton = Find<Button>("TimePresetSelector");
+            var filterRow = Find<WrapPanel>("FilterWrapPanel");
+            Assert(Find<ComboBox>("CurrencySelector").TranslatePoint(new Point(), filterRow).Y
+                > rangeButton.TranslatePoint(new Point(), filterRow).Y,
+                "The four filters must wrap in a 420 DIP window");
             Assert(metrics.Columns == 2 && scroll.ScrollableWidth == 0 && scroll.ScrollableHeight > 0,
                 "The compact dashboard must scroll vertically without overflowing horizontally");
             CheckCenteredMetrics();
@@ -181,7 +187,7 @@ internal static partial class UsageDashboardChecks
             scroll.ScrollToTop();
             AppLocalization.Current.Apply(LanguageChoice.EnUs);
             Drain();
-            foreach (var name in new[] { "TimePresetSelector", "FriendSelector", "ModelSelector" })
+            foreach (var name in new[] { "FriendSelector", "ModelSelector" })
             {
                 var box = Find<ComboBox>(name);
                 AssertHitTarget(window, box);
@@ -189,6 +195,10 @@ internal static partial class UsageDashboardChecks
                 Assert(box.SelectedIndex >= 0 && !string.IsNullOrWhiteSpace(label.Text) && label.Text == box.SelectedItem.ToString(),
                     $"Language switch left {name} without a selection");
             }
+            var dateRange = Find<Button>("TimePresetSelector");
+            AssertHitTarget(window, dateRange);
+            Assert(((TextBlock)((DockPanel)dateRange.Content).Children[1]).Text == vm.TimeWindowBadge,
+                "Language switch failed to refresh the date-range label");
             Assert(vm.LedgerTotal?.Name == "Total" && vm.LedgerEstimate?.Value == "CNY 25809.1",
                 "Changing language failed to relabel the ledger or changed the selected currency");
             if (screenshots is not null) SaveWindow(window, screenshots, "usage-dashboard-narrow-en.png");
@@ -214,8 +224,8 @@ internal static partial class UsageDashboardChecks
     {
         int[] weights = [2, 4, 4, 2, 4, 6, 3, 2, 3, 4, 6, 5, 3, 3, 3, 2, 2, 2, 2, 3, 2, 1, 3, 5, 4, 2, 4, 7, 4, 3];
         var from = query.From!.Value;
-        var start = DateOnly.FromDateTime(from.UtcDateTime);
-        var count = (query.To!.Value - from).Days;
+        var start = DateOnly.FromDateTime(from.LocalDateTime);
+        var count = DateOnly.FromDateTime(query.To!.Value.LocalDateTime).DayNumber - start.DayNumber;
         var days = weights.TakeLast(count).Select((w, i) => new UsageDashboardDayView
         {
             Date = start.AddDays(i), Completeness = "complete",

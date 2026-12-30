@@ -72,16 +72,20 @@ public static partial class ServerText
         return zhNotes;
     }
 
-    public static (string TokenBasis, string DateBasis, string CostBasis) UsageDashboardBases(string? language = null) =>
+    public static (string TokenBasis, string DateBasis, string CostBasis) UsageDashboardBases(string? language = null, bool clientTimeZone = false) =>
         HarnessLanguage.Normalize(language ?? RequestLanguageContext.Current) == HarnessLanguage.ZhCn
             ? (
                 "统计为已上报输入 + 输出 Token；缓存读取与推理输出属于其子集，不会重复累加",
-                "台账以原生轮次完成时间（UTC）为准；Run 来源以开始时间 started_at（UTC）为准；null 表示日期未知",
+                clientTimeZone
+                    ? "台账按轮次完成日期统计，Run 按开始日期统计；缺少时间的数据归入未知日期"
+                    : "台账以原生轮次完成时间（UTC）为准；Run 来源以开始时间 started_at（UTC）为准；null 表示日期未知",
                 "有数据时按接收端单轮估算价格计算；累计估算单独统计"
             )
             : (
                 "reported input + output; cached input and reasoning output are subsets and never added again",
-                "ledger: native turn completion time (UTC); run source: run started_at (UTC); null = unknown date",
+                clientTimeZone
+                    ? "ledger: turn completion date; run: start date; timestamps missing are grouped under unknown date"
+                    : "ledger: native turn completion time (UTC); run source: run started_at (UTC); null = unknown date",
                 "per-turn Receiver price estimate when available; lifetime estimates are separate"
             );
 

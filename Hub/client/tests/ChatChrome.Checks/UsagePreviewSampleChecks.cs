@@ -48,6 +48,18 @@ internal static partial class UsageDashboardChecks
             WindowStartupLocation = WindowStartupLocation.Manual, Left = -18000, Top = 30,
             Width = 1140, Height = 890, ShowActivated = false, ShowInTaskbar = false
         };
+        void CaptureDatePicker(string name)
+        {
+            if (screenshots is null) return;
+            var button = (Button)window.FindName("TimePresetSelector");
+            var popup = (Popup)window.FindName("DatePopup");
+            ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitFor(() => popup.IsOpen && popup.Child is FrameworkElement { IsVisible: true, ActualWidth: > 0 }, "date range popup");
+            SaveWindow(window, screenshots, $"usage-date-picker-{name}.png", button);
+            popup.IsOpen = false;
+            Drain();
+        }
+
         void Capture(string name)
         {
             window.UpdateLayout();
@@ -105,8 +117,8 @@ internal static partial class UsageDashboardChecks
             hub.CustomQueryHandler = query =>
             {
                 firstDay ??= query.From!.Value;
-                var from = (query.From!.Value - firstDay.Value).Days;
-                var to = (query.To!.Value - firstDay.Value).Days;
+                var from = (query.From!.Value.LocalDateTime.Date - firstDay.Value.LocalDateTime.Date).Days;
+                var to = (query.To!.Value.LocalDateTime.Date - firstDay.Value.LocalDateTime.Date).Days;
                 return Task.FromResult(PreviewUsage(hub.TeamId, query, agents, people,
                     points.Where(p => p.Day >= from && p.Day < to).ToArray()));
             };
@@ -129,6 +141,7 @@ internal static partial class UsageDashboardChecks
                 "preview quota grouping, reporting state or percentage bars changed");
             WaitFor(() => Descendants<Avatar>(table).Count(a => a.ImageSource != null) == 5, "five preview avatars");
             Capture("light");
+            CaptureDatePicker("light");
             var friends = (ComboBox)window.FindName("FriendSelector");
             friends.IsDropDownOpen = true;
             WaitFor(() => friends.ItemContainerGenerator.ContainerFromIndex(1) is ComboBoxItem { IsVisible: true },
@@ -148,6 +161,7 @@ internal static partial class UsageDashboardChecks
                 "The default 1140 x 890 sample must include the complete total row");
             SetPalette("Dark");
             Capture("dark");
+            CaptureDatePicker("dark");
             SetPalette("Light");
             var peak = (ToggleButton)bars.Children[27];
             var toggle = (IToggleProvider)new ToggleButtonAutomationPeer(peak).GetPattern(PatternInterface.Toggle)!;
@@ -163,6 +177,13 @@ internal static partial class UsageDashboardChecks
             scroll.ScrollToTop();
             window.Height = 1010;
             Capture("full");
+            if (screenshots != null)
+            {
+                window.Width = 420;
+                window.Height = 760;
+                Drain();
+                CaptureDatePicker("narrow");
+            }
         }
         finally
         {
@@ -246,7 +267,7 @@ internal static partial class UsageDashboardChecks
                 }]
             };
         }).ToArray();
-        var start = DateOnly.FromDateTime(query.From!.Value.UtcDateTime);
+        var start = DateOnly.FromDateTime(query.From!.Value.LocalDateTime);
         return new UsageDashboardView
         {
             TeamId = team, From = query.From, To = query.To, GeneratedAt = DateTimeOffset.UtcNow,
