@@ -21,7 +21,7 @@ using HarnessHub.Contracts.Receivers;
 /// Repeatable real-ChatView acceptance checks for two scrolling semantics regressions:
 ///   1. PrependTimeline history loading must keep the originally visible MessageId realized
 ///      with viewport Y drift &lt;= 1.0 DIP, without triggering end-follow or fake unseen counts.
-///   2. New messages arriving before trailing live FriendActivityBubbleViewModels must:
+///   2. New messages arriving while friends are active must:
 ///      (2A) keep auto-follow pinned at the bottom (including right after return-to-bottom),
 ///      (2B) after an explicit reader scroll-up, keep the visible MessageId anchored (&lt;= 1.0 DIP)
 ///           and increment UnseenCount by exactly +1 per countable message (+0 for tool revisions
@@ -177,7 +177,7 @@ internal static class ScrollSemanticsAcceptanceChecks
 
             // Track diagnostic telemetry without gating on host CPU speed
             var bubblePublishEmpty = 0;
-            foreach (var b in setup.Group.ChatItems.OfType<FriendActivityBubbleViewModel>())
+            foreach (var b in setup.Group.ChatStream.ActiveBubbles)
                 b.PropertyChanged += (_, a) => { if (string.IsNullOrEmpty(a.PropertyName)) bubblePublishEmpty++; };
             var collectionEvents = 0;
             ((INotifyCollectionChanged)setup.Group.ChatItems).CollectionChanged += (_, _) => collectionEvents++;
@@ -423,7 +423,7 @@ internal static class ScrollSemanticsAcceptanceChecks
     }
 
     // -------------------------------------------------------------------------
-    // Scenario 2: New Messages Arriving Before Trailing Live Activity Bubbles
+    // Scenario 2: New Messages Arriving Alongside Live Activity
     //   2A: Return-to-bottom + continuous auto-follow while pinned at bottom
     //   2B: Active user scroll-up -> viewport stays anchored (<=1 DIP) & exact +1 unseen per countable message
     //   2C: Return-to-bottom clears UnseenCount to 0 and keeps following subsequent tail arrivals
@@ -431,7 +431,7 @@ internal static class ScrollSemanticsAcceptanceChecks
     private static async Task<List<string>> VerifyTailMessagesBeforeActivityBubblesAsync(int round)
     {
         var failures = new List<string>();
-        Console.WriteLine("--- Scenario 2: Tail Messages Arriving Before Trailing Activity Bubbles ---");
+        Console.WriteLine("--- Scenario 2: Tail Messages Arriving Alongside Live Activity ---");
         var setup = BuildScenarioGroup(baseMessageCount: 160, activeFriendCount: 4, seedBase: 20000 + round * 1000);
         using var feed = setup.Feed;
         var view = new ChatView { DataContext = new ChatFixture(setup.Group) };
@@ -442,7 +442,7 @@ internal static class ScrollSemanticsAcceptanceChecks
             Height = 820,
             ShowActivated = false,
             ShowInTaskbar = false,
-            Title = $"Scroll semantics acceptance — Tail Before Activity (round {round})"
+            Title = $"Scroll semantics acceptance — Tail With Activity (round {round})"
         };
         window.Show();
         try
@@ -456,16 +456,16 @@ internal static class ScrollSemanticsAcceptanceChecks
             var viewer = Descendants<ScrollViewer>(list).First();
             var newMessagesButton = (Button)view.FindName("NewMessagesButton");
 
-            var trailingBubbles = CountTrailingActivityBubbles(list);
-            Console.WriteLine($"  SETUP: items={list.Items.Count} trailingActivityBubbles={trailingBubbles} followsEnd={ChatScroll.FollowsEnd(list)} bottomGap={BottomGap(viewer):F2}");
-            if (trailingBubbles == 0)
+            var activeBubbles = setup.Group.ChatStream.ActiveBubbles.Count;
+            Console.WriteLine($"  SETUP: items={list.Items.Count} activeBubbles={activeBubbles} followsEnd={ChatScroll.FollowsEnd(list)} bottomGap={BottomGap(viewer):F2}");
+            if (activeBubbles == 0 || list.Items.OfType<FriendActivityBubbleViewModel>().Any())
             {
-                failures.Add("setup precondition failed: no trailing FriendActivityBubbleViewModel at tail of ChatItems");
+                failures.Add("setup precondition failed: expected active member work outside the message list");
                 return failures;
             }
 
             // -----------------------------------------------------------------
-            // Stage 2A: Start scrolled up -> return to bottom -> append 8 new messages before trailing activity bubbles
+            // Stage 2A: Start scrolled up -> return to bottom -> append 8 new messages at the end during live activity
             // -----------------------------------------------------------------
             Console.WriteLine("  [Stage 2A] Return-to-bottom then continuous tail follow before activity bubbles:");
             SignalKey(list, Key.Home);
@@ -536,22 +536,22 @@ internal static class ScrollSemanticsAcceptanceChecks
                 await FlushAsync(viewer, DispatcherPriority.ApplicationIdle);
 
                 var msgIndex = list.Items.IndexOf(incoming);
-                var tailBubblesNow = CountTrailingActivityBubbles(list);
+                var activeBubblesNow = setup.Group.ChatStream.ActiveBubbles.Count;
                 var followsNow = ChatScroll.FollowsEnd(list);
                 var gapNow = BottomGap(viewer);
                 var unseenNow = ChatScroll.GetUnseenCount(list);
 
                 Console.WriteLine($"    k={k} id={incoming.MessageId.Value.ToString()[..8]} idx={msgIndex}/{list.Items.Count - 1} " +
-                    $"trailingBubbles={tailBubblesNow} followsEnd={followsNow} off={viewer.VerticalOffset:F1} scrollH={viewer.ScrollableHeight:F1} " +
+                    $"activeBubbles={activeBubblesNow} followsEnd={followsNow} off={viewer.VerticalOffset:F1} scrollH={viewer.ScrollableHeight:F1} " +
                     $"gap={gapNow:F2} unseen={unseenNow}");
 
-                if (msgIndex < 0 || msgIndex >= list.Items.Count - 1)
-                    failures.Add($"[2A k={k}] expected new message to land before trailing activity bubbles, got index={msgIndex}/{list.Items.Count - 1}");
+                if (msgIndex != list.Items.Count - 1)
+                    failures.Add($"[2A k={k}] expected new message to land at the end during live activity, got index={msgIndex}/{list.Items.Count - 1}");
                 if (!followsNow || gapNow > BottomGapLimitDip || unseenNow != 0)
                 {
                     if (!stage2AFollowBroken)
                     {
-                        failures.Add($"[2A k={k}] lost auto-follow after message before trailing activity bubbles (followsEnd={followsNow}, gap={gapNow:F2} DIP, unseen={unseenNow}, msgIdx={msgIndex}/{list.Items.Count - 1})");
+                        failures.Add($"[2A k={k}] lost auto-follow after message at the end during live activity (followsEnd={followsNow}, gap={gapNow:F2} DIP, unseen={unseenNow}, msgIdx={msgIndex}/{list.Items.Count - 1})");
                         stage2AFollowBroken = true;
                     }
                 }
@@ -678,8 +678,8 @@ internal static class ScrollSemanticsAcceptanceChecks
                     $"unseen={actualUnseen}(expected={expectedUnseen},hostBound={activeUnseen}) followsEnd={followsNow} " +
                     $"anchorY={anchor2BYBefore:F2}->{yAfter:F2} (absDrift={drift:F2} DIP, visible={anchorState.VisibleInViewport})");
 
-                if (expectedDelta > 0 && (msgIndex < 0 || msgIndex >= list.Items.Count - 1))
-                    failures.Add($"[2B step={step}] expected countable message before trailing activity bubbles, got index={msgIndex}/{list.Items.Count - 1}");
+                if (expectedDelta > 0 && msgIndex != list.Items.Count - 1)
+                    failures.Add($"[2B step={step}] expected countable message at the end during live activity, got index={msgIndex}/{list.Items.Count - 1}");
                 if (actualUnseen != expectedUnseen)
                     failures.Add($"[2B step={step} {stepKind}] UnseenCount={actualUnseen}, expected={expectedUnseen}");
                 if (activeUnseen != actualUnseen)
@@ -693,7 +693,8 @@ internal static class ScrollSemanticsAcceptanceChecks
             // Extra silent working bubble arrival while scrolled up must add +0 unseen and preserve anchor.
             if (setup.IdleFriend is { } silentFriend)
             {
-                var bubblesBefore = CountTrailingActivityBubbles(list);
+                var rowsBefore = list.Items.Count;
+                var bubblesBefore = setup.Group.ChatStream.ActiveBubbles.Count;
                 nextTimestamp = nextTimestamp.AddSeconds(5);
                 using (var batch = setup.Group.BeginMemberUpdate())
                 {
@@ -709,14 +710,14 @@ internal static class ScrollSemanticsAcceptanceChecks
                 }
                 await WaitDistinctFramesAsync(2);
                 await FlushAsync(viewer, DispatcherPriority.ApplicationIdle);
-                var bubblesAfter = CountTrailingActivityBubbles(list);
+                var bubblesAfter = setup.Group.ChatStream.ActiveBubbles.Count;
                 var unseenAfterSilent = ChatScroll.GetUnseenCount(list);
                 var anchorSilent = FindMessageInViewportById(list, viewer, anchor2BId);
                 var driftSilent = anchorSilent.Realized ? Math.Abs(anchorSilent.ViewportY - anchor2BYBefore) : double.NaN;
-                Console.WriteLine($"    silent_bubble(+0): trailingBubbles={bubblesBefore}->{bubblesAfter} unseen={unseenAfterSilent}(expected={expectedUnseen}) " +
+                Console.WriteLine($"    silent_bubble(+0): activeBubbles={bubblesBefore}->{bubblesAfter} unseen={unseenAfterSilent}(expected={expectedUnseen}) " +
                     $"followsEnd={ChatScroll.FollowsEnd(list)} absDrift={driftSilent:F2} DIP");
-                if (bubblesAfter <= bubblesBefore)
-                    failures.Add($"[2B silent_bubble] expected new trailing silent activity bubble ({bubblesBefore}->{bubblesAfter})");
+                if (bubblesAfter != bubblesBefore + 1 || list.Items.Count != rowsBefore)
+                    failures.Add($"[2B silent_bubble] expected one new silent activity without adding a chat row ({bubblesBefore}->{bubblesAfter})");
                 if (unseenAfterSilent != expectedUnseen || history.ActiveUnseenCount != expectedUnseen)
                     failures.Add($"[2B silent_bubble] silent working bubble changed UnseenCount ({unseenAfterSilent}/{history.ActiveUnseenCount}, expected={expectedUnseen})");
                 if (ChatScroll.FollowsEnd(list))
@@ -758,7 +759,7 @@ internal static class ScrollSemanticsAcceptanceChecks
             if (!followsAfterReturn || gapAfterReturn > BottomGapLimitDip)
                 failures.Add($"[2C] return-to-bottom did not settle pinned (followsEnd={followsAfterReturn}, bottomGap={gapAfterReturn:F2})");
 
-            // Verify 2 subsequent messages arriving before trailing bubbles continue to follow the bottom
+            // Verify 2 subsequent messages arriving during live activity continue to follow the bottom
             for (var post = 1; post <= 2; post++)
             {
                 msgCounter++;
@@ -782,7 +783,7 @@ internal static class ScrollSemanticsAcceptanceChecks
                 var unseenPost = ChatScroll.GetUnseenCount(list);
                 Console.WriteLine($"    post={post} idx={idx}/{list.Items.Count - 1} followsEnd={followsPost} gap={gapPost:F2} unseen={unseenPost}");
                 if (!followsPost || gapPost > BottomGapLimitDip || unseenPost != 0)
-                    failures.Add($"[2C post={post}] post-return arrival before trailing activity bubbles lost auto-follow (followsEnd={followsPost}, gap={gapPost:F2}, unseen={unseenPost})");
+                    failures.Add($"[2C post={post}] post-return arrival at the end during live activity lost auto-follow (followsEnd={followsPost}, gap={gapPost:F2}, unseen={unseenPost})");
             }
         }
         finally
@@ -855,10 +856,7 @@ internal static class ScrollSemanticsAcceptanceChecks
             roots.Add(msg);
         }
 
-        // Friends 0..1: live responding without StartedAt -> unattributed/timed tail bubbles
-        // (TimeOf == DateTimeOffset.MaxValue), matching the real product state before a turn's
-        // first attributed timestamp arrives. They remain at the tail of ChatItems so incoming
-        // messages naturally insert at index < Count - 1 (before trailing activity bubbles).
+        // Live work appears in the member row and must not displace messages in the scroll viewport.
         // Remaining friends (if any): attributed live turns with tool rows to exercise non-countable tool revisions.
         var attributedCount = Math.Max(0, activeFriendCount - 2);
         var tailUnstartedCount = Math.Min(2, activeFriendCount);
@@ -952,17 +950,6 @@ internal static class ScrollSemanticsAcceptanceChecks
         bytes[8] = 0x80;
         bytes[15] = 0x01;
         return new Guid(bytes);
-    }
-
-    private static int CountTrailingActivityBubbles(ListBox list)
-    {
-        var count = 0;
-        for (var i = list.Items.Count - 1; i >= 0; i--)
-        {
-            if (list.Items[i] is FriendActivityBubbleViewModel) count++;
-            else break;
-        }
-        return count;
     }
 
     private static double BottomGap(ScrollViewer viewer) =>

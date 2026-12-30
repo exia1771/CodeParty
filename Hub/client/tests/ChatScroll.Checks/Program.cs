@@ -68,6 +68,8 @@ internal static class Program
             var before = viewer.VerticalOffset;
             Console.WriteLine($"History before append: {Describe(list, viewer)}");
             Assert(before < viewer.ScrollableHeight - 24, "history navigation stayed pinned at the end");
+            Assert(ChatScroll.GetCanScrollToEnd(list) && ChatScroll.GetUnseenCount(list) == 0,
+                "a history reader should be able to return to the end before any arrival");
             second.Add(new Message("incoming synthetic message", 100));
             Drain(list);
             Console.WriteLine($"History after append: {Describe(list, viewer)}");
@@ -104,6 +106,7 @@ internal static class Program
             ChatScroll.ScrollToEnd(list);
             Drain(list);
             AssertBottom(viewer, "jump to new messages");
+            Assert(!ChatScroll.GetCanScrollToEnd(list), "jump action remained visible at the end");
             Assert(ChatScroll.GetUnseenCount(list) == 0, "jump did not clear unseen count");
             Wheel(viewer, delta: -120);
             second.Add(new Message("synthetic tall final message", 230));
@@ -262,6 +265,7 @@ internal static class Program
             RenderTurn(list);
             Assert(viewer.ScrollableHeight - viewer.VerticalOffset > 60 && ChatScroll.GetUnseenCount(list) == 0,
                 $"wheel reveal with trailing blank space left remaining={viewer.ScrollableHeight - viewer.VerticalOffset:F1}, unseen={ChatScroll.GetUnseenCount(list)}");
+            Assert(ChatScroll.GetCanScrollToEnd(list), "revealing the last bubble also hid the jump action above the end");
 
             // 2. ScrollBar interaction revealing the last bubble (with trailing blank space) clears unseen count.
             messages = new ObservableCollection<Message>(Enumerable.Range(0, 60).Select(index => new Message($"unseen-scrollbar {index}", 48)));

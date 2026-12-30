@@ -63,6 +63,20 @@ internal static class CardExpansionChecks
             cards.Add(new Card("恢复贴底后的新消息"));
             Drain(list);
             Assert(viewer.ScrollableHeight - viewer.VerticalOffset < 1, "card expansion permanently disabled ordinary end-follow");
+
+            // Collapsing the only expanded card makes every message visible during the viewport hold.
+            var shortChat = new ObservableCollection<Card> { new("合成单卡") };
+            list.ItemsSource = shortChat;
+            Drain(list);
+            CheckExpansion(list, viewer, shortChat[0], mouseFocus: false);
+            shortChat.Add(new Card("合成尾条"));
+            Drain(list);
+            Assert(ChatScroll.GetUnseenCount(list) == 1 && viewer.ScrollableHeight > 200,
+                "expanded card did not keep the incoming row offscreen");
+            Invoke(Find<Button>((DependencyObject)list.ItemContainerGenerator.ContainerFromItem(shortChat[0]))!);
+            Drain(list);
+            Assert(viewer.ScrollableHeight == 0 && ChatScroll.GetUnseenCount(list) == 0 && !ChatScroll.GetCanScrollToEnd(list),
+                $"collapsed to bottom but retained new messages: height={viewer.ScrollableHeight}, unseen={ChatScroll.GetUnseenCount(list)}");
         }
         finally { window.Close(); }
         Console.WriteLine("PASS: card expansion keeps its header fixed in the first three rendered frames at bottom/history, collapse stays put, unread arrivals and explicit end-follow resume");

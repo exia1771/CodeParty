@@ -1395,6 +1395,7 @@ public partial class ChatView : UserControl
         {
             return;
         }
+        CloseWorkingMembersPopup(restoreFocus: false);
         CancelComposerPosition();
         ChatScroll.ScrollToEnd(list, readerInitiated: true);
 

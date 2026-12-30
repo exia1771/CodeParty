@@ -4172,6 +4172,7 @@
   "Settings.PresetNoMatches": "No matching presets",
   "Chat.NewMessagesJumpFormat": "{0} new messages, jump to latest",
   "Chat.NewMessagesCountFormat": "{0} new messages",
+  "Chat.JumpToEnd": "Scroll to bottom",
   "Shell.UnreadCountFormat": "{0} unread",
   "Settings.McpJsonHint": "Supports the direct format (same mcp shape as CreateSharedMcpCommand):\n{\n  \"display_name\": \"Example MCP\",\n  \"description\": \"Optional\",\n  \"mcp\": {\n    \"transport\": \"http\",\n    \"url\": \"https://example.com/mcp\",\n    \"bearer_token_env\": \"EXAMPLE_TOKEN\",\n    \"headers_env\": { \"X-Api-Key\": \"EXAMPLE_API_KEY\" }\n  }\n}\n\nAlso supports the common mcpServers wrapper (1 entry at a time):\n{\"mcpServers\":{\"example\":{\"type\":\"http\",\"url\":\"https://example.com/mcp\"}}}\n\n· url + type http / streamable-http => HTTP; command + args => local stdio command.\n· command must be an absolute path on the receiver; relative commands like npx/node are rejected, and Hub never executes pasted commands.\n· env, headers, and headers_env values must be receiver environment variable names (e.g. GITHUB_TOKEN), not literal tokens or credentials.\n· Unrecognized fields are reported as errors rather than silently dropped.",
   "Update.Launcher.UntrustedPath": "Installer package path is outside the trusted client updates directory.",

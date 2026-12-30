@@ -20,6 +20,7 @@ namespace HarnessHub.Client.Behaviors;
 public static class ChatScroll
 {
     private const double BottomTolerance = 24;
+    private const double EndHintTolerance = 2;
 
     public static readonly DependencyProperty IsEnabledProperty = DependencyProperty.RegisterAttached(
         "IsEnabled",
@@ -98,6 +99,12 @@ public static class ChatScroll
     public static int GetUnseenCount(DependencyObject element) => (int)element.GetValue(UnseenCountProperty);
 
     private static void SetUnseenCount(DependencyObject element, int value) => element.SetValue(UnseenCountProperty, value);
+
+    // The jump action reflects the viewport, independently of unread messages and the follow threshold.
+    private static readonly DependencyPropertyKey CanScrollToEndPropertyKey = DependencyProperty.RegisterAttachedReadOnly(
+        "CanScrollToEnd", typeof(bool), typeof(ChatScroll), new PropertyMetadata(false));
+    public static readonly DependencyProperty CanScrollToEndProperty = CanScrollToEndPropertyKey.DependencyProperty;
+    public static bool GetCanScrollToEnd(DependencyObject element) => (bool)element.GetValue(CanScrollToEndProperty);
 
     /// <summary>Predicate distinguishing message/card entries from chrome spacers or dividers for unseen visibility checks.</summary>
     public static Func<object, bool>? IsMessageItem { get; set; }
@@ -401,7 +408,7 @@ public static class ChatScroll
             RevealTarget = null;
             revealCanceled = null;
             atBottom = IsAtBottomOffset();
-            CheckUnseenVisibility(atBottom);
+            UpdateEndHint();
         }
 
         public void ScrollToEnd() => ScrollToEnd(force: false);
@@ -415,6 +422,7 @@ public static class ChatScroll
             }
             atBottom = true;
             followSettling = true;
+            list.SetValue(CanScrollToEndPropertyKey, false);
             SetUnseenCount(list, 0);
             if (following || viewer is null || !list.IsLoaded)
             {
@@ -719,6 +727,7 @@ public static class ChatScroll
                     StopContentSettle();
                     held = false;
                     atBottom = false;
+                    UpdateEndHint();
                 }
                 return;
             }
@@ -733,6 +742,7 @@ public static class ChatScroll
             {
                 held = false;
                 StopHoldingExpansion();
+                UpdateEndHint();
                 return;
             }
             viewer.UpdateLayout();
@@ -742,7 +752,8 @@ public static class ChatScroll
             {
                 held = false;
                 StopHoldingExpansion();
-                atBottom = resumeFollow && viewer.VerticalOffset >= viewer.ScrollableHeight - BottomTolerance;
+                atBottom = resumeFollow && IsAtBottomOffset();
+                UpdateEndHint();
                 return;
             }
             viewer.ScrollToVerticalOffset(viewer.VerticalOffset + delta);
@@ -831,6 +842,7 @@ public static class ChatScroll
                 {
                     heldAnchorItems.Clear();
                     held = false;
+                    UpdateEndHint();
                 }
             });
         }
@@ -893,6 +905,7 @@ public static class ChatScroll
             }
             heldAnchorItems.Clear();
             held = false;
+            UpdateEndHint();
         }
 
         /// <summary>
@@ -1066,6 +1079,7 @@ public static class ChatScroll
             {
                 StopReaderScrollWait();
                 atBottom = IsAtBottomOffset();
+                UpdateEndHint();
             }
             ClearRendererForUserInput(eventArgs.OriginalSource);
             if (eventArgs.OriginalSource is not DependencyObject source)
@@ -1108,9 +1122,8 @@ public static class ChatScroll
                     if (viewer is not null)
                     {
                         if (!viewer.IsMeasureValid || !viewer.IsArrangeValid) viewer.UpdateLayout();
-                        var reachedBottom = IsAtBottomOffset();
-                        atBottom = reachedBottom;
-                        CheckUnseenVisibility(reachedBottom);
+                        atBottom = IsAtBottomOffset();
+                        UpdateEndHint();
                     }
                 });
             };
@@ -1187,10 +1200,15 @@ public static class ChatScroll
             return visibleOverlap >= threshold - 0.5 && top < viewportHeight - 0.5 && bottom > 0.5;
         }
 
-        private void CheckUnseenVisibility(bool reachedBottom)
+        // Layout can reach the end during an expansion or anchor hold, when ScrollChanged is ignored.
+        // Reconcile the hint once the hold ends without changing the reader's follow policy.
+        private void UpdateEndHint()
         {
+            if (viewer is null) return;
+            var canScroll = viewer.ScrollableHeight - viewer.VerticalOffset > EndHintTolerance;
+            if (GetCanScrollToEnd(list) != canScroll) list.SetValue(CanScrollToEndPropertyKey, canScroll);
             if (GetUnseenCount(list) <= 0) return;
-            if (reachedBottom || IsLastMessageVisible())
+            if (IsAtBottomOffset() || IsLastMessageVisible())
             {
                 SetUnseenCount(list, 0);
                 return;
@@ -1226,7 +1244,7 @@ public static class ChatScroll
 
         private void OnScrollChanged(object sender, ScrollChangedEventArgs eventArgs)
         {
-            if (!ReferenceEquals(eventArgs.OriginalSource, viewer))
+            if (viewer is null || !ReferenceEquals(eventArgs.OriginalSource, viewer))
             {
                 return;
             }
@@ -1236,7 +1254,7 @@ public static class ChatScroll
             {
                 CancelPending();
                 atBottom = IsAtBottomOffset();
-                CheckUnseenVisibility(atBottom);
+                UpdateEndHint();
                 return;
             }
 
@@ -1251,7 +1269,7 @@ public static class ChatScroll
             // departure instead of treating every combined change as layout-only.
             if (eventArgs.ExtentHeightChange != 0 || eventArgs.ViewportHeightChange != 0)
             {
-                if (followSettling)
+                if (followSettling || viewer.ScrollableHeight - viewer.VerticalOffset <= EndHintTolerance)
                 {
                     atBottom = true;
                 }
@@ -1266,7 +1284,7 @@ public static class ChatScroll
                 }
                 else
                 {
-                    CheckUnseenVisibility(reachedBottom);
+                    UpdateEndHint();
                 }
 
                 return;
@@ -1274,7 +1292,7 @@ public static class ChatScroll
 
             if (eventArgs.VerticalChange < 0 && !reachedBottom) followSettling = false;
             atBottom = reachedBottom;
-            CheckUnseenVisibility(reachedBottom);
+            UpdateEndHint();
         }
 
         private bool IsTailBeforeTrailingActivity(int newStartingIndex, int newCount)
@@ -1362,7 +1380,12 @@ public static class ChatScroll
                     .Count(item => !ReferenceEquals(item, localAppend)
                         && item is not ChatItemViewModel { IsReturnedFromActivity: true }
                         && (predicate?.Invoke(item) ?? true));
-                if (count > 0) SetUnseenCount(list, GetUnseenCount(list) + count);
+                if (count > 0)
+                {
+                    SetUnseenCount(list, GetUnseenCount(list) + count);
+                    // A short or reprojected list may lay out the new row without a ScrollChanged event.
+                    ScheduleUnseenCheck();
+                }
             }
         }
     }

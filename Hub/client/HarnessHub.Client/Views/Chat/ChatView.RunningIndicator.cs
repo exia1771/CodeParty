@@ -51,6 +51,7 @@ public partial class ChatView
     private void OnRunningIndicatorUnloaded()
     {
         UnsubscribeRunningReducedMotion();
+        ConversationPill.BeginAnimation(WidthProperty, null);
         StopWorkingDotsAnimation();
         CloseWorkingMembersPopup(restoreFocus: false);
         DetachRunningPopupHost();
@@ -189,8 +190,24 @@ public partial class ChatView
         UpdateWorkingDotsAnimation();
     }
 
+    // Only animate the outer width. The auto columns keep their natural sizes, including localized text.
+    private void OnConversationPillActionsSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (!args.WidthChanged || args.PreviousSize.Width <= 0 || !ConversationPill.IsVisible || Motion.IsReduced) return;
+        var margin = ConversationPillActions.Margin;
+        var inset = margin.Left + margin.Right;
+        var from = double.IsNaN(ConversationPill.Width) ? args.PreviousSize.Width + inset : ConversationPill.Width;
+        var width = new DoubleAnimation(from, args.NewSize.Width + inset, Motion.Expand)
+        {
+            EasingFunction = Motion.EaseOut,
+            FillBehavior = FillBehavior.Stop,
+        };
+        ConversationPill.BeginAnimation(WidthProperty, width, HandoffBehavior.SnapshotAndReplace);
+    }
+
     private void UpdateWorkingDotsAnimation()
     {
+        if (Motion.IsReduced || !IsVisible) ConversationPill.BeginAnimation(WidthProperty, null);
         var shouldAnimate = IsLoaded && IsVisible && observedRunningLayout is { HasWorkingRows: true } && !Motion.IsReduced;
         if (!shouldAnimate)
         {
