@@ -168,14 +168,21 @@ public sealed class SystemEventViewModel(string glyph, string text, DateTimeOffs
 /// <summary>Top of the conversation: loads older history, or says the beginning was reached.</summary>
 public sealed class HistoryEdgeViewModel : ChatItemViewModel
 {
+    private readonly Func<Task> loadOlder;
+    private Task? pageLoad;
     private bool hasMore;
     private bool isLoading;
     private string? error;
 
     public HistoryEdgeViewModel(Func<Task> loadOlder)
     {
-        LoadCommand = new RelayCommand(() => _ = loadOlder(), () => HasMore && !IsLoading);
+        this.loadOlder = loadOlder;
+        LoadCommand = new RelayCommand(() => _ = LoadOlderAsync(), () => HasMore && !IsLoading);
     }
+
+    internal Task LoadOlderAsync() => pageLoad is { IsCompleted: false } pending
+        ? pending
+        : pageLoad = loadOlder();
 
     public bool HasMore
     {

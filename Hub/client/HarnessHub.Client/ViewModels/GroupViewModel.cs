@@ -1669,6 +1669,7 @@ public sealed partial class GroupViewModel : ObservableObject
 
     /// <summary>Opens a stored message's thread; set by the live connection, null for demo groups.</summary>
     public Func<MessageItemViewModel, Task>? ThreadOpener { get; set; }
+    internal Func<MessageItemViewModel, CancellationToken, Task>? ThreadPreviewOpener { get; set; }
 
     internal Func<MemberViewModel, CloneFriendViewModel?>? CloneFriendProvider { get; set; }
 

@@ -4857,6 +4857,7 @@
   "Chat.Thread.Collapse": "收起回复",
   "Chat.Thread.JumpToQuoted": "定位原消息",
   "Chat.Thread.OpenPopup": "查看这条回复楼",
+  "Chat.Thread.QuoteUnavailable": "原回复已删除或不可访问",
   "Chat.Thread.PopupTitle": "回复（{0}）",
   "Chat.Thread.PopupLoading": "正在加载回复…",
   "Chat.Thread.PopupEmpty": "还没有回复",

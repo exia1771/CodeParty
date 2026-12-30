@@ -369,6 +369,8 @@ public sealed class ThreadViewModel : ObservableObject
 
     public bool IsShown(Guid messageId) => replyById.ContainsKey(messageId);
 
+    internal MessageItemViewModel? FindReply(Guid messageId) => replyById.GetValueOrDefault(messageId);
+
     private void Send()
     {
         if (!canSend() || string.IsNullOrWhiteSpace(Draft)) return;
@@ -466,10 +468,16 @@ public sealed class ThreadViewModel : ObservableObject
     {
         reply.ChatRoot = Root;
         if (reply.ReplyToMessageId is not { } targetId) return;
-        var target = replyById.GetValueOrDefault(targetId);
+        var target = FindReply(targetId);
         if (target is null && Root.MessageId == targetId) target = Root;
-        if (target is not null) reply.ReplyToText = QuoteOf(target);
+        if (target is not null) SetReplyQuote(reply, target);
         else reply.ReplyToText ??= Loc.T("Chat.0505");
+    }
+
+    internal static void SetReplyQuote(MessageItemViewModel reply, MessageItemViewModel target)
+    {
+        reply.ReplyToText = QuoteOf(target);
+        reply.CanJumpToReplyQuote = true;
     }
 
     private static string QuoteOf(MessageItemViewModel target) =>

@@ -94,6 +94,7 @@ internal static class FlatReplyPopupChecks
                 .SequenceEqual(new[] { root.MessageId, reply.MessageId, nested.MessageId }), "preview mixed topics or omitted messages");
             Check(opens == 1 && Math.Abs(viewer.VerticalOffset - offset) < 1 && group.Draft == "会前准备", "preview disturbed reading or draft");
             AssertTimeline();
+            CheckBodyWeight(panel);
             Save(panel, output, "replies-light.png");
             var edges = Program.Descendants<PopupResizeEdges>(panel).Single();
             var corner = panel.PointToScreen(new Point(panel.ActualWidth, panel.ActualHeight));
@@ -119,10 +120,43 @@ internal static class FlatReplyPopupChecks
             void CheckSize() => Check(Math.Abs(panel.ActualWidth - resized.Width) < 2
                 && Math.Abs(panel.ActualHeight - resized.Height) < 2, "preview did not restore the last user size");
             CheckSize();
+            CheckBodyWeight(panel);
             Check(!Program.Descendants<Button>(panel).Any(b => b.IsVisible && b.Name == "ReplyThreadPopupReply")
                 && !Program.Descendants<TextBox>(panel).Any(box => box.IsVisible && !box.IsReadOnly)
                 && !Program.Descendants<FrameworkElement>(panel).Any(e => e.ContextMenu?.Items.OfType<MenuItem>()
                     .Any(mi => mi.Command == group.ReplyCommand) == true), "the read-only preview exposes a message action");
+            var pages = 0;
+            var earlier = Message("会前我会把材料发到群里。", 3, root);
+            var older = new HistoryEdgeViewModel(() =>
+            {
+                pages++;
+                topic.Prepend(pages == 1 ? [earlier] : [reply]);
+                ((HistoryEdgeViewModel)topic.Replies[0]).HasMore = pages == 1;
+                return Task.CompletedTask;
+            }) { HasMore = true };
+            topic.Reset(older, [nested]);
+            Drain();
+            var popupList = Program.Descendants<ListBox>(panel).Single(list => list.Name == "ReplyThreadPopupList");
+            popupList.SelectedItem = nested;
+            Drain();
+            var nestedRow = (ListBoxItem)popupList.ItemContainerGenerator.ContainerFromItem(nested);
+            Check(nestedRow.Template.FindName("RowFocus", nestedRow) is Border { Background: null },
+                "selecting a reply painted the full row");
+            var quote = Program.Descendants<Button>(nestedRow).Single(b => b.Name == "ReplyQuote");
+            nested.CanJumpToReplyQuote = false;
+            Drain();
+            Check(!quote.IsEnabled && Program.Descendants<TextBlock>(quote).Any(text =>
+                    text.Text == HarnessHub.Client.Localization.Loc.T("Chat.Thread.QuoteUnavailable")),
+                "an unavailable quote still offered navigation or concealed the reason");
+            nested.CanJumpToReplyQuote = true;
+            Check(quote.IsEnabled && Program.Descendants<SelectableMessage>(nestedRow).Single().IsReadOnly,
+                "the quote or selectable message body was unavailable");
+            Click(quote);
+            Check(pages == 2 && popupList.ItemContainerGenerator.ContainerFromItem(reply) is ListBoxItem { IsVisible: true } destination
+                && destination.Template.FindName("RowFocus", destination) is Border { IsKeyboardFocused: true }
+                && ReferenceEquals(popupList.SelectedItem, nested)
+                && ReferenceEquals(PopupView(), panel) && Math.Abs(viewer.VerticalOffset - offset) < 1,
+                "quote did not reach its exact target inside the open popup");
             Click(Program.Descendants<Button>(panel).Single(b => b.Name == "ReplyThreadPopupClose"));
             Until(() => PopupView() is null);
             Check(group.ReplyTarget is null && channel.Sent is null, "opening the preview changed reply state");
@@ -156,14 +190,21 @@ internal static class FlatReplyPopupChecks
             list.ScrollIntoView(nested);
             Drain();
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            group.ThreadOpener = _ => gate.Task;
+            var request = CancellationToken.None;
+            group.ThreadPreviewOpener = (_, token) =>
+            {
+                request = token;
+                return gate.Task;
+            };
             Click(Link(nested, "ChatRootLink"));
             panel = WaitPopup();
             CheckSize();
             Click(Program.Descendants<Button>(panel).Single(b => b.Name == "ReplyThreadPopupClose"));
+            Check(request.IsCancellationRequested, "closing the popup did not cancel the outstanding thread read");
             gate.SetResult();
             Drain();
             Until(() => PopupView() is null);
+            group.ThreadPreviewOpener = null;
             group.ThreadOpener = _ => Task.CompletedTask;
             Click(Link(nested, "ChatRootLink"));
             WaitPopup();
@@ -178,6 +219,122 @@ internal static class FlatReplyPopupChecks
             try { layout.Delete(recursive: true); } catch (IOException) { }
         }
         CheckVirtualization(friend);
+        CheckAttachments(friend, output);
+    }
+
+    private static void CheckAttachments(MemberViewModel friend, string? output)
+    {
+        var folder = Directory.CreateTempSubdirectory("ReplyAttachments-");
+        var cache = new AttachmentFiles(folder.FullName);
+        var images = new[] { Colors.CadetBlue, Colors.IndianRed, Colors.SlateBlue, Colors.SeaGreen,
+            Colors.SteelBlue, Colors.DarkGoldenrod, Colors.Teal }
+            .Select((color, index) => SampleImage(folder.FullName, cache, color, index)).ToArray();
+        var file = new MessageAttachmentViewModel("file", "评审说明.md", "text/markdown", 2180, null, null, null, null);
+        var html = new MessageAttachmentViewModel("file", "设计稿.html", "text/html", 4320, null, null, null, null);
+        var channel = new Channel();
+        var group = new GroupViewModel("附件布局", "", [Colors.Teal], [friend], channel) { FlatMessageTimeline = true };
+        var root = new MessageItemViewModel(friend, "评审用的界面和说明发到这里。", DateTimeOffset.Now.AddMinutes(-4))
+            { MessageId = Guid.NewGuid(), ReplyCount = 1 };
+        var reply = new MessageItemViewModel(friend, "这几张是配色方案，文件里有评审说明。", DateTimeOffset.Now)
+        {
+            MessageId = Guid.NewGuid(), ParentMessageId = root.MessageId, ReplyToMessageId = root.MessageId,
+            ChatRoot = root, Attachments = [.. images.Take(4), file]
+        };
+        group.Append(root);
+        group.Append(reply);
+        var thread = new ThreadViewModel(root, group.Name, channel, _ => []) { IsLoading = false };
+        thread.Append(reply);
+        group.ThreadOpener = _ => { group.Thread = thread; return Task.CompletedTask; };
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        chat.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        var window = new Window { Content = chat, Width = 890, Height = 710, ShowInTaskbar = false };
+        try
+        {
+            window.Show();
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            Until(() => images.Take(4).All(item => item.HasThumbnail));
+            var mainGallery = FindGallery(chat);
+            var mainTiles = Part<ItemsControl>(mainGallery, "ImageTiles");
+            Check(mainTiles.Items.Count == 4 && Part<ItemsControl>(mainGallery, "FileRows").Items.Count == 1
+                && Program.Descendants<Button>(mainTiles).Count(button => button.Content is MessageAttachmentViewModel) == 4,
+                "main chat lost its attachment grid or open actions");
+            Save(chat, output, "attachments-main.png");
+
+            var panel = OpenPreview();
+            var preview = FindGallery(panel);
+            var previewTiles = Part<ItemsControl>(preview, "ImageTiles");
+            var thumbnails = Thumbnails(previewTiles);
+            Check(thumbnails.Length == 4 && thumbnails.All(image => image.Source is not null)
+                && thumbnails.All(image => image.ActualHeight is >= 80 and <= 84)
+                && Part<ItemsControl>(preview, "FileRows").Items.Count == 1
+                && !Program.Descendants<Button>(preview).Any(button => button.Command is not null),
+                "reply preview changed thumbnail size, repeated image file names or exposed a file action");
+            Save(panel, output, "attachments-reply.png");
+            Click(Program.Descendants<Button>(panel).Single(button => button.Name == "ReplyThreadPopupClose"));
+            Until(() => PopupView() is null);
+
+            window.Width = 440;
+            window.UpdateLayout();
+            Drain();
+            panel = OpenPreview();
+            panel.Resources.MergedDictionaries.Add(new ResourceDictionary
+                { Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Palette.Dark.xaml") });
+            Drain();
+            preview = FindGallery(panel);
+            previewTiles = Part<ItemsControl>(preview, "ImageTiles");
+            thumbnails = Thumbnails(previewTiles);
+            Check(thumbnails.Length == 4 && thumbnails.Select(image => image.TranslatePoint(new Point(), previewTiles).Y)
+                .Distinct().Count() > 1
+                && thumbnails.All(image => image.TranslatePoint(new Point(image.ActualWidth, 0), previewTiles).X
+                    <= previewTiles.ActualWidth + 1), "narrow reply preview clipped the thumbnail grid");
+            Save(panel, output, "attachments-reply-narrow-dark.png");
+
+            preview.Attachments = [.. images, file, html];
+            Drain();
+            Check(previewTiles.Items.Count == AttachmentGallery.BatchSize && Part<ItemsControl>(preview, "FileRows").Items.Count == 2
+                && Part<ItemsControl>(preview, "WebCards").Items.Count == 0, "read-only paging or web file metadata was lost");
+            Click(Part<Button>(preview, "NextButton"));
+            Check(previewTiles.Items.Count == 2, "the preview's image pager did not reveal the remaining images");
+            Console.WriteLine("PASS: main and reply attachment tiles, narrow wrapping, image paging, file rows and read-only web metadata");
+        }
+        finally
+        {
+            window.Close();
+            try { folder.Delete(recursive: true); } catch (IOException) { }
+        }
+
+        FrameworkElement OpenPreview()
+        {
+            Click(Program.Descendants<Button>(chat).Single(b => b.Name == "ChatRootLink" && b.IsVisible));
+            return WaitPopup();
+        }
+
+        static AttachmentGallery FindGallery(DependencyObject owner) =>
+            Program.Descendants<AttachmentGallery>(owner).Single(gallery => gallery.IsVisible);
+        static T Part<T>(FrameworkElement owner, string name) where T : FrameworkElement => (T)owner.FindName(name);
+        static Image[] Thumbnails(ItemsControl tiles) => Program.Descendants<Image>(tiles).Where(image => image.IsVisible).ToArray();
+    }
+
+    private static MessageAttachmentViewModel SampleImage(string folder, AttachmentFiles cache, Color color, int index)
+    {
+        const int size = 128;
+        var name = $"配色方案-{index + 1}.png";
+        var path = Path.Combine(folder, name);
+        var art = new DrawingVisual();
+        using (var drawing = art.RenderOpen())
+        {
+            var accent = new SolidColorBrush(color);
+            drawing.DrawRectangle(accent, null, new Rect(0, 0, size, size));
+            drawing.DrawRoundedRectangle(Brushes.WhiteSmoke, null, new Rect(14, 14, 100, 100), 8, 8);
+            drawing.DrawRoundedRectangle(accent, null, new Rect(23, 24, 82, 37), 5, 5);
+            drawing.DrawRoundedRectangle(Brushes.LightGray, null, new Rect(23, 70, 30, 34), 5, 5);
+            drawing.DrawRoundedRectangle(Brushes.Gainsboro, null, new Rect(60, 70, 45, 34), 5, 5);
+        }
+        var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(art);
+        using (var stream = File.Create(path))
+            new PngBitmapEncoder { Frames = { BitmapFrame.Create(bitmap) } }.Save(stream);
+        return new MessageAttachmentViewModel("image", name, "image/png", new FileInfo(path).Length, size, size, path, cache);
     }
 
     private static void CheckVirtualization(MemberViewModel friend)
@@ -227,11 +384,24 @@ internal static class FlatReplyPopupChecks
             Drain();
             Check(Math.Abs(Program.Descendants<ScrollViewer>(main).First().VerticalOffset - before) < 1, "popup scroll moved history");
             CheckRows(preview, 201);
+            AddBatch(32);
+            main.ScrollIntoView(topic.Replies.Last());
+            Drain();
+            Check(ReferenceEquals(PopupView(), panel) && (!link.IsLoaded || !link.IsVisible || !ReferenceEquals(link.DataContext, last)),
+                "the popup closed or its anchor was not recycled during the burst");
             Click(Program.Descendants<Button>(panel).Single(b => b.Name == "ReplyThreadPopupClose"));
             Until(() => PopupView() is null);
+            var next = topic.Replies.Last();
+            var nextLink = Program.Descendants<Button>(main).First(b => b.Name == "ChatRootLink" && b.IsVisible && ReferenceEquals(b.DataContext, next));
+            nextLink.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, nextLink));
             AddBatch(32);
-            AddBatch(32);
+            main.ScrollIntoView(root);
             Drain();
+            panel = WaitPopup();
+            Check(!nextLink.IsLoaded || !nextLink.IsVisible || !ReferenceEquals(nextLink.DataContext, next),
+                "the pending open check did not recycle its entry");
+            Click(Program.Descendants<Button>(panel).Single(b => b.Name == "ReplyThreadPopupClose"));
+            Until(() => PopupView() is null);
             main.ScrollIntoView(topic.Replies.Last());
             Drain();
             CheckRows(main, 265);
@@ -256,6 +426,13 @@ internal static class FlatReplyPopupChecks
         PresentationSource.CurrentSources.OfType<HwndSource>().Where(s => !s.IsDisposed && s.RootVisual is not null)
             .SelectMany(s => Program.Descendants<FrameworkElement>(s.RootVisual))
             .FirstOrDefault(e => e.Name == "ReplyThreadPopup" && e.IsVisible);
+
+    private static void CheckBodyWeight(FrameworkElement panel)
+    {
+        var bodies = Program.Descendants<SelectableMessage>(panel).Where(body => body.Name == "BodyText").ToList();
+        Check(bodies.Count > 0 && bodies.All(body => body.FontWeight == FontWeights.Normal
+            && body.Document.FontWeight == FontWeights.Normal), "body inherited the opener's bold font");
+    }
 
     private static FrameworkElement WaitPopup()
     {

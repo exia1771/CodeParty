@@ -22,6 +22,10 @@ public partial class AttachmentGallery : UserControl
         nameof(Attachments), typeof(IReadOnlyList<MessageAttachmentViewModel>), typeof(AttachmentGallery),
         new PropertyMetadata(null, (element, _) => ((AttachmentGallery)element).Rebuild()));
 
+    public static readonly DependencyProperty IsReadOnlyProperty = DependencyProperty.Register(
+        nameof(IsReadOnly), typeof(bool), typeof(AttachmentGallery),
+        new PropertyMetadata(false, (element, _) => ((AttachmentGallery)element).Rebuild()));
+
     private MessageAttachmentViewModel[] images = [];
     private MessageAttachmentViewModel[] webItems = [];
     private bool webItemsAttached;
@@ -41,7 +45,13 @@ public partial class AttachmentGallery : UserControl
         set => SetValue(AttachmentsProperty, value);
     }
 
-    private bool ShouldAttachWebCards => IsLoaded && IsVisible;
+    public bool IsReadOnly
+    {
+        get => (bool)GetValue(IsReadOnlyProperty);
+        set => SetValue(IsReadOnlyProperty, value);
+    }
+
+    private bool ShouldAttachWebCards => !IsReadOnly && IsLoaded && IsVisible;
 
     /// <summary>Images whose thumbnail cannot be read are listed with the files, so nothing shows as a blank tile.</summary>
     private void Rebuild()
@@ -50,8 +60,8 @@ public partial class AttachmentGallery : UserControl
 
         var all = Attachments ?? [];
         images = all.Where(item => item.IsImage && !item.ThumbnailFailed).ToArray();
-        webItems = all.Where(item => !images.Contains(item) && item.IsWebPreviewable).ToArray();
-        var files = all.Where(item => !images.Contains(item) && !item.IsWebPreviewable).ToArray();
+        webItems = IsReadOnly ? [] : all.Where(item => item.IsWebPreviewable).ToArray();
+        var files = all.Where(item => !images.Contains(item) && (IsReadOnly || !item.IsWebPreviewable)).ToArray();
         page = 0;
         WebCards.ItemsSource = webItems;
         WebCards.Visibility = webItems.Length > 0 ? Visibility.Visible : Visibility.Collapsed;

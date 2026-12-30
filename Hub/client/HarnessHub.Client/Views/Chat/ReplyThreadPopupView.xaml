@@ -10,77 +10,100 @@
              xmlns:chatViews="clr-namespace:HarnessHub.Client.Views.Chat"
              x:Name="Root"
              FontFamily="{DynamicResource Font.Menu}"
-             Focusable="True" FocusVisualStyle="{x:Null}"
+             FontWeight="Normal" Focusable="True" FocusVisualStyle="{x:Null}"
              PreviewKeyDown="OnPreviewKeyDown">
     <UserControl.Resources>
+        <DataTemplate x:Key="ReadOnlyAttachments">
+            <chatViews:AttachmentGallery Attachments="{Binding}" IsReadOnly="True" />
+        </DataTemplate>
+
         <!-- 气泡沿用时间线配色与圆角：好友左对齐、「我」右对齐；不依赖时间线模板里的 ListBox 祖先绑定。 -->
         <DataTemplate x:Key="ReplyBubbleTemplate" DataType="{x:Type chat:MessageItemViewModel}">
-            <Grid x:Name="Row" Margin="0,10,0,0">
+            <Grid x:Name="Row" Margin="0,12,0,0">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="AvatarColumn" Width="46" />
+                    <ColumnDefinition x:Name="AvatarColumn" Width="60" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
-                <controls:Avatar x:Name="Avatar" Grid.Column="0" Size="36" Margin="0,2,0,0" VerticalAlignment="Top"
+                <controls:Avatar x:Name="Avatar" Grid.Column="0" Size="48" Margin="0,2,0,0" VerticalAlignment="Top" HorizontalAlignment="Left"
                                  Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}" EndColor="{Binding Author.EndColor}"
                                  ImageSource="{Binding Author.AvatarImage}" AutomationProperties.Name="{Binding Author.AccessibleSummary}" />
-                <StackPanel Grid.Column="1" Margin="10,0,0,0" HorizontalAlignment="Stretch">
-                    <WrapPanel x:Name="Header" Orientation="Horizontal" Margin="0,0,0,4">
-                        <TextBlock Text="{Binding AuthorName}" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,8,0"
+                <StackPanel Grid.Column="1" HorizontalAlignment="Stretch">
+                    <WrapPanel x:Name="Header" Orientation="Horizontal" Margin="0,0,0,5">
+                        <TextBlock Text="{Binding AuthorName}" FontSize="13" FontWeight="SemiBold" Margin="0,0,8,0"
                                    MaxWidth="220" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                    Foreground="{DynamicResource Brush.Text}" />
                         <TextBlock Text="{Binding TimeText}" FontSize="11.5" VerticalAlignment="Center"
                                    Foreground="{DynamicResource Brush.TextFaint}" />
                     </WrapPanel>
-                    <Border x:Name="Bubble" HorizontalAlignment="Left" CornerRadius="4,14,14,14" BorderThickness="1"
-                            Background="{DynamicResource Brush.Bubble.Other}" BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}"
+                    <Border x:Name="Bubble" Style="{StaticResource ChatFriendBubble}"
                             MaxWidth="{Binding BubbleMaxWidth, RelativeSource={RelativeSource AncestorType=chatViews:ReplyThreadPopupView}}">
-                        <StackPanel Margin="14,10,14,11">
-                            <!-- 实际回复对象：只有引用别的回复时才显示，直接回复主楼只留主楼在顶部。 -->
-                            <TextBlock Text="{Binding ReplyToText}" Style="{StaticResource Text.Caption}" Margin="0,0,0,6"
-                                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxWidth="420"
-                                       Foreground="{DynamicResource Brush.TextMuted}"
-                                       Visibility="{Binding ShowsReplyToText, Converter={StaticResource VisibleWhen}}" />
+                        <StackPanel Margin="16,11,16,12">
+                            <Button x:Name="ReplyQuote" Style="{StaticResource ChatQuoteButton}" Margin="0,0,0,7"
+                                    IsEnabled="{Binding CanJumpToReplyQuote}" Click="OnQuoteClick"
+                                    ToolTip="{loc:T Chat.Thread.JumpToQuoted}"
+                                    Visibility="{Binding ShowsReplyToText, Converter={StaticResource VisibleWhen}}">
+                                <DockPanel>
+                                    <controls:HubIcon Kind="Quote" Width="13" Height="13" Margin="0,0,6,0"
+                                                      Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
+                                    <TextBlock>
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource ReferenceSummary}">
+                                                <Setter Property="Text" Value="{Binding ReplyToText}" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding CanJumpToReplyQuote}" Value="False">
+                                                        <Setter Property="Text" Value="{loc:T Chat.Thread.QuoteUnavailable}" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </DockPanel>
+                            </Button>
                             <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}"
-                                                        FontFamily="{DynamicResource Font.ChatBody}" FontSize="{DynamicResource Size.ChatBody}" LineHeight="{DynamicResource Line.ChatBody}"
+                                                        FontFamily="{DynamicResource Font.ChatBody}" FontWeight="Normal" FontSize="{DynamicResource Size.ChatBody}" LineHeight="{DynamicResource Line.ChatBody}"
                                                         behaviors:RichText.Text="{Binding DisplayBody}" behaviors:RichText.IsPlainText="{Binding IsMine}"
                                                         behaviors:RichText.Names="{Binding Group.MentionMembers, RelativeSource={RelativeSource AncestorType=chatViews:ReplyThreadPopupView}}"
                                                         behaviors:RichText.SelfName="{Binding Group.UserSelfName, RelativeSource={RelativeSource AncestorType=chatViews:ReplyThreadPopupView}}"
                                                         behaviors:RichText.Folder="{Binding Group.ResourceFolder, RelativeSource={RelativeSource AncestorType=chatViews:ReplyThreadPopupView}}"
                                                         AutomationProperties.Name="{loc:T Chat.0592}" FocusVisualStyle="{x:Null}"
                                                         Visibility="{Binding HasDisplayBody, Converter={StaticResource VisibleWhen}}" />
-                            <!-- Only show thumbnails and file metadata. Opening a topic must not start a web preview. -->
-                            <ItemsControl ItemsSource="{Binding Attachments}"
-                                          Visibility="{Binding HasAttachments, Converter={StaticResource VisibleWhen}}">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <StackPanel Margin="0,4,0,0">
-                                            <Image Source="{Binding Thumbnail}" MaxHeight="180" Stretch="Uniform"
-                                                   Visibility="{Binding IsImage, Converter={StaticResource VisibleWhen}}" />
-                                            <TextBlock TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}">
-                                                <Run Text="{Binding Name, Mode=OneWay}" />
-                                                <Run Text="{Binding SizeText, Mode=OneWay}" />
-                                            </TextBlock>
-                                        </StackPanel>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                            <Border Margin="0,8,0,0" CornerRadius="10" Padding="12,8" BorderThickness="1"
-                                    Background="{DynamicResource Brush.Surface.Sunken}" BorderBrush="{DynamicResource Brush.Border}"
-                                    Visibility="{Binding HasCode, Converter={StaticResource VisibleWhen}}">
-                                <controls:SelectableMessage Text="{Binding CodeBlock}" FontFamily="{StaticResource Font.Code}" FontSize="12.5" LineHeight="19"
-                                                           Foreground="{DynamicResource Brush.Text}" FocusVisualStyle="{x:Null}" />
-                            </Border>
+                            <ContentControl x:Name="AttachmentContent" Focusable="False" IsTabStop="False"
+                                            HorizontalContentAlignment="Stretch" Visibility="Collapsed" />
+                            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource CodeBlockTemplate}"
+                                            Focusable="False" IsTabStop="False" HorizontalContentAlignment="Stretch"
+                                            Visibility="{Binding HasCode, Converter={StaticResource VisibleWhen}}" />
                         </StackPanel>
                     </Border>
+                    <TextBlock x:Name="MineTime" Text="{Binding TimeText}" FontSize="11" Margin="0,3,5,0"
+                               HorizontalAlignment="Right" Foreground="{DynamicResource Brush.TextSubtle}"
+                               Visibility="Collapsed" />
                 </StackPanel>
             </Grid>
             <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding HasAttachments}" Value="True">
+                    <Setter TargetName="AttachmentContent" Property="Content" Value="{Binding Attachments}" />
+                    <Setter TargetName="AttachmentContent" Property="ContentTemplate" Value="{StaticResource ReadOnlyAttachments}" />
+                    <Setter TargetName="AttachmentContent" Property="Visibility" Value="Visible" />
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IsReply}" Value="True" />
+                        <Condition Binding="{Binding IsGroupStart}" Value="False" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="Row" Property="Margin" Value="0,4,0,0" />
+                    <Setter TargetName="Avatar" Property="Visibility" Value="Hidden" />
+                    <Setter TargetName="Header" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="Bubble" Property="CornerRadius" Value="16" />
+                    <Setter TargetName="Bubble" Property="BorderBrush" Value="{DynamicResource Brush.Bubble.ContinuationBorder}" />
+                </MultiDataTrigger>
                 <DataTrigger Binding="{Binding IsMine}" Value="True">
                     <Setter TargetName="AvatarColumn" Property="Width" Value="0" />
                     <Setter TargetName="Avatar" Property="Visibility" Value="Collapsed" />
                     <Setter TargetName="Header" Property="Visibility" Value="Collapsed" />
                     <Setter TargetName="Bubble" Property="HorizontalAlignment" Value="Right" />
-                    <Setter TargetName="Bubble" Property="CornerRadius" Value="14,4,14,14" />
+                    <Setter TargetName="Bubble" Property="CornerRadius" Value="16,4,16,16" />
+                    <Setter TargetName="Bubble" Property="Margin" Value="32,0,0,0" />
+                    <Setter TargetName="MineTime" Property="Visibility" Value="Visible" />
                     <Setter TargetName="Bubble" Property="Background" Value="{DynamicResource Brush.Bubble.Mine}" />
                     <Setter TargetName="Bubble" Property="BorderBrush" Value="{DynamicResource Brush.Bubble.MineBorder}" />
                     <Setter TargetName="BodyText" Property="Foreground" Value="{DynamicResource Brush.Bubble.MineText}" />
@@ -99,14 +122,23 @@
                                                    EdgeTemplate="{StaticResource ReplyThreadEdgeTemplate}" />
 
         <Style x:Key="ReplyThreadRowStyle" TargetType="ListBoxItem">
-            <Setter Property="Padding" Value="0" />
-            <Setter Property="Margin" Value="0" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-            <Setter Property="VerticalContentAlignment" Value="Top" />
             <Setter Property="Focusable" Value="False" />
             <Setter Property="IsTabStop" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="RowFocus" BorderThickness="1" BorderBrush="Transparent" CornerRadius="8"
+                                Focusable="True" KeyboardNavigation.IsTabStop="False">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger SourceName="RowFocus" Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="RowFocus" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
     </UserControl.Resources>
 
@@ -143,7 +175,7 @@
                 <ListBox x:Name="ReplyThreadPopupList" ItemsSource="{Binding Items, ElementName=Root}"
                          ItemTemplateSelector="{StaticResource ReplyThreadItemSelector}"
                          ItemContainerStyle="{StaticResource ReplyThreadRowStyle}"
-                         Margin="8,4,6,8"
+                         Margin="15,2,9,12"
                          VirtualizingStackPanel.IsVirtualizing="True" VirtualizingStackPanel.VirtualizationMode="Recycling"
                          VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLengthUnit="Item" VirtualizingPanel.CacheLength="2,2"
                          ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"

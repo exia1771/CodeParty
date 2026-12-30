@@ -17,6 +17,14 @@ internal static class FlatTimelineDeliveryChecks
         var direct = rows[1] with { ThreadId = root.MessageId, ParentMessageId = root.MessageId, ReplyToMessageId = root.MessageId };
         var nested = rows[3] with { ThreadId = root.MessageId, ParentMessageId = root.MessageId, ReplyToMessageId = direct.MessageId };
         var unrelated = rows[2];
+        var quotedOffPage = direct with { MessageId = Guid.NewGuid(), Body = "An older reply from the same thread" };
+        var quotingOffPage = nested with { MessageId = Guid.NewGuid(), ReplyToMessageId = quotedOffPage.MessageId };
+        var wrongTopic = quotedOffPage with { MessageId = Guid.NewGuid(), ParentMessageId = unrelated.MessageId, ThreadId = unrelated.MessageId };
+        var quotingWrongTopic = nested with { MessageId = Guid.NewGuid(), ReplyToMessageId = wrongTopic.MessageId };
+        var quotingDeleted = nested with { MessageId = Guid.NewGuid(), ReplyToMessageId = Guid.NewGuid() };
+        var wrongBranch = quotedOffPage with { MessageId = Guid.NewGuid(), BranchId = hub.B2 };
+        var quotingWrongBranch = nested with { MessageId = Guid.NewGuid(), ReplyToMessageId = wrongBranch.MessageId };
+        var previewPages = false;
         rows.Clear();
         rows.AddRange([root, direct, unrelated, nested]);
         var batches = 0;
@@ -42,7 +50,8 @@ internal static class FlatTimelineDeliveryChecks
                 var ids = (IReadOnlyList<Guid>)args![1]!;
                 return Task.FromResult(new PageResult<MessageView>
                 {
-                    Items = hub.Messages.Values.SelectMany(list => list).Where(m => ids.Contains(m.MessageId)).Reverse().ToList()
+                    Items = hub.Messages.Values.SelectMany(list => list).Concat([quotedOffPage, wrongTopic, wrongBranch])
+                        .Where(m => ids.Contains(m.MessageId)).Reverse().ToList()
                 });
             }
             if (method.Name == nameof(IQueryService.GetBranchMessagesAsync))
@@ -51,6 +60,16 @@ internal static class FlatTimelineDeliveryChecks
                 if (args[3] is Guid thread)
                 {
                     Interlocked.Increment(ref threadReads);
+                    if (previewPages)
+                    {
+                        return Task.FromResult(args[2] is null
+                            ? new PageResult<MessageView>
+                            {
+                                Items = [root, quotingOffPage, quotingWrongTopic, quotingDeleted, quotingWrongBranch],
+                                NextCursor = "older-topic"
+                            }
+                            : new PageResult<MessageView> { Items = [quotedOffPage] });
+                    }
                     return Task.FromResult(new PageResult<MessageView> { Items = source.Where(m => m.ThreadId == thread).ToArray() });
                 }
                 return Task.FromResult(new PageResult<MessageView> { Items = source.Where(m => m.ParentMessageId is null).ToArray() });
@@ -117,6 +136,25 @@ internal static class FlatTimelineDeliveryChecks
             Wait(() => group.Thread?.Replies.OfType<MessageItemViewModel>().Any(m => m.MessageId == shared.MessageId) == true);
             Assert(Timeline().Count(m => m.MessageId == shared.MessageId) == 1,
                 "an open topic swallowed or duplicated live delivery in the main timeline");
+
+            group.Thread = null;
+            previewPages = true;
+            var previousBatches = batches;
+            var previousRows = Timeline();
+            Pump(group.ThreadPreviewOpener!(previousRows[0], CancellationToken.None));
+            var preview = group.Thread!;
+            Assert(batches == previousBatches + 1 && !preview.IsShown(quotedOffPage.MessageId)
+                && preview.FindReply(quotingOffPage.MessageId) is { CanJumpToReplyQuote: true } quoting
+                && quoting.ReplyToText?.Contains(quotedOffPage.Body, StringComparison.Ordinal) == true
+                && preview.FindReply(quotingWrongTopic.MessageId) is { CanJumpToReplyQuote: false }
+                && preview.FindReply(quotingWrongBranch.MessageId) is { CanJumpToReplyQuote: false }
+                && preview.FindReply(quotingDeleted.MessageId) is { CanJumpToReplyQuote: false },
+                "preview quotes did not resolve across pages or accepted an unavailable target");
+            Pump(((HistoryEdgeViewModel)preview.Replies[0]).LoadOlderAsync());
+            Assert(preview.IsShown(quotedOffPage.MessageId) && Timeline().SequenceEqual(previousRows),
+                "preview pagination did not reveal the exact target independently of the main timeline");
+            group.Thread = null;
+            previewPages = false;
 
             var other = hub.Messages[hub.B2];
             other[^1] = other[^1] with { ThreadId = other[0].MessageId, ParentMessageId = other[0].MessageId,

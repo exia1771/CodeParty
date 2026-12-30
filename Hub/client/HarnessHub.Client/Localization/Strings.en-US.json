@@ -4857,6 +4857,7 @@
   "Chat.Thread.Collapse": "Collapse",
   "Chat.Thread.JumpToQuoted": "Jump to original message",
   "Chat.Thread.OpenPopup": "View this reply thread",
+  "Chat.Thread.QuoteUnavailable": "Original reply unavailable",
   "Chat.Thread.PopupTitle": "Replies ({0})",
   "Chat.Thread.PopupLoading": "Loading replies…",
   "Chat.Thread.PopupEmpty": "No replies yet",

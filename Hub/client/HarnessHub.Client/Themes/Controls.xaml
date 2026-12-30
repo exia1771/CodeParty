@@ -2260,4 +2260,72 @@
             </DataTrigger>
         </Style.Triggers>
     </Style>
+    <views:FriendBubbleTintConverter x:Key="FriendBubbleTint" />
+    <Style x:Key="ChatFriendBubble" TargetType="Border">
+        <Setter Property="HorizontalAlignment" Value="Left" />
+        <Setter Property="CornerRadius" Value="4,16,16,16" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Bubble.OtherBorder}" />
+        <Setter Property="behaviors:FriendBubbleTint.BaseBrush" Value="{DynamicResource Brush.Bubble.Other}" />
+        <Setter Property="behaviors:FriendBubbleTint.ThemeKey" Value="{DynamicResource Color.Glass.Sheen}" />
+        <Setter Property="Background">
+            <Setter.Value>
+                <MultiBinding Converter="{StaticResource FriendBubbleTint}">
+                    <Binding Path="Author" />
+                    <Binding Path="(behaviors:FriendBubbleTint.BaseBrush)" RelativeSource="{RelativeSource Self}" />
+                    <Binding Path="(behaviors:FriendBubbleTint.ThemeKey)" RelativeSource="{RelativeSource Self}" />
+                </MultiBinding>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="ReferenceSummary" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="TextWrapping" Value="NoWrap" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+
+    <!-- 平铺回复的引用定位条（对齐 chat-mode.html .quote）：浅灰圆角胶囊，点击跳回并高亮原消息 -->
+    <Style x:Key="ChatQuoteButton" TargetType="Button">
+        <Setter Property="HorizontalAlignment" Value="Left" />
+        <Setter Property="HorizontalContentAlignment" Value="Left" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="QuoteFace" Padding="10,4" CornerRadius="7"
+                            Background="{TemplateBinding Background}">
+                        <ContentPresenter />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="QuoteFace" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="QuoteFace" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="QuoteFace" Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <DataTemplate x:Key="CodeBlockTemplate">
+        <Border Margin="0,8,0,2" CornerRadius="10" Background="{DynamicResource Brush.Surface.Sunken}"
+                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Padding="12,8">
+            <StackPanel>
+                <TextBlock Text="{Binding CodeLanguage}" Style="{StaticResource Text.Caption}" FontWeight="SemiBold" Margin="0,0,0,4" />
+                <controls:SelectableMessage Text="{Binding CodeBlock}" AutomationProperties.Name="{loc:T Chat.0593}" FontFamily="{StaticResource Font.Code}"
+                           FontSize="12.5" LineHeight="19" Foreground="{DynamicResource Brush.Text}" FocusVisualStyle="{x:Null}" />
+            </StackPanel>
+        </Border>
+    </DataTemplate>
+
 </ResourceDictionary>

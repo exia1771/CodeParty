@@ -23,17 +23,16 @@ internal sealed class ReplyThreadPopupHost
     private readonly ChatView owner;
     private ThreadPopup? popup;
     private ReplyThreadPopupView? view;
-    private FrameworkElement? anchor;
+    private WeakReference<FrameworkElement>? entry;
+    private object? entryContext;
+    private CancellationTokenSource? loadCancellation;
     private GroupViewModel? group;
     private int generation;
     private bool closing;
     private bool interacting;
-    private bool dismissedByPress;
     private FrameworkElement? dismissedAnchor;
-    private DispatcherTimer? pressGuardTimer;
+    private Action? clearPressGuard;
     private FrameworkElement? host;
-    private MouseButtonEventHandler? hostUp;
-    private MouseButtonEventHandler? hostDown;
     private KeyEventHandler? hostKeyDown;
 
     public ReplyThreadPopupHost(ChatView owner)
@@ -50,14 +49,14 @@ internal sealed class ReplyThreadPopupHost
         if (root.MessageId is not { } rootId) return;
 
         // 这次按下先把浮窗收起、抬起又落到同一个入口上：保持收起，不重开。
-        if (dismissedByPress && ReferenceEquals(dismissedAnchor, anchor))
+        if (ReferenceEquals(dismissedAnchor, anchor))
         {
             ClearPressGuard();
             return;
         }
 
         // 浮窗还开着：这次点击是收起。
-        if (ReferenceEquals(this.anchor, anchor) && popup is { IsOpen: true })
+        if (ReferenceEquals(CurrentEntry(), anchor) && popup is not null)
         {
             Close();
             return;
@@ -66,6 +65,10 @@ internal sealed class ReplyThreadPopupHost
         Close(restoreFocus: false);
         var token = ++generation;
         var branchAtOpen = group.Branches?.ViewedBranchId;
+        // The timeline can recycle this entry before the popup opens.
+        var entryBounds = new Rect(anchor.TranslatePoint(new Point(), owner), anchor.RenderSize);
+        var cancellation = new CancellationTokenSource();
+        loadCancellation = cancellation;
         var content = new ReplyThreadPopupView { RootMessage = root, Group = group };
         content.ApplyHostBounds(HostWidth(), HostHeight());
         content.SetStatus(Loc.T("Chat.Thread.PopupLoading"));
@@ -75,9 +78,9 @@ internal sealed class ReplyThreadPopupHost
 
         var created = new ThreadPopup
         {
-            PlacementTarget = anchor,
+            PlacementTarget = owner,
             Placement = PlacementMode.Custom,
-            CustomPopupPlacementCallback = Place,
+            CustomPopupPlacementCallback = (size, target, _) => Place(size, target, entryBounds),
             StaysOpen = false,
             AllowsTransparency = true,
             PopupAnimation = PopupAnimation.Fade,
@@ -87,7 +90,7 @@ internal sealed class ReplyThreadPopupHost
         {
             // 外点收起：记下是哪个入口，并立刻清理（不等 Closed）。
             if (closing || !ReferenceEquals(this.popup, created)) return;
-            ArmPressGuard(anchor);
+            if (CurrentEntry() is { } element) ArmPressGuard(element);
             Teardown();
         };
         created.Opened += (_, _) =>
@@ -97,11 +100,9 @@ internal sealed class ReplyThreadPopupHost
 
         this.popup = created;
         this.view = content;
-        this.anchor = anchor;
+        entry = new(anchor);
+        entryContext = anchor.DataContext;
         this.group = group;
-        anchor.IsVisibleChanged += OnAnchorChanged;
-        anchor.DataContextChanged += OnAnchorChanged;
-        anchor.Unloaded += OnAnchorUnloaded;
         group.ViewedBranchChanged += OnViewedBranchChanged;
         AttachHost();
 
@@ -111,15 +112,16 @@ internal sealed class ReplyThreadPopupHost
             if (ReferenceEquals(this.popup, created)) created.IsOpen = true;
         });
 
-        _ = LoadAsync(token, group, root, rootId, branchAtOpen, content);
+        _ = LoadAsync(token, group, root, rootId, branchAtOpen, content, cancellation.Token);
     }
 
     private async Task LoadAsync(int token, GroupViewModel group, MessageItemViewModel root, Guid rootId, Guid? branchAtOpen,
-        ReplyThreadPopupView content)
+        ReplyThreadPopupView content, CancellationToken cancellationToken)
     {
         try
         {
-            if (group.ThreadOpener is { } open) await open(root);
+            if (group.FlatMessageTimeline && group.ThreadPreviewOpener is { } preview) await preview(root, cancellationToken);
+            else if (group.ThreadOpener is { } open) await open(root);
         }
         catch (Exception)
         {
@@ -139,14 +141,17 @@ internal sealed class ReplyThreadPopupHost
     public void Close(bool restoreFocus = true)
     {
         var current = this.popup;
-        var anchor = this.anchor;
+        var focusTarget = restoreFocus && current?.Child?.IsKeyboardFocusWithin == true
+            ? CurrentEntry() ?? owner.MessageHistory.ActiveList ?? (FrameworkElement)owner
+            : null;
         Teardown();
-        if (current is null) return;
-        if (restoreFocus && current.Child?.IsKeyboardFocusWithin == true && anchor is { IsVisible: true }) anchor.Focus();
-        if (!current.IsOpen) return;
-        closing = true;
-        current.IsOpen = false;
-        closing = false;
+        if (current is { IsOpen: true })
+        {
+            closing = true;
+            current.IsOpen = false;
+            closing = false;
+        }
+        focusTarget?.Focus();
     }
 
     private double HostWidth() => Window.GetWindow(owner) is { ActualWidth: > 0 } window ? window.ActualWidth : owner.ActualWidth;
@@ -177,7 +182,9 @@ internal sealed class ReplyThreadPopupHost
     {
         generation++;
         interacting = false;
-        DetachAnchor();
+        loadCancellation?.Cancel();
+        loadCancellation?.Dispose();
+        loadCancellation = null;
         DetachHost();
         if (group is not null) group.ViewedBranchChanged -= OnViewedBranchChanged;
         // On a flat timeline the preview alone owns its pages and live subscription.
@@ -188,31 +195,17 @@ internal sealed class ReplyThreadPopupHost
         group = null;
         view = null;
         popup = null;
-        anchor = null;
+        entry = null;
+        entryContext = null;
         if (previousGroup is { FlatMessageTimeline: true, Thread: { } active } && active.RootId == rootId)
             previousGroup.Thread = null;
     }
 
     private void OnViewedBranchChanged() => Close(restoreFocus: false);
 
-    private void OnAnchorChanged(object sender, DependencyPropertyChangedEventArgs args) => AnchorRemoved();
-
-    private void OnAnchorUnloaded(object sender, RoutedEventArgs args) => AnchorRemoved();
-
-    private void AnchorRemoved()
-    {
-        // 被回收或翻译走的行没有稳定的触发点可回焦。
-        if (popup?.Child?.IsKeyboardFocusWithin == true && owner.IsVisible) owner.Focus();
-        Close(restoreFocus: false);
-    }
-
-    private void DetachAnchor()
-    {
-        if (anchor is not { } element) return;
-        element.IsVisibleChanged -= OnAnchorChanged;
-        element.DataContextChanged -= OnAnchorChanged;
-        element.Unloaded -= OnAnchorUnloaded;
-    }
+    private FrameworkElement? CurrentEntry() =>
+        entry?.TryGetTarget(out var element) == true && element.IsLoaded && element.IsVisible
+            && ReferenceEquals(element.DataContext, entryContext) ? element : null;
 
     private void AttachHost()
     {
@@ -220,11 +213,7 @@ internal sealed class ReplyThreadPopupHost
         if (ReferenceEquals(host, target)) return;
         DetachHost();
         host = target;
-        hostUp = OnHostMouseUp;
-        hostDown = OnHostMouseDown;
         hostKeyDown = OnHostPreviewKeyDown;
-        host.AddHandler(UIElement.MouseLeftButtonUpEvent, hostUp, true);
-        host.AddHandler(UIElement.MouseLeftButtonDownEvent, hostDown, true);
         host.AddHandler(UIElement.PreviewKeyDownEvent, hostKeyDown, true);
         if (host is Window window) window.Deactivated += OnHostDeactivated;
     }
@@ -232,13 +221,9 @@ internal sealed class ReplyThreadPopupHost
     private void DetachHost()
     {
         if (host is not { } target) return;
-        if (hostUp is { } up) target.RemoveHandler(UIElement.MouseLeftButtonUpEvent, up);
-        if (hostDown is { } down) target.RemoveHandler(UIElement.MouseLeftButtonDownEvent, down);
         if (hostKeyDown is { } key) target.RemoveHandler(UIElement.PreviewKeyDownEvent, key);
         if (target is Window window) window.Deactivated -= OnHostDeactivated;
         host = null;
-        hostUp = null;
-        hostDown = null;
         hostKeyDown = null;
     }
 
@@ -251,69 +236,47 @@ internal sealed class ReplyThreadPopupHost
 
     private void OnHostPreviewKeyDown(object sender, KeyEventArgs args)
     {
-        if (args.Key != Key.Escape || popup is not { IsOpen: true }) return;
+        if (args.Key != Key.Escape || popup is null) return;
         Close();
         args.Handled = true;
     }
 
-    /// <summary>这次按下结束：之后落到入口上的点击是新的一次按下。</summary>
-    private void OnHostMouseUp(object sender, MouseButtonEventArgs args) => ClearPressGuard();
-
-    /// <summary>浮窗被这次按下收起、但按下不在那个入口上：之后的点击不算同一次按下。</summary>
-    private void OnHostMouseDown(object sender, MouseButtonEventArgs args)
-    {
-        if (dismissedAnchor is not { } element || IsWithin(args.OriginalSource, element)) return;
-        ClearPressGuard();
-    }
-
-    /// <summary>
-    /// 外点收起后的同一次按下保护：浮窗的 host 已解绑，所以用一对自注销的窗口处理器记完这次按下，
-    /// 抬起或下一次别处按下即解除；超时兜底保证不留下回调。
-    /// </summary>
     private void ArmPressGuard(FrameworkElement element)
     {
         ClearPressGuard();
-        dismissedByPress = true;
         dismissedAnchor = element;
         FrameworkElement window = Window.GetWindow(owner) is { } ownerWindow ? ownerWindow : owner;
-        MouseButtonEventHandler? up = null;
-        MouseButtonEventHandler? down = null;
-        void Clear()
+        MouseButtonEventHandler up = (_, _) => ClearPressGuard();
+        MouseButtonEventHandler down = (_, args) => { if (!IsWithin(args.OriginalSource, element)) ClearPressGuard(); };
+        var timer = new DispatcherTimer(DispatcherPriority.Normal, owner.Dispatcher) { Interval = PressGuardTimeout };
+        clearPressGuard = () =>
         {
+            timer.Stop();
             window.RemoveHandler(UIElement.MouseLeftButtonUpEvent, up);
             window.RemoveHandler(UIElement.MouseLeftButtonDownEvent, down);
-            if (ReferenceEquals(dismissedAnchor, element)) ClearPressGuard();
-        }
-
-        up = (_, _) => Clear();
-        down = (_, args) => { if (!IsWithin(args.OriginalSource, element)) Clear(); };
+        };
         window.AddHandler(UIElement.MouseLeftButtonUpEvent, up, true);
         window.AddHandler(UIElement.MouseLeftButtonDownEvent, down, true);
-        var timer = new DispatcherTimer(DispatcherPriority.Normal, owner.Dispatcher) { Interval = PressGuardTimeout };
-        timer.Tick += (_, _) => Clear();
-        pressGuardTimer = timer;
+        timer.Tick += (_, _) => ClearPressGuard();
         timer.Start();
     }
 
     private void ClearPressGuard()
     {
-        dismissedByPress = false;
         dismissedAnchor = null;
-        pressGuardTimer?.Stop();
-        pressGuardTimer = null;
+        clearPressGuard?.Invoke();
+        clearPressGuard = null;
     }
 
-    private CustomPopupPlacement[] Place(Size size, Size target, Point offset)
+    private static CustomPopupPlacement[] Place(Size size, Size target, Rect entry)
     {
-        if (anchor is not { IsVisible: true } element) return [new CustomPopupPlacement(new Point(0, target.Height + 6), PopupPrimaryAxis.Vertical)];
-        var origin = element.TranslatePoint(new Point(), owner);
-        var space = Math.Max(0, owner.ActualWidth - size.Width);
+        var space = Math.Max(0, target.Width - size.Width);
         var inset = Math.Min(12, space / 2);
-        var left = Math.Clamp(origin.X - 32, inset, Math.Max(inset, space - inset)) - origin.X;
+        var left = Math.Clamp(entry.X - 32, inset, space - inset);
         return
         [
-            new CustomPopupPlacement(new Point(left, target.Height + 6), PopupPrimaryAxis.Vertical),
-            new CustomPopupPlacement(new Point(left, -size.Height - 6), PopupPrimaryAxis.Vertical)
+            new CustomPopupPlacement(new Point(left, entry.Bottom + 6), PopupPrimaryAxis.Vertical),
+            new CustomPopupPlacement(new Point(left, entry.Top - size.Height - 6), PopupPrimaryAxis.Vertical)
         ];
     }
 

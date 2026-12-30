@@ -60,6 +60,7 @@ public partial class ReplyThreadPopupView : UserControl
     private MessageItemViewModel? observedRoot;
     private bool moving;
     private bool resizing;
+    private bool locatingQuote;
     private Point movePointer;
 
     public ReplyThreadPopupView()
@@ -192,7 +193,7 @@ public partial class ReplyThreadPopupView : UserControl
     {
         var width = ReplyThreadPopup.ActualWidth > 0 ? ReplyThreadPopup.ActualWidth : ReplyThreadPopup.Width;
         if (double.IsNaN(width) || width <= 0) return;
-        BubbleMaxWidth = Math.Max(200, width - 170);
+        BubbleMaxWidth = Math.Max(1, width - 100);
     }
 
     /// <summary>只在拖拽结束时记住宽高；位置不记。</summary>
@@ -321,6 +322,12 @@ public partial class ReplyThreadPopupView : UserControl
 
     private void UpdateStatus()
     {
+        if (locatingQuote)
+        {
+            SetStatus(Loc.T("Chat.Thread.PopupLoading"));
+            return;
+        }
+
         if (observedThread is not { } thread)
         {
             SetStatus(Loc.T("Chat.Thread.PopupUnavailable"));
@@ -352,12 +359,62 @@ public partial class ReplyThreadPopupView : UserControl
     public void Detach()
     {
         DetachThread();
+        Thread = null;
         if (observedRoot is not null) observedRoot.PropertyChanged -= OnRootPropertyChanged;
         observedRoot = null;
         Items = null;
         moving = false;
         resizing = false;
         EndInteraction();
+    }
+
+    private async void OnQuoteClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { DataContext: MessageItemViewModel
+            { CanJumpToReplyQuote: true, ReplyToMessageId: { } id } }
+            || Thread is not { } thread || locatingQuote) return;
+
+        args.Handled = true;
+        var target = thread.FindReply(id);
+        string? error = null;
+        try
+        {
+            while (target is null && ReferenceEquals(Thread, thread)
+                && thread.Replies.FirstOrDefault() is HistoryEdgeViewModel { HasMore: true } edge)
+            {
+                var first = thread.Replies.Skip(1).FirstOrDefault();
+                locatingQuote = true;
+                UpdateStatus();
+                await edge.LoadOlderAsync();
+                if (!ReferenceEquals(Thread, thread)) return;
+                target = thread.FindReply(id);
+                if (target is null && (edge.Error is not null || ReferenceEquals(thread.Replies.Skip(1).FirstOrDefault(), first)))
+                {
+                    error = edge.Error;
+                    break;
+                }
+            }
+
+            if (target is null)
+                error ??= Loc.T("Conn.0004");
+        }
+        catch (OperationCanceledException) { return; }
+        finally
+        {
+            locatingQuote = false;
+            if (ReferenceEquals(Thread, thread))
+            {
+                UpdateStatus();
+                if (error is not null) SetStatus(error);
+            }
+        }
+
+        if (target is null || !ReferenceEquals(Thread, thread)) return;
+        ReplyThreadPopupList.ScrollIntoView(target);
+        ReplyThreadPopupList.UpdateLayout();
+        if (ReplyThreadPopupList.ItemContainerGenerator.ContainerFromItem(target) is ListBoxItem row
+            && row.Template.FindName("RowFocus", row) is Border destination)
+            destination.Focus();
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs args)

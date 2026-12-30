@@ -32,6 +32,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     private int newReplyCount;
     private Guid? messageId;
     private string? replyToText;
+    private bool canJumpToReplyQuote;
     private MessageThoughtViewModel? thought;
 
     public MessageItemViewModel(MemberViewModel? author, string body, DateTimeOffset createdAt, SendState sendState = SendState.Received)
@@ -446,6 +447,12 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     public DateTimeOffset CreatedAt { get; }
 
     public string TimeText => ChatTime.ToLocalTime().ToString("HH:mm");
+
+    public bool CanJumpToReplyQuote
+    {
+        get => canJumpToReplyQuote;
+        internal set => SetProperty(ref canJumpToReplyQuote, value);
+    }
 
     /// <summary>"回复 名字：开头…" above the bubble; filled in later when the answered reply loads.</summary>
     public string? ReplyToText
