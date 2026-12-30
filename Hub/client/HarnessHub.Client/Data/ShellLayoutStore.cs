@@ -32,7 +32,9 @@ public sealed class ShellLayoutStore(string dataDirectory)
         [property: JsonPropertyName("window_sizes")] IReadOnlyDictionary<string, WindowSize>? WindowSizes = null,
         [property: JsonPropertyName("model_picker_horizontal_offset")] double ModelPickerHorizontalOffset = 0,
         [property: JsonPropertyName("reply_thread_popup_width")] double? ReplyThreadPopupWidth = null,
-        [property: JsonPropertyName("reply_thread_popup_height")] double? ReplyThreadPopupHeight = null);
+        [property: JsonPropertyName("reply_thread_popup_height")] double? ReplyThreadPopupHeight = null,
+        [property: JsonPropertyName("reply_thread_popup_left")] double? ReplyThreadPopupLeft = null,
+        [property: JsonPropertyName("reply_thread_popup_top")] double? ReplyThreadPopupTop = null);
 
     public sealed record WindowSize(
         [property: JsonPropertyName("width")] double Width,
@@ -106,12 +108,30 @@ public sealed class ShellLayoutStore(string dataDirectory)
     public Task SaveModelPickerLeftWidthAsync(double width) => UpdateAsync(preferences =>
         preferences with { ModelPickerLeftWidth = width });
 
-    /// <summary>The read-only reply-thread popup's user-resized width/height, shared across openings and restarts. Its position is not remembered.</summary>
+    /// <summary>The read-only reply-thread popup's user-resized width/height (DIPs), shared across openings and restarts.</summary>
     public (double Width, double Height)? ReplyThreadPopupSize =>
-        Current.ReplyThreadPopupWidth is > 0 and var width && Current.ReplyThreadPopupHeight is > 0 and var height ? (width, height) : null;
+        Current.ReplyThreadPopupWidth is > 0 and var width && double.IsFinite(width)
+        && Current.ReplyThreadPopupHeight is > 0 and var height && double.IsFinite(height) ? (width, height) : null;
+
+    /// <summary>The read-only reply-thread popup's user-chosen screen origin (physical pixels), shared across openings and restarts.</summary>
+    public (double Left, double Top)? ReplyThreadPopupPosition =>
+        Current.ReplyThreadPopupLeft is { } left && double.IsFinite(left)
+        && Current.ReplyThreadPopupTop is { } top && double.IsFinite(top) ? (left, top) : null;
 
     public Task SaveReplyThreadPopupSizeAsync(double width, double height) => UpdateAsync(preferences =>
         preferences with { ReplyThreadPopupWidth = width, ReplyThreadPopupHeight = height });
+
+    public Task SaveReplyThreadPopupPositionAsync(double left, double top) => UpdateAsync(preferences =>
+        preferences with { ReplyThreadPopupLeft = left, ReplyThreadPopupTop = top });
+
+    public Task SaveReplyThreadPopupBoundsAsync(double width, double height, double left, double top) => UpdateAsync(preferences =>
+        preferences with
+        {
+            ReplyThreadPopupWidth = width,
+            ReplyThreadPopupHeight = height,
+            ReplyThreadPopupLeft = left,
+            ReplyThreadPopupTop = top
+        });
 
     /// <summary>The trace roll-down shade's user-resized width/height, shared across openings and restarts.</summary>
     public (double? Width, double? Height) TraceShadeSize =>

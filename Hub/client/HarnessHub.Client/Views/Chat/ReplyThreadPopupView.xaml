@@ -70,8 +70,10 @@
                                                             Visibility="{Binding HasDisplayBody, Converter={StaticResource VisibleWhen}}" />
                             </StackPanel>
                             <ToggleButton x:Name="BodyToggle" Style="{StaticResource MessageBodyDisclosure}"
+                                          behaviors:MessageBodyFold.IsolateExpandedState="True"
                                           behaviors:MessageBodyFold.Body="{Binding ElementName=BodyText}"
-                                          IsChecked="{Binding IsBodyExpanded, Mode=TwoWay}" />
+                                          Loaded="OnBodyToggleSync" DataContextChanged="OnBodyToggleDataContextChanged"
+                                          Checked="OnBodyToggleCheckedChanged" Unchecked="OnBodyToggleCheckedChanged" />
                             <ContentControl x:Name="AttachmentContent" Focusable="False" IsTabStop="False"
                                             HorizontalContentAlignment="Stretch" Visibility="Collapsed" />
                             <ContentControl Content="{Binding}" ContentTemplate="{StaticResource CodeBlockTemplate}"
@@ -168,7 +170,7 @@
     </UserControl.Resources>
 
     <!-- 只读正文浮窗：气泡与回复正文不提供消息操作右键菜单，附件区按主聊天方式允许点击和右键查看。
-         外边距留给阴影与边缘拖拽区；宽高由 ApplyHostBounds 和 PopupResizeEdges 设置，只在拖拽结束时记住，位置不记。 -->
+         外边距留给阴影与边缘拖拽区；宽高由 ApplyHostBounds 和 PopupResizeEdges 设置，尺寸与用户主动拖动/左上边缘缩放后的位置均在拖拽结束时记住。 -->
     <Grid x:Name="ReplyThreadPopup" Margin="12"
           ContextMenuService.IsEnabled="False"
           KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Contained">

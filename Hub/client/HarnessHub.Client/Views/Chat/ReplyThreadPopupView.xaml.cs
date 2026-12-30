@@ -22,7 +22,7 @@ namespace HarnessHub.Client.Views.Chat;
 /// 只读话题预览，包含主楼和分页加载的回复。
 /// 只读 group.ThreadOpener 打开的 <see cref="ThreadViewModel"/>，不改数据与视图模型。
 /// 宽高由 <see cref="ApplyHostBounds"/> 给出初始值、<see cref="PopupResizeEdges"/> 拖拽改变；
-/// 只有拖拽结束才记住宽高（含客户端重开），位置不记；窄窗只是暂时限制显示，不覆盖已记尺寸。
+/// 尺寸与用户主动调整的位置（标题拖动或左上边缘缩放）只在拖拽结束时记住（含客户端重开），自动定位与窄窗临时约束不覆盖已记偏好。
 /// </summary>
 public partial class ReplyThreadPopupView : UserControl
 {
@@ -59,15 +59,20 @@ public partial class ReplyThreadPopupView : UserControl
     private ThreadViewModel? observedThread;
     private MessageItemViewModel? observedRoot;
     private ScrollViewer? listScroller;
+    private readonly HashSet<MessageItemViewModel> expandedBodies = new(ReferenceEqualityComparer.Instance);
+    private bool syncingBodyToggle;
     private bool moving;
+    private bool moved;
     private bool resizing;
     private bool locatingQuote;
-    private Point movePointer;
+    private Point moveStartPointer;
+    private Point moveStartOrigin;
+    private Point moveCurrentOrigin;
 
     public ReplyThreadPopupView()
     {
         InitializeComponent();
-        ResizeEdges.SizeCommitted += SaveSize;
+        ResizeEdges.BoundsCommitted += OnResizeBoundsCommitted;
         ReplyThreadPopup.SizeChanged += (_, _) => UpdateDerivedSizes();
         ReplyThreadPopup.PreviewMouseLeftButtonDown += OnCardPreviewMouseDown;
         ReplyThreadPopup.PreviewMouseLeftButtonUp += (_, _) => EndResize();
@@ -163,6 +168,7 @@ public partial class ReplyThreadPopupView : UserControl
     public void SetThread(ThreadViewModel? thread)
     {
         DetachThread();
+        expandedBodies.Clear();
         Thread = thread;
         if (thread is null)
         {
@@ -211,58 +217,109 @@ public partial class ReplyThreadPopupView : UserControl
         BubbleMaxWidth = Math.Max(1, width - 104);
     }
 
-    /// <summary>只在拖拽结束时记住宽高；位置不记。</summary>
-    private void SaveSize()
+    /// <summary>打开前按当前已设卡片尺寸与外边距换算预估物理像素尺寸，供宿主做屏幕工作区夹紧。</summary>
+    internal Size EstimatedPhysicalSize(Visual reference)
+    {
+        var dpi = VisualTreeHelper.GetDpi(reference);
+        var scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+        var scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+        var card = ReplyThreadPopup;
+        var width = (double.IsFinite(card.Width) && card.Width > 0 ? card.Width : DefaultWidth)
+            + card.Margin.Left + card.Margin.Right;
+        var height = (double.IsFinite(card.Height) && card.Height > 0 ? card.Height : DefaultHeight)
+            + card.Margin.Top + card.Margin.Bottom;
+        return new Size(width * scaleX, height * scaleY);
+    }
+
+    /// <summary>只在拖拽结束时记住宽高；左上边缘改变原点时同时保存新位置。</summary>
+    private void OnResizeBoundsCommitted(Rect committed, bool originMoved)
     {
         var card = ReplyThreadPopup;
-        if (card.Width is > 0 and var width && card.Height is > 0 and var height && !double.IsNaN(width) && !double.IsNaN(height))
+        if (card.Width is not (> 0 and var width) || card.Height is not (> 0 and var height)
+            || double.IsNaN(width) || double.IsNaN(height))
+            return;
+
+        if (originMoved && double.IsFinite(committed.Left) && double.IsFinite(committed.Top))
+            _ = ShellLayoutStore.Shared?.SaveReplyThreadPopupBoundsAsync(width, height, committed.Left, committed.Top);
+        else
             _ = ShellLayoutStore.Shared?.SaveReplyThreadPopupSizeAsync(width, height);
     }
 
-    private void OnMoveStarted(object sender, DragStartedEventArgs args)
+    private void OnMoveStarted(object sender, DragStartedEventArgs args) => BeginMove(ScreenPointer());
+
+    private void OnMoveDelta(object sender, DragDeltaEventArgs args) => MoveToPointer(ScreenPointer());
+
+    private void OnMoveCompleted(object sender, DragCompletedEventArgs args) => CompleteMove(args.Canceled);
+
+    internal void BeginMove(Point pointer)
     {
         if (Parent is not Popup) return;
         moving = true;
+        moved = false;
         BeginInteraction();
-        movePointer = ScreenPointer();
+        moveStartOrigin = PointToScreen(new Point());
+        moveStartPointer = pointer;
+        moveCurrentOrigin = moveStartOrigin;
     }
 
-    private void OnMoveDelta(object sender, DragDeltaEventArgs args)
+    internal void MoveToPointer(Point pointer)
     {
         if (!moving || Parent is not Popup { PlacementTarget: FrameworkElement target } popup) return;
-        var pointer = ScreenPointer();
-        var delta = pointer - movePointer;
-        if (Math.Abs(delta.X) < 0.5 && Math.Abs(delta.Y) < 0.5) return;
-        movePointer = pointer;
-        var origin = PointToScreen(new Point());
-        MoveTo(popup, target, new Point(origin.X + delta.X, origin.Y + delta.Y));
+        var delta = pointer - moveStartPointer;
+        var desired = new Point(moveStartOrigin.X + delta.X, moveStartOrigin.Y + delta.Y);
+        var origin = ClampForDrag(desired, pointer);
+        if (Math.Abs(origin.X - moveCurrentOrigin.X) < 0.5 && Math.Abs(origin.Y - moveCurrentOrigin.Y) < 0.5) return;
+        moved = true;
+        moveCurrentOrigin = origin;
+        PinOrigin(popup, target, origin);
     }
 
-    private void OnMoveCompleted(object sender, DragCompletedEventArgs args)
+    internal void CompleteMove(bool canceled = false)
     {
         if (!moving) return;
+        var didMove = moved;
+        var start = moveStartOrigin;
+        var final = moveCurrentOrigin;
         moving = false;
+        moved = false;
         EndInteraction();
+
+        if (!didMove) return;
+        if (canceled)
+        {
+            if (Parent is Popup { PlacementTarget: FrameworkElement target } popup)
+                PinOrigin(popup, target, start);
+            return;
+        }
+
+        if (Math.Abs(final.X - start.X) < 0.5 && Math.Abs(final.Y - start.Y) < 0.5) return;
+        if (double.IsFinite(final.X) && double.IsFinite(final.Y))
+            _ = ShellLayoutStore.Shared?.SaveReplyThreadPopupPositionAsync(final.X, final.Y);
     }
 
-    /// <summary>与成员面板、模型选择器一致：把浮窗钉在屏幕坐标上，锚点只用来换算坐标系。</summary>
-    private void MoveTo(Popup popup, FrameworkElement target, Point desiredOrigin)
+    /// <summary>把浮窗钉在屏幕物理坐标上；每次回调按当前锚点重算偏移，主窗移动不会带着浮窗漂移。</summary>
+    private static void PinOrigin(Popup popup, FrameworkElement target, Point origin)
+    {
+        var dragOffset = new Vector(popup.HorizontalOffset, popup.VerticalOffset);
+        popup.CustomPopupPlacementCallback = (_, _, _) =>
+        {
+            var targetPoint = popup.PlacementRectangle.IsEmpty ? new Point() : popup.PlacementRectangle.Location;
+            var reference = target.PointToScreen(targetPoint + dragOffset);
+            var offset = origin - reference;
+            return [new CustomPopupPlacement(new Point(offset.X, offset.Y), PopupPrimaryAxis.None)];
+        };
+        popup.Placement = PlacementMode.Custom;
+        popup.PlacementRectangle = new Rect(target.PointFromScreen(origin) - dragOffset, new Size());
+    }
+
+    private Point ClampForDrag(Point origin, Point pointer)
     {
         var topLeft = PointToScreen(new Point());
-        var size = PointToScreen(new Point(ActualWidth, ActualHeight)) - topLeft;
-        var origin = ClampToWorkArea(desiredOrigin, size);
-        popup.CustomPopupPlacementCallback = static (_, _, _) => [new CustomPopupPlacement(new Point(), PopupPrimaryAxis.None)];
-        popup.PlacementRectangle = new Rect(target.PointFromScreen(origin), new Size());
-    }
-
-    private Point ClampToWorkArea(Point origin, Vector size)
-    {
-        if (PresentationSource.FromVisual(this) is not HwndSource source || WindowMonitor.FromHandle(source.Handle) is not { } monitor)
-            return origin;
-        var work = monitor.WorkArea;
-        return new Point(
-            Math.Clamp(origin.X, work.Left, Math.Max(work.Left, work.Right - size.X)),
-            Math.Clamp(origin.Y, work.Top, Math.Max(work.Top, work.Bottom - size.Y)));
+        var span = PointToScreen(new Point(ActualWidth, ActualHeight)) - topLeft;
+        var size = new Size(Math.Max(0, span.X), Math.Max(0, span.Y));
+        var work = WindowMonitor.FromPoint(pointer)?.WorkArea
+            ?? ReplyThreadPopupHost.ResolveWorkArea(new Rect(origin, size), this);
+        return ReplyThreadPopupHost.ClampOriginToWorkArea(origin, size, work);
     }
 
     private Point ScreenPointer() => PointToScreen(Mouse.GetPosition(this));
@@ -378,8 +435,10 @@ public partial class ReplyThreadPopupView : UserControl
         if (observedRoot is not null) observedRoot.PropertyChanged -= OnRootPropertyChanged;
         observedRoot = null;
         listScroller = null;
+        expandedBodies.Clear();
         Items = null;
         moving = false;
+        moved = false;
         resizing = false;
         EndInteraction();
     }
@@ -431,6 +490,32 @@ public partial class ReplyThreadPopupView : UserControl
         if (ReplyThreadPopupList.ItemContainerGenerator.ContainerFromItem(target) is ListBoxItem row
             && row.Template.FindName("RowFocus", row) is Border destination)
             destination.Focus();
+    }
+
+    private void SyncBodyToggle(ToggleButton toggle)
+    {
+        var expanded = toggle.DataContext is MessageItemViewModel message && expandedBodies.Contains(message);
+        if (toggle.IsChecked == expanded) return;
+        syncingBodyToggle = true;
+        try { toggle.IsChecked = expanded; }
+        finally { syncingBodyToggle = false; }
+    }
+
+    private void OnBodyToggleSync(object sender, RoutedEventArgs args)
+    {
+        if (sender is ToggleButton toggle) SyncBodyToggle(toggle);
+    }
+
+    private void OnBodyToggleDataContextChanged(object sender, DependencyPropertyChangedEventArgs args)
+    {
+        if (sender is ToggleButton toggle) SyncBodyToggle(toggle);
+    }
+
+    private void OnBodyToggleCheckedChanged(object sender, RoutedEventArgs args)
+    {
+        if (syncingBodyToggle || sender is not ToggleButton { DataContext: MessageItemViewModel message } toggle) return;
+        if (toggle.IsChecked == true) expandedBodies.Add(message);
+        else expandedBodies.Remove(message);
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs args)
