@@ -185,34 +185,34 @@
                             <TextBlock Text="{Binding Friend.Name}" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center"
                                        ToolTip="{Binding Friend.Name}" TextTrimming="CharacterEllipsis" />
                         </DockPanel>
-                        <ComboBox x:Name="ReceiverComboBox" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                  MinHeight="32" MinWidth="104" Padding="8,2,25,2" BorderThickness="0" Cursor="Hand"
+                        <ComboBox x:Name="ReceiverComboBox" Grid.Column="1" VerticalAlignment="Center"
+                                  Style="{StaticResource FriendsComboBox}" controls:PickerDropDown.IsJoined="True"
+                                  MinHeight="34" Padding="16,2,28,2"
                                   ItemsSource="{Binding Connectors}" SelectedItem="{Binding SelectedConnector, Mode=TwoWay}"
                                   TextSearch.TextPath="Label" ToolTip="{Binding SelectedConnector.Label}" IsEnabled="{Binding CanInvite}"
                                   AutomationProperties.Name="{loc:F Shell.FriendReceiverFormat, Path=Friend.Name}">
-                            <ComboBox.Style>
-                                <Style TargetType="ComboBox" BasedOn="{StaticResource FriendsComboBox}">
-                                    <Setter Property="Background" Value="Transparent" />
-                                    <Style.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource Brush.Hover}" /></Trigger>
-                                        <Trigger Property="IsDropDownOpen" Value="True"><Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" /></Trigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </ComboBox.Style>
+                            <ComboBox.Resources>
+                                <Style TargetType="ScrollViewer" BasedOn="{StaticResource DialogScrollViewer}" />
+                            </ComboBox.Resources>
                             <ComboBox.ItemTemplate>
                                 <DataTemplate>
-                                    <DockPanel ToolTip="{Binding Label}" MaxWidth="295">
+                                    <DockPanel ToolTip="{Binding Label}">
                                         <controls:HubIcon Kind="Desktop" Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,0,7,0" Width="16" Height="16" />
                                         <StackPanel VerticalAlignment="Center">
                                             <DockPanel>
-                                                <TextBlock Text="{Binding LocationBadge}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"
+                                                <TextBlock x:Name="FieldLocation" Text="{Binding LocationBadge}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"
                                                            DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0" />
                                                 <TextBlock Text="{Binding DeviceName}" FontSize="13" TextTrimming="CharacterEllipsis" />
                                             </DockPanel>
-                                            <TextBlock FontSize="11.5" Foreground="{DynamicResource Brush.TextMuted}" Text="{Binding Label}"
-                                                       TextTrimming="CharacterEllipsis" Loaded="OnDeviceLabelLoaded" />
+                                            <TextBlock x:Name="DeviceDetails" FontSize="11.5" Foreground="{DynamicResource Brush.TextMuted}"
+                                                       Text="{Binding DeviceDetails}" TextTrimming="CharacterEllipsis" Loaded="OnDeviceLabelLoaded" />
                                         </StackPanel>
                                     </DockPanel>
+                                    <DataTemplate.Triggers>
+                                        <Trigger SourceName="DeviceDetails" Property="Visibility" Value="Visible">
+                                            <Setter TargetName="FieldLocation" Property="Visibility" Value="Collapsed" />
+                                        </Trigger>
+                                    </DataTemplate.Triggers>
                                 </DataTemplate>
                             </ComboBox.ItemTemplate>
                         </ComboBox>

@@ -85,8 +85,12 @@
                             <TextBox x:Name="FriendNameBox" Style="{StaticResource Friends.Field}" Height="39" MaxLength="64"
                                      Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{loc:T Member.0605}" />
                             <TextBlock Text="{loc:T Member.0614}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,13,0,5" />
-                            <ComboBox x:Name="RoleBox" Style="{StaticResource FriendsComboBox}" ItemsSource="{Binding Roles.Choices}"
-                                      SelectedItem="{Binding Roles.Selected}" DisplayMemberPath="DisplayName" AutomationProperties.Name="{loc:T Member.0614}" />
+                            <ComboBox x:Name="RoleBox" Style="{StaticResource Friends.RolePicker}" ItemsSource="{Binding Roles.Choices}"
+                                      SelectedItem="{Binding Roles.Selected}" AutomationProperties.Name="{loc:T Member.0614}">
+                                <ComboBox.Resources>
+                                    <Style TargetType="ScrollViewer" BasedOn="{StaticResource DialogScrollViewer}" />
+                                </ComboBox.Resources>
+                            </ComboBox>
                             <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}"
                                        Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
                         </StackPanel>

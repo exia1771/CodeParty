@@ -410,9 +410,13 @@ internal static class FriendReceiversChecks
         friendB.UpdateConnection(1, DateTimeOffset.Now.AddSeconds(-8), false);
         var offlineFriend = new MemberViewModel("离线成员", "developer", Colors.SlateGray, Colors.DimGray, Presence.Idle, "", []) { AgentId = Guid.NewGuid() };
 
-        f.AddExisting(f.Agent, "GN-001 · 2dba6e72", "/home/dev/code-party", isOnline: true,
+        f.AddExisting(f.Agent, "Studio-PC · 2dba6e72", "/home/dev/code-party", isOnline: true, harnessName: "Antigravity",
             pathKind: "posix", browseRoots: ["/home/dev"], deviceFingerprint: null, canInvite: true);
-        f.AddExisting(f.OtherAgent, "Windows 本机", @"D:\Work\Local", isOnline: true,
+        f.AddExisting(f.Agent, "Studio-PC", @"D:\Projects", isOnline: true, harnessName: "Antigravity",
+            pathKind: "windows", browseRoots: [@"D:\Projects"], deviceFingerprint: localFp, canInvite: true);
+        f.AddExisting(f.Agent, "Development-Workstation · 034d1439", "/srv/projects", isOnline: true, harnessName: "Antigravity",
+            pathKind: "posix", browseRoots: ["/srv/projects"], deviceFingerprint: null, canInvite: true);
+        f.AddExisting(f.OtherAgent, "Windows 本机", @"D:\Work\Local", isOnline: true, harnessName: "DeepSeek",
             pathKind: "windows", browseRoots: [@"D:\Work"], deviceFingerprint: localFp, canInvite: true);
 
         var create = new CreateGroupViewModel();
@@ -450,6 +454,21 @@ internal static class FriendReceiversChecks
 
             // 3. Per-row inline browse button is icon-only (FolderOpen) with BrowseButtonText ToolTip & Shell.0172 accessible name; the full hint remains available to assistive technology.
             var list = (ItemsControl)view.FindName("WorkspaceList");
+            var picker = Descendants<ComboBox>(list).Single(box => box.Name == "ReceiverComboBox");
+            picker.IsDropDownOpen = true;
+            Drain();
+            var popup = (Popup)picker.Template.FindName("PART_Popup", picker);
+            var panel = (FrameworkElement)popup.Child;
+            var option = (ComboBoxItem)picker.ItemContainerGenerator.ContainerFromIndex(0);
+            Assert(popup.IsOpen && picker.Cursor == Cursors.Arrow && panel.Cursor == Cursors.Arrow
+                && option.IsVisible && option.Cursor == Cursors.Hand,
+                "the open receiver picker must show a hand only on selectable options");
+            SettingsUsabilityChecks.CheckOpenPicker(picker, screenshots, "receiver-dropdown.png");
+            SettingsUsabilityChecks.SaveElement(view, screenshots, "receiver-dropdown-card.png", popup);
+            picker.IsDropDownOpen = false;
+            Drain();
+            Assert(picker.Cursor == Cursors.Hand, "closed receiver picker lost its hand cursor");
+
             var rowBrowseButtons = Descendants<Button>(list).Where(b => b.Name == "BrowseMemberWorkspaceButton" && b.IsVisible).ToArray();
             Assert(rowBrowseButtons.Length == 1, $"expected 1 visible per-row browse button for 1 selected friend, got {rowBrowseButtons.Length}");
             var rowBrowseBtn = rowBrowseButtons[0];
@@ -491,6 +510,15 @@ internal static class FriendReceiversChecks
             host.Width = 440;
             Drain();
             SaveWindowScreenshot(host, screenshots, "new-session-v13-narrow.png");
+            popup.Placement = PlacementMode.Top;
+            picker.IsDropDownOpen = true;
+            Drain();
+            SettingsUsabilityChecks.CheckOpenPicker(picker, screenshots, "receiver-dropdown-narrow.png");
+            var scroll = (ScrollViewer)picker.Template.FindName("DropScroll", picker);
+            Assert(scroll.ScrollableWidth < 1, "long receiver names caused horizontal scrolling");
+            SettingsUsabilityChecks.SaveElement(view, screenshots, "receiver-dropdown-card-narrow.png", popup);
+            picker.IsDropDownOpen = false;
+            Drain();
         }
         finally
         {
@@ -3032,7 +3060,7 @@ internal static class FriendReceiversChecks
             Assert(avatar.Focusable && avatar.IsEnabled && role.IsEnabled && role.SelectedItem == editFriend.Roles.Selected
                 && namePos.X > avatar.TranslatePoint(new Point(avatar.ActualWidth, 0), dialog).X
                 && rolePos.X > namePos.X + name.ActualWidth && Math.Abs(namePos.Y - rolePos.Y) < 1
-                && role.ActualWidth > 90 && role.Style == dialog.FindResource("FriendsComboBox"),
+                && role.ActualWidth > 90 && role.Style == dialog.FindResource("Friends.RolePicker"),
                 "avatar, name and role are not aligned or usable on the narrow editor");
             Assert(prompt.IsVisible && prompt.AcceptsReturn && prompt.MaxLength == EditFriendViewModel.ExtraPromptLimit
                 && expand.Focusable && !large.IsVisible, "the inline multiline prompt must be editable without expanding it");

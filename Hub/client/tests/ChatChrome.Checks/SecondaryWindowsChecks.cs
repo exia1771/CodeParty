@@ -351,7 +351,7 @@ internal static class SecondaryWindowsChecks
                 case nameof(IAdminService.GetTeamConnectorsAsync):
                     return Task.FromResult(new ConnectorsResult { Connectors = connectors.ToArray() });
                 case nameof(IAdminService.GetTeamRolesAsync):
-                    return Task.FromResult(new TeamRolesResult { Roles = new[] { "开发", "设计", "测试", "代码审查" }.Select((name, i) =>
+                    return Task.FromResult(new TeamRolesResult { Roles = new[] { "开发", "设计", "测试", "代码审查", "跨平台客户端交互设计与无障碍体验评审" }.Select((name, i) =>
                         new TeamRoleView { RoleKey = i == 0 ? "dev" : $"role-{i}", DisplayName = name, Prompt = "",
                             Permissions = [], Version = 1, AgentCount = 0, HolderCount = 0, CreatedAt = now, UpdatedAt = now }).ToArray() });
                 case nameof(IAdminService.GetReceiverModelSettingsAsync):
@@ -602,6 +602,18 @@ internal static class SecondaryWindowsChecks
                 ((IToggleProvider)new ToggleButtonAutomationPeer(button).GetPattern(PatternInterface.Toggle)!).Toggle();
                 Drain();
             }
+            void CheckRolePicker(ComboBox picker, string filename)
+            {
+                picker.IsDropDownOpen = true;
+                Drain();
+                SettingsUsabilityChecks.CheckOpenPicker(picker, screenshots, filename);
+                var scroll = (ScrollViewer)picker.Template.FindName("DropScroll", picker);
+                var panel = (Border)picker.Template.FindName("DropDownFrame", picker);
+                var option = (ComboBoxItem)picker.ItemContainerGenerator.ContainerFromIndex(picker.Items.Count - 1);
+                Assert(picker.Cursor == Cursors.Arrow && panel.Cursor == Cursors.Arrow
+                    && option.IsVisible && option.Cursor == Cursors.Hand && scroll.ScrollableWidth < 1,
+                    $"unexpected cursor or horizontal overflow in {filename}");
+            }
             var add = popup.AddPopup;
             Toggle(directory.ManualAction);
             Assert(add.FriendNameBox.IsVisible && !popup.Panes.IsEnabled && add.FriendFields.DataContext == shell.AddFriend
@@ -609,11 +621,17 @@ internal static class SecondaryWindowsChecks
                 && add.AddButton.Content is HubIcon { Kind: "Check" } && !add.IssueButton.IsVisible,
                 "manual add must appear over the directory");
             Save(main, screenshots, "friends-add.png");
-            add.RoleBox.IsDropDownOpen = true;
-            Drain();
+            Until(() => add.RoleBox.Items.Count >= 6);
+            CheckRolePicker(add.RoleBox, "friend-add-role-joined.png");
             popup.Escape();
             Drain();
-            Assert(!add.RoleBox.IsDropDownOpen && add.IsVisible, "Esc should dismiss only the role menu");
+            Assert(!add.RoleBox.IsDropDownOpen && add.RoleBox.Cursor == Cursors.Hand && add.IsVisible,
+                "Esc should dismiss only the role menu and restore the picker cursor");
+            add.RoleBox.SelectedIndex = add.RoleBox.Items.Count - 1;
+            Drain();
+            Assert(add.RoleBox.SelectedItem == shell.AddFriend.Roles.Selected
+                && Equals(add.RoleBox.ToolTip, shell.AddFriend.Roles.Selected?.DisplayName),
+                "selecting a role should update the friend and show the full role name");
             PressKey(Key.Escape);
             Assert(!add.IsVisible && popup.Panes.IsEnabled, "Esc failed to dismiss the add form");
             Toggle(directory.CredentialAction);
@@ -744,8 +762,7 @@ internal static class SecondaryWindowsChecks
             Drain();
             Assert(!editorClosed && shell.FriendModelSettings.HasModels && shell.FriendModelSettings.SelectedConnector?.ConnectorId != requested.Result,
                 "a late model response replaced the active friend");
-            role.IsDropDownOpen = true;
-            Drain();
+            CheckRolePicker(role, "friend-edit-role-joined.png");
             var drop = (Popup)role.Template.FindName("PART_Popup", role);
             Assert(drop.IsOpen && role.ItemContainerStyle == role.FindResource("FriendsComboBoxItem"), "role dropdown uses the system appearance");
             Phase1MainWindowFixture.SaveElement((FrameworkElement)drop.Child, screenshots, "friends-popup-roles.png");

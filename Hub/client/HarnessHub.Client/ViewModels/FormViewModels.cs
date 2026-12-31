@@ -105,6 +105,7 @@ public sealed class ConnectorOption
     public Guid ConnectorId { get; }
     public string Label { get; }
     public string DeviceName { get; }
+    public string DeviceDetails => $"{LocationBadge} · {ConnectorContractFields.ShortId(ConnectorId)}";
     public string? DefaultWorkspace { get; }
     public string? PathKind { get; }
     public string? PathKindLabel { get; }

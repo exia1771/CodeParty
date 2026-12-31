@@ -638,6 +638,18 @@
         <Setter Property="ItemContainerStyle" Value="{StaticResource FriendsComboBoxItem}" />
         <Setter Property="MaxDropDownHeight" Value="300" />
     </Style>
+    <Style x:Key="Friends.RolePicker" TargetType="ComboBox" BasedOn="{StaticResource FriendsComboBox}">
+        <Setter Property="controls:PickerDropDown.IsJoined" Value="True" />
+        <Setter Property="TextSearch.TextPath" Value="DisplayName" />
+        <Setter Property="ToolTip" Value="{Binding SelectedItem.DisplayName, RelativeSource={RelativeSource Self}}" />
+        <Setter Property="ItemTemplate">
+            <Setter.Value>
+                <DataTemplate>
+                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayName}" />
+                </DataTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 
     <Style x:Key="Settings.ComboBox" TargetType="ComboBox" BasedOn="{StaticResource Secondary.ComboBox}">
         <Setter Property="controls:PickerDropDown.IsJoined" Value="True" />

@@ -173,14 +173,12 @@
                         </StackPanel>
                         <StackPanel Grid.Column="3" VerticalAlignment="Center">
                             <TextBlock Text="{loc:T Ui.0126}" Style="{StaticResource ProfileLabel}" />
-                            <ComboBox x:Name="RoleBox" Style="{StaticResource FriendsComboBox}" Height="39" MinHeight="39"
-                                      ItemsSource="{Binding Roles.Choices}" SelectedItem="{Binding Roles.Selected}" TextSearch.TextPath="DisplayName"
-                                      AutomationProperties.Name="{loc:T Ui.0126}" ToolTip="{Binding Roles.Selected.DisplayName}">
-                                <ComboBox.ItemTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
-                                    </DataTemplate>
-                                </ComboBox.ItemTemplate>
+                            <ComboBox x:Name="RoleBox" Style="{StaticResource Friends.RolePicker}" Height="39" MinHeight="39"
+                                      ItemsSource="{Binding Roles.Choices}" SelectedItem="{Binding Roles.Selected}"
+                                      AutomationProperties.Name="{loc:T Ui.0126}">
+                                <ComboBox.Resources>
+                                    <Style TargetType="ScrollViewer" BasedOn="{StaticResource DialogScrollViewer}" />
+                                </ComboBox.Resources>
                             </ComboBox>
                         </StackPanel>
                     </Grid>
