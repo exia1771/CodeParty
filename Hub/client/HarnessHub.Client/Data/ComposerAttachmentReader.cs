@@ -81,9 +81,37 @@ public static class ComposerAttachmentReader
         Task.Run(() =>
         {
             var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(frozen));
+            encoder.Frames.Add(BitmapFrame.Create(NormalizeClipboardBitmap(frozen)));
             return Stage(name, null, dpiScale, encoder.Save, pastedImage: true);
         });
+
+    // Some screenshot tools supply BGRX through CF_BITMAP. WPF can expose the unused zero
+    // byte as alpha, so encoding directly makes the entire screenshot transparent. Read raw
+    // pixels before any premultiplied conversion can discard the colors. Never rewrite PNGs.
+    private static BitmapSource NormalizeClipboardBitmap(BitmapSource source)
+    {
+        if (source.Format != PixelFormats.Bgra32 && source.Format != PixelFormats.Pbgra32) return source;
+        int width = source.PixelWidth, height = source.PixelHeight;
+        if ((long)width * height > MaxSourcePixels) return source;
+
+        // Avoid a full-size pixel buffer for ordinary opaque screenshots.
+        var first = new int[1];
+        source.CopyPixels(new System.Windows.Int32Rect(0, 0, 1, 1), first, 4, 0);
+        if ((first[0] >>> 24) != 0) return source;
+
+        var pixels = new int[width * height];
+        source.CopyPixels(pixels, width * 4, 0);
+        var hasColor = false;
+        foreach (var pixel in pixels)
+        {
+            if ((pixel >>> 24) != 0) return source;
+            hasColor |= pixel != 0;
+        }
+
+        return hasColor
+            ? BitmapSource.Create(width, height, source.DpiX, source.DpiY, PixelFormats.Bgr32, null, pixels, width * 4)
+            : source;
+    }
 
     /// <summary>Bytes of an unsent attachment going back into the composer; picture or file is decided by the bytes again.</summary>
     public static Task<ComposerAttachmentPayload> RestageAsync(byte[] bytes, string name, double dpiScale = MaxThumbnailDpi) =>

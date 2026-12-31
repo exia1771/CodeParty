@@ -830,6 +830,57 @@ internal static class WindowComposerChecks
 
     // ---- Composer ------------------------------------------------------------------------------------
 
+    private static void CheckScreenshotPaste(ComposerAttachmentsViewModel tray, ItemsControl chips)
+    {
+        static byte[] Pixels(BitmapSource source)
+        {
+            var result = new byte[8];
+            new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0).CopyPixels(result, 8, 0);
+            return result;
+        }
+
+        void Check(DataObject data, byte[] expected, string scenario)
+        {
+            var index = tray.Items.Count;
+            Assert(ComposerAttachmentInput.IsAttachable(data) && ComposerAttachmentInput.PasteData(tray, data) == 1,
+                $"{scenario}: screenshot paste was ignored");
+            WaitFor(() => !tray.IsReading);
+            Drain();
+            var item = tray.Items[index];
+            Assert(tray.Items.Count == index + 1 && item.IsReady && item.HasThumbnail,
+                $"{scenario}: expected one ready image with a thumbnail ({item.Error})");
+            var preview = Descendants<Image>(Card(chips, index)).Single(image => image.IsVisible);
+            using var file = File.OpenRead(item.FullPath!);
+            var saved = BitmapFrame.Create(file, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad);
+            var actual = Pixels(saved);
+            Assert(actual.SequenceEqual(expected) && Pixels((BitmapSource)preview.Source).SequenceEqual(expected),
+                $"{scenario}: staged pixels {Convert.ToHexString(actual)} or preview differ from {Convert.ToHexString(expected)}");
+            tray.Remove(item);
+            Drain();
+        }
+
+        // A 32-bit screenshot can carry BGRX with every reserved byte zero, exposed as BGRA by WPF.
+        byte[] bgrx = [33, 66, 99, 0, 200, 100, 50, 0];
+        foreach (var format in new[] { PixelFormats.Bgra32, PixelFormats.Pbgra32 })
+        {
+            var bitmap = BitmapSource.Create(2, 1, 96, 96, format, null, bgrx, 8);
+            Check(new DataObject(DataFormats.Bitmap, bitmap), [33, 66, 99, 255, 200, 100, 50, 255], format.ToString());
+        }
+
+        byte[] transparent = [0, 0, 0, 0, 200, 100, 50, 128];
+        var alpha = BitmapSource.Create(2, 1, 96, 96, PixelFormats.Bgra32, null, transparent, 8);
+        Check(new DataObject(DataFormats.Bitmap, alpha), transparent, "mixed alpha");
+
+        // Encoded images have explicit alpha, even when every pixel is transparent.
+        var encoded = new MemoryStream();
+        var png = BitmapSource.Create(2, 1, 96, 96, PixelFormats.Bgra32, null, bgrx, 8);
+        new PngBitmapEncoder { Frames = { BitmapFrame.Create(png) } }.Save(encoded);
+        var multiple = new DataObject(DataFormats.Bitmap, alpha);
+        multiple.SetData("FileContents", new byte[] { 1, 2, 3 });
+        multiple.SetData("image/png", encoded);
+        Check(multiple, bgrx, "explicit PNG transparency");
+    }
+
     private static void CheckComposer(string folder, string? screenshots)
     {
         var png = Path.Combine(folder, "合成截图.png");
@@ -1018,6 +1069,7 @@ internal static class WindowComposerChecks
             Assert(!ComposerAttachmentInput.IsAttachable(resource), "resource mention drags must not become attachments");
 
             // Paste rule: text wins (paste of text unchanged); a bitmap-only clipboard attaches.
+            CheckScreenshotPaste(group.Composer, chips);
             var withText = new DataObject();
             withText.SetText("固定文本");
             withText.SetData(DataFormats.Bitmap, Bitmap(Colors.Purple));

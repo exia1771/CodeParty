@@ -218,7 +218,7 @@ public static class ComposerAttachmentInput
 
     private const string VirtualFileNames = "FileGroupDescriptorW";
     private const string VirtualFileContents = "FileContents";
-    private const string PngFormat = "PNG";
+    private static readonly string[] PngFormats = ["PNG", "image/png"];
 
     public static bool IsAttachable(IDataObject data)
     {
@@ -226,7 +226,7 @@ public static class ComposerAttachmentInput
         {
             return data.GetDataPresent(DataFormats.FileDrop)
                 || (data.GetDataPresent(VirtualFileNames) && data.GetDataPresent(VirtualFileContents))
-                || data.GetDataPresent(PngFormat)
+                || PngFormats.Any(data.GetDataPresent)
                 || data.GetDataPresent(DataFormats.Bitmap);
         }
         catch (Exception exception) when (exception is ExternalException or COMException)
@@ -263,16 +263,18 @@ public static class ComposerAttachmentInput
                 return target.AddFiles(paths).Count;
             }
 
-            if (data.GetDataPresent(VirtualFileContents) && ReadBytes(data.GetData(VirtualFileContents)) is { Length: > 0 } contents)
+            if (data.GetDataPresent(VirtualFileContents) && ReadBytes(data.GetData(VirtualFileContents)) is { Length: > 0 } contents
+                && ComposerAttachmentReader.Sniff(contents) is not null)
             {
                 var name = VirtualFileName(data) ?? ComposerAttachmentReader.PastedName();
-                return ComposerAttachmentReader.Sniff(contents) is not null && target.AddImageBytes(contents, name) is not null ? 1 : 0;
+                return target.AddImageBytes(contents, name) is not null ? 1 : 0;
             }
 
-            if (data.GetDataPresent(PngFormat) && ReadBytes(data.GetData(PngFormat)) is { Length: > 0 } png
-                && ComposerAttachmentReader.Sniff(png) is not null)
+            foreach (var format in PngFormats)
             {
-                return target.AddImageBytes(png, ComposerAttachmentReader.PastedName()) is not null ? 1 : 0;
+                if (data.GetDataPresent(format) && ReadBytes(data.GetData(format)) is { Length: > 0 } png
+                    && ComposerAttachmentReader.Sniff(png) is not null)
+                    return target.AddImageBytes(png, ComposerAttachmentReader.PastedName()) is not null ? 1 : 0;
             }
 
             if (data.GetData(DataFormats.Bitmap) is BitmapSource bitmap)
