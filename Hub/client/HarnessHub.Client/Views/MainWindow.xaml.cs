@@ -913,7 +913,7 @@ public partial class MainWindow : Window
             if (viewModel.IsSettingsOpen) viewModel.IsSettingsOpen = false;
             beforeFriends = Keyboard.FocusedElement;
             Rail.CloseHoverCard(restoreFocus: false);
-            FriendsLayer.Content = new Shell.FriendsPopup(this, viewModel, appearance);
+            FriendsLayer.Content = new Shell.FriendsPopup(this, viewModel);
             FriendsLayer.Visibility = Visibility.Visible;
             UpdateOverlayBackground();
         }

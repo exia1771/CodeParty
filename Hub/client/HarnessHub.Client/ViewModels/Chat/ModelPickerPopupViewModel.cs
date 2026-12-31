@@ -89,7 +89,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         RaiseCatalogRefreshState();
         try
         {
-            var error = await picker.RefreshCatalogAsync();
+            var error = await picker.RefreshCatalogAsync(automatic);
             if (!disposed && ReferenceEquals(catalogTarget, target) && target.Matches(ActivePicker))
             {
                 catalogRefreshError = error;

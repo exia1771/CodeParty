@@ -54,7 +54,7 @@
             <TextBlock Text="{loc:T Member.0357}" FontSize="14" FontWeight="SemiBold"
                        Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
         </DockPanel>
-        <Border CornerRadius="14" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}">
+        <Border x:Name="ContentCard" CornerRadius="14" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}">
             <StackPanel>
                 <ItemsControl x:Name="ReceiversList" ItemsSource="{Binding Receivers}" Focusable="False"
                               AlternationCount="{Binding Receivers.Count}" Visibility="{Binding HasReceivers, Converter={StaticResource VisibleWhen}}">

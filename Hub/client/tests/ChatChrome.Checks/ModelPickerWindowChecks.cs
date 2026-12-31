@@ -87,7 +87,8 @@ internal static partial class ModelPickerWindowChecks
             SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
             entries: new MetaEntriesView
             {
-                Http = true, Mcp = true, A2a = false, EventStream = true, ReceiverModelSettingsIntentRead = true
+                Http = true, Mcp = true, A2a = false, EventStream = true, ReceiverModelSettingsIntentRead = true,
+                ReceiverModelCatalogRefresh = true
             });
         using var firstPicker = new RouteModelPickerViewModel(gateway, project);
         using var secondPicker = new RouteModelPickerViewModel(gateway, project);
@@ -143,6 +144,17 @@ internal static partial class ModelPickerWindowChecks
                 "reopened catalog arrival");
             Assert(started.Count == 3 && closed.Members.Count == 0 && popup.HasCatalogModels,
                 "reopening ran a duplicate lookup or applied a late response to the closed picker");
+            chat.CloseModelPickerPopup(restoreFocus: false);
+            states[secondId] = states[secondId] with { CatalogFresh = true, Catalog = catalog with { Version = "friend" } };
+            popup = chat.OpenModelPickerPopup(second) ?? throw new InvalidOperationException("warm picker did not open");
+            WaitForCondition(() => !popup.IsRefreshingCatalog && secondPicker.Settings?.Catalog?.Version == "friend",
+                "picker did not pick up a catalog warmed by the friend page");
+            Assert(started.Count == 3, "a warm shared catalog triggered another native read");
+            requests[secondId] = NewRequest();
+            popup.RefreshCatalogCommand.Execute(null);
+            WaitForCondition(() => started.Count == 4, "manual refresh did not bypass the shared cache");
+            requests[secondId].SetResult(states[secondId]);
+            WaitForCondition(() => !popup.IsRefreshingCatalog, "manual refresh did not complete");
         }
         finally
         {

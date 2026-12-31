@@ -147,7 +147,8 @@ public sealed class FriendReceiversViewModel : ObservableObject
     public Task OpenAsync(Guid agentId, Guid? teamId, string? friendName = null) =>
         OpenAsync(agentId, teamId, friendName, defaultConnectorId: null);
 
-    public async Task OpenAsync(Guid agentId, Guid? teamId, string? friendName, Guid? defaultConnectorId)
+    public async Task OpenAsync(Guid agentId, Guid? teamId, string? friendName, Guid? defaultConnectorId,
+        Task<ConnectorsResult>? sharedConnectors = null)
     {
         Close();
         opened = true;
@@ -171,7 +172,7 @@ public sealed class FriendReceiversViewModel : ObservableObject
             }
 
             var connectors = resolvedTeam is { } team
-                ? (await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(team))).Connectors
+                ? (await (sharedConnectors ?? gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(team)))).Connectors
                 : [];
             if (!Current(owner) || sequence != readSequence)
             {
@@ -218,7 +219,7 @@ public sealed class FriendReceiversViewModel : ObservableObject
         var sequence = ++readSequence;
         loading = true;
         Error = null;
-        Status = Loc.T("Member.0251");
+        Status = HasReceivers ? string.Empty : Loc.T("Member.0251");
         Changed();
         try
         {
@@ -676,11 +677,7 @@ public sealed class FriendReceiversViewModel : ObservableObject
             .ThenBy(item => item.Title, StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(item => item.ConnectorId)
             .ToList();
-        Receivers.Clear();
-        foreach (var item in updated)
-        {
-            Receivers.Add(item);
-        }
+        SyncReceivers(updated);
     }
 
     private void ApplyConnectors(IReadOnlyList<ConnectorView> connectors, Guid agentId)
@@ -702,12 +699,20 @@ public sealed class FriendReceiversViewModel : ObservableObject
             .ThenBy(item => item.ConnectorId)
             .ToList();
 
-        Receivers.Clear();
-        foreach (var item in items)
-        {
-            Receivers.Add(item);
-        }
+        SyncReceivers(items);
+    }
 
+    private void SyncReceivers(IReadOnlyList<FriendReceiverItemViewModel> items)
+    {
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            if (i == Receivers.Count) Receivers.Add(item);
+            else if (Receivers[i] with { BrowseRoots = item.BrowseRoots } != item ||
+                     !Receivers[i].BrowseRoots.SequenceEqual(item.BrowseRoots))
+                Receivers[i] = item;
+        }
+        while (Receivers.Count > items.Count) Receivers.RemoveAt(Receivers.Count - 1);
         OnPropertyChanged(nameof(HasReceivers));
     }
 

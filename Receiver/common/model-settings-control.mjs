@@ -505,13 +505,13 @@ export class ModelSettingsControl {
     if (!this.enabled) return;
     const scope = this.scope;
     if (!await renew()) throw fault();
-    // Serialize file reads and publications with regular exchanges. Native
-    // session work can still be running while the saved catalog is acknowledged.
-    await this.#queueExchange(async () => {
+    // Serialize the final source check and publication with receipt exchanges.
+    return this.#queueExchange(async () => {
       const read = await reloadCatalog();
-      if (!this.enabled || scope !== this.scope || (!refreshId && this.synced)) return;
+      if (!this.enabled || scope !== this.scope || (!refreshId && (this.intentRead ? !read : this.synced))) return false;
       await this.#exchangeNow(hub, instanceId, null, this.epoch,
         refreshId ? { request_id: refreshId, success: read } : null, this.intentRead && !read);
+      return read;
     });
   }
 

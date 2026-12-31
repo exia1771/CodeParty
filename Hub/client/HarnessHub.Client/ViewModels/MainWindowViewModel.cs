@@ -2015,6 +2015,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         OpenFriendEditor(friend, teamId);
     }
 
+    // The directory has already resolved any unsaved edits. Keep the same editor and its role list.
+    internal void SwitchFriendEditor(MemberViewModel row)
+    {
+        if (!CloseEditFriendCommand.CanExecute(null) || friendsScope is not { } scope ||
+            !IsDialogScopeCurrent(scope) || ResolveContextFriend(row) is not { } friend || !scope.Friends.Contains(friend)) return;
+        LoadFriendEditor(friend, scope.TeamId);
+    }
+
     private void OpenFriendEditor(MemberViewModel friend, Guid? teamId)
     {
         if (IsEditFriendOpen)
@@ -2023,12 +2031,20 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             return;
         }
         if (EditFriend.IsBusy || EditFriend.IsImporting || FriendModelSettings.IsSubmitting) return;
+        LoadFriendEditor(friend, teamId);
+    }
+
+    private void LoadFriendEditor(MemberViewModel friend, Guid? teamId)
+    {
+        var keepRoles = teamId is not null && editFriendScope is { } prior && prior.TeamId == teamId && IsDialogScopeCurrent(prior);
+        EndDialogScope(ref editFriendScope);
         editFriendScope = CaptureDialogScope(team: teamId);
-        editFriendRoles.Set([]);
+        if (!keepRoles) editFriendRoles.Set([]);
         EditFriend.Load(friend);
         IsEditFriendOpen = true;
-        _ = FriendReceivers.OpenAsync(friend.AgentId!.Value, teamId, friend.Name, friend.DefaultConnectorId);
-        _ = FriendModelSettings.OpenAsync(friend.AgentId!.Value, teamId, friend.DefaultConnectorId);
+        var connectors = teamId is { } team ? gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(team)) : null;
+        _ = FriendReceivers.OpenAsync(friend.AgentId!.Value, teamId, friend.Name, friend.DefaultConnectorId, connectors);
+        _ = FriendModelSettings.OpenAsync(friend.AgentId!.Value, teamId, friend.DefaultConnectorId, connectors);
         _ = editFriendRoles.RefreshAsync(teamId);
     }
 

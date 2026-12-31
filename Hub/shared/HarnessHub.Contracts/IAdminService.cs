@@ -90,6 +90,8 @@ public interface IAdminService
     Task<ReceiverSkillRequestsView> GetReceiverSkillRequestsAsync(Guid connectorId, CancellationToken cancellationToken = default);
     Task<CommandResult<ReceiverWorkspaceView>> RequestReceiverExtensionsAsync(Guid projectId, RequestReceiverExtensionsCommand command, CommandOptions options, CancellationToken cancellationToken = default);
     Task<ReceiverModelSettingsView> GetReceiverModelSettingsAsync(Guid connectorId, CancellationToken cancellationToken = default);
+    /// <summary>Request a fresh catalog from the current receiver lease, without needing a conversation.</summary>
+    Task<ReceiverModelSettingsView> RefreshReceiverModelCatalogAsync(Guid connectorId, CancellationToken cancellationToken = default);
     Task<CommandResult<ReceiverModelSettingsView>> RequestReceiverModelSettingsAsync(Guid connectorId, RequestReceiverModelSettingsCommand command, CommandOptions options, CancellationToken cancellationToken = default);
     /// <summary>Desktop-only transient observation of a Receiver-owned browser in one conversation branch.</summary>
     Task<IReadOnlyList<BrowserPreviewView>> ListBrowserPreviewsAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken = default) =>

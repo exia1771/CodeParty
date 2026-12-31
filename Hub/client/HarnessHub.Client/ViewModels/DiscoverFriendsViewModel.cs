@@ -33,6 +33,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
     private string? loadError;
     private bool isDismissedExpanded;
     private bool isManualExpanded;
+    private DiscoveredReceiverItem? accepting;
     private string newCredentialLabel = DefaultCredentialLabel;
     private string issueKey = NewKey();
     private bool isIssuing;
@@ -117,10 +118,24 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
         set => SetProperty(ref isDismissedExpanded, value);
     }
 
+    public DiscoveredReceiverItem? Accepting
+    {
+        get => accepting;
+        private set
+        {
+            if (SetProperty(ref accepting, value)) OnPropertyChanged(nameof(IsAdding));
+        }
+    }
+
+    public bool IsAdding => IsManualExpanded || Accepting is not null || IsCredentialExpanded || HasIssuedToken;
+
     public bool IsManualExpanded
     {
         get => isManualExpanded;
-        set => SetProperty(ref isManualExpanded, value);
+        set
+        {
+            if (SetProperty(ref isManualExpanded, value)) OnPropertyChanged(nameof(IsAdding));
+        }
     }
 
     public bool IsCredentialExpanded
@@ -128,9 +143,10 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
         get => isCredentialExpanded;
         set
         {
-            if (SetProperty(ref isCredentialExpanded, value) && !value)
+            if (SetProperty(ref isCredentialExpanded, value))
             {
-                IssueError = null;
+                if (!value) IssueError = null;
+                OnPropertyChanged(nameof(IsAdding));
             }
         }
     }
@@ -184,6 +200,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
             if (SetProperty(ref issuedToken, value))
             {
                 OnPropertyChanged(nameof(HasIssuedToken));
+                OnPropertyChanged(nameof(IsAdding));
                 CommandManager.InvalidateRequerySuggested();
             }
         }
@@ -232,10 +249,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
         NewCredentialLabel = DefaultCredentialLabel;
         IssueError = null;
         ClearIssued();
-        foreach (var item in receivers.Values)
-        {
-            item.CancelAccept();
-        }
+        Accepting = null;
 
         // A new window can now belong to a different team. Never expose a previous team's
         // actionable rows while waiting for the first scoped read.
@@ -252,6 +266,8 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
     public void Close()
     {
         StopPolling();
+        Accepting = null;
+        IsManualExpanded = IsCredentialExpanded = false;
         ClearIssued();
         IssueError = null;
         SuccessText = null;
@@ -259,11 +275,6 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
         foreach (var credential in Credentials)
         {
             credential.CancelRevoke();
-        }
-
-        foreach (var item in receivers.Values)
-        {
-            item.CancelAccept();
         }
     }
 
@@ -395,6 +406,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
 
         foreach (var gone in receivers.Keys.Where(id => !seen.Contains(id)).ToList())
         {
+            if (Accepting?.DiscoveryId == gone) Accepting = null;
             receivers.Remove(gone);
         }
 
@@ -458,14 +470,17 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
 
     internal void BeginAccept(DiscoveredReceiverItem item)
     {
-        // One form at a time keeps the list calm and the focus obvious.
-        foreach (var other in receivers.Values.Where(other => other != item))
-        {
-            other.CancelAccept();
-        }
-
+        Accepting = item;
         SuccessText = null;
         acceptedAgentId = null;
+    }
+
+    internal void CancelAdd()
+    {
+        if (IsIssuing || Accepting?.Form.IsBusy == true) return;
+        Accepting = null;
+        IsManualExpanded = IsCredentialExpanded = false;
+        ClearIssued();
     }
 
     internal async Task<string?> AcceptAsync(DiscoveredReceiverItem item)
@@ -482,7 +497,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
                 new CommandOptions { IdempotencyKey = $"discovery-accept-{form.Key}" }));
             if (!IsCurrent(token)) return ScopeChanged;
 
-            item.CancelAccept();
+            if (Accepting == item) Accepting = null;
             receivers.Remove(item.DiscoveryId);
             Pending.Remove(item);
             Dismissed.Remove(item);
@@ -688,7 +703,6 @@ public sealed class DiscoveredReceiverItem : ObservableObject
     private readonly DiscoverFriendsViewModel owner;
     private DiscoveredReceiverView view;
     private DateTimeOffset now = DateTimeOffset.Now;
-    private bool isAccepting;
     private bool isDismissing;
     private string? error;
 
@@ -707,7 +721,6 @@ public sealed class DiscoveredReceiverItem : ObservableObject
             }
         };
         BeginAcceptCommand = new RelayCommand(BeginAccept, () => !IsBusy);
-        CancelAcceptCommand = new RelayCommand(CancelAccept, () => !Form.IsBusy);
         DismissCommand = new RelayCommand(() => _ = DismissAsync(), () => !IsBusy && !IsDismissed);
     }
 
@@ -716,8 +729,6 @@ public sealed class DiscoveredReceiverItem : ObservableObject
     public AcceptReceiverForm Form { get; }
 
     public ICommand BeginAcceptCommand { get; }
-
-    public ICommand CancelAcceptCommand { get; }
 
     public ICommand DismissCommand { get; }
 
@@ -749,12 +760,6 @@ public sealed class DiscoveredReceiverItem : ObservableObject
 
     /// <summary>The list item's UI Automation name.</summary>
     public override string ToString() => AccessibleText;
-
-    public bool IsAccepting
-    {
-        get => isAccepting;
-        private set => SetProperty(ref isAccepting, value);
-    }
 
     public bool IsBusy => Form.IsBusy || isDismissing;
 
@@ -788,20 +793,9 @@ public sealed class DiscoveredReceiverItem : ObservableObject
 
     private void BeginAccept()
     {
-        owner.BeginAccept(this);
         Error = null;
         Form.Start(string.IsNullOrWhiteSpace(view.SuggestedName) ? view.HarnessName : view.SuggestedName.Trim());
-        IsAccepting = true;
-    }
-
-    internal void CancelAccept()
-    {
-        if (Form.IsBusy)
-        {
-            return;
-        }
-
-        IsAccepting = false;
+        owner.BeginAccept(this);
     }
 
     private Task<string?> SubmitAsync() => owner.AcceptAsync(this);

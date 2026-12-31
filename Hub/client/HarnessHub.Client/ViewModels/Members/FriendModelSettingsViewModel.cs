@@ -17,9 +17,12 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
 {
     private readonly ServiceGateway gateway;
     private readonly DispatcherTimer timer;
-    private readonly HashSet<long> refreshing = [];
+    private long? activeRead;
+    private CancellationTokenSource? catalogRefresh;
+    private string? catalogError;
     private long epoch;
     private long readSequence;
+    private long generation;
     private bool opened;
     private Guid? currentAgentId;
     private Guid? currentTeamId;
@@ -47,8 +50,12 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
     {
         this.gateway = gateway;
         timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
-        timer.Tick += (_, _) => _ = RefreshAsync();
-        RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => opened && SelectedConnector is not null && !IsSubmitting);
+        timer.Tick += (_, _) =>
+        {
+            if (activeRead is null && catalogRefresh is null) _ = RefreshAsync();
+        };
+        RefreshCommand = new RelayCommand(() => _ = ReadCatalogAsync(manual: true),
+            () => opened && SelectedConnector is not null && !IsSubmitting && catalogRefresh is null);
         InheritSpeedCommand = new RelayCommand(InheritSpeed, () => CanEditSelection && ShowInheritSpeed);
     }
 
@@ -70,6 +77,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
                 && ReferenceEquals(selectedConnector, value))
                 return;
             if (!SetProperty(ref selectedConnector, value)) return;
+            CancelCatalogRead();
             epoch++;
             readSequence++;
             snapshot = null;
@@ -89,7 +97,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
             OnPropertyChanged(nameof(RequestedText));
             Status = value is null ? Loc.T("Settings.0247") : Loc.T("Settings.0248");
             Changed();
-            if (opened && value is not null) _ = RefreshAsync();
+            if (opened && value is not null) _ = ReadCatalogAsync(manual: false);
         }
     }
 
@@ -136,7 +144,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
         ? receipt : null;
     public string? Hint => Error is not null ? null : SelectedConnector is null || IsLoading ? Status :
         snapshot is { Online: false } ? Loc.T("Settings.0258") : !HasModels ? Loc.T("Settings.0259") : null;
-    public string? Failure => Error ?? (SpeedConflict ? Loc.T("Settings.0256")
+    public string? Failure => Error ?? catalogError ?? (SpeedConflict ? Loc.T("Settings.0256")
         : MatchingReceipt is { State: "failed" } failed ? Loc.F("Settings.ModelRejected", FailureName(failed.ErrorCode)) : null);
     private bool HasModelDraft => userEditedSelection && !HasAcceptedSelection;
     public bool HasDraft => HasModelDraft || speedDraft is not null;
@@ -185,9 +193,12 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
     private bool IsDefaultReceiver => SelectedConnector is { } connector &&
         (connector.ConnectorId == defaultConnectorId || defaultConnectorId is null && Connectors.Count == 1);
     private bool SupportsSpeed => IsDefaultReceiver && snapshot is { Catalog: not null, NewConversationServiceTierRevision: not null };
-    private IReadOnlyList<string> SpeedModes => SupportsSpeed
-        && SelectedModel is { } model && ModelSelection.Allowed(model.Option, SelectedEffort?.Value)
-        ? ModelSpeedPresentation.AvailableModes(model.Option) : [];
+    private IReadOnlyList<string> SpeedModes => ModelSpeedPresentation.AvailableModes(SelectedModel?.Option);
+    private string? SpeedUnavailable => !IsDefaultReceiver ? Loc.T("Settings.FriendSpeedDefaultOnly")
+        : snapshot is not { Online: true } ? Loc.T("Settings.0258")
+        : !SupportsSpeed ? Loc.T("Settings.FriendSpeedUnavailable")
+        : SelectedModel is null || !ModelSelection.Allowed(SelectedModel.Option, SelectedEffort?.Value)
+            ? Loc.T("Settings.FriendSpeedEffort") : null;
     private bool SpeedConflict => speedDraft is { } draft &&
         (!SupportsSpeed || draft.Revision != snapshot?.NewConversationServiceTierRevision
          || draft.Value is { } value && (draft.ModelId != SelectedModel?.ModelId
@@ -223,7 +234,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
 
     void IModelEffortEditor.CycleSpeed()
     {
-        if (!CanEditSelection || snapshot?.NewConversationServiceTierRevision is not { } revision
+        if (!CanEditSelection || SpeedUnavailable is not null || snapshot?.NewConversationServiceTierRevision is not { } revision
             || SelectedModel is not { } model || SpeedModes is not { Count: > 0 } modes) return;
         var next = NextSpeed(modes);
         speedDraft = next == SavedSpeed(modes) ? null : new(revision, next, model.Provider, model.ModelId);
@@ -246,7 +257,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
         {
             var mode = CurrentSpeed(modes);
             speed = new(mode, ModelSpeedPresentation.Name(mode),
-                Loc.F("Settings.FriendModelSpeedHint", ModelSpeedPresentation.Name(NextSpeed(modes)))
+                SpeedUnavailable ?? Loc.F("Settings.FriendModelSpeedHint", ModelSpeedPresentation.Name(NextSpeed(modes)))
                 + "\n" + ModelSpeedPresentation.Describe(model.Option, snapshot?.Catalog?.SpeedBilling, mode),
                 IsSelected: true, IsConfirmed: false);
         }
@@ -254,7 +265,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
         var choices = RouteModelPickerViewModel.OrderEfforts(Efforts, option => option.Value)
             .Select(option => new RouteEffortChoice(option.Value, option == SelectedEffort)).ToArray();
         return new(connector.ConnectorId, model.ModelId, model.Provider, connector.Connector.HarnessName,
-            choices, speed, CanEditSelection);
+            choices, speed, CanEditSelection) { SpeedAvailable = speed is not null && SpeedUnavailable is null };
     }
 
     public string Status { get => status; private set => SetProperty(ref status, value); }
@@ -269,9 +280,11 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
 
     public Task OpenAsync(Guid agentId, Guid? teamId) => OpenAsync(agentId, teamId, null);
 
-    public async Task OpenAsync(Guid agentId, Guid? teamId, Guid? defaultConnectorId)
+    public async Task OpenAsync(Guid agentId, Guid? teamId, Guid? defaultConnectorId,
+        Task<ConnectorsResult>? sharedConnectors = null)
     {
         Close();
+        generation = gateway.Generation;
         opened = true;
         currentAgentId = agentId;
         currentTeamId = teamId;
@@ -289,7 +302,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
                 teamId = currentTeamId = teams.Teams.FirstOrDefault()?.TeamId;
             }
             var connectors = teamId is { } team
-                ? (await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(team))).Connectors
+                ? (await (sharedConnectors ?? gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(team)))).Connectors
                 : [];
             if (!Current(owner)) return;
             foreach (var connector in connectors
@@ -448,6 +461,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
         epoch++;
         readSequence++;
         timer.Stop();
+        CancelCatalogRead();
         rebuildingConnectors = false;
         updatingSelection = false;
         userEditedSelection = false;
@@ -469,12 +483,55 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
         Changed();
     }
 
+    private void CancelCatalogRead()
+    {
+        catalogRefresh?.Cancel();
+        catalogRefresh = null;
+        catalogError = null;
+        activeRead = null;
+    }
+
+    // A warm snapshot may have come from startup or any conversation picker.
+    // Receipt polling never wakes the receiver. Manual refresh always can.
+    private async Task ReadCatalogAsync(bool manual)
+    {
+        var owner = epoch;
+        if (!Current(owner) || SelectedConnector is not { } connector || submitting || catalogRefresh is not null) return;
+        var demand = gateway.SupportsFriendCatalogRefresh && (manual || connector.Connector.IsReceiverOnline != false);
+        if (!manual || !demand) await RefreshAsync();
+        if (!demand || !Current(owner) || submitting || catalogRefresh is not null) return;
+        if (!manual && snapshot is { Online: true, CatalogFresh: true, Catalog: not null }) return;
+
+        using var cancellation = catalogRefresh = new CancellationTokenSource();
+        catalogError = null;
+        var sequence = ++readSequence;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            var view = await gateway.AdminAsync(generation, cancellation.Token,
+                admin => admin.RefreshReceiverModelCatalogAsync(connector.ConnectorId, cancellation.Token));
+            if (!Current(owner) || sequence != readSequence || cancellation.IsCancellationRequested) return;
+            Accept(view, connector.ConnectorId);
+            Error = null;
+        }
+        catch (Exception exception)
+        {
+            if (manual && Current(owner) && sequence == readSequence && !cancellation.IsCancellationRequested)
+                catalogError = RouteModelPickerViewModel.DescribeCatalogRefreshError(exception);
+        }
+        finally
+        {
+            if (ReferenceEquals(catalogRefresh, cancellation)) catalogRefresh = null;
+            if (Current(owner)) Changed();
+        }
+    }
+
     public async Task RefreshAsync()
     {
-        if (!opened || SelectedConnector is not { } connector || submitting) return;
         var owner = epoch;
-        if (!refreshing.Add(owner)) return;
+        if (!Current(owner) || SelectedConnector is not { } connector || submitting) return;
         var sequence = ++readSequence;
+        activeRead = sequence;
         try
         {
             var view = await gateway.AdminAsync(admin => admin.GetReceiverModelSettingsAsync(connector.ConnectorId));
@@ -492,8 +549,11 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
         }
         finally
         {
-            refreshing.Remove(owner);
-            if (Current(owner)) { loadingSettings = false; Changed(); }
+            if (activeRead == sequence)
+            {
+                activeRead = null;
+                if (Current(owner)) { loadingSettings = false; Changed(); }
+            }
         }
     }
 
@@ -508,6 +568,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
         if (requestSignature != signature) { requestSignature = signature; requestKey = Guid.NewGuid().ToString("N"); }
         var key = requestKey;
         submitting = true;
+        CancelCatalogRead();
         readSequence++; // Queries started before submission cannot replace the resulting revision.
         Error = null;
         Status = Loc.T("Settings.0255");
@@ -536,7 +597,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffor
         }
     }
 
-    private bool Current(long owner) => opened && epoch == owner;
+    private bool Current(long owner) => opened && epoch == owner && generation == gateway.Generation;
 
     private void Accept(ReceiverModelSettingsView view, Guid connectorId)
     {

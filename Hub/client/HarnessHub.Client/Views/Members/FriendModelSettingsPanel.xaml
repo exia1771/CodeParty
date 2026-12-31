@@ -32,7 +32,7 @@
                        Foreground="{DynamicResource Brush.Warning}" VerticalAlignment="Center" HorizontalAlignment="Right"
                        Visibility="{Binding IsDeferred, Converter={StaticResource VisibleWhen}}" Margin="8,0" />
         </DockPanel>
-        <Border CornerRadius="14" Padding="16,10,16,13" BorderThickness="1"
+        <Border x:Name="ContentCard" CornerRadius="14" Padding="16,10,16,13" BorderThickness="1"
                 BorderBrush="{DynamicResource Brush.Border}" Background="{DynamicResource Brush.Surface.Card}">
             <StackPanel>
                 <Grid Visibility="{Binding ShowConnector, Converter={StaticResource VisibleWhen}}" Margin="0,2,0,8">

@@ -382,8 +382,10 @@ test('cold default input does not wait for the display catalog or for publicatio
   const report = Promise.withResolvers();
   let defaultPublication;
   let message;
-  runtime.readNativeModelDefault = async () => assert.fail('Startup probed a display default');
-  runtime.readModelServiceTiers = async () => assert.fail('An ordinary default turn probed the speed catalog');
+  const discovery = Promise.withResolvers();
+  let probing = false;
+  runtime.readNativeModelDefault = () => { probing = true; return discovery.promise; };
+  runtime.readModelServiceTiers = () => discovery.promise;
   t.after(() => report.resolve());
   const { connector, hub } = await createHarness(t, {
     runtime, desired: null,
@@ -402,13 +404,14 @@ test('cold default input does not wait for the display catalog or for publicatio
     },
   });
   try {
-    await until(() => defaultPublication && connector.store.event(message.eventId)?.state === 'completed');
+    await until(() => probing && defaultPublication && connector.store.event(message.eventId)?.state === 'completed');
     assert.deepEqual(defaultPublication.native_default, { model_id: 'gpt-5', reasoning_effort: 'medium' });
     assert.equal(Object.hasOwn(defaultPublication, 'catalog'), false);
     assert.equal(hub.modelSyncs.length, 0, 'Native input completed while the display update was outstanding');
     assert.ok(hub.modelIntentReads.length >= 2, 'startup and first input confirm the effective intent');
     assert.deepEqual(runtime.prompts.map(({ model, reasoningEffort }) => [model, reasoningEffort]), [['gpt-5', 'medium']]);
-  } finally { report.resolve(); }
+  } finally { report.resolve(); discovery.resolve(null); }
+  await until(() => hub.modelSyncs.some(({ body }) => body.catalog?.native_default?.model_id === 'gpt-5'));
 });
 
 test('a fresh branch clone confirms Fast without a prior catalog refresh or user input', async t => {
@@ -527,7 +530,8 @@ test('the first input re-reads an explicit model change before the stream announ
   await until(() => connector.store.event(message.eventId)?.state === 'completed');
   assert.deepEqual(runtime.prompts.map(({ model, reasoningEffort }) => [model, reasoningEffort]), [['gpt-5-mini', 'high']]);
   assert.ok(hub.modelIntentReads.some(selection => selection?.revision === MODEL_B.revision));
-  assert.ok(hub.modelSyncs.every(({ body }) => !Object.hasOwn(body, 'catalog')));
+  assert.ok(hub.modelSyncs.filter(({ body }) => body.receipt || body.route_receipts)
+    .every(({ body }) => !Object.hasOwn(body, 'catalog')));
 });
 
 test('first-frame model change is confirmed before the first native submit and delivers once', async t => {

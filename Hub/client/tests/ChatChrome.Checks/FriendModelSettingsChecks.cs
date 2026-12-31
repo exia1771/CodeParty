@@ -1,3 +1,4 @@
+using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.Views.Shell;
@@ -32,6 +33,7 @@ internal static class FriendModelSettingsChecks
     {
         CheckSelectors(screenshots);
         CheckNewConversationSpeed(screenshots);
+        CheckFriendCatalogRefresh();
         CheckRestoreWithdrawnSpeed();
         var context = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
@@ -327,10 +329,11 @@ internal static class FriendModelSettingsChecks
             model.SelectedIndex = 0;
             vm.SetDefaultConnectorId(Guid.NewGuid());
             Drain();
-            Assert(!speed.IsVisible && !inherit.IsVisible, "a non-default receiver offered to set the speed of new conversations");
+            Assert(speed.IsVisible && !speed.IsEnabled && !inherit.IsVisible && track.State?.Speed?.Description == Loc.T("Settings.FriendSpeedDefaultOnly"),
+                "a non-default receiver should explain why its speed cannot be saved");
             vm.SetDefaultConnectorId(vm.SelectedConnector!.ConnectorId, selectIfPresent: true);
             Drain();
-            Assert(speed.IsVisible, "the speed action did not return when the receiver became the default");
+            Assert(speed.IsVisible && speed.IsEnabled, "the speed action did not return when the receiver became the default");
             f.View = f.View with { Online = false };
             Wait(vm.RefreshAsync());
             Drain();
@@ -339,10 +342,47 @@ internal static class FriendModelSettingsChecks
             f.View = f.View with { Online = true, NewConversationServiceTierRevision = null };
             Wait(vm.RefreshAsync());
             Drain();
-            Assert(track.IsVisible && !speed.IsVisible && !inherit.IsVisible,
-                "a legacy Hub with catalog metadata offered an unsupported speed edit");
+            Assert(track.IsVisible && speed.IsVisible && !speed.IsEnabled && !inherit.IsVisible &&
+                track.State?.Speed?.Description == Loc.T("Settings.FriendSpeedUnavailable"),
+                "a legacy Hub should show advertised speed without offering an unsupported edit");
+            ((IModelEffortEditor)vm).CycleSpeed();
+            Assert(vm.CaptureDraft()?.Command.ExpectedNewConversationServiceTierRevision is null, "read-only speed created a draft");
         }
         finally { window.Close(); }
+    }
+
+    private static void CheckFriendCatalogRefresh()
+    {
+        using var f = new Fixture(catalogRefresh: true);
+        var vm = f.Model;
+        Wait(vm.OpenAsync(f.Agent, f.Team));
+        Until(() => f.CatalogRequests == 1);
+        Assert(vm.HasModels && !vm.IsLoading, "the cached profile was hidden during the native catalog read");
+        f.View = f.View with
+        {
+            CatalogFresh = true,
+            NewConversationServiceTierRevision = 0,
+            Catalog = new ReceiverModelCatalog
+            {
+                Version = "live",
+                Models = [new() { ModelId = "gpt-6.2-sol", ReasoningEfforts = ["high"], ServiceTiers = ["ultrafast"] }],
+                NativeDefault = new ReceiverNativeModelDefault { ModelId = "gpt-6.2-sol", ReasoningEffort = "high" }
+            }
+        };
+        f.CatalogResult.SetResult(f.View);
+        Until(() => vm.Row is { HasSpeed: true, SpeedAvailable: true });
+        Wait(vm.RefreshAsync());
+        Assert(f.CatalogRequests == 1, "receipt polling triggered a native refresh");
+        vm.Close();
+        Wait(vm.OpenAsync(f.Agent, f.Team));
+        Until(() => vm.Row is { HasSpeed: true, SpeedAvailable: true } && vm.RefreshCommand.CanExecute(null));
+        Assert(f.CatalogRequests == 1, "a warm shared catalog woke the receiver on reopening the friend");
+        ((IModelEffortEditor)vm).CycleSpeed();
+        Assert(vm.CaptureDraft()?.Command is { NewConversationServiceTier: "ultrafast", ExpectedNewConversationServiceTierRevision: 0 },
+            "an ultrafast-only catalog did not unlock the speed selector");
+        vm.RefreshCommand.Execute(null);
+        Until(() => f.CatalogRequests == 2 && vm.RefreshCommand.CanExecute(null));
+        Assert(vm.HasDraft, "manual catalog refresh erased the draft");
     }
 
     private static void CheckRestoreWithdrawnSpeed()
@@ -682,7 +722,9 @@ internal static class FriendModelSettingsChecks
         public TaskCompletionSource<CommandResult<ReceiverModelSettingsView>>? BlockSubmit;
         public List<(RequestReceiverModelSettingsCommand Command, string Key)> Requests { get; } = [];
 
-        public Fixture(bool twoConnectors = false, bool responding = false)
+        public int CatalogRequests;
+        public TaskCompletionSource<ReceiverModelSettingsView> CatalogResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Fixture(bool twoConnectors = false, bool responding = false, bool catalogRefresh = false)
         {
             var connectors = new List<ConnectorView> { Connector(Agent), Connector(OtherAgent) };
             if (twoConnectors) connectors.Insert(1, Connector(Agent));
@@ -718,6 +760,11 @@ internal static class FriendModelSettingsChecks
                         Data = Friend(edit.Name!, edit.ExpectedVersion + 1) };
                 }
                 if (method.Name == nameof(IAdminService.GetTeamConnectorsAsync)) return Task.FromResult(new ConnectorsResult { Connectors = connectors });
+                if (method.Name == nameof(IAdminService.RefreshReceiverModelCatalogAsync))
+                {
+                    Interlocked.Increment(ref CatalogRequests);
+                    return CatalogResult.Task;
+                }
                 if (method.Name == nameof(IAdminService.GetReceiverModelSettingsAsync))
                 {
                     Interlocked.Increment(ref Reads);
@@ -747,7 +794,8 @@ internal static class FriendModelSettingsChecks
             Model = new FriendModelSettingsViewModel(new ServiceGateway(
                 ModelSettingsServiceProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
                 ModelSettingsServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)), admin,
-                ModelSettingsServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name))))
+                ModelSettingsServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+                entries: catalogRefresh ? new MetaEntriesView { Http = true, Mcp = true, A2a = false, EventStream = true, ReceiverModelCatalogRefresh = true } : null))
                 { IsResponding = (_, _) => responding };
         }
         private static ConnectorView Connector(Guid agent) => new() { ConnectorId = Guid.NewGuid(), AgentId = agent, EntryType = "http",

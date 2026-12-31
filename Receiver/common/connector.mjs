@@ -276,6 +276,7 @@ export class Connector {
     this.modelEpoch = -1;
     this.modelSettingsSyncRequested = false;
     this.modelSettingsWorker = null;
+    this.catalogAccount = 0;
     this.livePermissions = new LivePermissionControl();
     this.runtime.on('permission-mode-applied', ({ threadId }) => {
       const route = [...this.routes.values()].find(item => item.threadId === threadId && this.current(item));
@@ -312,8 +313,11 @@ export class Connector {
       if (this.nativeReady && !this.stopped) this.track(this.syncQuotas().catch(error => this.handleFailure(error)));
     });
     this.runtime.on('service-tiers-changed', () => {
-      if (this.nativeReady && !this.stopped && this.modelSettings.serviceTiers)
-        this.track(this.syncModelSettings().catch(error => this.handleFailure(error)));
+      this.catalogAccount++;
+      this.nativeDefaultRead = null;
+      if (!this.nativeReady || this.stopped || !this.modelSettings.serviceTiers) return;
+      if (this.modelSettings.intentRead) this.warmModelCatalog();
+      this.track(this.syncModelSettings().catch(error => this.handleFailure(error)));
     });
     this.runtime.on('native-turn-completed', () => {
       this.quotaSync.changed();
@@ -679,6 +683,9 @@ export class Connector {
       this.cloneSupervisorTask = this.startCloneSupervisor().catch(error =>
         this.log.warn('clone-supervisor-failed', { code: safeCode(error) }));
     }
+    // Let first input and its lease report go first. No session or user turn is
+    // required to publish the allowlist already loaded from the receiver config.
+    if (this.modelSettings.intentRead) this.later(async () => this.warmModelCatalog(), 250);
     // Account display writes compete with the first ready/active report on
     // the Hub. Give queued delivery a head start, even if the turn runs long.
     const refreshAccounts = () => Promise.all([this.syncCosts(), this.syncQuotas(), this.syncUsage()]);
@@ -3231,16 +3238,19 @@ export class Connector {
     else this.requestModelSettingsSync();
   }
 
-  async refreshNativeModelDefault() {
+  async refreshNativeModelDefault({ publish = true } = {}) {
     if (!this.nativeReady || !this.modelSettings.nativeDefaultsSupported || this.stopped) return;
     if (this.nativeDefaultRead) return this.nativeDefaultRead;
     const observation = this.nativeDefaultObservation ?? 0;
+    const account = this.catalogAccount;
     const reading = (async () => {
       try {
         const metadata = await this.runtime.readNativeModelDefault?.() ??
           (this.native.model ? { model: this.native.model, reasoningEffort: this.native.reasoningEffort ?? null } : null);
-        if (!this.stopped && observation === (this.nativeDefaultObservation ?? 0))
-          this.observeNativeModelDefault(metadata);
+        if (!this.stopped && account === this.catalogAccount && observation === (this.nativeDefaultObservation ?? 0)) {
+          if (publish) this.observeNativeModelDefault(metadata);
+          else this.modelSettings.updateNativeDefault(metadata);
+        }
       } catch (error) {
         this.log.warn('native-default-read-failed', { code: safeCode(error) });
       }
@@ -3567,29 +3577,69 @@ export class Connector {
     }
   }
 
+  catalogSource() {
+    return [this.modelSettings.epoch, this.catalogAccount, this.modelSettings.configuredCatalog.version].join(':');
+  }
+
+  warmModelCatalog() {
+    if (this.stopped || !this.nativeReady || !this.modelSettings.intentRead) return;
+    const source = this.catalogSource();
+    if (this.publishedCatalog === source || this.preparingCatalog?.source === source) return;
+    this.track(this.publishModelCatalog(null, source).catch(error =>
+      this.log.warn('model-catalog-warmup-failed', { code: safeCode(error) })));
+  }
+
+  async publishModelCatalog(refreshId, source) {
+    // Slow native discovery must not occupy the receipt queue. Concurrent
+    // requests for this account and allowlist share one native lookup.
+    let pending = this.preparingCatalog;
+    if (pending?.source !== source) {
+      const operation = Promise.all([
+        this.refreshNativeModelDefault({ publish: false }), this.refreshModelSpeedEvidence()
+      ]);
+      this.preparingCatalog = pending = { source, operation };
+    }
+    if (refreshId) pending.refreshId = refreshId;
+    try {
+      await pending.operation;
+      if (!refreshId && pending.refreshId) return;
+      const current = () => !this.stopped && this.modelSettings.intentRead && this.catalogSource() === source;
+      if (!current() && !refreshId) return;
+      const sent = await this.modelSettings.syncCatalog({ hub: this.hub, instanceId: this.instanceId,
+        renew: () => this.leaseValid() || this.renew(), reloadCatalog: current, refreshId });
+      if (sent && current()) this.publishedCatalog = source;
+    } finally {
+      if (this.preparingCatalog === pending) this.preparingCatalog = null;
+    }
+  }
+
   async syncSavedModelCatalog(refreshId = null) {
-    if (this.stopped || (!this.config.configFile && !refreshId)) return;
-    if (this.modelSettings.intentRead && !refreshId) {
-      // Keep availability current locally. Publish choices on desktop refresh
-      // or with a confirmed speed that Hub needs to validate.
-      await this.reloadSavedModelCatalog();
+    if (this.stopped) return;
+    if (this.modelSettings.intentRead) {
+      const read = this.config.configFile ? await this.reloadSavedModelCatalog() : !refreshId;
+      if (!refreshId) {
+        if (read) this.warmModelCatalog();
+        return;
+      }
+      if (read) await this.publishModelCatalog(refreshId, this.catalogSource());
+      else await this.modelSettings.syncCatalog({ hub: this.hub, instanceId: this.instanceId,
+        renew: () => this.leaseValid() || this.renew(), reloadCatalog: () => false, refreshId });
+      this.requestModelSettingsSync();
       return;
     }
-    if (refreshId) this.track(this.refreshNativeModelDefault());
+    if (!this.config.configFile && !refreshId) return;
+    if (refreshId) await this.refreshNativeModelDefault();
     await this.modelSettings.syncCatalog({ hub: this.hub, instanceId: this.instanceId,
-      renew: () => this.leaseValid() || this.renew(), reloadCatalog: async () => {
-        const read = await this.reloadSavedModelCatalog();
-        if (read && this.modelSettings.intentRead) await this.refreshModelSpeedEvidence();
-        return read;
-      }, refreshId });
-    if (this.modelSettings.intentRead) this.requestModelSettingsSync();
+      renew: () => this.leaseValid() || this.renew(), reloadCatalog: () => this.reloadSavedModelCatalog(), refreshId });
   }
 
   async refreshModelSpeedEvidence() {
     if (!this.modelSettings.serviceTiers || !this.nativeReady) return;
     const epoch = this.modelSettings.epoch;
+    const account = this.catalogAccount;
     const evidence = await this.runtime.readModelServiceTiers?.();
-    if (epoch === this.modelSettings.epoch && !this.stopped) this.modelSettings.updateNativeSpeeds(evidence ?? null);
+    if (epoch === this.modelSettings.epoch && account === this.catalogAccount && !this.stopped)
+      this.modelSettings.updateNativeSpeeds(evidence ?? null);
   }
 
   async readModelIntent() {

@@ -68,6 +68,16 @@ Hub 通过 `meta.entries.receiver_model_service_tiers` 公布此能力。支持�
 - 带速度元数据的目录以 `receiver-model-settings-v3\n` 开头。`part` 指 UTF-8 字节数、冒号和原始值。前缀后依次附 `part(speed_billing 或空串)`、模型数和冒号。模型按 v2 的顺序处理，每个模型写 `part(provider 或空串)`、`part(model_id)`、级别数和冒号、每个排序后的级别 `part`，再写额外速度数和冒号、每个按 ordinal 排序的速度 `part`、`part(default_service_tier 或空串)`。SHA256 的输出沿用小写十六进制，旧目录沿用 v1/v2。
 - 好友级 `desired` 仅含模型和思考级别。速度意图只进入[分支路由覆盖](receiver-route-model-settings.md#分支速度覆盖2026-11-19)。
 
+### 好友资料与会话选择器共享目录
+
+启用意图读取的接收端首次连接后，在后台用已加载的模型列表准备目录，无需会话，首条消息不等待。发现已保存的模型列表变化、Hub 实例切换或收到 Codex 账号变更通知时重新发布。Codex 的默认模型与加速能力探测共享 15 秒的原生模型列表缓存，账号变化使其失效。会话创建和重配置仍独立校验模型。
+
+Hub 按 Connector 保存一份目录。桌面通过 `X-HarnessHub-Receiver-Model-Catalog-Refresh: 1` 协商 `receiver_model_catalog_refresh`。当前在线实例成功发布完整目录后 60 秒内，好友资料和会话选择器的读取结果可带 `catalog_fresh: true`。该标记仅在当前 Hub 进程生效，与安装、接收端实例、凭证、目录版本和加速声明匹配。只上报默认值或回执不会延长有效期。旧桌面及接收端响应不含该字段。
+
+好友资料用 `GetReceiverModelSettingsAsync` 读取快照，会话选择器打开时用 `GetRouteModelSettingsAsync` 重新检查当前分支快照。命中有效目录时无需唤醒接收端。过期或缺失时分别通过 `RefreshReceiverModelCatalogAsync(connectorId)` 和 `RefreshRouteModelCatalogAsync` 请求刷新。手动刷新跳过 Hub 的有效期检查，定时轮询只读快照。未协商共享目录时，好友页仅查询原快照，会话选择器沿用原按需刷新逻辑。
+
+刷新与会话选择器共用当前租约的 `model_catalog_refresh_id`。接收端读取原生默认值和允许的速度档位后再确认目录。切换好友、接收端或连接时丢弃旧响应。目录声明加速档位时显示按钮，无法保存时禁用并提示原因。
+
 ### 新会话默认速度
 
 好友资料可以为默认接收端保存新会话速度。没有指定默认端时，仅在好友有一个可用的已配对端时允许保存。已撤销或待配对的端不计入数量。该偏好按 Connector 保存，切换默认端不会把偏好转移到其他端。

@@ -7,40 +7,12 @@
              xmlns:members="clr-namespace:HarnessHub.Client.Views.Members"
              behaviors:HubWindowChrome.TitleIcon="Person" x:Name="Root" PreviewKeyDown="OnEditorKeyDown">
     <UserControl.Resources>
-        <Style x:Key="ProfileIcon" TargetType="Button" BasedOn="{StaticResource IconButton}">
-            <Setter Property="Width" Value="32" />
-            <Setter Property="Height" Value="32" />
-            <Setter Property="ToolTipService.ShowsToolTipOnKeyboardFocus" Value="True" />
-        </Style>
         <Style x:Key="ProfileLabel" TargetType="TextBlock" BasedOn="{StaticResource Secondary.Hint}">
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
             <Setter Property="Margin" Value="0,0,0,5" />
         </Style>
-        <Style x:Key="ProfileField" TargetType="TextBox" BasedOn="{StaticResource FormTextBox}">
-            <Setter Property="FontSize" Value="14" />
-            <Setter Property="MinHeight" Value="39" />
-            <Setter Property="Padding" Value="11,0" />
-            <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="TextBox">
-                        <Border x:Name="Frame" CornerRadius="10" Background="{DynamicResource Brush.Surface.Card}"
-                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
-                            <ScrollViewer x:Name="PART_ContentHost" Style="{DynamicResource DialogScrollViewer}"
-                                          Focusable="False" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                                <Setter TargetName="Frame" Property="BorderThickness" Value="1.5" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style x:Key="PromptField" TargetType="TextBox" BasedOn="{StaticResource ProfileField}">
+        <Style x:Key="PromptField" TargetType="TextBox" BasedOn="{StaticResource Friends.Field}">
             <Setter Property="FontSize" Value="13" />
             <Setter Property="AcceptsReturn" Value="True" />
             <Setter Property="TextWrapping" Value="Wrap" />
@@ -57,23 +29,22 @@
     <Grid DataContext="{Binding EditFriend}" Background="{DynamicResource Brush.Surface.Card}">
         <DockPanel IsEnabled="{Binding IsExtraPromptExpanded, Converter={StaticResource Not}}">
             <!-- The standalone window already supplies its own title and close button. -->
-            <Border x:Name="ProfileHeader" DockPanel.Dock="Top" Height="66" Visibility="Collapsed"
-                    BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,0,0,1" Padding="25,0,22,0">
+            <Border x:Name="ProfileHeader" DockPanel.Dock="Top" Style="{StaticResource Friends.Header}" Visibility="Collapsed">
                 <DockPanel VerticalAlignment="Center">
-                    <Button x:Name="BackButton" Style="{StaticResource ProfileIcon}" Margin="-9,0,6,0" Visibility="Collapsed"
+                    <Button x:Name="BackButton" Style="{StaticResource Friends.Icon}" Margin="-9,0,6,0" Visibility="Collapsed"
                             Click="OnBack" ToolTip="{loc:T Member.ProfileBack}" AutomationProperties.Name="{loc:T Member.ProfileBack}">
                         <controls:HubIcon Kind="ArrowLeft" Width="18" Height="18" />
                     </Button>
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                        <Button x:Name="ResetButton" Style="{StaticResource ProfileIcon}" Margin="0,0,5,0" Visibility="Collapsed"
+                        <Button x:Name="ResetButton" Style="{StaticResource Friends.Icon}" Margin="0,0,5,0" Visibility="Collapsed"
                                 Click="OnReset" IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}"
                                 ToolTip="{loc:T Member.ProfileReset}" AutomationProperties.Name="{loc:T Member.ProfileReset}">
                             <Path Data="M 6 4 L 2 8 L 6 12 M 2 8 H 12 A 5 5 0 0 1 12 18 H 9" Width="19" Height="20"
                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5"
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
                         </Button>
-                        <Button x:Name="SaveButton" Width="37" Height="32" Style="{StaticResource CardPrimaryButton}" Padding="0"
-                                Command="{Binding SubmitCommand}" ToolTip="{Binding SaveText}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                        <Button x:Name="SaveButton" Style="{StaticResource Friends.PrimaryIcon}"
+                                Command="{Binding SubmitCommand}" ToolTip="{Binding SaveText}"
                                 AutomationProperties.Name="{Binding SaveText}" AutomationProperties.AcceleratorKey="Ctrl+Enter">
                             <controls:HubIcon Width="20" Height="20">
                                 <controls:HubIcon.Style>
@@ -88,8 +59,8 @@
                                 </controls:HubIcon.Style>
                             </controls:HubIcon>
                         </Button>
-                        <Border Width="1" Height="18" Margin="12,0,10,0" Background="{DynamicResource Brush.Border}" />
-                        <Button x:Name="CloseButton" Style="{StaticResource ProfileIcon}" Click="OnClose"
+                        <Border Style="{StaticResource Friends.ActionDivider}" />
+                        <Button x:Name="CloseButton" Style="{StaticResource Friends.Icon}" Click="OnClose"
                                 ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}"
                                 AutomationProperties.AcceleratorKey="Esc">
                             <controls:HubIcon Kind="Close" Width="21" Height="21" />
@@ -197,7 +168,7 @@
                         </Button>
                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
                             <TextBlock Text="{loc:T Settings.0168}" Style="{StaticResource ProfileLabel}" />
-                            <TextBox x:Name="NameBox" Style="{StaticResource ProfileField}" Height="39"
+                            <TextBox x:Name="NameBox" Style="{StaticResource Friends.Field}" Height="39"
                                      Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{loc:T Member.0605}" MaxLength="40" />
                         </StackPanel>
                         <StackPanel Grid.Column="3" VerticalAlignment="Center">
@@ -228,10 +199,10 @@
                         </DockPanel>
                     </Border>
                     <members:FriendModelSettingsPanel x:Name="ModelSettings" DataContext="{Binding DataContext.FriendModelSettings, ElementName=Root}" Margin="0,19,0,0" />
-                    <members:FriendReceiversPanel DataContext="{Binding DataContext.FriendReceivers, ElementName=Root}" Margin="0,14,0,0" />
+                    <members:FriendReceiversPanel x:Name="ReceiverSettings" DataContext="{Binding DataContext.FriendReceivers, ElementName=Root}" Margin="0,14,0,0" />
 
                     <DockPanel Height="29" Margin="0,14,0,6">
-                        <Button x:Name="ExpandPromptButton" DockPanel.Dock="Right" Style="{StaticResource ProfileIcon}" Width="29" Height="29"
+                        <Button x:Name="ExpandPromptButton" DockPanel.Dock="Right" Style="{StaticResource Friends.Icon}" Width="29" Height="29"
                                 Click="OnExpandPrompt" ToolTip="{loc:T Member.PromptExpand}" AutomationProperties.Name="{loc:T Member.PromptExpand}">
                             <Path Data="M 6 2 H 2 V 6 M 10 2 H 14 V 6 M 2 10 V 14 H 6 M 10 14 H 14 V 10"
                                   Width="16" Height="16" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
@@ -253,20 +224,30 @@
             </ScrollViewer>
         </DockPanel>
 
-        <Border x:Name="PromptSheet" Background="{DynamicResource Brush.Surface.Card}" Padding="24,20" KeyboardNavigation.TabNavigation="Cycle"
+        <Border x:Name="PromptSheet" Background="{DynamicResource Brush.Surface.Card}" KeyboardNavigation.TabNavigation="Cycle"
                 Visibility="{Binding IsExtraPromptExpanded, Converter={StaticResource VisibleWhen}}">
             <DockPanel>
-                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
-                    <TextBlock DockPanel.Dock="Right" Text="{Binding Text.Length, ElementName=ExpandedPromptBox, StringFormat={}{0} / 4000}"
-                               Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
-                    <TextBlock Text="{loc:T Member.0609}" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
-                </DockPanel>
-                <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
-                    <Button x:Name="CancelPromptButton" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
-                            Click="OnCancelPrompt" Content="{loc:T Common.Cancel}" />
-                    <Button x:Name="ApplyPromptButton" Style="{StaticResource CardPrimaryButton}" Click="OnApplyPrompt" Content="{loc:T Member.PromptApply}" />
-                </StackPanel>
-                <TextBox x:Name="ExpandedPromptBox" Style="{StaticResource PromptField}" />
+                <Border DockPanel.Dock="Top" Style="{StaticResource Friends.Header}">
+                    <DockPanel VerticalAlignment="Center">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <TextBlock Text="{Binding Text.Length, ElementName=ExpandedPromptBox, StringFormat={}{0} / 4000}"
+                                       Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="0,0,16,0" />
+                            <Button x:Name="ApplyPromptButton" Style="{StaticResource Friends.PrimaryIcon}" Click="OnApplyPrompt"
+                                    ToolTip="{loc:T Member.PromptApply}" AutomationProperties.Name="{loc:T Member.PromptApply}"
+                                    AutomationProperties.AcceleratorKey="Ctrl+Enter">
+                                <controls:HubIcon Kind="Check" Width="20" Height="20" />
+                            </Button>
+                            <Border Style="{StaticResource Friends.ActionDivider}" />
+                            <Button x:Name="CancelPromptButton" Style="{StaticResource Friends.Icon}" Click="OnCancelPrompt"
+                                    ToolTip="{loc:T Common.Cancel}" AutomationProperties.Name="{loc:T Common.Cancel}" AutomationProperties.AcceleratorKey="Esc">
+                                <controls:HubIcon Kind="Close" Width="21" Height="21" />
+                            </Button>
+                        </StackPanel>
+                        <TextBlock Text="{loc:T Member.0609}" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                    </DockPanel>
+                </Border>
+                <TextBox x:Name="ExpandedPromptBox" Style="{StaticResource PromptField}" Margin="25,20,25,24" />
             </DockPanel>
         </Border>
     </Grid>

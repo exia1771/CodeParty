@@ -19,7 +19,7 @@ public sealed partial class AdminService
         var project = session.Query<Project>().Single(item => item.Id == projectId);
         var member = LoadRoute(session, projectId, membershipId);
         var branch = RequireModelBranch(session, project, member, branchId);
-        return RouteModelSettingsRules.View(session, member, branch.BranchId, clock.UtcNow);
+        return RouteModelSettingsRules.View(session, member, branch.BranchId, clock.UtcNow, catalogs: modelCatalogRefresh);
     }
 
     public async Task<RouteModelSettingsView> RefreshRouteModelCatalogAsync(Guid projectId, Guid membershipId,
@@ -35,19 +35,11 @@ public sealed partial class AdminService
             branchId = RequireModelBranch(session, project, member, branchId).BranchId;
             if (member.ParticipationConnectorId is not { } selected)
                 throw CatalogRefreshFailure("offline", "This friend has no selected receiver.");
-            _ = ReceiverModelSettingsRules.RequireActiveConnector(session, selected);
-            var lease = session.QueryNoTracking<ReceiverLease>().SingleOrDefault(item => item.ConnectorId == selected);
-            if (lease is null || lease.LeaseExpiresAt <= clock.UtcNow)
-                throw CatalogRefreshFailure("offline", "The selected receiver is offline.");
             connectorId = selected;
-            instanceId = lease.ReceiverInstanceId;
+            instanceId = RequireCatalogReceiver(session, selected);
         }
 
-        var refreshed = await modelCatalogRefresh.RequestAsync(connectorId, instanceId, cancellationToken);
-        if (refreshed is null)
-            throw CatalogRefreshFailure("timeout", "The receiver did not acknowledge the catalog refresh.");
-        if (!refreshed.Value)
-            throw CatalogRefreshFailure("config_invalid", "The receiver could not read its saved model catalog.");
+        await RefreshCatalogAsync(connectorId, instanceId, cancellationToken);
         var view = await GetRouteModelSettingsAsync(projectId, membershipId, branchId, cancellationToken);
         if (view.ConnectorId != connectorId)
             throw new BusinessException(BusinessErrorCodes.ParticipationConflict, "The selected receiver changed during refresh.");

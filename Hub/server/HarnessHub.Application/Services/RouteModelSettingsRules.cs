@@ -132,7 +132,7 @@ internal static class RouteModelSettingsRules
     }
 
     public static RouteModelSettingsView View(IDataSession session, ProjectMember member, Guid branchId, DateTimeOffset now,
-        BranchRouteModelSetting? pending = null, bool includeReceiverBusy = true)
+        BranchRouteModelSetting? pending = null, bool includeReceiverBusy = true, ReceiverModelCatalogRefresh? catalogs = null)
     {
         var setting = pending ?? session.QueryNoTracking<BranchRouteModelSetting>().SingleOrDefault(item =>
             item.ProjectId == member.ProjectId && item.MembershipId == member.MembershipId && item.BranchId == branchId);
@@ -171,6 +171,7 @@ internal static class RouteModelSettingsRules
             receipt = null;
         var appliedReceipt = currentIdentity
             ? ActiveApplied(stored, row!.ReceiverInstanceId, generation, catalog) : null;
+        var online = ReceiverModelSettingsRules.IsOnline(session, row, now);
         return new RouteModelSettingsView
         {
             ProjectId = member.ProjectId,
@@ -179,7 +180,8 @@ internal static class RouteModelSettingsRules
             AgentId = member.AgentId,
             ConnectorId = connectorId,
             Supported = currentIdentity && row!.SupportsRouteOverrides,
-            Online = ReceiverModelSettingsRules.IsOnline(session, row, now),
+            Online = online,
+            CatalogFresh = online && catalogs?.IsFresh(row, now) == true,
             SessionActive = generation is not null && (receipt?.State is "applied" or "applying" or "deferred" ||
                 appliedReceipt is not null ||
                 state?.Session == ReceiverSessionStates.Ready),

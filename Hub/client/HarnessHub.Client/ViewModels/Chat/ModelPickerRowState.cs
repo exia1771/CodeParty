@@ -23,6 +23,7 @@ public sealed class ModelPickerRowState
     public bool CanPick { get; }
     public RouteServiceTierChoice? Speed { get; }
     public bool HasSpeed => Speed is not null;
+    internal bool SpeedAvailable { get; init; } = true;
     public string SpeedIcon => ModelSpeedPresentation.Icon(Speed?.Value);
     public string SpeedButtonName => Loc.F("Chat.0358", Speed?.DisplayName ?? string.Empty);
 

@@ -883,6 +883,21 @@ export class NativeRuntime extends EventEmitter {
     return 'default';
   }
 
+  // The default and speed lookups can need the same paginated list. Keep
+  // session creation and reconfiguration on their own live validation path.
+  async _displayModelCatalog() {
+    const epoch = this.speedCatalogEpoch;
+    const cached = this.displayModels;
+    if (cached?.epoch === epoch && performance.now() < cached.expiresAt) return cached.operation;
+    const operation = this._modelCatalog();
+    this.displayModels = { epoch, operation, expiresAt: performance.now() + SPEED_CATALOG_TTL_MS };
+    try { return await operation; }
+    catch (error) {
+      if (this.displayModels?.operation === operation) this.displayModels = null;
+      throw error;
+    }
+  }
+
   async readModelServiceTiers() {
     if (!this.ready || !supportsExplicitTier(this.version) ||
       (this.defaultModelProvider && this.defaultModelProvider !== 'openai')) return null;
@@ -900,7 +915,7 @@ export class NativeRuntime extends EventEmitter {
         ]);
         const billing = speedBilling(account);
         if (billing && configuration?.config && (configuration.config.model_provider ?? 'openai') === 'openai') {
-          const entries = await this._modelCatalog();
+          const entries = await this._displayModelCatalog();
           const counts = new Map();
           for (const entry of entries) counts.set(entry?.model, (counts.get(entry?.model) ?? 0) + 1);
           const models = [];
@@ -937,7 +952,7 @@ export class NativeRuntime extends EventEmitter {
     const provider = config?.model_provider ?? this.defaultModelProvider ?? null;
     const effort = this.options.reasoningEffort ?? config?.model_reasoning_effort ?? null;
     if (model && effort != null) return { model, modelProvider: provider, reasoningEffort: effort };
-    const entries = await this._modelCatalog().catch(() => []);
+    const entries = await this._displayModelCatalog().catch(() => []);
     const matching = entries.filter(entry => model ? entry?.model === model : entry?.isDefault === true);
     const entry = matching.length === 1 ? matching[0] : null;
     return model || entry?.model ? {
@@ -2256,6 +2271,7 @@ export class NativeRuntime extends EventEmitter {
     if (method === 'account/updated') {
       this.speedCatalogEpoch++;
       this.speedCatalogSnapshot = null;
+      this.displayModels = null;
       this.emit('service-tiers-changed');
     }
     if (method === 'account/rateLimits/updated' || method === 'account/updated') {

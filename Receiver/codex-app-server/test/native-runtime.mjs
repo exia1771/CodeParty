@@ -175,6 +175,19 @@ test('Codex sends Standard for an unsupported preferred speed and keeps inherit 
   assert.equal((await legacy.events()).some(item => item.method === 'turn/start'), false);
 });
 
+test('default and speed discovery share model/list until the native account changes', async t => {
+  const { runtime, events } = await setup(t, 'settings-speed-route');
+  await runtime.start();
+  const lists = async () => (await events()).filter(item => item.method === 'model/list').length;
+  const read = () => Promise.all([runtime.readNativeModelDefault(), runtime.readModelServiceTiers()]);
+  await read();
+  await read();
+  assert.equal(await lists(), 1);
+  runtime._notification('account/updated', {});
+  await read();
+  assert.equal(await lists(), 2);
+});
+
 test('Codex confirms route speed readback and keeps Standard distinct from inherited settings', async t => {
   const { runtime, events } = await setup(t, 'settings-speed-route');
   await runtime.start();

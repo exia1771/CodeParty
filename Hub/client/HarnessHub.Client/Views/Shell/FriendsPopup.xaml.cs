@@ -4,7 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
-using HarnessHub.Client.Appearance;
+using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Members;
 
@@ -15,7 +15,6 @@ public partial class FriendsPopup : UserControl
 {
     private readonly MainWindow owner;
     private readonly MainWindowViewModel shell;
-    private readonly AppearanceManager appearance;
     private bool narrow;
     private bool showDetails;
     private bool refreshing;
@@ -24,20 +23,13 @@ public partial class FriendsPopup : UserControl
     private IInputElement? returnFocus;
     private bool HasEdits => shell.EditFriend.HasProfileEdits || shell.FriendModelSettings.HasDraft;
 
-    internal FriendsPopup(MainWindow owner, MainWindowViewModel viewModel, AppearanceManager appearance)
+    internal FriendsPopup(MainWindow owner, MainWindowViewModel viewModel)
     {
         this.owner = owner;
         shell = viewModel;
-        this.appearance = appearance;
         InitializeComponent();
         DirectoryView.EditRequested += Select;
-        SizeChanged += (_, _) =>
-        {
-            if (narrow == (ActualWidth < 856)) return;
-            narrow = ActualWidth < 856;
-            if (narrow) showDetails = shell.IsEditFriendOpen && (HasEdits || shell.EditFriend.IsExtraPromptExpanded);
-            Sync();
-        };
+        ResizeEdges.BoundsCommitted += (_, _) => RememberBounds();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }
@@ -48,8 +40,8 @@ public partial class FriendsPopup : UserControl
     {
         shell.EditFriend.PropertyChanged += OnDraftChanged;
         shell.FriendModelSettings.PropertyChanged += OnDraftChanged;
-        appearance.Applied += OnThemeApplied;
-        OnThemeApplied(this, EventArgs.Empty);
+        shell.FriendReceivers.PropertyChanged += OnReceiverChanged;
+        RestoreBounds();
         Sync();
         Dispatcher.BeginInvoke(DispatcherPriority.Input, FocusFirst);
     }
@@ -58,21 +50,20 @@ public partial class FriendsPopup : UserControl
     {
         shell.EditFriend.PropertyChanged -= OnDraftChanged;
         shell.FriendModelSettings.PropertyChanged -= OnDraftChanged;
-        appearance.Applied -= OnThemeApplied;
+        shell.FriendReceivers.PropertyChanged -= OnReceiverChanged;
     }
 
-    private void OnThemeApplied(object? sender, EventArgs args)
+    private void OnReceiverChanged(object? sender, PropertyChangedEventArgs args)
     {
-        ThemeButton.Visibility = SystemParameters.HighContrast ? Visibility.Collapsed : Visibility.Visible;
-        ThemeGlyph.Kind = appearance.IsDark ? "Sun" : "Moon";
+        if (!refreshing && args.PropertyName == nameof(FriendReceiversViewModel.IsLoading) && !shell.FriendReceivers.IsLoading)
+            Editor.ReceiverSettings.ContentCard.MinHeight = 0;
     }
-
-    private void OnTheme(object sender, RoutedEventArgs args) =>
-        shell.Settings.Theme = appearance.IsDark ? ThemeChoice.Light : ThemeChoice.Dark;
 
     private void OnDraftChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (!IsLoaded) return;
+        if (!IsLoaded || refreshing) return;
+        if (args.PropertyName == nameof(FriendModelSettingsViewModel.IsLoading) && !shell.FriendModelSettings.IsLoading)
+            Editor.ModelSettings.ContentCard.MinHeight = 0;
         Editor.HasChanges = HasEdits;
         if (args.PropertyName == nameof(shell.EditFriend.IsBusy) && !shell.EditFriend.IsBusy && !shell.IsEditFriendOpen)
             Sync();
@@ -81,6 +72,85 @@ public partial class FriendsPopup : UserControl
     private void OnPaneSizeChanged(object sender, SizeChangedEventArgs args)
     {
         Panes.Clip = new RectangleGeometry(new Rect(args.NewSize), 22, 22);
+        var compact = args.NewSize.Width < 816;
+        if (narrow == compact) return;
+        narrow = compact;
+        if (narrow) showDetails = shell.IsEditFriendOpen && (HasEdits || shell.EditFriend.IsExtraPromptExpanded);
+        Sync();
+    }
+
+    private Point? dragOffset;
+    private Point dragStart;
+
+    private void OnWorkspaceSizeChanged(object sender, SizeChangedEventArgs args) => RestoreBounds();
+
+    private void RestoreBounds()
+    {
+        if (Workspace.ActualWidth <= 0 || Workspace.ActualHeight <= 0) return;
+        var saved = ShellLayoutStore.Shared?.Current.FriendsPopup;
+        var wide = shell.IsFriendsOpen && !owner.HasDetachedFriendEditor;
+        var width = wide && Workspace.ActualWidth >= 816 ? 948 : 596;
+        Card.MinWidth = Math.Min(400, Workspace.ActualWidth);
+        Card.MinHeight = Math.Min(376, Workspace.ActualHeight);
+        Card.Width = Math.Clamp(saved?.Width ?? width, Card.MinWidth, Workspace.ActualWidth);
+        Card.Height = Math.Clamp(saved?.Height ?? 616, Card.MinHeight, Workspace.ActualHeight);
+        var freeX = Workspace.ActualWidth - Card.Width;
+        var freeY = Workspace.ActualHeight - Card.Height;
+        MoveCard(new Point(saved?.Left ?? freeX / 2, saved?.Top ?? freeY / 2));
+    }
+
+    private void MoveCard(Point origin)
+    {
+        Canvas.SetLeft(Card, Math.Clamp(origin.X, 0, Math.Max(0, Workspace.ActualWidth - Card.Width)));
+        Canvas.SetTop(Card, Math.Clamp(origin.Y, 0, Math.Max(0, Workspace.ActualHeight - Card.Height)));
+    }
+
+    private void RememberBounds()
+    {
+        var bounds = new ShellLayoutStore.PopupBounds(Canvas.GetLeft(Card), Canvas.GetTop(Card), Card.Width, Card.Height);
+        _ = ShellLayoutStore.Shared?.UpdateAsync(state => state with { FriendsPopup = bounds });
+    }
+
+    private void OnHeaderDown(object sender, MouseButtonEventArgs args)
+    {
+        args.Handled = BeginHeaderDrag(args.GetPosition(Card));
+    }
+
+    internal bool BeginHeaderDrag(Point point)
+    {
+        if (point.Y >= 66 || shell.EditFriend.IsExtraPromptExpanded || !Card.CaptureMouse()) return false;
+        dragStart = new Point(Canvas.GetLeft(Card), Canvas.GetTop(Card));
+        dragOffset = point;
+        return true;
+    }
+
+    private void OnHeaderMove(object sender, MouseEventArgs args)
+    {
+        if (dragOffset is null) return;
+        DragHeader(args.GetPosition(Workspace), args.LeftButton == MouseButtonState.Released);
+        args.Handled = true;
+    }
+
+    private void OnHeaderUp(object sender, MouseButtonEventArgs args)
+    {
+        if (dragOffset is null) return;
+        DragHeader(args.GetPosition(Workspace), true);
+        args.Handled = true;
+    }
+
+    private void OnCaptureLost(object sender, MouseEventArgs args)
+    {
+        if (args.OriginalSource == Card) dragOffset = null;
+    }
+
+    internal void DragHeader(Point pointer, bool finished)
+    {
+        if (dragOffset is not { } offset) return;
+        MoveCard(new Point(pointer.X - offset.X, pointer.Y - offset.Y));
+        if (!finished) return;
+        dragOffset = null;
+        Card.ReleaseMouseCapture();
+        if (dragStart != new Point(Canvas.GetLeft(Card), Canvas.GetTop(Card))) RememberBounds();
     }
 
     internal void Sync()
@@ -94,7 +164,6 @@ public partial class FriendsPopup : UserControl
         var split = HasDirectory && !narrow && !owner.HasDetachedFriendEditor;
         var list = HasDirectory && (owner.HasDetachedFriendEditor || !narrow || !showDetails);
         var edit = split || !list;
-        Card.MaxWidth = split ? 948 : 596;
         DirectoryColumn.Width = list ? new GridLength(372, GridUnitType.Star) : new GridLength(0);
         EditorColumn.Width = edit ? new GridLength(628, GridUnitType.Star) : new GridLength(0);
         DirectoryPane.Visibility = list ? Visibility.Visible : Visibility.Collapsed;
@@ -154,8 +223,11 @@ public partial class FriendsPopup : UserControl
         refreshing = true;
         try
         {
-            if (shell.IsEditFriendOpen) shell.CloseEditFriendCommand.Execute(null);
-            shell.OpenContextFriendEditorCommand.Execute(friend);
+            // Hold the two independently loaded slots while the previous friend's data is cleared.
+            // Never leave another friend's controls actionable during the read.
+            shell.SwitchFriendEditor(friend);
+            Editor.ModelSettings.ContentCard.MinHeight = shell.FriendModelSettings.IsLoading ? Editor.ModelSettings.ContentCard.ActualHeight : 0;
+            Editor.ReceiverSettings.ContentCard.MinHeight = shell.FriendReceivers.IsLoading ? Editor.ReceiverSettings.ContentCard.ActualHeight : 0;
             showDetails = shell.IsEditFriendOpen;
         }
         finally { refreshing = false; }
@@ -205,21 +277,23 @@ public partial class FriendsPopup : UserControl
     internal void FocusFirst()
     {
         if (!IsVisible) return;
-        if (Discard.IsVisible) Keep.Focus();
+        if (AddPopup.IsVisible) AddPopup.FocusFirst();
+        else if (Discard.IsVisible) Keep.Focus();
         else if (DirectoryPane.IsVisible) DirectoryView.FocusFirst();
         else Editor.FocusFirst();
     }
 
     internal void Search()
     {
-        if (!HasDirectory || Discard.IsVisible || shell.EditFriend.IsExtraPromptExpanded) return;
+        if (!HasDirectory || AddPopup.IsVisible || Discard.IsVisible || shell.EditFriend.IsExtraPromptExpanded) return;
         if (!DirectoryPane.IsVisible) OnBack(this, EventArgs.Empty);
         DirectoryView.StartSearch();
     }
 
     internal void Escape()
     {
-        if (Discard.IsVisible) OnKeep(this, EventArgs.Empty);
+        if (AddPopup.IsVisible) AddPopup.Dismiss();
+        else if (Discard.IsVisible) OnKeep(this, EventArgs.Empty);
         else if (Editor.IsVisible && Editor.TryHandleEscape()) return;
         else if (DirectoryPane.IsVisible && DirectoryView.CloseSubform()) return;
         else if (HasDirectory && narrow && showDetails) OnBack(this, EventArgs.Empty);

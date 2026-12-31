@@ -143,7 +143,7 @@ public partial class ModelEffortTrack : UserControl
 
         var sameScale = state.SameScale(old);
         if (sameScale && old!.CanPick == state.CanPick && old.SelectedIndex == state.SelectedIndex
-            && old.HasSpeed == state.HasSpeed && old.SpeedIcon == state.SpeedIcon) return;
+            && old.SpeedAvailable == state.SpeedAvailable && old.Speed == state.Speed) return;
         if (pressing && (!sameScale || !state.CanPick || old?.SelectedIndex != state.SelectedIndex))
         {
             // The new catalog can contain more labels than the old panel. Rebuild before previewing.
@@ -172,7 +172,7 @@ public partial class ModelEffortTrack : UserControl
         EffortStepsList.IsEnabled = state.CanPick;
         NoEffort.Visibility = state.HasEfforts ? Visibility.Collapsed : Visibility.Visible;
         ModelSpeedButton.Visibility = state.HasSpeed ? Visibility.Visible : Visibility.Collapsed;
-        ModelSpeedButton.IsEnabled = state.CanPick;
+        ModelSpeedButton.IsEnabled = state.CanPick && state.SpeedAvailable;
         EffortThumb.IsEnabled = state.CanPick;
         Rail.Cursor = state.HasEfforts && state.CanPick ? Cursors.Hand : Cursors.Arrow;
         if (!pressing)
@@ -226,7 +226,7 @@ public partial class ModelEffortTrack : UserControl
             PaintSpeed(active ? color : (Brush)FindResource("Brush.Surface.Sunken"));
         SpeedBolt.Foreground = active ? SystemColors.HighlightTextBrush : (Brush)FindResource("Brush.TextMuted");
         // The profile's entire speed pill toggles the mode. Keep just one tab stop for that action.
-        var speedPill = state.HasSpeed && Editor is not ModelPickerMemberItem;
+        var speedPill = state.HasSpeed && state.SpeedAvailable && Editor is not ModelPickerMemberItem;
         EffortThumb.IsTabStop = !speedPill;
         EffortThumb.ToolTip = speedPill ? state.Speed?.Description : null;
         AutomationProperties.SetName(EffortThumb, speedPill ? state.SpeedButtonName
@@ -356,7 +356,7 @@ public partial class ModelEffortTrack : UserControl
     private void ShowLevels(object sender, RoutedEventArgs args)
     {
         if (Editor is ModelPickerMemberItem item) ParentPicker()?.ShowLevels(item, EffortThumb);
-        else if (State?.HasSpeed == true) Editor?.CycleSpeed();
+        else if (State is { HasSpeed: true, SpeedAvailable: true }) Editor?.CycleSpeed();
         else if (preview >= 0) EffortStepsList.Children[preview].Focus();
     }
     private ModelPickerPopupView? ParentPicker()
@@ -391,7 +391,7 @@ public partial class ModelEffortTrack : UserControl
     {
         if (State is not { CanPick: true, HasEfforts: true }) return;
         var onSpeed = ModelPickerPopupHost.IsWithin(ModelSpeedButton, e.OriginalSource as DependencyObject);
-        if (onSpeed && Editor is ModelPickerMemberItem) return;
+        if (onSpeed && (!ModelSpeedButton.IsEnabled || Editor is ModelPickerMemberItem)) return;
         tapThumb = onSpeed || ModelPickerPopupHost.IsWithin(EffortThumb, e.OriginalSource as DependencyObject);
         downX = e.GetPosition(Rail).X;
         offset = tapThumb ? downX - Wave.CurrentX : 0;

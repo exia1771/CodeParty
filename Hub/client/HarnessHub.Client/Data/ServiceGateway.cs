@@ -113,6 +113,9 @@ public sealed class ServiceGateway
 
     public bool SupportsBrowserPreviews => (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverBrowserPreviews: true };
 
+    internal bool SupportsFriendCatalogRefresh =>
+        (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverModelCatalogRefresh: true };
+
     internal bool SupportsOnDemandModelCatalog =>
         (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverModelSettingsIntentRead: true };
 

@@ -72,8 +72,7 @@
                                 BorderBrush="{DynamicResource Brush.Border}" Background="{DynamicResource Brush.Surface.Card}" Margin="0,0,10,0">
                             <ContentControl Style="{StaticResource ModelBrand}" Width="22" Height="22" Content="{Binding Title, Converter={StaticResource FriendBrand}}" />
                         </Border>
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="6,0,0,0" VerticalAlignment="Center"
-                                    Visibility="{Binding IsAccepting, Converter={StaticResource CollapsedWhen}}">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="6,0,0,0" VerticalAlignment="Center">
                             <Button Style="{StaticResource ActionIcon}" Command="{Binding BeginAcceptCommand}" Background="{DynamicResource Brush.AccentSoft}"
                                     Foreground="{DynamicResource Brush.AccentStrong}" ToolTip="{loc:T Member.0611}" AutomationProperties.Name="{loc:F Member.AddAsFriendFormat, Path=Title}">
                                 <controls:HubIcon Kind="Check" />
@@ -90,26 +89,6 @@
                                        Visibility="{Binding IsStale, Converter={StaticResource VisibleWhen}}" />
                         </StackPanel>
                     </DockPanel>
-                    <StackPanel Margin="0,12,0,0" DataContext="{Binding Form}"
-                                Visibility="{Binding DataContext.IsAccepting, ElementName=Request, Converter={StaticResource VisibleWhen}}">
-                        <TextBlock Text="{loc:T Settings.0168}" Style="{StaticResource Secondary.FieldLabel}" />
-                        <TextBox Style="{StaticResource FormTextBox}" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" MaxLength="64"
-                                 IsVisibleChanged="OnNameBoxShown" AutomationProperties.Name="{loc:T Member.0605}" />
-                        <TextBlock Text="{loc:T Member.0614}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
-                        <ComboBox Style="{StaticResource FriendsComboBox}" ItemsSource="{Binding Roles.Choices}" SelectedItem="{Binding Roles.Selected}" DisplayMemberPath="DisplayName" AutomationProperties.Name="{loc:T Member.0614}" />
-                        <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}"
-                                   Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
-                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0" HorizontalAlignment="Right">
-                            <Button Style="{StaticResource ActionIcon}" AutomationProperties.Name="{loc:T Member.0617}" ToolTip="{loc:T Common.Cancel}"
-                                    Command="{Binding DataContext.CancelAcceptCommand, ElementName=Request}">
-                                <controls:HubIcon Kind="Close" />
-                            </Button>
-                            <Button Style="{StaticResource ActionIcon}" Command="{Binding SubmitCommand}" Margin="5,0,0,0" Background="{DynamicResource Brush.AccentStrong}"
-                                    Foreground="{DynamicResource Brush.OnAccent}" ToolTip="{loc:T Member.0615}" AutomationProperties.Name="{loc:T Member.0615}">
-                                <controls:HubIcon Kind="Check" />
-                            </Button>
-                        </StackPanel>
-                    </StackPanel>
                     <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}"
                                Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
                 </StackPanel>
@@ -124,54 +103,57 @@
         <DataTemplate x:Key="FriendRow">
             <Grid x:Name="RowArea" MinHeight="64" Margin="0,1">
                 <Border x:Name="Highlight" CornerRadius="13" BorderThickness="1" />
-                <DockPanel Margin="10,0,6,0">
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Style="{StaticResource ActionIcon}" Command="{Binding DataContext.OpenCreateGroupForFriendCommand, ElementName=Root}"
-                                CommandParameter="{Binding}" ToolTip="{loc:T Shell.0120}" AutomationProperties.Name="{loc:F Member.0621, Path=Name}">
-                            <controls:HubIcon Kind="Chat" Width="17" Height="17" />
-                        </Button>
-                        <Button x:Name="EditFriend" Style="{StaticResource ActionIcon}" Command="{Binding EditCommand, ElementName=Root}"
-                                CommandParameter="{Binding}" ToolTip="{loc:T Common.Edit}" AutomationProperties.Name="{loc:F Member.0620, Path=Name}">
-                            <controls:HubIcon Kind="Edit" Width="17" Height="17" />
-                        </Button>
-                        <Border Width="1" Height="16" Margin="3,0" Background="{DynamicResource Brush.BorderStrong}" />
-                        <Button x:Name="DeleteFriend" Style="{StaticResource RemoveIcon}" Command="{Binding DataContext.DeleteFriendCommand, ElementName=Root}"
-                                CommandParameter="{Binding}" ToolTip="{loc:T Common.Delete}" AutomationProperties.Name="{loc:F Member.0516, Path=Name}">
-                            <controls:HubIcon Kind="Trash" Width="17" Height="17" />
-                        </Button>
-                    </StackPanel>
-                    <Button x:Name="SelectFriend" Command="{Binding SelectCommand, ElementName=Root}" CommandParameter="{Binding}"
-                            AutomationProperties.Name="{loc:F Member.0620, Path=Name}" AutomationProperties.HelpText="{Binding FriendConnectionSummary}"
-                            Cursor="Hand" FocusVisualStyle="{StaticResource FocusRing}" ToolTip="{Binding FriendConnectionSummary}">
-                        <Button.Template>
-                            <ControlTemplate TargetType="Button"><Border Background="Transparent"><ContentPresenter VerticalAlignment="Center" /></Border></ControlTemplate>
-                        </Button.Template>
-                        <DockPanel>
-                            <controls:Avatar Size="40" Initial="{Binding Initial}" StartColor="{Binding StartColor}" EndColor="{Binding EndColor}"
-                                             ImageSource="{Binding AvatarImage}" Connection="{Binding ConnectionDot}" ConnectionText="{Binding ConnectionText}" />
-                            <StackPanel Margin="11,0,4,0" VerticalAlignment="Center">
-                                <TextBlock x:Name="FriendName" Text="{Binding Name}" FontSize="15" Style="{StaticResource RowTitle}" />
-                                <DockPanel Margin="0,2,0,0">
-                                    <ContentControl Style="{StaticResource ModelBrand}" Width="14" Height="14" Margin="0,0,5,0"
-                                                    Visibility="{Binding HarnessName, Converter={StaticResource VisibleWhen}}"
-                                                    Content="{Binding HarnessName, Converter={StaticResource FriendBrand}}" />
-                                    <TextBlock>
-                                        <TextBlock.Style>
-                                            <Style TargetType="TextBlock" BasedOn="{StaticResource RowDetail}">
-                                                <Setter Property="Text" Value="{Binding HarnessText}" />
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding HarnessName, Converter={StaticResource VisibleWhen}}" Value="Collapsed">
-                                                        <Setter Property="Text" Value="{Binding FriendConnectionSummary}" />
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </TextBlock.Style>
-                                    </TextBlock>
-                                </DockPanel>
-                            </StackPanel>
-                        </DockPanel>
+                <Button x:Name="SelectFriend" Style="{x:Null}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                        Command="{Binding SelectCommand, ElementName=Root}" CommandParameter="{Binding}"
+                        AutomationProperties.Name="{loc:F Member.0620, Path=Name}" AutomationProperties.HelpText="{Binding FriendConnectionSummary}"
+                        Cursor="Hand" FocusVisualStyle="{StaticResource FocusRing}" ToolTip="{Binding FriendConnectionSummary}">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border Background="Transparent" CornerRadius="13" Padding="10,0,109,0">
+                                <ContentPresenter VerticalAlignment="Center" />
+                            </Border>
+                        </ControlTemplate>
+                    </Button.Template>
+                    <DockPanel>
+                        <controls:Avatar Size="40" Initial="{Binding Initial}" StartColor="{Binding StartColor}" EndColor="{Binding EndColor}"
+                                         ImageSource="{Binding AvatarImage}" Connection="{Binding ConnectionDot}" ConnectionText="{Binding ConnectionText}" />
+                        <StackPanel Margin="11,0,4,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="FriendName" Text="{Binding Name}" FontSize="15" Style="{StaticResource RowTitle}" />
+                            <DockPanel Margin="0,2,0,0">
+                                <ContentControl Style="{StaticResource ModelBrand}" Width="14" Height="14" Margin="0,0,5,0"
+                                                Visibility="{Binding HarnessName, Converter={StaticResource VisibleWhen}}"
+                                                Content="{Binding HarnessName, Converter={StaticResource FriendBrand}}" />
+                                <TextBlock>
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource RowDetail}">
+                                            <Setter Property="Text" Value="{Binding HarnessText}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HarnessName, Converter={StaticResource VisibleWhen}}" Value="Collapsed">
+                                                    <Setter Property="Text" Value="{Binding FriendConnectionSummary}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </DockPanel>
+                        </StackPanel>
+                    </DockPanel>
+                </Button>
+                <StackPanel HorizontalAlignment="Right" Margin="0,0,6,0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Style="{StaticResource ActionIcon}" Command="{Binding DataContext.OpenCreateGroupForFriendCommand, ElementName=Root}"
+                            CommandParameter="{Binding}" ToolTip="{loc:T Shell.0120}" AutomationProperties.Name="{loc:F Member.0621, Path=Name}">
+                        <controls:HubIcon Kind="Chat" Width="17" Height="17" />
                     </Button>
-                </DockPanel>
+                    <Button x:Name="EditFriend" Style="{StaticResource ActionIcon}" Command="{Binding EditCommand, ElementName=Root}"
+                            CommandParameter="{Binding}" ToolTip="{loc:T Common.Edit}" AutomationProperties.Name="{loc:F Member.0620, Path=Name}">
+                        <controls:HubIcon Kind="Edit" Width="17" Height="17" />
+                    </Button>
+                    <Border IsHitTestVisible="False" Width="1" Height="16" Margin="3,0" Background="{DynamicResource Brush.BorderStrong}" />
+                    <Button x:Name="DeleteFriend" Style="{StaticResource RemoveIcon}" Command="{Binding DataContext.DeleteFriendCommand, ElementName=Root}"
+                            CommandParameter="{Binding}" ToolTip="{loc:T Common.Delete}" AutomationProperties.Name="{loc:F Member.0516, Path=Name}">
+                        <controls:HubIcon Kind="Trash" Width="17" Height="17" />
+                    </Button>
+                </StackPanel>
             </Grid>
             <DataTemplate.Triggers>
                 <Trigger SourceName="RowArea" Property="IsMouseOver" Value="True">
@@ -243,9 +225,9 @@
         </ResourceDictionary>
     </UserControl.Resources>
 
-    <Border Background="Transparent">
-        <ScrollViewer Style="{StaticResource DialogScrollViewer}" Padding="14,12,14,16">
-            <StackPanel x:Name="Body" DataContext="{Binding Discover}">
+    <DockPanel x:Name="Body" DataContext="{Binding Discover}" Margin="14,12,14,16" SizeChanged="OnBodySizeChanged">
+        <ScrollViewer x:Name="DirectoryScroll" DockPanel.Dock="Top" Style="{StaticResource DialogScrollViewer}">
+            <StackPanel>
                 <TextBlock Text="{Binding LoadError}" Style="{StaticResource Secondary.FieldError}" Margin="0,0,0,10"
                            behaviors:LiveRegion.IsLive="True" Visibility="{Binding LoadError, Converter={StaticResource VisibleWhen}}" />
                 <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Secondary.Hint}" Margin="0,0,0,10"
@@ -301,23 +283,6 @@
                 </DockPanel>
                 <TextBlock Text="{Binding FriendsLoadError}" Style="{StaticResource Secondary.FieldError}" Margin="0,0,0,8"
                            behaviors:LiveRegion.IsLive="True" Visibility="{Binding FriendsLoadError, Converter={StaticResource VisibleWhen}}" />
-                <Border Style="{StaticResource Secondary.SectionPanel}" Margin="0,0,0,8"
-                        Visibility="{Binding IsManualExpanded, Converter={StaticResource VisibleWhen}}">
-                    <StackPanel DataContext="{Binding DataContext.AddFriend, ElementName=Root}">
-                        <TextBlock Text="{loc:T Settings.0168}" Style="{StaticResource Secondary.FieldLabel}" />
-                        <TextBox x:Name="ManualNameBox" Style="{StaticResource FormTextBox}" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
-                                 AutomationProperties.Name="{loc:T Member.0645}" MaxLength="64" IsVisibleChanged="OnNameBoxShown" />
-                        <TextBlock Text="{loc:T Member.0614}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
-                        <ComboBox Style="{StaticResource FriendsComboBox}" ItemsSource="{Binding Roles.Choices}" SelectedItem="{Binding Roles.Selected}" DisplayMemberPath="DisplayName" AutomationProperties.Name="{loc:T Member.0614}" />
-                        <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}"
-                                   Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
-                        <Button Style="{StaticResource ActionIcon}" Command="{Binding SubmitCommand}" HorizontalAlignment="Right" Margin="0,9,0,0"
-                                Background="{DynamicResource Brush.AccentStrong}" Foreground="{DynamicResource Brush.OnAccent}"
-                                ToolTip="{loc:T Member.0646}" AutomationProperties.Name="{loc:T Member.0646}">
-                            <controls:HubIcon Kind="Check" />
-                        </Button>
-                    </StackPanel>
-                </Border>
                 <ItemsControl x:Name="TeamFriendsList" ItemsSource="{Binding Source={StaticResource FilteredFriends}}"
                               ItemTemplate="{StaticResource FriendRow}" Focusable="False" AutomationProperties.Name="{loc:T Member.0618}" />
                 <TextBlock Text="{loc:T Member.Discovery.NoMatches}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center"
@@ -359,62 +324,25 @@
                                   AutomationProperties.Name="{loc:T Member.0627}" Visibility="{Binding IsDismissedExpanded, Converter={StaticResource VisibleWhen}}" />
                 </StackPanel>
 
-                <Border Height="1" Background="{DynamicResource Brush.Border}" Margin="6,12,6,9" />
-                <DockPanel Margin="10,0,5,2">
-                    <ToggleButton x:Name="CredentialAction" DockPanel.Dock="Right" IsChecked="{Binding IsCredentialExpanded}" Style="{StaticResource SectionAction}"
-                                  ToolTip="{loc:T Member.0635}" AutomationProperties.Name="{loc:T Member.0636}" IsEnabled="{Binding IsIssuing, Converter={StaticResource Not}}">
-                        <controls:HubIcon Kind="Add" />
-                    </ToggleButton>
-                    <ToggleButton x:Name="History" DockPanel.Dock="Right" IsChecked="{Binding ShowRevoked, ElementName=Root, Mode=TwoWay}"
-                                  Style="{StaticResource SectionAction}" Visibility="{Binding HasRevokedCredentials, Converter={StaticResource VisibleWhen}}"
-                                  ToolTip="{loc:T Member.Discovery.History}" AutomationProperties.Name="{loc:T Member.Discovery.History}">
-                        <controls:HubIcon Kind="History" Width="17" Height="17" />
-                    </ToggleButton>
-                    <TextBlock Text="{loc:T Member.0629}" Style="{StaticResource SectionTitle}" ToolTip="{loc:T Member.0628}" />
-                    <TextBlock Text="{Binding ActiveCredentialCount}" Style="{StaticResource Count}" ToolTip="{loc:T Member.Discovery.Active}" />
-                </DockPanel>
-                <Border Style="{StaticResource Secondary.SectionPanel}" Padding="14,10" Margin="0,0,0,8"
-                        Visibility="{Binding IsCredentialExpanded, Converter={StaticResource VisibleWhen}}">
-                    <StackPanel>
-                        <DockPanel>
-                            <Button DockPanel.Dock="Right" Style="{StaticResource ActionIcon}" Command="{Binding IssueCommand}" Margin="8,0,0,0"
-                                    Background="{DynamicResource Brush.AccentStrong}" Foreground="{DynamicResource Brush.OnAccent}"
-                                    ToolTip="{loc:T Member.0635}" AutomationProperties.Name="{loc:T Member.0636}">
-                                <controls:HubIcon Kind="Check" />
-                            </Button>
-                            <TextBox x:Name="CredentialNameBox" Style="{StaticResource FormTextBox}" Text="{Binding NewCredentialLabel, UpdateSourceTrigger=PropertyChanged}"
-                                     MaxLength="64" IsVisibleChanged="OnNameBoxShown" ToolTip="{loc:T Member.0632}" IsReadOnly="{Binding IsIssuing}"
-                                     AutomationProperties.Name="{loc:T Member.0633}" AutomationProperties.HelpText="{loc:T Member.0634}">
-                                <TextBox.InputBindings>
-                                    <KeyBinding Key="Enter" Command="{Binding IssueCommand}" />
-                                </TextBox.InputBindings>
-                            </TextBox>
-                        </DockPanel>
-                        <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding IssueError}" Style="{StaticResource Secondary.FieldError}"
-                                   Visibility="{Binding IssueError, Converter={StaticResource VisibleWhen}}" />
-                    </StackPanel>
-                </Border>
-                <Border Style="{StaticResource Secondary.CalloutAccent}" Margin="0,0,0,8"
-                        Visibility="{Binding HasIssuedToken, Converter={StaticResource VisibleWhen}}">
-                    <StackPanel>
-                        <TextBlock Text="{Binding IssuedTitle}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"
-                                   Foreground="{DynamicResource Brush.AccentStrong}" />
-                        <DockPanel Margin="0,8,0,0">
-                            <Button DockPanel.Dock="Right" Style="{StaticResource ActionIcon}" Command="{Binding CopyIssuedCommand}" Margin="8,0,0,0"
-                                    AutomationProperties.Name="{loc:T Member.0640}" ToolTip="{loc:T Chat.0024}"><controls:HubIcon Kind="Copy" /></Button>
-                            <TextBox Style="{StaticResource Secondary.ReadOnlyCodeBox}" Text="{Binding IssuedToken, Mode=OneWay}"
-                                     TextWrapping="Wrap" MinHeight="36" AutomationProperties.Name="{loc:T Member.0639}" />
-                        </DockPanel>
-                        <TextBlock Text="{loc:T Member.0641}" Style="{StaticResource Secondary.Hint}" Foreground="{DynamicResource Brush.Warning}" Margin="0,6,0,0" />
-                        <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding CopyStatus}" Style="{StaticResource Secondary.Hint}" Margin="0,2,0,0"
-                                   Visibility="{Binding CopyStatus, Converter={StaticResource VisibleWhen}}" />
-                    </StackPanel>
-                </Border>
-                <Border Visibility="{Binding HasCredentials, Converter={StaticResource VisibleWhen}}">
-                    <ItemsControl x:Name="CredentialList" ItemsSource="{Binding Credentials}" ItemTemplate="{StaticResource CredentialRow}"
-                                  AlternationCount="2147483647" Focusable="False" AutomationProperties.Name="{loc:T Member.0629}" />
-                </Border>
             </StackPanel>
         </ScrollViewer>
-    </Border>
+        <Border DockPanel.Dock="Top" Height="1" Background="{DynamicResource Brush.Border}" Margin="6,12,6,9" />
+        <DockPanel DockPanel.Dock="Top" Margin="10,0,5,2">
+            <ToggleButton x:Name="CredentialAction" DockPanel.Dock="Right" IsChecked="{Binding IsCredentialExpanded}" Style="{StaticResource SectionAction}"
+                          ToolTip="{loc:T Member.0635}" AutomationProperties.Name="{loc:T Member.0636}" IsEnabled="{Binding IsIssuing, Converter={StaticResource Not}}">
+                <controls:HubIcon Kind="Add" />
+            </ToggleButton>
+            <ToggleButton x:Name="History" DockPanel.Dock="Right" Margin="0,0,8,0" IsChecked="{Binding ShowRevoked, ElementName=Root, Mode=TwoWay}"
+                          Style="{StaticResource SectionAction}" Visibility="{Binding HasRevokedCredentials, Converter={StaticResource VisibleWhen}}"
+                          ToolTip="{loc:T Member.Discovery.History}" AutomationProperties.Name="{loc:T Member.Discovery.History}">
+                <controls:HubIcon Kind="History" Width="17" Height="17" />
+            </ToggleButton>
+            <TextBlock Text="{loc:T Member.0629}" Style="{StaticResource SectionTitle}" ToolTip="{loc:T Member.0628}" />
+            <TextBlock Text="{Binding ActiveCredentialCount}" Style="{StaticResource Count}" ToolTip="{loc:T Member.Discovery.Active}" />
+        </DockPanel>
+        <ScrollViewer x:Name="CredentialScroll" Style="{StaticResource DialogScrollViewer}">
+            <ItemsControl x:Name="CredentialList" ItemsSource="{Binding Credentials}" ItemTemplate="{StaticResource CredentialRow}"
+                          Focusable="False" AutomationProperties.Name="{loc:T Member.0629}" />
+        </ScrollViewer>
+    </DockPanel>
 </UserControl>

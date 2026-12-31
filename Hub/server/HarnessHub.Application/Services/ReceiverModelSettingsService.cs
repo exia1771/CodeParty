@@ -83,7 +83,10 @@ public sealed class ReceiverModelSettingsService(IDataSessionFactory sessions, I
                 && observed.CatalogVersion == nextCatalog.Version
                 && observed.CatalogJson == ReceiverModelSettingsRules.Json(nextCatalog)
                 && (command.Receipt is null || observed.ReceiptJson == ReceiverModelSettingsRules.Json(command.Receipt)))
+            {
+                if (submittedCatalog is not null) modelCatalogRefresh.Published(observed, observedAt);
                 return ReadView(snapshot, currentLease.ConnectorId, observed, observedAt, supportsBranches, supportsServiceTiers);
+            }
         }
 
         await using var session = await sessions.BeginWriteAsync(cancellationToken);
@@ -162,6 +165,8 @@ public sealed class ReceiverModelSettingsService(IDataSessionFactory sessions, I
         await session.SaveChangesAsync(cancellationToken);
         var result = ReadView(session, connectorId, row, now, supportsBranches, supportsServiceTiers);
         await session.CommitAsync(cancellationToken);
+        if (submittedCatalog is not null && command.CatalogRefresh?.Success != false)
+            modelCatalogRefresh.Published(row, now);
         if (command.CatalogRefresh is { } refresh)
             modelCatalogRefresh.Complete(connectorId, command.ReceiverInstanceId, refresh);
         foreach (var projectId in changes.Events.Select(change => change.ProjectId).Distinct())

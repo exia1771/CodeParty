@@ -88,6 +88,7 @@ public sealed record ReceiverModelSettingsIntentView
 
 public sealed record ReceiverModelSettingsView
 {
+    [JsonPropertyName("catalog_fresh")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool CatalogFresh { get; init; }
     [JsonPropertyName("connector_id")] public required Guid ConnectorId { get; init; }
     [JsonPropertyName("receiver_instance_id")] public Guid? ReceiverInstanceId { get; init; }
     [JsonPropertyName("catalog")] public ReceiverModelCatalog? Catalog { get; init; }

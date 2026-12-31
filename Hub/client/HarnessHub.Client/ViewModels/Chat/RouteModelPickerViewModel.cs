@@ -60,6 +60,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     {
         public long Owner { get; } = owner;
         public bool RefreshCatalog { get; set; }
+        public bool ForceCatalog { get; set; }
         public TaskCompletionSource<string?> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -735,22 +736,23 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     internal bool IsCatalogReadPending => catalogRead is { Task.IsCompleted: false } read
         && read.Connector == view?.ConnectorId && read.Connection == CatalogConnection;
 
-    internal Task<string?> RefreshCatalogAsync()
+    internal Task<string?> RefreshCatalogAsync(bool automatic = false)
     {
         if (IsCatalogReadPending && catalogRead is { } read) return read.Task;
         var connector = view?.ConnectorId;
         var connection = CatalogConnection;
-        var task = QueueRead(refreshCatalog: true);
+        var task = QueueRead(refreshCatalog: true, forceCatalog: !automatic || !gateway.SupportsFriendCatalogRefresh);
         catalogRead = (connector, connection, task);
         return task;
     }
 
-    private Task<string?> QueueRead(bool refreshCatalog)
+    private Task<string?> QueueRead(bool refreshCatalog, bool forceCatalog = false)
     {
         if (!HasRoute || paused || lifetime.IsCancellationRequested)
             return Task.FromResult<string?>(refreshCatalog ? Loc.T("Chat.0456") : null);
         var batch = pendingRead ??= new PendingRead(epoch);
         batch.RefreshCatalog |= refreshCatalog;
+        batch.ForceCatalog |= forceCatalog;
         if (!reading)
         {
             reading = true;
@@ -775,9 +777,19 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
             if (!Current(owner) || paused || membershipId is not { } membership) return;
             IsLoading = view is null;
             var branch = branchId;
-            var read = await gateway.AdminAsync(connection, cancellation.Token, admin => batch.RefreshCatalog
-                ? admin.RefreshRouteModelCatalogAsync(projectId, membership, branch, cancellation.Token)
-                : admin.GetRouteModelSettingsAsync(projectId, membership, branch, cancellation.Token));
+            var read = await gateway.AdminAsync(connection, cancellation.Token, async admin =>
+            {
+                // The picker can outlive a lease. Check the Hub's current snapshot,
+                // not a freshness flag retained by the previous popup.
+                if (!batch.ForceCatalog)
+                {
+                    var saved = await admin.GetRouteModelSettingsAsync(projectId, membership, branch, cancellation.Token);
+                    if (!batch.RefreshCatalog || saved is { Online: true, CatalogFresh: true, Catalog: not null })
+                        return saved;
+                    cancellation.Token.ThrowIfCancellationRequested();
+                }
+                return await admin.RefreshRouteModelCatalogAsync(projectId, membership, branch, cancellation.Token);
+            });
             if (!Current(owner) || cancellation.IsCancellationRequested || serial != readSerial || gateway.Generation != connection) return;
             Apply(read);
             if (Error is not null && !IsSubmitting) Error = null;
@@ -997,7 +1009,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         _ => Loc.T("Chat.0466")
     };
 
-    private static string DescribeCatalogRefreshError(Exception exception)
+    internal static string DescribeCatalogRefreshError(Exception exception)
     {
         if (exception is HarnessHubBusinessException business)
         {

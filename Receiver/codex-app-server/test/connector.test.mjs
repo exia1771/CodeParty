@@ -703,6 +703,101 @@ test('receiver default is fetched without a conversation and refreshed without c
   assert.equal(f.instance.modelSettings.nativeDefault.model_id, 'another-default');
 });
 
+function catalogHub() {
+  const hub = controlledHub();
+  hub.visible = false;
+  const meta = hub.meta;
+  hub.meta = async () => {
+    const value = await meta();
+    Object.assign(value.entries, { receiver_native_model_defaults: true, receiver_model_settings_intent_read: true,
+      receiver_route_model_overrides: true, receiver_branch_model_overrides: true, receiver_model_service_tiers: true });
+    return value;
+  };
+  const get = hub.get.bind(hub);
+  hub.get = async (url, query) => url.endsWith('/receiver-model-settings/intent')
+    ? { connector_id: connectorId, receiver_instance_id: query.receiver_instance_id, revision: 0, route_overrides: [] }
+    : get(url, query);
+  return hub;
+}
+
+test('first connection warms one catalog without a conversation, then republishes only on changes', async t => {
+  const hub = catalogHub();
+  const runtime = new SettingsNative();
+  let reads = 0;
+  runtime.readNativeModelDefault = async () => ({ model: 'synthetic-model', reasoningEffort: 'high' });
+  runtime.readModelServiceTiers = async () => ({ provider: 'openai', speed_billing: 'chatgpt',
+    models: [{ model_id: 'synthetic-model', service_tiers: [++reads === 1 ? 'fast' : 'ultrafast'] }] });
+  const { instance, dir } = await setup(t, { hub, runtime, models: modelRegistry });
+  const catalogs = () => hub.modelSyncs.filter(body => body.catalog);
+  await until(() => catalogs().length === 1);
+  assert.equal(catalogs()[0].catalog_refresh, undefined);
+  assert.equal(catalogs()[0].catalog.native_default.reasoning_effort, 'high');
+  assert.deepEqual(catalogs()[0].catalog.models[0].service_tiers, ['fast']);
+  await instance.discover();
+  assert.equal(reads, 1);
+  runtime.emit('service-tiers-changed');
+  await until(() => catalogs().length === 2);
+  assert.deepEqual(catalogs()[1].catalog.models[0].service_tiers, ['ultrafast']);
+  instance.config.configFile = path.join(dir, 'config.json');
+  await writeFile(instance.config.configFile, JSON.stringify({ hub: { base_url: instance.config.hub.baseUrl },
+    codex: {}, models: [] }));
+  await instance.discover();
+  await until(() => catalogs().length === 3);
+  assert.deepEqual(catalogs()[2].catalog.models, []);
+  await instance.discover();
+  assert.equal(reads, 3);
+  assert.equal(runtime.opened.length, 0);
+});
+
+test('an account change during catalog discovery discards late speed and default evidence', async t => {
+  const hub = catalogHub();
+  const runtime = new SettingsNative();
+  const old = Promise.withResolvers();
+  const speed = tier => ({ provider: 'openai', speed_billing: 'chatgpt',
+    models: [{ model_id: 'synthetic-model', service_tiers: [tier] }] });
+  runtime.readNativeModelDefault = () => old.promise.then(() => ({ model: 'old-model', reasoningEffort: 'low' }));
+  runtime.readModelServiceTiers = () => old.promise.then(() => speed('fast'));
+  const { instance } = await setup(t, { hub, runtime, models: modelRegistry });
+  try {
+    await until(() => instance.preparingCatalog);
+    runtime.readNativeModelDefault = async () => ({ model: 'synthetic-model', reasoningEffort: 'high' });
+    runtime.readModelServiceTiers = async () => speed('ultrafast');
+    runtime.emit('service-tiers-changed');
+    await until(() => hub.modelSyncs.some(body => body.catalog));
+  } finally { old.resolve(); }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(hub.modelSyncs.filter(body => body.catalog).length, 1);
+  assert.equal(instance.modelSettings.nativeDefault.model_id, 'synthetic-model');
+  assert.deepEqual(instance.modelSettings.catalog.models[0].service_tiers, ['ultrafast']);
+});
+
+test('friend profile refresh joins background discovery and publishes native effort and speed together', async t => {
+  const hub = catalogHub();
+  const runtime = new SettingsNative();
+  const observed = Promise.withResolvers();
+  let reads = 0;
+  runtime.readNativeModelDefault = () => { reads++; return observed.promise; };
+  runtime.readModelServiceTiers = async () => ({ provider: 'openai', speed_billing: 'chatgpt',
+    models: [{ model_id: 'synthetic-model', service_tiers: ['ultrafast'] }] });
+  const { instance, dir } = await setup(t, { hub, runtime, models: modelRegistry });
+  await until(() => reads === 1);
+  instance.config.configFile = path.join(dir, 'config.json');
+  await writeFile(instance.config.configFile, JSON.stringify({ hub: { base_url: instance.config.hub.baseUrl },
+    codex: {}, models: modelRegistry }));
+  const refresh = instance.syncSavedModelCatalog(ids[8]);
+  await new Promise(resolve => setTimeout(resolve, 25));
+  observed.resolve({ model: 'synthetic-model', modelProvider: 'openai', reasoningEffort: 'high' });
+  await refresh;
+  const report = hub.modelSyncs.find(body => body.catalog_refresh?.request_id === ids[8]);
+  assert.equal(hub.modelSyncs.filter(body => body.catalog).length, 1);
+  assert.equal(reads, 1);
+  assert.equal(report?.catalog_refresh.success, true);
+  assert.equal(report.supports_service_tiers, true);
+  assert.deepEqual(report.catalog.models[0].service_tiers, ['ultrafast']);
+  assert.equal(report.catalog.native_default?.reasoning_effort, 'high');
+  assert.equal(runtime.opened.length, 0);
+});
+
 test('Codex provider selections reach native settings and both receipt scopes without identity loss', async t => {
   const hub = controlledHub(), runtime = new SettingsNative();
   const registry = ['provider-a', 'provider-b'].map(provider => ({ provider, model_id: 'synthetic-model', reasoning_efforts: ['high'] }));

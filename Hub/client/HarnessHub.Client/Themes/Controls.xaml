@@ -1467,6 +1467,54 @@
         </Setter>
     </Style>
 
+    <!-- 好友资料、添加表单和展开的提示词编辑器共用标题栏。 -->
+    <Style x:Key="Friends.Header" TargetType="Border">
+        <Setter Property="Height" Value="66" />
+        <Setter Property="Padding" Value="25,0,22,0" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
+        <Setter Property="BorderThickness" Value="0,0,0,1" />
+    </Style>
+    <Style x:Key="Friends.PrimaryIcon" TargetType="Button" BasedOn="{StaticResource CardPrimaryButton}">
+        <Setter Property="Width" Value="37" />
+        <Setter Property="Height" Value="32" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="ToolTipService.ShowsToolTipOnKeyboardFocus" Value="True" />
+    </Style>
+    <Style x:Key="Friends.ActionDivider" TargetType="Border">
+        <Setter Property="Width" Value="1" />
+        <Setter Property="Height" Value="18" />
+        <Setter Property="Margin" Value="12,0,10,0" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Border}" />
+    </Style>
+    <Style x:Key="Friends.Icon" TargetType="Button" BasedOn="{StaticResource IconButton}">
+        <Setter Property="Width" Value="32" />
+        <Setter Property="Height" Value="32" />
+        <Setter Property="ToolTipService.ShowsToolTipOnKeyboardFocus" Value="True" />
+    </Style>
+    <Style x:Key="Friends.Field" TargetType="TextBox" BasedOn="{StaticResource FormTextBox}">
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="MinHeight" Value="39" />
+        <Setter Property="Padding" Value="11,0" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <Border x:Name="Frame" CornerRadius="10" Background="{DynamicResource Brush.Surface.Card}"
+                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
+                        <ScrollViewer x:Name="PART_ContentHost" Style="{DynamicResource DialogScrollViewer}"
+                                      Focusable="False" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                            <Setter TargetName="Frame" Property="BorderThickness" Value="1.5" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- 密钥输入：和 FormTextBox 同一套外观；PasswordBox 只写不读，不回显 -->
     <Style x:Key="FormPasswordBox" TargetType="PasswordBox">
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />

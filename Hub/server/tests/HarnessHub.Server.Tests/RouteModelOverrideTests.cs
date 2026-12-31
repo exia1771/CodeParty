@@ -76,6 +76,45 @@ public sealed class RouteModelOverrideTests(ServerTestFixture fixture) : IClassF
     }
 
     [Fact]
+    public async Task Friend_and_route_share_only_recent_full_publications_for_the_live_instance()
+    {
+        var setup = await SetupAsync();
+        var catalog = SpeedCatalog();
+        var start = fixture.Clock.UtcNow;
+        try
+        {
+            fixture.Clock.FrozenUtcNow = start;
+            async Task Check(bool expected)
+            {
+                var friend = await Admin.GetReceiverModelSettingsAsync(setup.ConnectorId);
+                var route = await Admin.GetRouteModelSettingsAsync(setup.ProjectId, setup.MembershipId);
+                Assert.Equal(expected, friend.CatalogFresh);
+                Assert.Equal(expected, route.CatalogFresh);
+                Assert.Equal(catalog.Version, route.Catalog?.Version);
+                Assert.Equal(route.Catalog?.Version, friend.Catalog?.Version);
+            }
+            await AcceptSyncAsync(setup, catalog, true, speedSupports: true);
+            await Check(true);
+            fixture.Clock.FrozenUtcNow = start.AddSeconds(55);
+            using var observed = await setup.Client.PostAsJsonAsync(Endpoint, new ReceiverModelSettingsSync
+            {
+                ReceiverInstanceId = setup.InstanceId, SupportsRouteOverrides = true, SupportsBranchOverrides = true,
+                SupportsServiceTiers = true, NativeDefault = new() { ModelId = "fixed-model", ReasoningEffort = "low" }
+            }, HarnessJson.Options);
+            observed.EnsureSuccessStatusCode();
+            await Check(true);
+            fixture.Clock.FrozenUtcNow = start.AddSeconds(80);
+            await Check(false);
+            await AcceptSyncAsync(setup, catalog, true, speedSupports: true);
+            await Check(true);
+            fixture.Clock.FrozenUtcNow = start.AddSeconds(121);
+            await RenewAsync(setup with { InstanceId = Guid.NewGuid(), StartedAt = fixture.Clock.UtcNow });
+            await Check(false);
+        }
+        finally { fixture.Clock.FrozenUtcNow = null; }
+    }
+
+    [Fact]
     public async Task Desktop_catalog_refresh_waits_for_the_receivers_matching_reply()
     {
         var setup = await SetupAsync();
@@ -113,8 +152,27 @@ public sealed class RouteModelOverrideTests(ServerTestFixture fixture) : IClassF
         using (var accepted = await SyncAsync(setup, updated, true, null, refresh: new() { RequestId = id, Success = true }))
             accepted.EnsureSuccessStatusCode();
         var result = await pending;
+        Assert.True(result.CatalogFresh);
         Assert.Equal("imported-model", Assert.Single(result.Catalog!.Models).ModelId);
         Assert.False(result.SessionActive);
+
+        Assert.True((await remote.ProbeAsync(timeout.Token)).Meta.Entries.ReceiverModelCatalogRefresh);
+        var desktop = remote.Create<IAdminService>();
+        var cached = await desktop.GetReceiverModelSettingsAsync(setup.ConnectorId);
+        Assert.True(cached.CatalogFresh);
+        Assert.Null(cached.NewConversationServiceTierRevision);
+        var friend = desktop.RefreshReceiverModelCatalogAsync(setup.ConnectorId, timeout.Token);
+        Guid? nextId;
+        do { nextId = (await ReadSnapshot()).ModelCatalogRefreshId; } while (nextId is null || nextId == id);
+        updated = SpeedCatalog();
+        using (var reply = await SyncAsync(setup, updated, true, null, speedSupports: true,
+            refresh: new() { RequestId = nextId.Value, Success = true }))
+            reply.EnsureSuccessStatusCode();
+        var refreshed = await friend;
+        Assert.True(refreshed.CatalogFresh);
+        Assert.True((await desktop.GetRouteModelSettingsAsync(setup.ProjectId, setup.MembershipId)).CatalogFresh);
+        Assert.Equal(0L, refreshed.NewConversationServiceTierRevision);
+        Assert.Contains(refreshed.Catalog!.Models, model => model.ServiceTiers?.Contains("fast") == true);
         await timeout.CancelAsync();
 
         var branches = await fixture.GetService<IQueryService>().GetConversationBranchesAsync(setup.ProjectId);
@@ -525,6 +583,7 @@ public sealed class RouteModelOverrideTests(ServerTestFixture fixture) : IClassF
         response.EnsureSuccessStatusCode();
         var body = await response.Content.ReadAsStringAsync();
         Assert.Contains("service_tiers", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("catalog_fresh", body, StringComparison.Ordinal);
         Assert.DoesNotContain("new_conversation_service_tier", body, StringComparison.Ordinal);
 
         // A legacy desktop can still save only the model and deserialize the original command result.

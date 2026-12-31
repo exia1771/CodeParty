@@ -104,24 +104,15 @@ public partial class FriendsDialog : UserControl
     {
         if (DataContext is not MainWindowViewModel vm) return false;
         var d = vm.Discover;
-        var pending = d.Pending.Concat(d.Dismissed).FirstOrDefault(r => r.IsAccepting);
         var credential = d.Credentials.FirstOrDefault(c => c.IsConfirmingRevoke);
-        if (pending is not null) { if (pending.CancelAcceptCommand.CanExecute(null)) pending.CancelAcceptCommand.Execute(null); }
-        else if (credential is not null) { if (credential.CancelRevokeCommand.CanExecute(null)) credential.CancelRevokeCommand.Execute(null); }
-        else if (d.IsCredentialExpanded) { if (!d.IsIssuing) d.IsCredentialExpanded = false; }
-        else if (d.IsManualExpanded) { if (!vm.AddFriend.IsBusy) d.IsManualExpanded = false; }
-        else return EndSearch();
+        if (credential is null) return EndSearch();
+        if (credential.CancelRevokeCommand.CanExecute(null)) credential.CancelRevokeCommand.Execute(null);
         return true;
     }
 
-    private void OnNameBoxShown(object sender, DependencyPropertyChangedEventArgs args)
-    {
-        if (sender is TextBox { IsVisible: true } box)
-        {
-            box.Focus();
-            box.SelectAll();
-        }
-    }
+    // Reserve a credential header and at least one row even when the directory is long.
+    private void OnBodySizeChanged(object sender, SizeChangedEventArgs args) =>
+        DirectoryScroll.MaxHeight = Math.Max(0, args.NewSize.Height - 126);
 }
 
 public sealed class FriendBrandConverter : IValueConverter

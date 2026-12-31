@@ -169,6 +169,10 @@ public sealed record RouteModelSettingsView
     [JsonPropertyName("catalog")]
     public ReceiverModelCatalog? Catalog { get; init; }
 
+    [JsonPropertyName("catalog_fresh")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CatalogFresh { get; init; }
+
     /// <summary>The friend-level desired selection the route falls back to.</summary>
     [JsonPropertyName("connector_desired")]
     public ReceiverModelSelection? ConnectorDesired { get; init; }

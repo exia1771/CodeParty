@@ -9,6 +9,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using HarnessHub.Client.Appearance;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
@@ -320,7 +321,8 @@ internal static class SecondaryWindowsChecks
             AddFriend("Codex", "Codex", "0.172.0", now);
             AddFriend("哈基米", "Antigravity", "1.5.18", now);
             AddFriend("大肥鱼", "DeepSeek", "0.2.2-rc.5", now);
-            credentials.Add(credentials[0] with { CredentialId = Guid.NewGuid(), RevokedAt = now.AddDays(-1), Label = "测试环境" });
+            for (var i = 1; i <= 12; i++)
+                credentials.Add(credentials[0] with { CredentialId = Guid.NewGuid(), RevokedAt = now.AddDays(-i), Label = $"测试环境 {i}" });
         }
         else
         {
@@ -336,6 +338,8 @@ internal static class SecondaryWindowsChecks
             RequestId = "friends-check", CommandId = Guid.NewGuid(), Data = data
         });
 
+        var delayed = new TaskCompletionSource<ReceiverModelSettingsView>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requested = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
         var admin = ContextMenuServiceProxy.Make<IAdminService>((method, args) =>
         {
             switch (method.Name)
@@ -351,6 +355,8 @@ internal static class SecondaryWindowsChecks
                         new TeamRoleView { RoleKey = i == 0 ? "dev" : $"role-{i}", DisplayName = name, Prompt = "",
                             Permissions = [], Version = 1, AgentCount = 0, HolderCount = 0, CreatedAt = now, UpdatedAt = now }).ToArray() });
                 case nameof(IAdminService.GetReceiverModelSettingsAsync):
+                    if (popup && (Guid)args![0]! == connectors[1].ConnectorId && requested.TrySetResult(connectors[1].ConnectorId))
+                        return delayed.Task;
                     return Task.FromResult(new ReceiverModelSettingsView
                     {
                         ConnectorId = (Guid)args![0]!, ReceiverInstanceId = team, Online = true, NewConversationServiceTierRevision = 0,
@@ -400,11 +406,14 @@ internal static class SecondaryWindowsChecks
             new AvatarStore(Path.GetTempPath()));
         if (popup)
         {
-            CheckPopupHost(shell, screenshots);
+            CheckPopupHost(shell, screenshots, delayed, requested.Task);
             return;
         }
         var view = new FriendsDialog();
-        var host = new DialogHostWindow(null, "好友与发现", view, shell, 600, 660, 440, 420)
+        var add = new FriendAddPopup();
+        var surface = new Grid { Children = { view, add } };
+        HubWindowChrome.SetTitleIcon(surface, "People");
+        var host = new DialogHostWindow(null, "好友与发现", surface, shell, 600, 660, 440, 420)
         {
             ShowActivated = false,
             ShowInTaskbar = false
@@ -428,7 +437,7 @@ internal static class SecondaryWindowsChecks
             Drain();
         }
         void RunCommand(ICommand command) =>
-            Invoke(FindDescendants<Button>(view).Single(button => button.IsVisible && button.Command == command));
+            Invoke(FindDescendants<Button>(surface).Single(button => button.IsVisible && button.Command == command));
 
         var language = AppLocalization.Current.Choice;
         shell.OpenFriendsCommand.Execute(null);
@@ -438,7 +447,7 @@ internal static class SecondaryWindowsChecks
             var discover = shell.Discover;
             var list = (ItemsControl)view.FindName("TeamFriendsList");
             var pending = (ItemsControl)view.FindName("PendingRequests");
-            var nameBox = (TextBox)view.FindName("CredentialNameBox");
+            var nameBox = add.CredentialNameBox;
             WaitFor(() => discover.HasLoaded && list.Items.Count == 5, "open");
             AssertCaption(host, "好友与发现", "People");
             Assert(!ContainsExactText(view, "好友与发现") && !ContainsExactText(view, "接入记录"), "FriendsDialog repeated a section");
@@ -448,7 +457,7 @@ internal static class SecondaryWindowsChecks
             Assert(ContainsExactText(list, "Gemini CLI 0.21") && friend.FriendConnectionSummary == "Gemini CLI 0.21 · 刚刚连过" && !ContainsExactText(list, "接入方未声明")
                 && FindDescendants<Button>(list).Count(b => b.IsVisible && b.Command == shell.OpenCreateGroupForFriendCommand) == 5,
                 "friend rows are missing connector details or new conversation actions");
-            var outer = FindDescendants<ScrollViewer>(view).Single(s => s.IsVisible);
+            var outer = view.DirectoryScroll;
             Assert(outer.IsVisible && outer.ViewportHeight > 0, "friends directory is not scrollable");
             Save(host, screenshots, "friends-light.png");
             WithPalette("Dark", () => { Drain(); Save(host, screenshots, "friends-dark.png"); });
@@ -483,13 +492,13 @@ internal static class SecondaryWindowsChecks
             var manual = (ToggleButton)view.FindName("ManualAction");
             ((IToggleProvider)new ToggleButtonAutomationPeer(manual).GetPattern(PatternInterface.Toggle)!).Toggle();
             Drain();
-            Assert(((TextBox)view.FindName("ManualNameBox")).IsVisible, "manual add did not expand in place");
+            Assert(add.FriendNameBox.IsVisible && add.FriendFields.DataContext == shell.AddFriend, "manual add popup did not open");
             manual.IsChecked = false;
             var receiver = discover.Pending.Single();
             RunCommand(receiver.BeginAcceptCommand);
-            Assert(receiver.IsAccepting && receiver.Form.Name == "小助手" && agents.Count == 5, "Allow bypassed the name and role form");
+            Assert(discover.Accepting == receiver && add.FriendFields.DataContext == receiver.Form && receiver.Form.Name == "小助手" && agents.Count == 5, "Allow bypassed the name and role form");
             Save(host, screenshots, "friends-allow.png");
-            RunCommand(receiver.CancelAcceptCommand);
+            Invoke(add.CloseButton);
             RunCommand(receiver.DismissCommand);
             WaitFor(() => discover.HasDismissed, "decline");
             Assert(!pending.IsVisible && !ContainsExactText(view, "新接收端请求接入"), "empty pending request section remained visible");
@@ -520,6 +529,11 @@ internal static class SecondaryWindowsChecks
             RunCommand(discover.IssueCommand);
             WaitFor(() => discover.HasIssuedToken && !discover.IsBusy, "credential issue");
             Assert(!nameBox.IsVisible && credentials[^1].Label == "新设备", "issued credential label or editor state wrong");
+            Assert(add.CopyButton.IsVisible && add.CopyButton.Content is HubIcon { Kind: "Copy" }
+                && add.CopyButton.Command == discover.CopyIssuedCommand && !add.IssueButton.IsVisible && !add.AddButton.IsVisible,
+                "one-time credential did not replace the header action with copy");
+            Invoke(add.CloseButton);
+            Assert(!add.IsVisible && !discover.HasIssuedToken, "dismissed popup retained credential");
             shell.CloseFriendsCommand.Execute(null);
             Assert(!discover.HasIssuedToken, "one-time credential survived closing friends");
 
@@ -534,8 +548,12 @@ internal static class SecondaryWindowsChecks
         }
     }
 
-    private static void CheckPopupHost(MainWindowViewModel shell, string? screenshots)
+    private static void CheckPopupHost(MainWindowViewModel shell, string? screenshots,
+        TaskCompletionSource<ReceiverModelSettingsView> delayed, Task<Guid> requested)
     {
+        var previousStore = ShellLayoutStore.Shared;
+        var layout = Directory.CreateTempSubdirectory("friends-layout-");
+        var store = ShellLayoutStore.Shared = new ShellLayoutStore(layout.FullName);
         var main = new MainWindow(shell) { ShowInTaskbar = false, Width = 1230, Height = 780, ShowActivated = false };
         main.Show();
         void Click(Button button)
@@ -572,11 +590,89 @@ internal static class SecondaryWindowsChecks
             Assert(list.Items.Count == 3, $"unexpected friends count {list.Items.Count}");
             var role = (ComboBox)editor.FindName("RoleBox");
             var name = (TextBox)editor.FindName("NameBox");
-            var theme = (Button)popup.FindName("ThemeButton");
+            Assert(popup.FindName("ThemeButton") is null, "friends must use the global theme setting");
+            var originalTheme = shell.Settings.Theme;
+            shell.Settings.Theme = ThemeChoice.Light;
             Thread.Sleep(300);
             Drain();
             var before = list.TranslatePoint(default, main).Y;
             Save(main, screenshots, "friends-popup-light.png");
+            void Toggle(ToggleButton button)
+            {
+                ((IToggleProvider)new ToggleButtonAutomationPeer(button).GetPattern(PatternInterface.Toggle)!).Toggle();
+                Drain();
+            }
+            var add = popup.AddPopup;
+            Toggle(directory.ManualAction);
+            Assert(add.FriendNameBox.IsVisible && !popup.Panes.IsEnabled && add.FriendFields.DataContext == shell.AddFriend
+                && add.AddButton.IsVisible && add.AddButton.IsDefault && add.AddButton.Command == shell.AddFriend.SubmitCommand
+                && add.AddButton.Content is HubIcon { Kind: "Check" } && !add.IssueButton.IsVisible,
+                "manual add must appear over the directory");
+            Save(main, screenshots, "friends-add.png");
+            add.RoleBox.IsDropDownOpen = true;
+            Drain();
+            popup.Escape();
+            Drain();
+            Assert(!add.RoleBox.IsDropDownOpen && add.IsVisible, "Esc should dismiss only the role menu");
+            PressKey(Key.Escape);
+            Assert(!add.IsVisible && popup.Panes.IsEnabled, "Esc failed to dismiss the add form");
+            Toggle(directory.CredentialAction);
+            Assert(add.CredentialNameBox.IsVisible && !add.FriendNameBox.IsVisible && add.IssueButton.IsVisible
+                && add.IssueButton.IsDefault && add.IssueButton.Command == shell.Discover.IssueCommand && !add.AddButton.IsVisible,
+                "credential editor not isolated");
+            void CheckActions(Button primary, Button close, FrameworkElement surface, string screenshot)
+            {
+                Assert(primary.Content is HubIcon { Kind: "Check" } && close.Content is HubIcon { Kind: "Close" }
+                    && primary.Style == editor.SaveButton.Style && close.Style == editor.CloseButton.Style
+                    && primary.ToolTip is not null && close.ToolTip is not null
+                    && Math.Abs(primary.TranslatePoint(default, main).Y - close.TranslatePoint(default, main).Y) < 1,
+                    "nested action bar does not match the profile actions");
+                var hover = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey",
+                    BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+                var previous = close.IsMouseOver;
+                try
+                {
+                    close.SetValue(hover, true);
+                    Drain();
+                    var fill = (Border)close.Template.FindName("Fill", close);
+                    var corner = fill.TranslatePoint(new Point(fill.ActualWidth - 2, fill.ActualHeight / 2), main);
+                    Assert(fill.Opacity == 1 && fill.RenderSize == close.RenderSize
+                        && fill.TranslatePoint(new Point(fill.ActualWidth, 0), surface).X < surface.ActualWidth
+                        && main.InputHitTest(corner) is DependencyObject hit && (hit == close || close.IsAncestorOf(hit)),
+                        "close hover was clipped or unreachable at the right edge");
+                    Save(main, screenshots, screenshot);
+                }
+                finally { close.SetValue(hover, previous); }
+            }
+            CheckActions(add.IssueButton, add.CloseButton, add.Surface, "friends-credential.png");
+            if (!SystemParameters.HighContrast)
+            {
+                var light = add.Surface.Background;
+                shell.Settings.Theme = ThemeChoice.Dark;
+                Drain();
+                Assert(add.Surface.Background != light && add.Surface.Background == main.FindResource("Brush.Surface.Card"),
+                    "open credential popup did not follow the global theme");
+                Save(main, screenshots, "friends-credential-dark.png");
+                shell.Settings.Theme = ThemeChoice.Light;
+                Drain();
+            }
+            PressKey(Key.Escape);
+            Toggle(directory.History);
+            Assert(directory.CredentialAction.TranslatePoint(default, main).X -
+                directory.History.TranslatePoint(new Point(directory.History.ActualWidth, 0), main).X >= 7,
+                "history and credential actions have no visible gap");
+            var history = directory.CredentialScroll;
+            Assert(history.ScrollableHeight > 0 && directory.DirectoryScroll.ScrollableHeight == 0, "history expanded the directory");
+            history.ScrollToBottom();
+            Drain();
+            Assert(history.VerticalOffset > 0 && Math.Abs(list.TranslatePoint(default, main).Y - before) < 1,
+                "history scrolled the directory");
+            Save(main, screenshots, "friends-history.png");
+            Toggle(directory.History);
+            var row = FindDescendants<Grid>(list).First(g => g.Name == "RowArea");
+            var select = FindDescendants<Button>(row).Single(b => b.Name == "SelectFriend");
+            foreach (var point in new[] { new Point(3, 32), new Point(row.ActualWidth - 12, 9), new Point(row.ActualWidth - 3, 32) })
+                Assert(row.InputHitTest(point) is DependencyObject hit && (hit == select || select.IsAncestorOf(hit)), $"highlight has a dead edge at {point} row={row.RenderSize} select={select.RenderSize} visible={select.IsVisible} enabled={select.IsEnabled} hit={row.InputHitTest(point)}");
             var track = FindDescendants<ModelEffortTrack>(editor).Single();
             void CaptureEffort(int index, string shot)
             {
@@ -617,7 +713,17 @@ internal static class SecondaryWindowsChecks
             Save(main, screenshots, "friends-popup-search.png");
             PressKey(Key.Escape);
             Assert(!search.IsVisible && list.Items.Count == 3 && popup.IsVisible, "Esc did not close only search");
+            var receiverTop = editor.ReceiverSettings.TranslatePoint(default, editor).Y;
+            var editorClosed = false;
+            shell.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(shell.IsEditFriendOpen) && !shell.IsEditFriendOpen) editorClosed = true;
+            };
             Click(FindDescendants<Button>(list).First(b => b.Name == "EditFriend" && b.DataContext == list.Items[1]));
+            Until(() => requested.IsCompleted && !shell.FriendReceivers.IsLoading);
+            Assert(!editorClosed && shell.FriendModelSettings.IsLoading && !shell.FriendModelSettings.CanEditSelection &&
+                Math.Abs(editor.ReceiverSettings.TranslatePoint(default, editor).Y - receiverTop) <= 1,
+                "switching friends collapsed the profile layout or kept stale controls editable");
             Assert(name.Text == "哈基米" && shell.EditFriend.AgentId == ((MemberViewModel)list.Items[1]).AgentId, "pencil selected the wrong friend");
             name.Text = "测试草稿";
             var startChat = FindDescendants<Button>(list).First(b => b.Command == shell.OpenCreateGroupForFriendCommand && b.DataContext == list.Items[0]);
@@ -632,7 +738,12 @@ internal static class SecondaryWindowsChecks
             Assert(!popup.Discard.IsVisible && name.Text == "测试草稿", "Esc did not preserve unsaved edits");
             name.Text = "哈基米";
             Click(FindDescendants<Button>(list).First(b => b.Name == "SelectFriend" && b.DataContext == list.Items[0]));
-            Until(() => name.Text == "Codex" && role.Items.Count >= 5);
+            Until(() => name.Text == "Codex" && role.Items.Count >= 5 && shell.FriendModelSettings.HasModels);
+            delayed.SetResult(new ReceiverModelSettingsView { ConnectorId = requested.Result, Online = true });
+            Thread.Sleep(40);
+            Drain();
+            Assert(!editorClosed && shell.FriendModelSettings.HasModels && shell.FriendModelSettings.SelectedConnector?.ConnectorId != requested.Result,
+                "a late model response replaced the active friend");
             role.IsDropDownOpen = true;
             Drain();
             var drop = (Popup)role.Template.FindName("PART_Popup", role);
@@ -648,11 +759,21 @@ internal static class SecondaryWindowsChecks
             modelPicker.IsDropDownOpen = false;
             Click((Button)editor.FindName("ExpandPromptButton"));
             Assert(shell.EditFriend.IsExtraPromptExpanded, "expanded prompt editor unavailable");
+            CheckActions(editor.ApplyPromptButton, editor.CancelPromptButton, editor.PromptSheet, "friends-prompt.png");
             PressKey(Key.Escape);
             Assert(!shell.EditFriend.IsExtraPromptExpanded && editor.IsVisible, "Esc must only dismiss the prompt editor");
-            if (theme.IsVisible)
+            if (!SystemParameters.HighContrast)
             {
-                Click(theme);
+                Click(editor.ExpandPromptButton);
+                editor.ExpandedPromptBox.Text = "临时草稿";
+                shell.Settings.Theme = ThemeChoice.Dark;
+                Drain();
+                Assert(editor.PromptSheet.Background == main.FindResource("Brush.Surface.Card"),
+                    "expanded prompt did not follow the global theme");
+                Save(main, screenshots, "friends-prompt-dark.png");
+                Click(editor.CancelPromptButton);
+                Assert(!shell.EditFriend.IsExtraPromptExpanded && editor.PromptBox.Text != "临时草稿",
+                    "cancel applied the expanded prompt");
                 Drain();
                 Save(main, screenshots, "friends-popup-dark.png");
                 Click(track.ModelSpeedButton);
@@ -660,10 +781,27 @@ internal static class SecondaryWindowsChecks
                 Click(track.ModelSpeedButton);
                 Click(track.ModelSpeedButton);
                 Click((Button)track.EffortStepsList.Children[2]);
-                Click(theme);
             }
+            shell.Settings.Theme = originalTheme;
+            Drain();
+            var card = popup.Card;
+            var initial = new Rect(Canvas.GetLeft(card), Canvas.GetTop(card), card.Width, card.Height);
+            Assert(popup.BeginHeaderDrag(new Point(90, 26)), "header could not capture for dragging");
+            popup.DragHeader(new Point(120, 42), finished: true);
+            Drain();
+            Assert(Canvas.GetLeft(card) == 30 && Canvas.GetTop(card) == 16, "header drag lost its final pointer");
+            popup.ResizeEdges.BeginResize("BottomRight", new Point(0, 0));
+            popup.ResizeEdges.ResizeTo(new Point(64, 32));
+            popup.ResizeEdges.CompleteResize();
+            Drain();
+            Assert(card.Width == initial.Width + 64 && card.Height == initial.Height + 32, "edge resize did not change both dimensions");
+            var saved = store.Current.FriendsPopup;
+            Assert(saved is { Left: 30, Top: 16 } && saved.Width == card.Width && saved.Height == card.Height, "layout was not saved");
+            Save(main, screenshots, "friends-moved.png");
             main.Width = 640;
             Until(() => popup.DirectoryPane.IsVisible && !editor.IsVisible);
+            Assert(card.Width <= popup.Workspace.ActualWidth && Canvas.GetLeft(card) >= 0 && store.Current.FriendsPopup == saved,
+                "compact host overwrote saved bounds or clipped the card");
             Save(main, screenshots, "friends-popup-narrow.png");
             Click(FindDescendants<Button>(list).First(b => b.Name == "EditFriend"));
             Assert(editor.IsVisible && !directory.IsVisible && editor.ShowBackButton, "compact profile did not replace the directory");
@@ -678,13 +816,25 @@ internal static class SecondaryWindowsChecks
             Assert(name.Text == "Codex Lab" && shell.IsFriendsOpen, "saving did not preserve the directory and selected friend");
             Click((Button)editor.FindName("CloseButton"));
             Assert(!shell.IsFriendsOpen && !shell.IsEditFriendOpen && main.FriendSurface is null, "manual close left the popup active");
+            store.WaitForPendingSavesAsync().GetAwaiter().GetResult();
+            ShellLayoutStore.Shared = new ShellLayoutStore(layout.FullName);
             Click(launch);
             Until(() => shell.IsEditFriendOpen);
+            var restored = main.FriendSurface!.Card;
+            Assert(saved is not null && restored.Width == saved.Width && restored.Height == saved.Height &&
+                Canvas.GetLeft(restored) == saved.Left && Canvas.GetTop(restored) == saved.Top, "reopening did not restore the saved popup");
             PressKey(Key.Escape);
             Assert(!shell.IsFriendsOpen && !shell.IsEditFriendOpen && main.FriendSurface is null, "Esc left the popup active");
             Console.WriteLine("PASS: friends popup, in-place search, selection, unsaved edits, themed dropdown, width changes, save, Esc and close");
         }
-        finally { main.Close(); Drain(); }
+        finally
+        {
+            main.Close();
+            Drain();
+            ShellLayoutStore.Shared = previousStore;
+            store.WaitForPendingSavesAsync().GetAwaiter().GetResult();
+            layout.Delete(recursive: true);
+        }
     }
 
     private static IEnumerable<T> FindDescendants<T>(DependencyObject root) where T : DependencyObject

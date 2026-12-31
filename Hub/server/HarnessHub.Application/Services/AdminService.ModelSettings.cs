@@ -1,3 +1,4 @@
+using HarnessHub.Application.Abstractions;
 using HarnessHub.Application.Errors;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
@@ -14,7 +15,39 @@ public sealed partial class AdminService
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         _ = ReceiverModelSettingsRules.RequireActiveConnector(session, connectorId);
         var row = session.QueryNoTracking<ReceiverModelSettings>().SingleOrDefault(item => item.ConnectorId == connectorId);
-        return ReceiverModelSettingsRules.View(session, connectorId, row, clock.UtcNow, desktop: true);
+        var now = clock.UtcNow;
+        var view = ReceiverModelSettingsRules.View(session, connectorId, row, now, desktop: true);
+        return view with { CatalogFresh = view.Online && modelCatalogRefresh.IsFresh(row, now) };
+    }
+
+    public async Task<ReceiverModelSettingsView> RefreshReceiverModelCatalogAsync(Guid connectorId, CancellationToken cancellationToken = default)
+    {
+        RequireDesktopAdmin();
+        Guid instanceId;
+        await using (var session = await sessions.BeginReadAsync(cancellationToken))
+            instanceId = RequireCatalogReceiver(session, connectorId);
+
+        // Release the read session while the receiver publishes the refreshed catalog.
+        await RefreshCatalogAsync(connectorId, instanceId, cancellationToken);
+        return await GetReceiverModelSettingsAsync(connectorId, cancellationToken);
+    }
+
+    private Guid RequireCatalogReceiver(IDataSession session, Guid connectorId)
+    {
+        _ = ReceiverModelSettingsRules.RequireActiveConnector(session, connectorId);
+        var lease = session.QueryNoTracking<ReceiverLease>().SingleOrDefault(item => item.ConnectorId == connectorId);
+        if (lease is null || lease.LeaseExpiresAt <= clock.UtcNow)
+            throw CatalogRefreshFailure("offline", "The selected receiver is offline.");
+        return lease.ReceiverInstanceId;
+    }
+
+    private async Task RefreshCatalogAsync(Guid connectorId, Guid instanceId, CancellationToken cancellationToken)
+    {
+        var refreshed = await modelCatalogRefresh.RequestAsync(connectorId, instanceId, cancellationToken);
+        if (refreshed is null)
+            throw CatalogRefreshFailure("timeout", "The receiver did not acknowledge the catalog refresh.");
+        if (!refreshed.Value)
+            throw CatalogRefreshFailure("config_invalid", "The receiver could not read its saved model catalog.");
     }
 
     public Task<CommandResult<ReceiverModelSettingsView>> RequestReceiverModelSettingsAsync(Guid connectorId,

@@ -246,6 +246,8 @@ public static class DesktopEndpointExtensions
         if (!SupportsModelServiceTiers(context)) meta = meta with { Entries = meta.Entries with { ReceiverModelServiceTiers = false } };
         if (context.Request.Headers[DesktopProtocol.NativeModelDefaultsHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ReceiverNativeModelDefaults = false } };
+        if (context.Request.Headers[DesktopProtocol.ReceiverModelCatalogRefreshHeader] == DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ReceiverModelCatalogRefresh = true } };
         if (context.Request.Headers[DesktopProtocol.ReceiverModelSettingsIntentReadHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ReceiverModelSettingsIntentRead = false } };
         if (context.Request.Headers[DesktopProtocol.BackgroundTaskHistoryHeader] != DesktopProtocol.BackgroundTaskHistoryVersion)
@@ -479,6 +481,15 @@ public static class DesktopEndpointExtensions
                 {
                     Data = command.Data with { BranchWorkspacePath = null, ConnectorWorkspaces = null }
                 },
+                _ => result
+            };
+        }
+        if (context.Request.Headers[DesktopProtocol.ReceiverModelCatalogRefreshHeader] != DesktopProtocol.Version)
+        {
+            result = result switch
+            {
+                ReceiverModelSettingsView view => view with { CatalogFresh = false },
+                RouteModelSettingsView view => view with { CatalogFresh = false },
                 _ => result
             };
         }
