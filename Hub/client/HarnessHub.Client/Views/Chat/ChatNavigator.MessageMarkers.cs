@@ -23,7 +23,7 @@ public partial class ChatNavigator
     private enum MarkerKind { Mine, Mention, Reply }
 
     private sealed record MarkerTarget(Guid? Id, Guid? RootId, int Index, MarkerKind Kind, string Description, MessageItemViewModel? LocalItem,
-        string? RemoteTime = null, string? RemoteBody = null);
+        string? RemoteAuthor = null, string? RemoteTime = null, string? RemoteBody = null);
 
     private sealed class MarkerBucket(MarkerTarget first)
     {
@@ -245,12 +245,12 @@ public partial class ChatNavigator
         var where = mark.MessageId == mark.RootId ? Loc.T("Chat.0563") : Loc.T("Chat.0564");
         var relation = mark.MentionsSelf && mark.RepliesToSelf ? Loc.T("Chat.0565")
             : mark.MentionsSelf ? Loc.T("Chat.0566") : mark.RepliesToSelf ? Loc.T("Chat.0567") : "";
-        var time = mark.CreatedAt.ToLocalTime().ToString("MM-dd HH:mm:ss");
-        var detail = $"{where}{relation}";
-        var description = $"{author} · {detail} · {time}";
+        var time = mark.CreatedAt.ToLocalTime();
+        var description = $"{author} · {where}{relation} · {time:MM-dd HH:mm:ss}";
         return new(mark.MessageId, root, index, kind, description, null,
-            RemoteTime: time,
-            RemoteBody: mark.AuthorAgentId is not null ? $"{author} · {detail}" : detail);
+            RemoteAuthor: mark.AuthorAgentId is not null ? author : null,
+            RemoteTime: time.ToString("HH:mm"),
+            RemoteBody: $"{where}{relation}");
     }
 
 }

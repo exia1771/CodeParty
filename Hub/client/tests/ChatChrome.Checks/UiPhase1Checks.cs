@@ -499,6 +499,7 @@ internal static class UiPhase1Checks
     private static void CheckPreviewPosition(ChatNavigator navigator, Button marker)
     {
         Drain();
+        navigator.UpdateLayout();
         var preview = (Border)navigator.FindName("Preview");
         var hint = Bounds(preview, navigator);
         var target = Bounds(marker, navigator);
@@ -510,11 +511,14 @@ internal static class UiPhase1Checks
         Assert(preview.IsVisible && !preview.IsHitTestVisible && hint.Left >= 0
             && hint.Top >= -0.5 && hint.Bottom <= navigator.ActualHeight + 0.5
             && gap is >= 7 and <= 9 && (centered || clampedAtEdge),
-            $"preview did not follow the marker on the left: preview={hint}, marker={target}, gap={gap}");
+            $"preview did not follow the marker on the left: preview={hint}, marker={target}, gap={gap}, visible={preview.IsVisible}, focused={marker.IsKeyboardFocused}");
     }
 
     private static void CheckHoverPreview(ChatNavigator navigator, Button marker, Action? capture = null)
     {
+        // Finish queued resize and paging work before dispatching synthetic pointer events.
+        navigator.UpdateLayout();
+        Drain();
         marker.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = Mouse.MouseEnterEvent });
         CheckPreviewPosition(navigator, marker);
         capture?.Invoke();
@@ -568,7 +572,12 @@ internal static class UiPhase1Checks
             CheckHoverPreview(nav, (Button)marks.Children[5],
                 () => Phase1MainWindowFixture.SaveElement(chat, screenshots, "chat-navigator-hover.png"));
             var first = (Button)marks.Children[0];
-            first.Focus();
+            window.Activate();
+            Drain();
+            Assert(first.Focus() && first.IsKeyboardFocused, "first marker did not acquire keyboard focus");
+            // Leaving the previous hover target must not dismiss the keyboard preview.
+            ((Button)marks.Children[5]).RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount)
+                { RoutedEvent = Mouse.MouseLeaveEvent });
             CheckPreviewPosition(nav, first);
             Phase1MainWindowFixture.SaveElement(chat, screenshots, "chat-navigator-compact.png");
             first.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(first)!, Environment.TickCount, Key.Home)
@@ -657,13 +666,13 @@ internal static class UiPhase1Checks
                     "short reply scrolled, lost its author, or broke two-row layout"));
             CheckHoverPreview(nav, (Button)marks.Children[6], () =>
             {
-                var expectedBody = ChatNavigator.NormalizePreviewBody(latest.DisplayBody);
+                var expectedBody = latest.DisplayBody;
                 var label = Bounds(kind, nav);
                 var time = Bounds(meta, nav);
                 var bodyRect = Bounds(marquee, nav);
                 Assert(kind.Text == "我发的" && author.Visibility == Visibility.Collapsed && meta.Text == latest.TimeText
                     && body.Text == expectedBody && body.Text.Contains('\n') && body.TextWrapping == TextWrapping.Wrap
-                    && marquee.Orientation == Orientation.Vertical && marquee.ActualHeight <= ChatNavigator.PreviewBodyMaxHeight + 0.5
+                    && marquee.Orientation == Orientation.Vertical && marquee.ActualHeight <= body.LineHeight * 4 + 0.5
                     && marquee.IsOverflowing
                     && Math.Abs(label.Top - time.Top) <= 1.5 && time.Left >= label.Right - 0.5 && bodyRect.Top >= label.Bottom - 0.5,
                     $"long preview lost its two-row header, line breaks, max height or vertical overflow: height={marquee.ActualHeight}, overflow={marquee.IsOverflowing}, label={label}, time={time}, body={bodyRect}");
@@ -708,10 +717,10 @@ internal static class UiPhase1Checks
             Assert(AtEnd() && marks.Children.Count == 8 && Current() == marks.Children[7] && host.NavigationCalls == 0,
                 "late marker data did not refresh the last highlight in place");
             CheckHoverPreview(nav, (Button)marks.Children[7], () =>
-                Assert(meta.Text.Contains(second.CreatedAt.ToLocalTime().ToString("MM-dd HH:mm:ss"))
-                    && body.Text.Contains(friend.Name) && !marquee.IsScrolling
-                    && Bounds(meta, nav).Right <= Bounds((Border)nav.FindName("Preview"), nav).Right - 8,
-                    "newest grouped reply was not selected, lost its author, clipped time, or scrolled"));
+                Assert(meta.Text == second.CreatedAt.ToLocalTime().ToString("HH:mm")
+                    && author.Visibility == Visibility.Visible && author.Text.Contains(friend.Name)
+                    && body.Text.Length > 0 && !marquee.IsScrolling,
+                    "newest grouped reply was not selected or its metadata scrolled"));
             Console.WriteLine("PASS: latest marker on append, return and late results, manual selection and fixed-header preview marquee");
         }
         finally { window.Close(); }

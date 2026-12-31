@@ -18,7 +18,6 @@ public partial class ChatNavigator : UserControl
     internal const double ReadingColumnGutter = 64;
     internal const double MinPreviewWidth = 144;
     internal const double MaxPreviewWidth = 320;
-    internal const double PreviewBodyMaxHeight = 72;
     private const double PreviewColumnGap = 6;
     private const double PreviewLeftInset = 8;
     private const double DefaultRailWidth = 46;
@@ -64,8 +63,6 @@ public partial class ChatNavigator : UserControl
         get => (GroupViewModel?)GetValue(GroupProperty);
         set => SetValue(GroupProperty, value);
     }
-
-    internal void SetAvailableWidth(double area) => SetAvailableWidth(area, ChatView.ColumnFor(area));
 
     internal void SetAvailableWidth(double area, double columnWidth)
     {

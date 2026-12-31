@@ -1,17 +1,14 @@
-using System.Text;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using HarnessHub.Client.Localization;
-using HarnessHub.Client.ViewModels.Chat;
 
 namespace HarnessHub.Client.Views.Chat;
 
 public partial class ChatNavigator
 {
     private const int MaxSlots = 11;
-    private const int MaxPreviewBodyLength = 1200;
     private int pageStart;
     private int viewportBucket;
     private int pageSize;
@@ -136,8 +133,8 @@ public partial class ChatNavigator
         var step = Markers.Height / pageSize;
         if (pageDirty)
         {
-            HidePreview();
             while (Markers.Children.Count > pageSize) Markers.Children.RemoveAt(Markers.Children.Count - 1);
+            Button? hovered = null, focused = null;
             for (var i = 0; i < pageSize; i++)
             {
                 if (i == Markers.Children.Count)
@@ -154,8 +151,12 @@ public partial class ChatNavigator
                 button.Height = step;
                 button.Content = markerBuckets[pageStart + i];
                 Canvas.SetTop(button, i * step);
-                if (button.IsKeyboardFocused || button.IsMouseOver) ShowPreview(button);
+                if (button.IsMouseOver) hovered = button;
+                if (button.IsKeyboardFocused) focused = button;
             }
+            // Refresh the active preview once, without restarting its scroll on a layout pass.
+            if ((hovered ?? focused) is { } active) ShowPreview(active);
+            else HidePreview();
             Earlier.IsEnabled = pageStart > 0;
             Later.IsEnabled = pageStart + pageSize < markerBuckets.Count;
             pageDirty = false;
@@ -182,20 +183,22 @@ public partial class ChatNavigator
     private void ShowPreview(Button button)
     {
         var bucket = (MarkerBucket)button.Content;
+        var changedMarker = previewButton != button;
         previewButton = button;
         UpdatePreviewMaxWidth();
         PreviewKind.SetResourceReference(TextBlock.ForegroundProperty, bucket.BrushKey);
         var target = bucket.Current;
         PreviewKind.Text = Loc.T("Chat.Navigator." + target.Kind);
         var message = target.LocalItem;
-        var author = message is { IsMine: false } ? $"{message.AuthorName} · " : "";
+        var author = message is { IsMine: false } ? message.AuthorName : target.RemoteAuthor ?? "";
         PreviewAuthor.Text = author;
         PreviewAuthor.Visibility = author.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         PreviewMeta.Text = message is not null ? message.TimeText : target.RemoteTime ?? target.Description;
-        var body = message is not null ? PreviewBodyOf(message) : target.RemoteBody ?? "";
+        var body = message is null ? target.RemoteBody ?? ""
+            : string.IsNullOrWhiteSpace(message.DisplayBody) ? message.ListPreviewLine : message.DisplayBody.Trim();
+        if (changedMarker || PreviewText.Text != body) PreviewMarquee.Reset();
         PreviewText.Text = body;
         PreviewMarquee.Visibility = body.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        PreviewMarquee.Reset();
         Preview.Visibility = Visibility.Visible;
         PositionPreview();
     }
@@ -215,54 +218,14 @@ public partial class ChatNavigator
         PreviewPosition.Y = idealY;
     }
 
-    private static string PreviewBodyOf(MessageItemViewModel message)
+    private void OnMarkerLeave(object sender, RoutedEventArgs args)
     {
-        var raw = message.HasDisplayBody ? message.DisplayBody : message.Body;
-        var normalized = NormalizePreviewBody(raw);
-        return normalized.Length > 0 ? normalized : message.ListPreviewLine;
+        if (sender == previewButton) HidePreview();
     }
-
-    internal static string NormalizePreviewBody(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return "";
-        var trimmed = text.Trim();
-        var builder = new StringBuilder(Math.Min(trimmed.Length, MaxPreviewBodyLength + 1));
-        var blankLines = 0;
-        var lineSpaces = 0;
-        var truncated = false;
-        for (var i = 0; i < trimmed.Length; i++)
-        {
-            var ch = trimmed[i];
-            if (ch == '\r')
-            {
-                if (i + 1 < trimmed.Length && trimmed[i + 1] == '\n') i++;
-                ch = '\n';
-            }
-            if (ch == '\n')
-            {
-                if (builder.Length == 0) continue;
-                builder.Length -= lineSpaces;
-                lineSpaces = 0;
-                if (++blankLines > 2) continue;
-                if (builder.Length >= MaxPreviewBodyLength) { truncated = true; break; }
-                builder.Append('\n');
-                continue;
-            }
-            blankLines = 0;
-            if (builder.Length >= MaxPreviewBodyLength) { truncated = true; break; }
-            builder.Append(ch);
-            lineSpaces = ch is ' ' or '\t' ? lineSpaces + 1 : 0;
-        }
-        if (lineSpaces > 0) builder.Length -= lineSpaces;
-        while (builder.Length > 0 && builder[^1] == '\n') builder.Length--;
-        if (truncated && builder.Length > 0) builder.Append('\u2026');
-        return builder.ToString();
-    }
-
-    private void OnMarkerLeave(object sender, RoutedEventArgs args) => HidePreview();
 
     private void HidePreview()
     {
+        if (previewButton is null) return;
         previewButton = null;
         PreviewMarquee.Reset();
         Preview.Visibility = Visibility.Collapsed;

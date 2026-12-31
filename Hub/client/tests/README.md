@@ -12,7 +12,7 @@
 
 成员实时活动使用 `ChatChrome.Checks -- --member-activity-only`，覆盖主窗成员入口、320 / 420 / 680 DIP 缩放、计划与工具、收起面板后的消息与互动卡定位、最终消息去重和切到空分支。另用 `--turn-controls-only` 核对停止与继续，`--live-activity-perf --with-members` 检查合成多好友输入响应。
 
-并发滚动使用 `ChatChrome.Checks -- --live-activity-perf --scroll`。在 720 条合成消息和 360 条历史活动中，同时更新 12 个成员的状态和工具进度，输入文字并双向滚动。预热 5 次后，统计 40 次从输入排队到外层列表报告位移的耗时和 WPF 渲染回调间隔。实际显示帧率需在桌面另测。`--activity-timer-perf-only` 检查续期不会全量刷新、切换轮次仍能更新，`--navigator-only` 检查窄窗隐藏和恢复后的消息标记。
+并发滚动使用 `ChatChrome.Checks -- --live-activity-perf --scroll`。在 720 条合成消息和 360 条历史活动中，同时更新 12 个成员的状态和工具进度，输入文字并双向滚动。预热 5 次后，统计 40 次从输入排队到外层列表报告位移的耗时和 WPF 渲染回调间隔。实际显示帧率需在桌面另测。`--activity-timer-perf-only` 检查续期不会全量刷新、切换轮次仍能更新，`--navigator-only` 检查窄窗隐藏和恢复后的消息标记、宽窗预览避开正文、固定标题与四行纯文本的纵向滚动。
 
 绘制压力测试将上述 `--scroll` 换为 `--wheel`（每秒 20 个滚轮刻度）或 `--continuous`（每秒 1200 DIP 恒速滚动）。12 位成员每 100 毫秒同时更新上下文和工具进度。预热 1 秒，采样 4 秒。`moving_fps` 统计可见消息实际移动的 WPF 帧，`render_fps` 统计不同渲染时间戳，`present_range` 给出与图形提交记录对齐的性能计数器起止值。比较时保持系统滚轮行数、缩放和刷新率一致，同时核对位移和帧间隔。`--navigator-only` 验证普通滚轮、反向、取消和减少动态效果，`--context-ring-only` 验证上下文圆环。
 
