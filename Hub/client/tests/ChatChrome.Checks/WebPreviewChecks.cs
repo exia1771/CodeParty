@@ -1132,6 +1132,8 @@ internal static class WebPreviewChecks
             var titleBar = (FrameworkElement)window.FindName("TitleBar");
             var maxButton = (FrameworkElement)window.FindName("MaximizeButton");
             var restoreButton = (FrameworkElement)window.FindName("RestoreButton");
+            var captionButtons = (Panel)window.FindName("WindowCaptionButtons");
+            SecondaryWindowsChecks.AssertCaptionFills(titleBar, captionButtons);
             window.WindowState = WindowState.Maximized;
             Drain();
             Pause(150);
@@ -1139,6 +1141,7 @@ internal static class WebPreviewChecks
                    && !maxButton.IsVisible && restoreButton.IsVisible
                    && previewSurfaceElem.Margin == new Thickness(0),
                 "maximizing WebPreviewWindow did not update caption buttons or remove normal resize inset");
+            SecondaryWindowsChecks.AssertCaptionFills(titleBar, captionButtons);
             window.WindowState = WindowState.Normal;
             Drain();
             Pause(150);
@@ -1632,6 +1635,8 @@ internal static class WebPreviewChecks
                    && window.StatusTextForTest.Contains("640 × 400", StringComparison.Ordinal),
                 $"unexpected live status text: {window.StatusTextForTest}");
             Save(window, screenshots, "browser-preview-live-light.png");
+            SecondaryWindowsChecks.AssertCaptionFills((FrameworkElement)window.FindName("TitleBar"),
+                (Panel)window.FindName("WindowCaptionButtons"));
 
             // 3. Same sequence refresh must NOT re-fetch frame bytes.
             WaitTask(window.RefreshNowForTestAsync());

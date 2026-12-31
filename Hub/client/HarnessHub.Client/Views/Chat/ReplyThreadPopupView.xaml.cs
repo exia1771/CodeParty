@@ -78,7 +78,8 @@ public partial class ReplyThreadPopupView : UserControl
         ReplyThreadPopup.PreviewMouseLeftButtonUp += (_, _) => EndResize();
         ReplyThreadPopup.LostMouseCapture += (_, _) => EndResize();
         MoveHandle.DragStarted += OnMoveStarted;
-        MoveHandle.DragDelta += OnMoveDelta;
+        // Read the last pointer position before Thumb can release capture and skip DragDelta.
+        MoveHandle.PreviewMouseMove += OnMovePointer;
         MoveHandle.DragCompleted += OnMoveCompleted;
         Unloaded += (_, _) => Detach();
     }
@@ -247,9 +248,24 @@ public partial class ReplyThreadPopupView : UserControl
 
     private void OnMoveStarted(object sender, DragStartedEventArgs args) => BeginMove(ScreenPointer());
 
-    private void OnMoveDelta(object sender, DragDeltaEventArgs args) => MoveToPointer(ScreenPointer());
+    private void OnMovePointer(object sender, MouseEventArgs args)
+    {
+        if (moving) MoveToPointer(ScreenPointer());
+    }
 
-    private void OnMoveCompleted(object sender, DragCompletedEventArgs args) => CompleteMove(args.Canceled);
+    private void OnMoveCompleted(object sender, DragCompletedEventArgs args)
+    {
+        if (!moving) return;
+        if (!args.Canceled)
+        {
+            // Thumb reports the full screen displacement on release, even if the last DragDelta was skipped.
+            MoveToPointer(moveStartPointer + new Vector(args.HorizontalChange, args.VerticalChange));
+        }
+
+        // A queued MouseMove can see the button already up. Thumb then releases capture and reports
+        // cancellation. Keep the last valid position in that case, but roll back capture loss mid-drag.
+        CompleteMove(canceled: args.Canceled && Mouse.LeftButton == MouseButtonState.Pressed);
+    }
 
     internal void BeginMove(Point pointer)
     {

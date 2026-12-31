@@ -185,15 +185,15 @@
                                    Visibility="{Binding HasSubtitleText, Converter={StaticResource VisibleWhen}}" />
                     </StackPanel>
 
-                    <StackPanel x:Name="WindowCaptionButtons" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                    <StackPanel x:Name="WindowCaptionButtons" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Stretch"
                                 WindowChrome.IsHitTestVisibleInChrome="True" AutomationProperties.Name="{loc:T Ui.0122}">
-                        <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Height="34" Content="&#xE921;"
+                        <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="&#xE921;"
                                 Command="{x:Static SystemCommands.MinimizeWindowCommand}" ToolTip="{loc:T Ui.0123}" AutomationProperties.Name="{loc:T Ui.0123}" />
-                        <Button x:Name="MaximizeButton" Style="{StaticResource CaptionButton}" Height="34" Content="&#xE922;"
+                        <Button x:Name="MaximizeButton" Style="{StaticResource CaptionButton}" Content="&#xE922;"
                                 Command="{x:Static SystemCommands.MaximizeWindowCommand}" ToolTip="{loc:T Ui.0124}" AutomationProperties.Name="{loc:T Ui.0124}" />
-                        <Button x:Name="RestoreButton" Style="{StaticResource CaptionButton}" Height="34" Content="&#xE923;" Visibility="Collapsed"
+                        <Button x:Name="RestoreButton" Style="{StaticResource CaptionButton}" Content="&#xE923;" Visibility="Collapsed"
                                 Command="{x:Static SystemCommands.RestoreWindowCommand}" ToolTip="{loc:T Ui.0125}" AutomationProperties.Name="{loc:T Ui.0125}" />
-                        <Button x:Name="CloseButton" Style="{StaticResource CaptionCloseButton}" Height="34" Content="&#xE8BB;"
+                        <Button x:Name="CloseButton" Style="{StaticResource CaptionCloseButton}" Content="&#xE8BB;"
                                 Command="{x:Static SystemCommands.CloseWindowCommand}" ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}" />
                     </StackPanel>
                 </Grid>

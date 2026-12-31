@@ -1500,15 +1500,32 @@ internal static class FlatReplyPopupChecks
                 AssertPointNear(ViewOrigin(panel), startOrigin, "canceled drag did not restore start origin");
                 Check(store.ReplyThreadPopupPosition is null, "canceled drag persisted a position");
 
+                // A quick release can reach Thumb as a final MouseMove with the left button up.
+                // Thumb releases capture and reports cancellation before MouseLeftButtonUp.
+                var handle = view.MoveHandle;
+                handle.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                    { RoutedEvent = UIElement.MouseLeftButtonDownEvent });
+                Check(handle.IsDragging && handle.IsMouseCaptured, "reply title did not capture the mouse");
+                // Use the fixture monitor even if the physical mouse is on another screen.
                 view.BeginMove(dragStartPtr);
-                view.MoveToPointer(new Point(dragStartPtr.X + dx, dragStartPtr.Y + dy));
+                view.MoveToPointer(dragStartPtr + new Vector(dx, dy));
+                Check(store.ReplyThreadPopupPosition is null, "drag wrote position before release");
+                handle.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount)
+                    { RoutedEvent = Mouse.MouseMoveEvent });
                 Drain();
-                Check(store.ReplyThreadPopupPosition is null, "drag wrote position before CompleteMove");
-                view.CompleteMove();
+                Check(!handle.IsDragging && !view.IsInteracting, "fast release left the title dragging");
+                AssertPointNear(ViewOrigin(panel), startOrigin + new Vector(dx, dy), "fast release rolled back the title drag");
+                Check(store.ReplyThreadPopupPosition is { } released
+                    && Math.Abs(released.Left - startOrigin.X - dx) <= 2.5
+                    && Math.Abs(released.Top - startOrigin.Y - dy) <= 2.5, "fast release did not save the dropped position");
+
+                // A normal release may be the first report of the final screen displacement.
+                view.BeginMove(dragStartPtr + new Vector(dx, dy));
+                handle.RaiseEvent(new DragCompletedEventArgs(-dx / 2, -dy / 2, false));
                 Drain();
                 store.WaitForPendingSavesAsync().GetAwaiter().GetResult();
                 draggedOrigin = ViewOrigin(panel);
-                AssertPointNear(draggedOrigin, new Point(startOrigin.X + dx, startOrigin.Y + dy),
+                AssertPointNear(draggedOrigin, startOrigin + new Vector(dx / 2, dy / 2),
                     "completed title drag did not move popup to expected screen origin");
                 Check(store.ReplyThreadPopupPosition is { } savedPos
                     && Math.Abs(savedPos.Left - draggedOrigin.X) <= 2.5

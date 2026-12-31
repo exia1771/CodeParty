@@ -751,7 +751,8 @@
     <!-- 窗口按钮（最小化 / 最大化 / 关闭）：Windows 11 尺寸，悬停底色；关闭悬停为红底白字 -->
     <Style x:Key="CaptionButton" TargetType="Button">
         <Setter Property="Width" Value="46" />
-        <Setter Property="Height" Value="{x:Static controls:CaptionArea.ButtonsHeight}" />
+        <!-- 主聊天窗口按最小高度布局，独立标题栏中的按钮随整行拉伸。 -->
+        <Setter Property="MinHeight" Value="{x:Static controls:CaptionArea.ButtonsHeight}" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="FontFamily" Value="{StaticResource Font.Icon}" />
@@ -898,7 +899,7 @@
                                                     Style="{StaticResource Secondary.CaptionTitle}" Content="{TemplateBinding Title}"
                                                     behaviors:HubWindowChrome.TitleIcon="{Binding (behaviors:HubWindowChrome.TitleIcon), RelativeSource={RelativeSource TemplatedParent}}"
                                                     behaviors:HubWindowChrome.TitleSubtitle="{Binding (behaviors:HubWindowChrome.TitleSubtitle), RelativeSource={RelativeSource TemplatedParent}}" />
-                                    <StackPanel x:Name="WindowCaptionButtons" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                    <StackPanel x:Name="WindowCaptionButtons" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch"
                                             WindowChrome.IsHitTestVisibleInChrome="True" AutomationProperties.Name="{loc:T Ui.0122}">
                                     <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="&#xE921;"
                                             Command="{x:Static SystemCommands.MinimizeWindowCommand}" ToolTip="{loc:T Ui.0123}" AutomationProperties.Name="{loc:T Ui.0123}" />

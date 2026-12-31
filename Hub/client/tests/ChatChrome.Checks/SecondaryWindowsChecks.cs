@@ -770,6 +770,23 @@ internal static class SecondaryWindowsChecks
             Assert(firstCat.IsChecked == true && Math.Abs(navCol.Width.Value - 206) < 0.5,
                 $"AllSettings wide nav column expected 206, got {navCol.Width.Value}");
             Save(window, screenshots, "all-settings-light.png");
+            var close = (Button)window.Template.FindName("CloseButton", window);
+            var hover = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey",
+                BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+            var wasOver = close.IsMouseOver;
+            try
+            {
+                close.SetValue(hover, true);
+                Drain();
+                var fill = (Border)close.Template.FindName("Fill", close);
+                Assert(fill.Opacity == 1 && fill.Background == close.FindResource("Brush.Caption.CloseHover"),
+                    "Close button did not show its hover background");
+                Save(window, screenshots, "all-settings-close-hover.png");
+            }
+            finally
+            {
+                close.SetValue(hover, wasOver);
+            }
 
             WithPalette("Dark", () =>
             {
@@ -1052,12 +1069,24 @@ internal static class SecondaryWindowsChecks
             var right = badge.TranslatePoint(new Point(badge.ActualWidth, 0), bar).X;
             var left = buttons.TranslatePoint(new Point(0, 0), bar).X;
             Assert(right <= left + 0.5, "Caption title overlaps window controls at this width");
-            foreach (var button in panel.Children.OfType<Button>().Where(item => item.IsVisible))
-            {
-                var buttonCenter = button.TranslatePoint(new Point(0, button.ActualHeight / 2), bar).Y;
-                Assert(Math.Abs(buttonCenter - center) < 1.5 && button.ActualHeight >= 32 && button.ActualWidth >= 44,
-                    "Caption buttons must retain their hit size and vertical alignment");
-            }
+            AssertCaptionFills(bar, panel);
+        }
+    }
+
+    internal static void AssertCaptionFills(FrameworkElement bar, Panel buttons)
+    {
+        // Exclude the separator below the shared title row.
+        var row = bar is Border { Child: FrameworkElement child } ? child : bar;
+        var right = row.ActualWidth;
+        foreach (var button in buttons.Children.OfType<Button>().Where(item => item.IsVisible).Reverse())
+        {
+            var fill = (Border)button.Template.FindName("Fill", button);
+            var origin = fill.TranslatePoint(new Point(), row);
+            Assert(button.ActualWidth >= 44 && Math.Abs(fill.ActualWidth - button.ActualWidth) < 0.5
+                && Math.Abs(origin.X + fill.ActualWidth - right) < 0.5
+                && Math.Abs(origin.Y) < 0.5 && Math.Abs(fill.ActualHeight - row.ActualHeight) < 0.5,
+                $"{button.Name} highlight must fill the caption without gaps (top={origin.Y}, height={fill.ActualHeight}/{row.ActualHeight})");
+            right = origin.X;
         }
     }
 
