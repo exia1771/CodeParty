@@ -29,55 +29,58 @@
     <Grid DataContext="{Binding EditFriend}" Background="{DynamicResource Brush.Surface.Card}">
         <DockPanel IsEnabled="{Binding IsExtraPromptExpanded, Converter={StaticResource Not}}">
             <!-- The standalone window already supplies its own title and close button. -->
-            <Border x:Name="ProfileHeader" DockPanel.Dock="Top" Style="{StaticResource Friends.Header}" Visibility="Collapsed">
-                <DockPanel VerticalAlignment="Center">
-                    <Button x:Name="BackButton" Style="{StaticResource Friends.Icon}" Margin="-9,0,6,0" Visibility="Collapsed"
-                            Click="OnBack" ToolTip="{loc:T Member.ProfileBack}" AutomationProperties.Name="{loc:T Member.ProfileBack}">
-                        <controls:HubIcon Kind="ArrowLeft" Width="18" Height="18" />
-                    </Button>
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                        <Button x:Name="ResetButton" Style="{StaticResource Friends.Icon}" Margin="0,0,5,0" Visibility="Collapsed"
-                                Click="OnReset" IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}"
-                                ToolTip="{loc:T Member.ProfileReset}" AutomationProperties.Name="{loc:T Member.ProfileReset}">
-                            <Path Data="M 6 4 L 2 8 L 6 12 M 2 8 H 12 A 5 5 0 0 1 12 18 H 9" Width="19" Height="20"
-                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5"
-                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+            <Border x:Name="ProfileHeader" DockPanel.Dock="Top" Style="{StaticResource Friends.Header}" Visibility="Collapsed" Padding="0">
+                <Grid>
+                    <Thumb x:Name="ProfileMove" Style="{StaticResource Popup.MoveHandle}" />
+                    <DockPanel VerticalAlignment="Center" Margin="25,0,22,0">
+                        <Button x:Name="BackButton" Style="{StaticResource Friends.Icon}" Margin="-9,0,6,0" Visibility="Collapsed"
+                                Click="OnBack" ToolTip="{loc:T Member.ProfileBack}" AutomationProperties.Name="{loc:T Member.ProfileBack}">
+                            <controls:HubIcon Kind="ArrowLeft" Width="18" Height="18" />
                         </Button>
-                        <Button x:Name="SaveButton" Style="{StaticResource Friends.PrimaryIcon}"
-                                Command="{Binding SubmitCommand}" ToolTip="{Binding SaveText}"
-                                AutomationProperties.Name="{Binding SaveText}" AutomationProperties.AcceleratorKey="Ctrl+Enter">
-                            <controls:HubIcon Width="20" Height="20">
-                                <controls:HubIcon.Style>
-                                    <Style TargetType="controls:HubIcon">
-                                        <Setter Property="Kind" Value="Check" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsBusy}" Value="True">
-                                                <Setter Property="Kind" Value="Clock" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </controls:HubIcon.Style>
-                            </controls:HubIcon>
-                        </Button>
-                        <Border Style="{StaticResource Friends.ActionDivider}" />
-                        <Button x:Name="CloseButton" Style="{StaticResource Friends.Icon}" Click="OnClose"
-                                ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}"
-                                AutomationProperties.AcceleratorKey="Esc">
-                            <controls:HubIcon Kind="Close" Width="21" Height="21" />
-                        </Button>
-                    </StackPanel>
-                    <Grid VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,6,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="{loc:T Shell.0124}" FontSize="17" FontWeight="SemiBold"
-                                   TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" />
-                        <Ellipse x:Name="DirtyDot" Grid.Column="1" Width="6" Height="6" Margin="9,2,0,0" Visibility="Collapsed"
-                                 Fill="{DynamicResource Brush.Accent}" ToolTip="{loc:T Member.ProfileDirty}"
-                                 AutomationProperties.Name="{loc:T Member.ProfileDirty}" />
-                    </Grid>
-                </DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button x:Name="ResetButton" Style="{StaticResource Friends.Icon}" Margin="0,0,5,0" Visibility="Collapsed"
+                                    Click="OnReset" IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}"
+                                    ToolTip="{loc:T Member.ProfileReset}" AutomationProperties.Name="{loc:T Member.ProfileReset}">
+                                <Path Data="M 6 4 L 2 8 L 6 12 M 2 8 H 12 A 5 5 0 0 1 12 18 H 9" Width="19" Height="20"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                            </Button>
+                            <Button x:Name="SaveButton" Style="{StaticResource Friends.PrimaryIcon}"
+                                    Command="{Binding SubmitCommand}" ToolTip="{Binding SaveText}"
+                                    AutomationProperties.Name="{Binding SaveText}" AutomationProperties.AcceleratorKey="Ctrl+Enter">
+                                <controls:HubIcon Width="20" Height="20">
+                                    <controls:HubIcon.Style>
+                                        <Style TargetType="controls:HubIcon">
+                                            <Setter Property="Kind" Value="Check" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                                                    <Setter Property="Kind" Value="Clock" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </controls:HubIcon.Style>
+                                </controls:HubIcon>
+                            </Button>
+                            <Border Style="{StaticResource Friends.ActionDivider}" />
+                            <Button x:Name="CloseButton" Style="{StaticResource Friends.Icon}" Click="OnClose"
+                                    ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}"
+                                    AutomationProperties.AcceleratorKey="Esc">
+                                <controls:HubIcon Kind="Close" Width="21" Height="21" />
+                            </Button>
+                        </StackPanel>
+                        <Grid VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,6,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock IsHitTestVisible="False" Text="{loc:T Shell.0124}" FontSize="17" FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" />
+                            <Ellipse x:Name="DirtyDot" Grid.Column="1" Width="6" Height="6" Margin="9,2,0,0" Visibility="Collapsed"
+                                     Fill="{DynamicResource Brush.Accent}" ToolTip="{loc:T Member.ProfileDirty}"
+                                     AutomationProperties.Name="{loc:T Member.ProfileDirty}" />
+                        </Grid>
+                    </DockPanel>
+                </Grid>
             </Border>
 
             <Border x:Name="StandaloneFooter" DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">

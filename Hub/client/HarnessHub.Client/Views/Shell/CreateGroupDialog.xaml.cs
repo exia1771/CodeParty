@@ -8,8 +8,8 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
-using HarnessHub.Client.Appearance;
 using HarnessHub.Client.Behaviors;
+using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using Microsoft.Win32;
@@ -18,38 +18,42 @@ namespace HarnessHub.Client.Views.Shell;
 
 public partial class CreateGroupDialog : UserControl
 {
-    private readonly AppearanceManager? appearance;
-    private readonly CreateGroupPlacement placement;
+    internal static readonly PopupCardLayout CardLayout = new(
+        new Size(355, 335), () => new Size(948, 586),
+        () => ShellLayoutStore.Shared?.Current.CreateGroupBounds is { } saved
+            ? new ShellLayoutStore.PopupBounds(saved.Left, saved.Top, saved.Width, saved.Height) : null,
+        bounds => _ = ShellLayoutStore.Shared?.UpdateAsync(state => state with
+        {
+            CreateGroupBounds = new ShellLayoutStore.WindowBounds(bounds.Left, bounds.Top, bounds.Width, bounds.Height,
+                false, DateTimeOffset.UtcNow)
+        }),
+        new Thickness(10, 36, 10, 10));
+
+    private readonly PopupCardPlacement placement;
     private CreateGroupViewModel? observedForm;
     private bool compact;
     private bool choosing;
     private CreateGroupViewModel? Form => Card.DataContext as CreateGroupViewModel;
 
-    public CreateGroupDialog() : this(null) { }
-
-    internal CreateGroupDialog(AppearanceManager? appearance)
+    public CreateGroupDialog()
     {
-        this.appearance = appearance;
         InitializeComponent();
         ((CollectionViewSource)Resources["Selected"]).LiveFilteringProperties.Add(nameof(FriendChoice.IsSelected));
-        placement = new CreateGroupPlacement(this, Card, LeftMove, RightMove);
+        placement = new PopupCardPlacement(Workspace, Card, CardLayout, LeftMove, RightMove);
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        if (appearance is not null) appearance.Applied += ApplyTheme;
         observedForm = Form;
         if (observedForm is not null) observedForm.PropertyChanged += OnFormChanged;
-        ApplyTheme(this, EventArgs.Empty);
         UpdateSelection();
-        if (appearance is not null) Dispatcher.BeginInvoke(DispatcherPriority.Input, FocusFirst);
+        if (Window.GetWindow(this) is MainWindow) Dispatcher.BeginInvoke(DispatcherPriority.Input, FocusFirst);
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
-        if (appearance is not null) appearance.Applied -= ApplyTheme;
         if (observedForm is not null) observedForm.PropertyChanged -= OnFormChanged;
         observedForm = null;
     }
@@ -85,7 +89,6 @@ public partial class CreateGroupDialog : UserControl
         Details.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         CompactGlyph.Visibility = CompactTitle.Visibility = ChooseButton.Visibility = DoneChoosing.Visibility =
             compact ? Visibility.Visible : Visibility.Collapsed;
-        ThemeRight.Visibility = compact && !SystemParameters.HighContrast ? Visibility.Visible : Visibility.Collapsed;
         var pad = Panes.ActualWidth < 830 ? 16 : 26;
         HeadingBar.Margin = new Thickness(pad, 0, pad - 5, 0);
         Body.Margin = new Thickness(pad, compact ? 14 : 22, pad, 20);
@@ -95,19 +98,6 @@ public partial class CreateGroupDialog : UserControl
         Grid.SetRow(FolderField, compact ? 1 : 0);
         NameField.Margin = compact ? default : new Thickness(0, 0, 8, 0);
         FolderField.Margin = compact ? new Thickness(0, 12, 0, 0) : new Thickness(8, 0, 0, 0);
-    }
-
-    private void ApplyTheme(object? sender, EventArgs e)
-    {
-        ThemeLeft.Visibility = SystemParameters.HighContrast ? Visibility.Collapsed : Visibility.Visible;
-        ThemeRight.Visibility = compact && !SystemParameters.HighContrast ? Visibility.Visible : Visibility.Collapsed;
-        LeftGlyph.Kind = RightGlyph.Kind = appearance?.IsDark == true ? "Sun" : "Moon";
-    }
-
-    private void OnTheme(object sender, RoutedEventArgs e)
-    {
-        if (DataContext is MainWindowViewModel main)
-            main.Settings.Theme = appearance?.IsDark == true ? ThemeChoice.Light : ThemeChoice.Dark;
     }
 
     public void FocusFirst()

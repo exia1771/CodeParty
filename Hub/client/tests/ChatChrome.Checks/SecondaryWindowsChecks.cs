@@ -106,6 +106,32 @@ internal static class SecondaryWindowsChecks
         Console.WriteLine("PASS: owned child windows inherit activation policy and survive rapid close/reopen cleanly");
     }
 
+    private static void CheckMoveHandle(Thumb handle, Button action, string? screenshots = null)
+    {
+        var window = Window.GetWindow(handle)!;
+        bool Hit(FrameworkElement element, double x) =>
+            window.InputHitTest(element.TranslatePoint(new Point(x, element.ActualHeight / 2), window)) is DependencyObject hit
+                && (hit == element || element.IsAncestorOf(hit));
+        Assert(handle.IsVisible && handle.Cursor == Cursors.SizeAll && !handle.Focusable
+            && Equals(handle.ToolTip, Loc.T("Shell.Popup.Move")) && Hit(handle, 64) && Hit(handle, handle.ActualWidth / 2),
+            $"title and background should both offer a drag hint on {handle.Name}");
+        Assert(Hit(action, action.ActualWidth / 2), $"the move handle intercepted {action.Name}");
+        var hover = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey",
+            BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        var previous = handle.IsMouseOver;
+        try
+        {
+            var grip = (Border)handle.Template.FindName("Grip", handle);
+            handle.SetValue(hover, false);
+            Assert(grip.Opacity == 0, "the grip should be hidden at rest");
+            handle.SetValue(hover, true);
+            Drain();
+            Assert(grip.IsVisible && grip.Opacity > 0 && grip.ActualWidth > 0, "missing hover grip");
+            if (screenshots is not null) Save(window, screenshots, $"popup-{handle.Name}-hover.png");
+        }
+        finally { handle.SetValue(hover, previous); }
+    }
+
     internal static void CheckCreateGroupDialog(string? screenshots)
     {
         var friends = new List<MemberViewModel>();
@@ -184,17 +210,28 @@ internal static class SecondaryWindowsChecks
             Assert(view.FriendChoicesList.Items.Count == 6 && view.WorkspaceList.Items.Count == 3,
                 $"expected 6 friends, 3 selected, got {view.FriendChoicesList.Items.Count}/{view.WorkspaceList.Items.Count}");
             Assert(view.NameBox.IsVisible && view.DefaultFolderBox.IsVisible && submitBtn.IsVisible
-                && view.Card.Children.OfType<Thumb>().Count() == 8 && view.LeftMove.IsVisible && view.RightMove.IsVisible,
+                && view.Card.Children.OfType<ResizeHandles>().Single().Children.Count == 8 && view.LeftMove.IsVisible && view.RightMove.IsVisible,
                 "essential inputs, resize grips or title handles missing");
             Assert(Equals(submitBtn.Background, Application.Current.FindResource("Brush.AccentStrong")),
                 "CreateGroup primary CTA should use Brush.AccentStrong");
             Save(host, screenshots, "create-group-light.png");
             Assert(view.FormScroll.ScrollableHeight < 1, "three workspaces should fit without scrolling");
-            if (view.ThemeLeft.IsVisible)
+            Assert(view.FindName("ThemeLeft") is null && view.FindName("ThemeRight") is null,
+                "the conversation dialog must not have a local theme switch");
+            CheckMoveHandle(view.RightMove, view.CloseButton, screenshots);
+            var originalTheme = shell.Settings.Theme;
+            try
             {
-                Click(view.ThemeLeft);
+                shell.Settings.Theme = ThemeChoice.Dark;
+                Drain();
+                Assert(((Border)view.Card.Children[0]).Background == host.FindResource("Brush.Surface.Card"),
+                    "conversation popup did not follow the global theme");
                 Save(host, screenshots, "create-group-dark.png");
-                Click(view.ThemeLeft);
+            }
+            finally
+            {
+                shell.Settings.Theme = originalTheme;
+                Drain();
             }
             Click(view.Find);
             view.SearchBox.Text = "Antigravity";
@@ -261,9 +298,11 @@ internal static class SecondaryWindowsChecks
             host.Height = 665;
             Drain();
             Assert(view.ChooseButton.IsVisible && !view.RosterPane.IsVisible && submitBtn.IsVisible, "compact form is clipped");
+            CheckMoveHandle(view.RightMove, view.CloseButton);
             Save(host, screenshots, "create-group-narrow.png");
             Click(view.ChooseButton);
             Assert(view.RosterPane.IsVisible && !view.FormPane.IsVisible, "compact friends entry did not open");
+            CheckMoveHandle(view.LeftMove, view.DoneChoosing);
             Escape();
             Assert(view.FormPane.IsVisible && shell.IsCreateGroupOpen, "back from compact selection closed the form");
             Click(view.CloseButton);
@@ -600,6 +639,8 @@ internal static class SecondaryWindowsChecks
             Drain();
             var before = list.TranslatePoint(default, main).Y;
             Save(main, screenshots, "friends-popup-light.png");
+            CheckMoveHandle(popup.DirectoryMove, editor.SaveButton, screenshots);
+            CheckMoveHandle(editor.ProfileMove, editor.CloseButton, screenshots);
             void Toggle(ToggleButton button)
             {
                 ((IToggleProvider)new ToggleButtonAutomationPeer(button).GetPattern(PatternInterface.Toggle)!).Toggle();
@@ -810,7 +851,8 @@ internal static class SecondaryWindowsChecks
             Phase1MainWindowFixture.SaveElement((FrameworkElement)modelDrop.Child, screenshots, "friends-popup-models.png");
             modelPicker.IsDropDownOpen = false;
             Click((Button)editor.FindName("ExpandPromptButton"));
-            Assert(shell.EditFriend.IsExtraPromptExpanded, "expanded prompt editor unavailable");
+            Assert(shell.EditFriend.IsExtraPromptExpanded && !popup.DirectoryMove.IsHitTestVisible,
+                "expanded prompt should block dragging from the directory");
             CheckActions(editor.ApplyPromptButton, editor.CancelPromptButton, editor.PromptSheet, "friends-prompt.png");
             PressKey(Key.Escape);
             Assert(!shell.EditFriend.IsExtraPromptExpanded && editor.IsVisible, "Esc must only dismiss the prompt editor");
@@ -838,14 +880,33 @@ internal static class SecondaryWindowsChecks
             Drain();
             var card = popup.Card;
             var initial = new Rect(Canvas.GetLeft(card), Canvas.GetTop(card), card.Width, card.Height);
-            Assert(popup.BeginHeaderDrag(new Point(90, 26)), "header could not capture for dragging");
-            popup.DragHeader(new Point(120, 42), finished: true);
-            Drain();
+            var pointer = new Point(90, 26);
+            popup.Placement.Pointer = () => pointer;
+            void Drag(Thumb handle, double dx, double dy, bool escape = false, Action? during = null)
+            {
+                handle.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+                pointer += new Vector(dx / 2, dy / 2);
+                handle.RaiseEvent(new DragDeltaEventArgs(dx / 2, dy / 2) { RoutedEvent = Thumb.DragDeltaEvent });
+                if (escape)
+                {
+                    Drain();
+                    during?.Invoke();
+                    PressKey(Key.Escape);
+                }
+                pointer += new Vector(dx / 2, dy / 2);
+                handle.RaiseEvent(new DragCompletedEventArgs(dx, dy, false) { RoutedEvent = Thumb.DragCompletedEvent });
+                Drain();
+            }
+            Drag(editor.ProfileMove, 64, 40, escape: true);
+            Assert(popup.IsVisible && Canvas.GetLeft(card) == initial.Left && Canvas.GetTop(card) == initial.Top
+                && store.Current.FriendsPopup is null, "Esc must cancel dragging without closing or persisting");
+            Drag(popup.DirectoryMove, 30 - initial.Left, 16 - initial.Top);
             Assert(Canvas.GetLeft(card) == 30 && Canvas.GetTop(card) == 16, "header drag lost its final pointer");
-            popup.ResizeEdges.BeginResize("BottomRight", new Point(0, 0));
-            popup.ResizeEdges.ResizeTo(new Point(64, 32));
-            popup.ResizeEdges.CompleteResize();
-            Drain();
+            var edges = card.Children.OfType<ResizeHandles>().Single().Children.OfType<Thumb>();
+            Drag(edges.Single(edge => Equals(edge.Tag, "TopLeft")), 10, 20, escape: true);
+            Assert(Canvas.GetLeft(card) == 30 && Canvas.GetTop(card) == 16 && card.Width == initial.Width && card.Height == initial.Height,
+                "Esc did not revert the resize");
+            Drag(edges.Single(edge => Equals(edge.Tag, "BottomRight")), 64, 32);
             Assert(card.Width == initial.Width + 64 && card.Height == initial.Height + 32, "edge resize did not change both dimensions");
             var saved = store.Current.FriendsPopup;
             Assert(saved is { Left: 30, Top: 16 } && saved.Width == card.Width && saved.Height == card.Height, "layout was not saved");
@@ -854,9 +915,16 @@ internal static class SecondaryWindowsChecks
             Until(() => popup.DirectoryPane.IsVisible && !editor.IsVisible);
             Assert(card.Width <= popup.Workspace.ActualWidth && Canvas.GetLeft(card) >= 0 && store.Current.FriendsPopup == saved,
                 "compact host overwrote saved bounds or clipped the card");
+            CheckMoveHandle(popup.DirectoryMove, popup.DirectoryClose);
             Save(main, screenshots, "friends-popup-narrow.png");
+            Drag(edges.Single(edge => Equals(edge.Tag, "Bottom")), 0, -16);
+            Assert(store.Current.FriendsPopup is { } constrained && constrained.Width == saved!.Width
+                && constrained.Left == saved.Left && constrained.Height == saved.Height - 16,
+                "changing height in a compact host lost the preferred width or horizontal position");
+            saved = store.Current.FriendsPopup;
             Click(FindDescendants<Button>(list).First(b => b.Name == "EditFriend"));
             Assert(editor.IsVisible && !directory.IsVisible && editor.ShowBackButton, "compact profile did not replace the directory");
+            CheckMoveHandle(editor.ProfileMove, editor.BackButton);
             Save(main, screenshots, "friends-popup-narrow-editor.png");
             Click(editor.ReceiverSettings.OpenPairingButton);
             Assert(pair.IssueTokenButton.IsVisible && !pair.CopyTokenButton.IsVisible, "reopening retained the previous token");
@@ -867,6 +935,15 @@ internal static class SecondaryWindowsChecks
             Assert(directory.IsVisible && !editor.IsVisible, "compact Esc did not return to the list");
             main.Width = 1230;
             Until(() => directory.IsVisible && editor.IsVisible);
+            var right = edges.Single(edge => Equals(edge.Tag, "Right"));
+            Drag(right, 700 - card.Width, 0);
+            Click(FindDescendants<Button>(list).First(b => b.Name == "EditFriend"));
+            var compactBounds = store.Current.FriendsPopup;
+            Drag(right, 320, 0, escape: true, during: () =>
+                Assert(directory.IsVisible && editor.IsVisible, "resize did not reach split mode before Escape"));
+            Assert(!directory.IsVisible && editor.IsVisible && card.Width == 700 && store.Current.FriendsPopup == compactBounds,
+                "canceling a resize across the split threshold lost the compact editor");
+            Drag(right, saved!.Width - card.Width, 0);
             name.Text = "Codex Lab";
             Click((Button)editor.FindName("SaveButton"));
             Until(() => shell.IsEditFriendOpen && shell.FriendsDialogFriends.Any(f => f.Name == "Codex Lab"));

@@ -5,11 +5,12 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using HarnessHub.Client.Controls;
 
 namespace HarnessHub.Client.Views.Chat;
 
 /// <summary>Window-like resizing for a card inside a WPF Popup, keeping the opposite edges stationary.</summary>
-public partial class PopupResizeEdges : Grid
+public class PopupResizeEdges : ResizeHandles
 {
     private FrameworkElement Card => (FrameworkElement)Parent;
     internal event Action? Resizing;
@@ -23,7 +24,12 @@ public partial class PopupResizeEdges : Grid
 
     public PopupResizeEdges()
     {
-        InitializeComponent();
+        foreach (Thumb edge in Children)
+        {
+            edge.DragStarted += OnResizeStarted;
+            edge.DragDelta += OnResizeDrag;
+            edge.DragCompleted += OnResizeCompleted;
+        }
         Unloaded += (_, _) =>
         {
             resizeFrame?.Abort();
@@ -32,9 +38,7 @@ public partial class PopupResizeEdges : Grid
         };
     }
 
-    // In-window cards live on a Canvas. Their pointer and bounds stay in host DIP.
-    private Point Pointer() => Card.Parent is Canvas canvas
-        ? Mouse.GetPosition(canvas) : PointToScreen(Mouse.GetPosition(this));
+    private Point Pointer() => PointToScreen(Mouse.GetPosition(this));
 
     private void OnResizeStarted(object sender, DragStartedEventArgs args)
     {
@@ -50,19 +54,7 @@ public partial class PopupResizeEdges : Grid
 
     internal void BeginResize(string edge, Point pointer)
     {
-        var horizontal = edge.EndsWith("Left", StringComparison.Ordinal) ? -1
-            : edge.EndsWith("Right", StringComparison.Ordinal) ? 1 : 0;
-        var vertical = edge.StartsWith("Top", StringComparison.Ordinal) ? -1
-            : edge.StartsWith("Bottom", StringComparison.Ordinal) ? 1 : 0;
-        if (Card.Parent is Canvas canvas)
-        {
-            resizeBounds = new Rect(Canvas.GetLeft(Card), Canvas.GetTop(Card), Card.Width, Card.Height);
-            var area = new Rect(canvas.RenderSize);
-            area.Union(resizeBounds);
-            resizeDrag = new ResizeDrag(resizeBounds, pointer, area, new Size(Card.MinWidth, Card.MinHeight),
-                new Size(), new DpiScale(1, 1), double.PositiveInfinity, horizontal, vertical);
-            return;
-        }
+        var (horizontal, vertical) = Direction(edge);
         if (Card.Parent is not UserControl { Parent: Popup { PlacementTarget: FrameworkElement anchor } popup } view
             || PresentationSource.FromVisual(this) is not HwndSource source)
         {
@@ -125,11 +117,6 @@ public partial class PopupResizeEdges : Grid
         resizeFrame = null;
         if (resizeDrag is not { } drag) return;
 
-        if (Card.Parent is Canvas)
-        {
-            Canvas.SetLeft(Card, resizeBounds.Left);
-            Canvas.SetTop(Card, resizeBounds.Top);
-        }
         pinnedPopupOrigin = resizeBounds.TopLeft;
         Card.Width = resizeBounds.Width / drag.Dpi.DpiScaleX - drag.Padding.Width;
         Card.Height = resizeBounds.Height / drag.Dpi.DpiScaleY - drag.Padding.Height;
@@ -139,7 +126,6 @@ public partial class PopupResizeEdges : Grid
     /// <summary>Remember the size once, when the drag ends, instead of writing on every mouse move.</summary>
     private void OnResizeCompleted(object sender, DragCompletedEventArgs args)
     {
-        if (resizeDrag is not null && Card.Parent is Canvas && !args.Canceled) ResizeTo(Pointer());
         CompleteResize();
     }
 

@@ -1467,6 +1467,33 @@
         </Setter>
     </Style>
 
+    <Style x:Key="Popup.MoveHandle" TargetType="Thumb">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Cursor" Value="SizeAll" />
+        <Setter Property="AutomationProperties.Name" Value="{loc:T Shell.Popup.Move}" />
+        <Setter Property="ToolTip" Value="{loc:T Shell.Popup.Move}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Thumb">
+                    <Grid Background="Transparent">
+                        <Border x:Name="Grip" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,9,0,0"
+                                Width="32" Height="3" CornerRadius="1.5" Background="{DynamicResource Brush.TextSubtle}" Opacity="0" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Grip" Property="Opacity" Value=".5" />
+                        </Trigger>
+                        <Trigger Property="IsDragging" Value="True">
+                            <Setter TargetName="Grip" Property="Background" Value="{DynamicResource Brush.Accent}" />
+                            <Setter TargetName="Grip" Property="Opacity" Value="1" />
+                            <Setter Property="ToolTipService.IsEnabled" Value="False" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- 好友资料、添加表单和展开的提示词编辑器共用标题栏。 -->
     <Style x:Key="Friends.Header" TargetType="Border">
         <Setter Property="Height" Value="66" />

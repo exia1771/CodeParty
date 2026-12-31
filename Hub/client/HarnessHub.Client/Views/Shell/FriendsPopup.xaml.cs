@@ -15,6 +15,7 @@ public partial class FriendsPopup : UserControl
 {
     private readonly MainWindow owner;
     private readonly MainWindowViewModel shell;
+    internal PopupCardPlacement Placement { get; }
     private bool narrow;
     private bool showDetails;
     private bool refreshing;
@@ -31,7 +32,11 @@ public partial class FriendsPopup : UserControl
         DirectoryView.EditRequested += Select;
         Editor.ReceiverSettings.PairingRequested += OpenPairing;
         PairingCard.CloseRequested += (_, _) => ClosePairing();
-        ResizeEdges.BoundsCommitted += (_, _) => RememberBounds();
+        var layout = new PopupCardLayout(new Size(400, 376),
+            () => new Size(shell.IsFriendsOpen && !owner.HasDetachedFriendEditor && Workspace.ActualWidth >= 816 ? 948 : 596, 616),
+            () => ShellLayoutStore.Shared?.Current.FriendsPopup,
+            bounds => _ = ShellLayoutStore.Shared?.UpdateAsync(state => state with { FriendsPopup = bounds }));
+        Placement = new PopupCardPlacement(Workspace, Card, layout, DirectoryMove, Editor.ProfileMove, EmptyMove);
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }
@@ -43,7 +48,6 @@ public partial class FriendsPopup : UserControl
         shell.EditFriend.PropertyChanged += OnDraftChanged;
         shell.FriendModelSettings.PropertyChanged += OnDraftChanged;
         shell.FriendReceivers.PropertyChanged += OnReceiverChanged;
-        RestoreBounds();
         Sync();
         Dispatcher.BeginInvoke(DispatcherPriority.Input, FocusFirst);
     }
@@ -110,82 +114,9 @@ public partial class FriendsPopup : UserControl
         var compact = args.NewSize.Width < 816;
         if (narrow == compact) return;
         narrow = compact;
-        if (narrow) showDetails = shell.IsEditFriendOpen && (HasEdits || shell.EditFriend.IsExtraPromptExpanded);
+        // A resize can briefly show both panes before Escape restores the compact layout.
+        if (narrow) showDetails = shell.IsEditFriendOpen && (showDetails || HasEdits || shell.EditFriend.IsExtraPromptExpanded);
         Sync();
-    }
-
-    private Point? dragOffset;
-    private Point dragStart;
-
-    private void OnWorkspaceSizeChanged(object sender, SizeChangedEventArgs args) => RestoreBounds();
-
-    private void RestoreBounds()
-    {
-        if (Workspace.ActualWidth <= 0 || Workspace.ActualHeight <= 0) return;
-        var saved = ShellLayoutStore.Shared?.Current.FriendsPopup;
-        var wide = shell.IsFriendsOpen && !owner.HasDetachedFriendEditor;
-        var width = wide && Workspace.ActualWidth >= 816 ? 948 : 596;
-        Card.MinWidth = Math.Min(400, Workspace.ActualWidth);
-        Card.MinHeight = Math.Min(376, Workspace.ActualHeight);
-        Card.Width = Math.Clamp(saved?.Width ?? width, Card.MinWidth, Workspace.ActualWidth);
-        Card.Height = Math.Clamp(saved?.Height ?? 616, Card.MinHeight, Workspace.ActualHeight);
-        var freeX = Workspace.ActualWidth - Card.Width;
-        var freeY = Workspace.ActualHeight - Card.Height;
-        MoveCard(new Point(saved?.Left ?? freeX / 2, saved?.Top ?? freeY / 2));
-    }
-
-    private void MoveCard(Point origin)
-    {
-        Canvas.SetLeft(Card, Math.Clamp(origin.X, 0, Math.Max(0, Workspace.ActualWidth - Card.Width)));
-        Canvas.SetTop(Card, Math.Clamp(origin.Y, 0, Math.Max(0, Workspace.ActualHeight - Card.Height)));
-    }
-
-    private void RememberBounds()
-    {
-        var bounds = new ShellLayoutStore.PopupBounds(Canvas.GetLeft(Card), Canvas.GetTop(Card), Card.Width, Card.Height);
-        _ = ShellLayoutStore.Shared?.UpdateAsync(state => state with { FriendsPopup = bounds });
-    }
-
-    private void OnHeaderDown(object sender, MouseButtonEventArgs args)
-    {
-        args.Handled = BeginHeaderDrag(args.GetPosition(Card));
-    }
-
-    internal bool BeginHeaderDrag(Point point)
-    {
-        if (point.Y >= 66 || shell.EditFriend.IsExtraPromptExpanded || !Card.CaptureMouse()) return false;
-        dragStart = new Point(Canvas.GetLeft(Card), Canvas.GetTop(Card));
-        dragOffset = point;
-        return true;
-    }
-
-    private void OnHeaderMove(object sender, MouseEventArgs args)
-    {
-        if (dragOffset is null) return;
-        DragHeader(args.GetPosition(Workspace), args.LeftButton == MouseButtonState.Released);
-        args.Handled = true;
-    }
-
-    private void OnHeaderUp(object sender, MouseButtonEventArgs args)
-    {
-        if (dragOffset is null) return;
-        DragHeader(args.GetPosition(Workspace), true);
-        args.Handled = true;
-    }
-
-    private void OnCaptureLost(object sender, MouseEventArgs args)
-    {
-        if (args.OriginalSource == Card) dragOffset = null;
-    }
-
-    internal void DragHeader(Point pointer, bool finished)
-    {
-        if (dragOffset is not { } offset) return;
-        MoveCard(new Point(pointer.X - offset.X, pointer.Y - offset.Y));
-        if (!finished) return;
-        dragOffset = null;
-        Card.ReleaseMouseCapture();
-        if (dragStart != new Point(Canvas.GetLeft(Card), Canvas.GetTop(Card))) RememberBounds();
     }
 
     internal void Sync()
@@ -247,7 +178,7 @@ public partial class FriendsPopup : UserControl
             SwitchTo(friend, focusName);
             return;
         }
-        showDetails = true;
+        showDetails = narrow;
         Sync();
         if (focusName || narrow) Editor.FocusFirst();
     }
@@ -263,7 +194,7 @@ public partial class FriendsPopup : UserControl
             shell.SwitchFriendEditor(friend);
             Editor.ModelSettings.ContentCard.MinHeight = shell.FriendModelSettings.IsLoading ? Editor.ModelSettings.ContentCard.ActualHeight : 0;
             Editor.ReceiverSettings.ContentCard.MinHeight = shell.FriendReceivers.IsLoading ? Editor.ReceiverSettings.ContentCard.ActualHeight : 0;
-            showDetails = shell.IsEditFriendOpen;
+            showDetails = narrow && shell.IsEditFriendOpen;
         }
         finally { refreshing = false; }
         Sync();
@@ -328,6 +259,7 @@ public partial class FriendsPopup : UserControl
 
     internal void Escape()
     {
+        if (Placement.TryCancel()) return;
         if (PairingLayer.IsVisible) ClosePairing();
         else if (AddPopup.IsVisible) AddPopup.Dismiss();
         else if (Discard.IsVisible) OnKeep(this, EventArgs.Empty);
