@@ -861,7 +861,7 @@ public partial class MainWindow : Window
             beforeCreateGroup = Keyboard.FocusedElement;
             Rail.CloseHoverCard(restoreFocus: false);
             FriendsLayer.IsEnabled = false;
-            CreateGroupLayer.Content = new Shell.CreateGroupDialog(appearance);
+            CreateGroupLayer.Content = new Shell.CreateGroupDialog();
             CreateGroupLayer.Visibility = Visibility.Visible;
             UpdateOverlayBackground();
         }

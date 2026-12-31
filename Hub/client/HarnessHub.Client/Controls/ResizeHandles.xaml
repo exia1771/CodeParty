@@ -1,4 +1,4 @@
-<Grid x:Class="HarnessHub.Client.Views.Chat.PopupResizeEdges"
+<Grid x:Class="HarnessHub.Client.Controls.ResizeHandles"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <!-- Half of each hit area lies outside the card, in the margin reserved for its shadow. -->
@@ -12,9 +12,6 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
-            <EventSetter Event="DragStarted" Handler="OnResizeStarted" />
-            <EventSetter Event="DragDelta" Handler="OnResizeDrag" />
-            <EventSetter Event="DragCompleted" Handler="OnResizeCompleted" />
         </Style>
     </Grid.Resources>
     <Thumb Tag="Left" Width="8" Margin="-4,12,0,12" HorizontalAlignment="Left" Cursor="SizeWE" />

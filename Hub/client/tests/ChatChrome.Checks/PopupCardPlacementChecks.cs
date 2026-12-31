@@ -2,11 +2,11 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
-using System.Windows.Media;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Views.Shell;
 
-internal static class CreateGroupPlacementChecks
+internal static class PopupCardPlacementChecks
 {
     internal static void Run()
     {
@@ -17,9 +17,20 @@ internal static class CreateGroupPlacementChecks
             var store = ShellLayoutStore.Shared = new ShellLayoutStore(folder.FullName);
             var view = new Surface();
             view.Expect(226, 157, 948, 586);
-            Require(view.Card.Children.OfType<Thumb>().Count() == 8, "eight resize grips");
+            Require(view.Card.Children.OfType<ResizeHandles>().Single().Children.Count == 8, "eight resize grips");
             Require(store.Current.CreateGroupBounds is null, "opening the card must not save a preference");
 
+            foreach (var edge in new[] { "Left", "Right", "Top", "Bottom", "TopLeft", "TopRight", "BottomLeft", "BottomRight" })
+            {
+                var left = edge.EndsWith("Left", StringComparison.Ordinal);
+                var right = edge.EndsWith("Right", StringComparison.Ordinal);
+                var top = edge.StartsWith("Top", StringComparison.Ordinal);
+                var bottom = edge.StartsWith("Bottom", StringComparison.Ordinal);
+                view.Drag(view.Edge(edge), 12, 14);
+                view.Expect(left ? 238 : 226, top ? 171 : 157, left ? 936 : right ? 960 : 948, top ? 572 : bottom ? 600 : 586);
+                view.Drag(view.Edge(edge), -12, -14);
+                view.Expect(226, 157, 948, 586);
+            }
             view.Drag(view.LeftMove, 42, -27);
             view.Expect(268, 130, 948, 586);
             view.CancelMove();
@@ -64,8 +75,8 @@ internal static class CreateGroupPlacementChecks
 
     private sealed class Surface
     {
-        private readonly UserControl host = new();
-        private readonly CreateGroupPlacement placement;
+        private readonly Canvas host = new();
+        private readonly PopupCardPlacement placement;
         private Point pointer;
         public Grid Card { get; } = new() { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
         public Thumb LeftMove { get; } = new();
@@ -77,9 +88,9 @@ internal static class CreateGroupPlacementChecks
             headers.Children.Add(LeftMove);
             headers.Children.Add(RightMove);
             Card.Children.Add(headers);
-            host.Content = new Grid { Children = { Card } };
+            host.Children.Add(Card);
             Layout(1400, 900);
-            placement = new CreateGroupPlacement(host, Card, () => pointer, LeftMove, RightMove);
+            placement = new PopupCardPlacement(host, Card, CreateGroupDialog.CardLayout, LeftMove, RightMove) { Pointer = () => pointer };
         }
 
         public void Layout(double width, double height)
@@ -91,7 +102,7 @@ internal static class CreateGroupPlacementChecks
             host.UpdateLayout();
         }
 
-        public Thumb Edge(string name) => Card.Children.OfType<Thumb>().Single(thumb => Equals(thumb.Tag, name));
+        public Thumb Edge(string name) => Card.Children.OfType<ResizeHandles>().Single().Children.OfType<Thumb>().Single(thumb => Equals(thumb.Tag, name));
 
         public void CancelMove()
         {
@@ -116,8 +127,7 @@ internal static class CreateGroupPlacementChecks
 
         public void Expect(double left, double top, double width, double height)
         {
-            var origin = (TranslateTransform)Card.RenderTransform;
-            var actual = new Rect(origin.X, origin.Y, Card.Width, Card.Height);
+            var actual = new Rect(Canvas.GetLeft(Card), Canvas.GetTop(Card), Card.Width, Card.Height);
             var expected = new Rect(left, top, width, height);
             Require(actual == expected, $"expected {expected}, got {actual}");
         }

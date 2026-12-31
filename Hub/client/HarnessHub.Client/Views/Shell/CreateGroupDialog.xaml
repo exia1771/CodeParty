@@ -69,14 +69,6 @@
             </Setter>
         </Style>
 
-        <Style x:Key="MoveHandle" TargetType="Thumb">
-            <Setter Property="Focusable" Value="False" />
-            <Setter Property="Cursor" Value="SizeAll" />
-            <Setter Property="AutomationProperties.Name" Value="{loc:T Shell.CreateGroup.Move}" />
-            <Setter Property="Template">
-                <Setter.Value><ControlTemplate TargetType="Thumb"><Border Background="Transparent" /></ControlTemplate></Setter.Value>
-            </Setter>
-        </Style>
         <Style x:Key="SectionHeader" TargetType="Border">
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
             <Setter Property="BorderThickness" Value="0,0,0,1" />
@@ -255,228 +247,220 @@
         </ResourceDictionary>
     </UserControl.Resources>
     <Grid>
-        <Grid x:Name="Card" HorizontalAlignment="Left" VerticalAlignment="Top" DataContext="{Binding CreateGroup}">
-            <Border Background="{DynamicResource Brush.Surface.Card}" CornerRadius="22" Effect="{DynamicResource Effect.Floating}" />
-            <Grid x:Name="Panes" SizeChanged="OnPaneSize" IsEnabled="{Binding HasPendingOutsideRootConfirmation, Converter={StaticResource Not}}">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="RosterColumn" Width="35*" />
-                    <ColumnDefinition x:Name="FormColumn" Width="65*" />
-                </Grid.ColumnDefinitions>
-                <Grid x:Name="RosterPane" Background="{DynamicResource Brush.Surface.ReadingSolid}">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="66" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
-                    <Border Style="{StaticResource SectionHeader}">
-                        <Grid>
-                            <Thumb x:Name="LeftMove" Style="{StaticResource MoveHandle}" />
-                            <DockPanel Margin="22,0,17,0" VerticalAlignment="Center">
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                    <Button x:Name="ThemeLeft" Style="{StaticResource DialogAction}" ToolTip="{loc:T Member.Discovery.Theme}" Click="OnTheme"
-                                            AutomationProperties.Name="{loc:T Member.Discovery.Theme}">
-                                        <controls:HubIcon x:Name="LeftGlyph" Kind="Moon" />
-                                    </Button>
-                                    <Button x:Name="DoneChoosing" Visibility="Collapsed" Style="{StaticResource Primary}" Click="OnDone"
+        <Canvas x:Name="Workspace">
+            <Grid x:Name="Card" DataContext="{Binding CreateGroup}" Width="948" Height="586">
+                <Border Background="{DynamicResource Brush.Surface.Card}" CornerRadius="22" Effect="{DynamicResource Effect.Floating}" />
+                <Grid x:Name="Panes" SizeChanged="OnPaneSize" IsEnabled="{Binding HasPendingOutsideRootConfirmation, Converter={StaticResource Not}}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition x:Name="RosterColumn" Width="35*" />
+                        <ColumnDefinition x:Name="FormColumn" Width="65*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid x:Name="RosterPane" Background="{DynamicResource Brush.Surface.ReadingSolid}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="66" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Border Style="{StaticResource SectionHeader}">
+                            <Grid>
+                                <Thumb x:Name="LeftMove" Style="{StaticResource Popup.MoveHandle}" />
+                                <DockPanel Margin="22,0,17,0" VerticalAlignment="Center">
+                                    <Button x:Name="DoneChoosing" DockPanel.Dock="Right" Visibility="Collapsed" Style="{StaticResource Primary}" Click="OnDone"
                                             ToolTip="{loc:T Shell.CreateGroup.Details}" AutomationProperties.Name="{loc:T Shell.CreateGroup.Details}">
                                         <controls:HubIcon Kind="Check" Width="19" Height="19" />
                                     </Button>
-                                </StackPanel>
-                                <controls:HubIcon Kind="NewChat" Foreground="{DynamicResource Brush.AccentStrong}" Width="22" Height="22"
-                                                  Margin="0,0,9,0" IsHitTestVisible="False" />
-                                <TextBlock Text="{loc:T Shell.0120}" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="19"
-                                           TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
-                            </DockPanel>
-                        </Grid>
-                    </Border>
-                    <StackPanel Grid.Row="1" Margin="18,10,14,8" IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}">
-                        <DockPanel>
-                            <Button x:Name="ToggleAll" DockPanel.Dock="Right" Style="{StaticResource DialogAction}" Click="OnToggleAll"
-                                    Foreground="{DynamicResource Brush.AccentStrong}" Margin="3,0,0,0">
-                                <controls:HubIcon x:Name="AllGlyph" Kind="SelectAll" />
-                            </Button>
-                            <Grid x:Name="SearchSlot" Height="38">
-                                <DockPanel x:Name="Heading">
-                                    <Button x:Name="Find" DockPanel.Dock="Right" Style="{StaticResource DialogAction}" Click="OnFind"
-                                            ToolTip="{loc:T Shell.CreateGroup.Search}" AutomationProperties.Name="{loc:T Shell.CreateGroup.Search}"
-                                            AutomationProperties.AcceleratorKey="Ctrl+F">
-                                        <controls:HubIcon Kind="Search" />
-                                    </Button>
-                                    <TextBlock Text="{loc:T Ui.0046}" Margin="5,0,7,0" VerticalAlignment="Center" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource Brush.TextMuted}" FontSize="13" />
-                                    <TextBlock x:Name="SelectedCountLabel" Text="{Binding SelectedCountText}" VerticalAlignment="Center"
-                                               Foreground="{DynamicResource Brush.TextMuted}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                    <controls:HubIcon Kind="NewChat" Foreground="{DynamicResource Brush.AccentStrong}" Width="22" Height="22"
+                                                      Margin="0,0,9,0" IsHitTestVisible="False" />
+                                    <TextBlock Text="{loc:T Shell.0120}" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="19"
+                                               TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
                                 </DockPanel>
-                                <Border x:Name="SearchFrame" Style="{StaticResource CreateGroupFieldFrame}" MinHeight="34" Height="34" ClipToBounds="True"
-                                        Visibility="Collapsed" HorizontalAlignment="Right" Width="{Binding ActualWidth, ElementName=SearchSlot}">
-                                    <DockPanel>
-                                        <controls:HubIcon Kind="Search" Width="16" Height="16" Margin="0,0,6,0" Foreground="{DynamicResource Brush.TextMuted}" />
-                                        <Button DockPanel.Dock="Right" Style="{StaticResource FieldInlineIconButton}" Click="OnClearSearch"
-                                                ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}">
-                                            <controls:HubIcon Kind="Close" Width="15" Height="15" />
-                                        </Button>
-                                        <TextBox x:Name="SearchBox" Style="{StaticResource CreateGroupEmbeddedTextBox}" TextChanged="OnSearchChanged"
-                                                 Tag="{loc:T Shell.CreateGroup.Search}" AutomationProperties.Name="{loc:T Shell.CreateGroup.Search}" />
-                                    </DockPanel>
-                                </Border>
                             </Grid>
-                        </DockPanel>
-                        <TextBlock x:Name="HiddenFriendsNotice" Text="{Binding HiddenUnavailableText}" Visibility="{Binding HasHiddenUnavailable, Converter={StaticResource VisibleWhen}}"
-                                   Style="{StaticResource Secondary.Hint}" TextWrapping="Wrap" Margin="4,3,3,1" />
-                    </StackPanel>
-                    <ScrollViewer Grid.Row="2" Style="{StaticResource DialogScrollViewer}" Padding="12,1,12,6" IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}">
-                        <StackPanel>
-                            <ItemsControl x:Name="FriendChoicesList" ItemsSource="{Binding Source={StaticResource Roster}}" Focusable="False"
-                                          AutomationProperties.Name="{loc:T Shell.0171}" ItemTemplate="{StaticResource MemberRow}" />
-                            <TextBlock x:Name="EmptyRoster" TextWrapping="Wrap" TextAlignment="Center" Style="{StaticResource Secondary.Hint}"
-                                       Margin="10,30,10,0" Visibility="Collapsed" />
-                        </StackPanel>
-                    </ScrollViewer>
-                    <Border Grid.RowSpan="3" Width="1" HorizontalAlignment="Right" Background="{DynamicResource Brush.Border}" />
-                </Grid>
-                <Grid Grid.Column="1" x:Name="FormPane">
-                    <Grid.RowDefinitions><RowDefinition Height="66" /><RowDefinition Height="Auto" /><RowDefinition /></Grid.RowDefinitions>
-                    <Border Style="{StaticResource SectionHeader}">
-                        <Grid>
-                            <Thumb x:Name="RightMove" Style="{StaticResource MoveHandle}" />
-                            <DockPanel x:Name="HeadingBar" VerticalAlignment="Center" Margin="26,0,20,0">
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                    <Button x:Name="ThemeRight" Style="{StaticResource DialogAction}" Visibility="Collapsed" Click="OnTheme"
-                                            ToolTip="{loc:T Member.Discovery.Theme}" AutomationProperties.Name="{loc:T Member.Discovery.Theme}" Margin="0,0,6,0">
-                                        <controls:HubIcon x:Name="RightGlyph" Kind="Moon" />
-                                    </Button>
-                                    <Button x:Name="CreateSubmitButton" Command="{Binding SubmitCommand}" AutomationProperties.AcceleratorKey="Ctrl+Enter"
-                                            AutomationProperties.HelpText="{loc:T Shell.0160}" ToolTipService.ShowOnDisabled="True">
-                                        <Button.Style>
-                                            <Style TargetType="Button" BasedOn="{StaticResource Primary}">
-                                                <Setter Property="ToolTip" Value="{loc:T Shell.0161}" />
-                                                <Setter Property="AutomationProperties.Name" Value="{loc:T Shell.0161}" />
-                                                <Style.Triggers>
-                                                    <Trigger Property="IsEnabled" Value="False"><Setter Property="ToolTip" Value="{loc:T Shell.CreateGroup.Disabled}" /></Trigger>
-                                                    <DataTrigger Binding="{Binding IsBusy}" Value="True">
-                                                        <Setter Property="ToolTip" Value="{loc:T Shell.0163}" />
-                                                        <Setter Property="AutomationProperties.Name" Value="{loc:T Shell.0163}" />
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </Button.Style>
-                                        <controls:HubIcon Kind="Check" Width="19" Height="19" />
-                                    </Button>
-                                    <Border Width="1" Height="18" Margin="11,0" Background="{DynamicResource Brush.Border}" />
-                                    <Button x:Name="CloseButton" Style="{StaticResource DialogAction}" Click="OnClose" IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}"
-                                            ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}" AutomationProperties.AcceleratorKey="Esc">
-                                        <controls:HubIcon Kind="Close" Width="20" Height="20" />
-                                    </Button>
-                                </StackPanel>
-                                <controls:HubIcon x:Name="CompactGlyph" Kind="NewChat" Foreground="{DynamicResource Brush.AccentStrong}" Width="20" Height="20"
-                                                  Margin="0,0,7,0" IsHitTestVisible="False" Visibility="Collapsed" />
-                                <TextBlock x:Name="Details" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" IsHitTestVisible="False"
-                                           TextTrimming="CharacterEllipsis" Text="{loc:T Shell.CreateGroup.Details}" />
-                                <TextBlock x:Name="CompactTitle" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" IsHitTestVisible="False"
-                                           TextTrimming="CharacterEllipsis" Text="{loc:T Shell.0120}" Visibility="Collapsed" />
-                            </DockPanel>
-                        </Grid>
-                    </Border>
-                    <StackPanel Grid.Row="1">
-                        <ProgressBar Height="3" IsIndeterminate="True" Visibility="{Binding IsBusy, Converter={StaticResource VisibleWhen}}" />
-                        <ScrollViewer MaxHeight="74" VerticalScrollBarVisibility="Auto" Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}">
-                            <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" TextWrapping="Wrap"
-                                       Style="{StaticResource Secondary.FieldError}" Margin="20,6,20,0" />
-                        </ScrollViewer>
-                    </StackPanel>
-                    <ScrollViewer Grid.Row="2" x:Name="FormScroll" Style="{StaticResource DialogScrollViewer}" IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}">
-                        <StackPanel x:Name="Body" Margin="26,22,26,24">
-                            <Grid>
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="91*" /><ColumnDefinition Width="109*" /></Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                                <StackPanel x:Name="NameField" Margin="0,0,8,0">
-                                    <TextBlock Text="{loc:T Shell.0164}" Style="{StaticResource FieldLabel}" />
-                                    <Border Style="{StaticResource CreateGroupFieldFrame}" Padding="11,0">
-                                        <TextBox x:Name="NameBox" Style="{StaticResource CreateGroupEmbeddedTextBox}" FontSize="14"
-                                                 Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" MaxLength="80"
-                                                 Tag="{Binding NamePlaceholder}" AutomationProperties.Name="{loc:T Shell.0164}">
-                                            <TextBox.InputBindings><KeyBinding Key="Enter" Command="{Binding SubmitCommand}" /></TextBox.InputBindings>
-                                        </TextBox>
-                                    </Border>
-                                </StackPanel>
-                                <StackPanel x:Name="FolderField" Grid.Column="1" Margin="8,0,0,0">
-                                    <TextBlock Style="{StaticResource FieldLabel}" ToolTip="{loc:T Shell.0166}">
-                                        <Run Text="{loc:T Shell.0167}" />  <Run Text="{loc:T Shell.CreateGroup.Optional}" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                    </TextBlock>
-                                    <Border Style="{StaticResource CreateGroupFieldFrame}">
+                        </Border>
+                        <StackPanel Grid.Row="1" Margin="18,10,14,8" IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}">
+                            <DockPanel>
+                                <Button x:Name="ToggleAll" DockPanel.Dock="Right" Style="{StaticResource DialogAction}" Click="OnToggleAll"
+                                        Foreground="{DynamicResource Brush.AccentStrong}" Margin="3,0,0,0">
+                                    <controls:HubIcon x:Name="AllGlyph" Kind="SelectAll" />
+                                </Button>
+                                <Grid x:Name="SearchSlot" Height="38">
+                                    <DockPanel x:Name="Heading">
+                                        <Button x:Name="Find" DockPanel.Dock="Right" Style="{StaticResource DialogAction}" Click="OnFind"
+                                                ToolTip="{loc:T Shell.CreateGroup.Search}" AutomationProperties.Name="{loc:T Shell.CreateGroup.Search}"
+                                                AutomationProperties.AcceleratorKey="Ctrl+F">
+                                            <controls:HubIcon Kind="Search" />
+                                        </Button>
+                                        <TextBlock Text="{loc:T Ui.0046}" Margin="5,0,7,0" VerticalAlignment="Center" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.TextMuted}" FontSize="13" />
+                                        <TextBlock x:Name="SelectedCountLabel" Text="{Binding SelectedCountText}" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource Brush.TextMuted}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                    </DockPanel>
+                                    <Border x:Name="SearchFrame" Style="{StaticResource CreateGroupFieldFrame}" MinHeight="34" Height="34" ClipToBounds="True"
+                                            Visibility="Collapsed" HorizontalAlignment="Right" Width="{Binding ActualWidth, ElementName=SearchSlot}">
                                         <DockPanel>
-                                            <Button x:Name="BrowseDefaultFolderButton" DockPanel.Dock="Right" Style="{StaticResource FieldInlineIconButton}" Click="OnBrowseFolder"
-                                                    ToolTip="{loc:T Ui.0161}" AutomationProperties.Name="{loc:T Shell.0168}">
-                                                <controls:HubIcon Kind="FolderOpen" Width="16" Height="16" />
+                                            <controls:HubIcon Kind="Search" Width="16" Height="16" Margin="0,0,6,0" Foreground="{DynamicResource Brush.TextMuted}" />
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource FieldInlineIconButton}" Click="OnClearSearch"
+                                                    ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}">
+                                                <controls:HubIcon Kind="Close" Width="15" Height="15" />
                                             </Button>
-                                            <Button DockPanel.Dock="Right" Style="{StaticResource FieldInlineIconButton}" Click="OnResetFolder" Visibility="{Binding Folder, Converter={StaticResource VisibleWhen}}"
-                                                    ToolTip="{loc:T Chat.0581}" AutomationProperties.Name="{loc:T Chat.0581}">
-                                                <controls:HubIcon Kind="Close" Width="14" Height="14" />
-                                            </Button>
-                                            <TextBox x:Name="DefaultFolderBox" Style="{StaticResource CreateGroupEmbeddedTextBox}"
-                                                     Text="{Binding Folder, UpdateSourceTrigger=PropertyChanged}" Tag="{loc:T Decision.0060}"
-                                                     ToolTip="{loc:T Shell.0166}" AutomationProperties.Name="{loc:T Shell.0167}" AutomationProperties.HelpText="{loc:T Shell.0166}" />
+                                            <TextBox x:Name="SearchBox" Style="{StaticResource CreateGroupEmbeddedTextBox}" TextChanged="OnSearchChanged"
+                                                     Tag="{loc:T Shell.CreateGroup.Search}" AutomationProperties.Name="{loc:T Shell.CreateGroup.Search}" />
                                         </DockPanel>
                                     </Border>
-                                </StackPanel>
-                            </Grid>
-                            <Button x:Name="ChooseButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="OnChooseCompact" Margin="0,16,0,0" Visibility="Collapsed"
-                                    FocusVisualStyle="{StaticResource FocusRing}" Cursor="Hand" AutomationProperties.Name="{loc:T Shell.CreateGroup.Participants}">
-                                <Button.Template>
-                                    <ControlTemplate TargetType="Button">
-                                        <Border CornerRadius="10" Background="{DynamicResource Brush.AccentSoft}" Padding="11,7" MinHeight="40">
-                                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center" />
-                                        </Border>
-                                    </ControlTemplate>
-                                </Button.Template>
-                                <DockPanel VerticalAlignment="Center">
-                                    <controls:HubIcon Kind="ChevronRight" DockPanel.Dock="Right" Width="16" Height="16" Foreground="{DynamicResource Brush.AccentStrong}" />
-                                    <ItemsControl ItemsSource="{Binding AvatarPreview}" Margin="4,0,10,0" DockPanel.Dock="Right">
-                                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <controls:Avatar Size="24" Initial="{Binding Initial}" ImageSource="{Binding AvatarImage}" Margin="-4,0,0,0"
-                                                                 StartColor="{Binding StartColor}" EndColor="{Binding EndColor}" />
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                    <TextBlock FontSize="13" Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
-                                        <Run FontWeight="SemiBold" Text="{loc:T Shell.CreateGroup.Participants}" /> <Run Text="{Binding SelectedCountText, Mode=OneWay}" />
-                                    </TextBlock>
+                                </Grid>
+                            </DockPanel>
+                            <TextBlock x:Name="HiddenFriendsNotice" Text="{Binding HiddenUnavailableText}" Visibility="{Binding HasHiddenUnavailable, Converter={StaticResource VisibleWhen}}"
+                                       Style="{StaticResource Secondary.Hint}" TextWrapping="Wrap" Margin="4,3,3,1" />
+                        </StackPanel>
+                        <ScrollViewer Grid.Row="2" Style="{StaticResource DialogScrollViewer}" Padding="12,1,12,6" IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}">
+                            <StackPanel>
+                                <ItemsControl x:Name="FriendChoicesList" ItemsSource="{Binding Source={StaticResource Roster}}" Focusable="False"
+                                              AutomationProperties.Name="{loc:T Shell.0171}" ItemTemplate="{StaticResource MemberRow}" />
+                                <TextBlock x:Name="EmptyRoster" TextWrapping="Wrap" TextAlignment="Center" Style="{StaticResource Secondary.Hint}"
+                                           Margin="10,30,10,0" Visibility="Collapsed" />
+                            </StackPanel>
+                        </ScrollViewer>
+                        <Border Grid.RowSpan="3" Width="1" HorizontalAlignment="Right" Background="{DynamicResource Brush.Border}" />
+                    </Grid>
+                    <Grid Grid.Column="1" x:Name="FormPane">
+                        <Grid.RowDefinitions><RowDefinition Height="66" /><RowDefinition Height="Auto" /><RowDefinition /></Grid.RowDefinitions>
+                        <Border Style="{StaticResource SectionHeader}">
+                            <Grid>
+                                <Thumb x:Name="RightMove" Style="{StaticResource Popup.MoveHandle}" />
+                                <DockPanel x:Name="HeadingBar" VerticalAlignment="Center" Margin="26,0,20,0">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <Button x:Name="CreateSubmitButton" Command="{Binding SubmitCommand}" AutomationProperties.AcceleratorKey="Ctrl+Enter"
+                                                AutomationProperties.HelpText="{loc:T Shell.0160}" ToolTipService.ShowOnDisabled="True">
+                                            <Button.Style>
+                                                <Style TargetType="Button" BasedOn="{StaticResource Primary}">
+                                                    <Setter Property="ToolTip" Value="{loc:T Shell.0161}" />
+                                                    <Setter Property="AutomationProperties.Name" Value="{loc:T Shell.0161}" />
+                                                    <Style.Triggers>
+                                                        <Trigger Property="IsEnabled" Value="False"><Setter Property="ToolTip" Value="{loc:T Shell.CreateGroup.Disabled}" /></Trigger>
+                                                        <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                                                            <Setter Property="ToolTip" Value="{loc:T Shell.0163}" />
+                                                            <Setter Property="AutomationProperties.Name" Value="{loc:T Shell.0163}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Button.Style>
+                                            <controls:HubIcon Kind="Check" Width="19" Height="19" />
+                                        </Button>
+                                        <Border Width="1" Height="18" Margin="11,0" Background="{DynamicResource Brush.Border}" />
+                                        <Button x:Name="CloseButton" Style="{StaticResource DialogAction}" Click="OnClose" IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}"
+                                                ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}" AutomationProperties.AcceleratorKey="Esc">
+                                            <controls:HubIcon Kind="Close" Width="20" Height="20" />
+                                        </Button>
+                                    </StackPanel>
+                                    <controls:HubIcon x:Name="CompactGlyph" Kind="NewChat" Foreground="{DynamicResource Brush.AccentStrong}" Width="20" Height="20"
+                                                      Margin="0,0,7,0" IsHitTestVisible="False" Visibility="Collapsed" />
+                                    <TextBlock x:Name="Details" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" IsHitTestVisible="False"
+                                               TextTrimming="CharacterEllipsis" Text="{loc:T Shell.CreateGroup.Details}" />
+                                    <TextBlock x:Name="CompactTitle" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" IsHitTestVisible="False"
+                                               TextTrimming="CharacterEllipsis" Text="{loc:T Shell.0120}" Visibility="Collapsed" />
                                 </DockPanel>
-                            </Button>
-                            <Grid Margin="0,22,0,11">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition /></Grid.ColumnDefinitions>
-                                <TextBlock FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" Text="{loc:T Shell.CreateGroup.Receivers}" Margin="1,0,8,0" />
-                                <DockPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                    <controls:HubIcon Kind="Lock" Width="13" Height="13" Margin="0,0,5,0" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                    <TextBlock x:Name="FooterLockHint" Text="{loc:T Shell.0160}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextMuted}" FontSize="12" />
-                                </DockPanel>
                             </Grid>
-                            <Border CornerRadius="15" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
+                        </Border>
+                        <StackPanel Grid.Row="1">
+                            <ProgressBar Height="3" IsIndeterminate="True" Visibility="{Binding IsBusy, Converter={StaticResource VisibleWhen}}" />
+                            <ScrollViewer MaxHeight="74" VerticalScrollBarVisibility="Auto" Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}">
+                                <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" TextWrapping="Wrap"
+                                           Style="{StaticResource Secondary.FieldError}" Margin="20,6,20,0" />
+                            </ScrollViewer>
+                        </StackPanel>
+                        <ScrollViewer Grid.Row="2" x:Name="FormScroll" Style="{StaticResource DialogScrollViewer}" IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}">
+                            <StackPanel x:Name="Body" Margin="26,22,26,24">
                                 <Grid>
-                                    <ItemsControl x:Name="WorkspaceList" ItemsSource="{Binding Source={StaticResource Selected}}" ItemTemplate="{StaticResource Route}"
-                                                  AlternationCount="2147483647" AutomationProperties.Name="{loc:T Shell.0169}" />
-                                    <StackPanel Margin="12,46" VerticalAlignment="Center">
-                                        <StackPanel.Style>
-                                            <Style TargetType="StackPanel">
-                                                <Setter Property="Visibility" Value="Collapsed" />
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding SelectedCount}" Value="0"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </StackPanel.Style>
-                                        <controls:HubIcon Kind="People" Width="30" Height="30" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                        <TextBlock Text="{loc:T Shell.CreateGroup.Empty}" TextAlignment="Center" Style="{StaticResource Secondary.Hint}" Margin="0,10,0,0" />
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="91*" /><ColumnDefinition Width="109*" /></Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                    <StackPanel x:Name="NameField" Margin="0,0,8,0">
+                                        <TextBlock Text="{loc:T Shell.0164}" Style="{StaticResource FieldLabel}" />
+                                        <Border Style="{StaticResource CreateGroupFieldFrame}" Padding="11,0">
+                                            <TextBox x:Name="NameBox" Style="{StaticResource CreateGroupEmbeddedTextBox}" FontSize="14"
+                                                     Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" MaxLength="80"
+                                                     Tag="{Binding NamePlaceholder}" AutomationProperties.Name="{loc:T Shell.0164}">
+                                                <TextBox.InputBindings><KeyBinding Key="Enter" Command="{Binding SubmitCommand}" /></TextBox.InputBindings>
+                                            </TextBox>
+                                        </Border>
+                                    </StackPanel>
+                                    <StackPanel x:Name="FolderField" Grid.Column="1" Margin="8,0,0,0">
+                                        <TextBlock Style="{StaticResource FieldLabel}" ToolTip="{loc:T Shell.0166}">
+                                            <Run Text="{loc:T Shell.0167}" />  <Run Text="{loc:T Shell.CreateGroup.Optional}" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                        </TextBlock>
+                                        <Border Style="{StaticResource CreateGroupFieldFrame}">
+                                            <DockPanel>
+                                                <Button x:Name="BrowseDefaultFolderButton" DockPanel.Dock="Right" Style="{StaticResource FieldInlineIconButton}" Click="OnBrowseFolder"
+                                                        ToolTip="{loc:T Ui.0161}" AutomationProperties.Name="{loc:T Shell.0168}">
+                                                    <controls:HubIcon Kind="FolderOpen" Width="16" Height="16" />
+                                                </Button>
+                                                <Button DockPanel.Dock="Right" Style="{StaticResource FieldInlineIconButton}" Click="OnResetFolder" Visibility="{Binding Folder, Converter={StaticResource VisibleWhen}}"
+                                                        ToolTip="{loc:T Chat.0581}" AutomationProperties.Name="{loc:T Chat.0581}">
+                                                    <controls:HubIcon Kind="Close" Width="14" Height="14" />
+                                                </Button>
+                                                <TextBox x:Name="DefaultFolderBox" Style="{StaticResource CreateGroupEmbeddedTextBox}"
+                                                         Text="{Binding Folder, UpdateSourceTrigger=PropertyChanged}" Tag="{loc:T Decision.0060}"
+                                                         ToolTip="{loc:T Shell.0166}" AutomationProperties.Name="{loc:T Shell.0167}" AutomationProperties.HelpText="{loc:T Shell.0166}" />
+                                            </DockPanel>
+                                        </Border>
                                     </StackPanel>
                                 </Grid>
-                            </Border>
-                        </StackPanel>
-                    </ScrollViewer>
+                                <Button x:Name="ChooseButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="OnChooseCompact" Margin="0,16,0,0" Visibility="Collapsed"
+                                        FocusVisualStyle="{StaticResource FocusRing}" Cursor="Hand" AutomationProperties.Name="{loc:T Shell.CreateGroup.Participants}">
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border CornerRadius="10" Background="{DynamicResource Brush.AccentSoft}" Padding="11,7" MinHeight="40">
+                                                <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                                            </Border>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                    <DockPanel VerticalAlignment="Center">
+                                        <controls:HubIcon Kind="ChevronRight" DockPanel.Dock="Right" Width="16" Height="16" Foreground="{DynamicResource Brush.AccentStrong}" />
+                                        <ItemsControl ItemsSource="{Binding AvatarPreview}" Margin="4,0,10,0" DockPanel.Dock="Right">
+                                            <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <controls:Avatar Size="24" Initial="{Binding Initial}" ImageSource="{Binding AvatarImage}" Margin="-4,0,0,0"
+                                                                     StartColor="{Binding StartColor}" EndColor="{Binding EndColor}" />
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBlock FontSize="13" Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                                            <Run FontWeight="SemiBold" Text="{loc:T Shell.CreateGroup.Participants}" /> <Run Text="{Binding SelectedCountText, Mode=OneWay}" />
+                                        </TextBlock>
+                                    </DockPanel>
+                                </Button>
+                                <Grid Margin="0,22,0,11">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                                    <TextBlock FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" Text="{loc:T Shell.CreateGroup.Receivers}" Margin="1,0,8,0" />
+                                    <DockPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <controls:HubIcon Kind="Lock" Width="13" Height="13" Margin="0,0,5,0" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                        <TextBlock x:Name="FooterLockHint" Text="{loc:T Shell.0160}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextMuted}" FontSize="12" />
+                                    </DockPanel>
+                                </Grid>
+                                <Border CornerRadius="15" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
+                                    <Grid>
+                                        <ItemsControl x:Name="WorkspaceList" ItemsSource="{Binding Source={StaticResource Selected}}" ItemTemplate="{StaticResource Route}"
+                                                      AlternationCount="2147483647" AutomationProperties.Name="{loc:T Shell.0169}" />
+                                        <StackPanel Margin="12,46" VerticalAlignment="Center">
+                                            <StackPanel.Style>
+                                                <Style TargetType="StackPanel">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding SelectedCount}" Value="0"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </StackPanel.Style>
+                                            <controls:HubIcon Kind="People" Width="30" Height="30" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                            <TextBlock Text="{loc:T Shell.CreateGroup.Empty}" TextAlignment="Center" Style="{StaticResource Secondary.Hint}" Margin="0,10,0,0" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
                 </Grid>
+                <Border CornerRadius="22" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" IsHitTestVisible="False" />
             </Grid>
-            <Border CornerRadius="22" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" IsHitTestVisible="False" />
-        </Grid>
+        </Canvas>
         <Grid x:Name="ConfirmPanel" Background="{DynamicResource Brush.Scrim}" DataContext="{Binding CreateGroup}"
               KeyboardNavigation.TabNavigation="Cycle" Visibility="{Binding HasPendingOutsideRootConfirmation, Converter={StaticResource VisibleWhen}}"
               IsVisibleChanged="OnConfirmationChanged">
