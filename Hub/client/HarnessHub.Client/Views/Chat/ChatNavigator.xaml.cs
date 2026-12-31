@@ -126,8 +126,13 @@ public partial class ChatNavigator : UserControl
     private void OnScrollChanged(object sender, ScrollChangedEventArgs args)
     {
         if (!ReferenceEquals(args.OriginalSource, scroll)) return;
-        if (args.ExtentHeightChange != 0 || args.ViewportHeightChange != 0) UpdateVisibility();
-        else if (args.VerticalChange != 0 && jumpsInProgress == 0) browsingPage = false;
+        var resized = args.ExtentHeightChange != 0 || args.ViewportHeightChange != 0;
+        if (resized) UpdateVisibility();
+        if (args.VerticalChange != 0 && jumpsInProgress == 0)
+        {
+            activated = false;
+            if (!resized) browsingPage = false;
+        }
         viewportChanged = true;
         Schedule();
     }
@@ -141,14 +146,21 @@ public partial class ChatNavigator : UserControl
     private void Refresh()
     {
         if (!IsVisible || List is not { } list || scroll is null) return;
-        if (markersDirty) RebuildMarkers(list, list.Items.Count);
+        if (markersDirty)
+        {
+            RebuildMarkers(list, list.Items.Count);
+            // Late marker results can change the latest target without moving the viewport.
+            viewportChanged = true;
+        }
         RefreshMarkerData();
         if (viewportChanged && jumpsInProgress == 0)
         {
-            var (first, last) = VisibleRange(list);
+            viewportChanged = false;
+            // The tail can contain unmarked messages or activity after the last anchor.
+            var (first, last) = !activated && ChatScroll.IsAtEndOffset(scroll)
+                ? (0, list.Items.Count - 1) : VisibleRange(list);
             FollowViewport(first, last);
         }
-        viewportChanged = false;
         RenderPage();
     }
 
@@ -165,7 +177,7 @@ public partial class ChatNavigator : UserControl
             Rect bounds;
             try { bounds = child.TransformToAncestor(scroll).TransformBounds(new Rect(child.RenderSize)); }
             catch (InvalidOperationException) { continue; }
-            if (bounds.Bottom < 0 || bounds.Top > scroll.ViewportHeight) continue;
+            if (bounds.Bottom <= 0 || bounds.Top >= scroll.ViewportHeight) continue;
             var index = list.ItemContainerGenerator.IndexFromContainer(child);
             if (index < 0) continue;
             first = Math.Min(first, index);

@@ -591,8 +591,116 @@ internal static class UiPhase1Checks
         finally { window.Close(); }
     }
 
+    private static void CheckNavigatorTracking(string? screenshots)
+    {
+        var friend = WorkPanelChecks.Friend("合成好友", Colors.Teal, Colors.SteelBlue);
+        var group = new GroupViewModel("合成导航", "", Palette, [friend], new Channel())
+            { ProjectId = Guid.NewGuid(), FlatMessageTimeline = true };
+        var now = DateTimeOffset.Now.AddMinutes(-30);
+        MessageItemViewModel Mine(int i) => new(null, $"我的消息 {i}", now.AddMinutes(i)) { MessageId = Guid.NewGuid() };
+        for (var i = 0; i < 4; i++)
+        {
+            group.Append(Mine(2 * i));
+            group.Append(new MessageItemViewModel(friend, $"合成进度 {i}", now.AddMinutes(2 * i + 1)) { MessageId = Guid.NewGuid() });
+        }
+        var mine = Mine(8);
+        group.Append(mine);
+        group.Append(new MessageItemViewModel(friend, "上一条回复", now.AddMinutes(9))
+            { MessageId = Guid.NewGuid(), ParentMessageId = mine.MessageId, ReplyToMessageId = mine.MessageId });
+        var host = new NavigatorHost(group);
+        var chat = new ChatView { DataContext = host };
+        var window = Show(chat, 940, 660, "Synthetic navigator tracking");
+        try
+        {
+            var history = (ChatHistoryHost)chat.FindName("MessageHistory");
+            ChatSwitchCoverChecks.WaitReady(history);
+            var list = history.ActiveList!;
+            var viewer = Descendants<ScrollViewer>(list).First();
+            var nav = (ChatNavigator)chat.FindName("Navigator");
+            var marks = (Canvas)nav.FindName("Markers");
+            bool AtEnd() => viewer.ScrollableHeight > 0 && viewer.ScrollableHeight - viewer.VerticalOffset <= 2;
+            Button? Current() => marks.Children.OfType<Button>().SingleOrDefault(b => AutomationProperties.GetItemStatus(b) != "");
+            void CheckCurrent(string expected)
+            {
+                var name = Current() is { } b ? AutomationProperties.GetName(b) : "(none)";
+                Assert(AtEnd() && name.Contains(expected, StringComparison.Ordinal),
+                    $"expected {expected} at end, selected {name}, remaining={viewer.ScrollableHeight - viewer.VerticalOffset}");
+            }
+            WaitFor(() => AtEnd() && marks.Children.Count == 6);
+            CheckCurrent("上一条回复");
+            var latest = new MessageItemViewModel(null, "我的消息 10　请整理本周的项目进度，把已完成的工作、待处理的问题和需要确认的事项分别列出来。最后再附一份下周的计划，按优先级排序。",
+                now.AddMinutes(10)) { MessageId = Guid.NewGuid() };
+            group.Append(latest);
+            var tail = new MessageItemViewModel(friend, "收到，正在处理。", now.AddMinutes(11)) { MessageId = Guid.NewGuid() };
+            group.Append(tail);
+            WaitFor(() => AtEnd() && marks.Children.Count == 7);
+            CheckCurrent("我的消息 10");
+            Phase1MainWindowFixture.SaveElement(chat, screenshots, "chat-navigator-latest.png");
+
+            var marquee = (MarqueeText)nav.FindName("PreviewMarquee");
+            var body = (TextBlock)nav.FindName("PreviewText");
+            var kind = (TextBlock)nav.FindName("PreviewKind");
+            var meta = (TextBlock)nav.FindName("PreviewMeta");
+            double Shift() => ((TranslateTransform)body.RenderTransform).X;
+            CheckHoverPreview(nav, (Button)marks.Children[5], () =>
+                Assert(!marquee.IsOverflowing && !marquee.IsScrolling && body.Text == "上一条回复"
+                    && ((TextBlock)nav.FindName("PreviewAuthor")).Text.Contains(friend.Name), "short reply scrolled or lost its author"));
+            CheckHoverPreview(nav, (Button)marks.Children[6], () =>
+            {
+                Assert(kind.Text == "我发的" && meta.Text.Trim() == latest.TimeText && body.Text == latest.ListPreviewLine
+                    && body.Text.Length > 60 && marquee.IsOverflowing, "long preview lost its fixed header or message tail");
+                var label = Bounds(kind, nav);
+                var time = Bounds(meta, nav);
+                Pause(180);
+                Assert(Shift() == 0, "preview started moving without a reading pause");
+                Phase1MainWindowFixture.SaveElement(chat, screenshots, "chat-navigator-rest.png");
+                if (Motion.IsReduced) return;
+                WaitFor(() => Shift() < -36);
+                Assert(marquee.IsScrolling && Shift() < -36 && Bounds(kind, nav) == label && Bounds(meta, nav) == time,
+                    "marquee did not move the message independently of its label and time");
+                Phase1MainWindowFixture.SaveElement(chat, screenshots, "chat-navigator-moving.png");
+            });
+            Assert(!marquee.IsScrolling && Shift() == 0, "leaving a marker did not reset the marquee");
+            if (!Motion.IsReduced)
+            {
+                Motion.SetUserReduced(true);
+                try
+                {
+                    CheckHoverPreview(nav, (Button)marks.Children[6], () =>
+                        Assert(!marquee.IsScrolling && Shift() == 0, "reduced motion did not suppress the marquee"));
+                }
+                finally { Motion.SetUserReduced(false); }
+            }
+
+            ClickMarker((Button)marks.Children[5]);
+            CheckCurrent("上一条回复");
+            viewer.ScrollToHome();
+            WaitFor(() => viewer.VerticalOffset < 1);
+            Assert(!AtEnd() && Current() != marks.Children[6], "history kept the latest marker highlighted");
+            ChatScroll.ScrollToEnd(list, readerInitiated: true);
+            WaitFor(AtEnd);
+            CheckCurrent("我的消息 10");
+
+            // A delayed marker response can change the last anchor without moving the viewport.
+            var mention = new MessageMarkerView(Guid.NewGuid(), tail.MessageId!.Value, friend.AgentId, now.AddMinutes(12), true, false);
+            var second = mention with { MessageId = Guid.NewGuid(), CreatedAt = now.AddMinutes(13) };
+            group.ReadMessageMarkers = (roots, _) => Task.FromResult<IReadOnlyList<MessageMarkerView>>(
+                roots.Contains(tail.MessageId.Value) ? [mention, second] : []);
+            group.InvalidateMessageMarkers();
+            WaitFor(() => marks.Children.Count == 8);
+            Assert(AtEnd() && marks.Children.Count == 8 && Current() == marks.Children[7] && host.NavigationCalls == 0,
+                "late marker data did not refresh the last highlight in place");
+            CheckHoverPreview(nav, (Button)marks.Children[7], () =>
+                Assert(meta.Text.Contains(second.CreatedAt.ToLocalTime().ToString("MM-dd HH:mm:ss")) && !marquee.IsScrolling,
+                    "newest grouped reply was not selected or its metadata scrolled"));
+            Console.WriteLine("PASS: latest marker on append, return and late results, manual selection and fixed-header preview marquee");
+        }
+        finally { window.Close(); }
+    }
+
     internal static void CheckNavigator(string? screenshots)
     {
+        CheckNavigatorTracking(screenshots);
         CheckNavigatorOverflow(screenshots);
         var friend = WorkPanelChecks.Friend("合成好友", Colors.CadetBlue, Colors.SteelBlue);
         var group = new GroupViewModel("合成导航群", "", Palette, [friend], new Channel()) { ProjectId = Guid.NewGuid() };

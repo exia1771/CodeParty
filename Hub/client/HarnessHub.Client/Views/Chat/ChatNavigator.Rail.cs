@@ -62,26 +62,29 @@ public partial class ChatNavigator
     private void FollowViewport(int first, int last)
     {
         if (first < 0 || markerBuckets.Count == 0) return;
-        if (SelectedTarget is { } current && current.Index >= first && current.Index <= last) return;
+        if (activated && SelectedTarget is { } current && current.Index >= first && current.Index <= last) return;
         activated = false;
 
-        // Buckets are ordered by chat row. Find the first bucket intersecting the viewport.
+        // Locate the newest visible target, including the last matching item within a group.
         var lo = 0;
         var hi = markerBuckets.Count;
         while (lo < hi)
         {
             var mid = (lo + hi) / 2;
-            if (markerBuckets[mid].Targets[^1].Index < first) lo = mid + 1;
+            if (markerBuckets[mid].Targets[0].Index <= last) lo = mid + 1;
             else hi = mid;
         }
-        viewportBucket = Math.Min(lo, markerBuckets.Count - 1);
-        if (lo < markerBuckets.Count && markerBuckets[lo].Targets[0].Index <= last)
+        var next = lo - 1;
+        if (next >= 0)
         {
-            selected = lo;
-            var bucket = markerBuckets[lo];
-            bucket.Position = bucket.Targets.FindIndex(item => item.Index >= first);
+            var bucket = markerBuckets[next];
+            var position = bucket.Targets.FindLastIndex(item => item.Index <= last);
+            if (bucket.Targets[position].Index < first) next = -1;
+            else if (selected == next && bucket.Position == position) return;
+            else bucket.Position = position;
         }
-        else selected = -1;
+        viewportBucket = next >= 0 ? next : Math.Min(lo, markerBuckets.Count - 1);
+        selected = next;
         selectionDirty = true;
         if (!browsingPage && !Rail.IsMouseOver && !Rail.IsKeyboardFocusWithin)
             RevealBucket(viewportBucket);
@@ -179,8 +182,12 @@ public partial class ChatNavigator
         var modeHeight = ModeButton.Visibility == Visibility.Visible ? ModeButton.Height : 0;
         PreviewPosition.Y = Canvas.GetTop(button) + button.Height / 2 - (Markers.Height + modeHeight) / 2;
         PreviewKind.SetResourceReference(TextBlock.ForegroundProperty, bucket.BrushKey);
-        PreviewKind.Text = Loc.T("Chat.Navigator." + bucket.Current.Kind);
-        PreviewText.Text = bucket.Current.Description;
+        var target = bucket.Current;
+        PreviewKind.Text = Loc.T("Chat.Navigator." + target.Kind);
+        var message = target.LocalItem;
+        PreviewAuthor.Text = message is { IsMine: false } ? $"{message.AuthorName} · " : "";
+        PreviewMeta.Text = message is null ? target.Description : $"{message.TimeText}  ";
+        PreviewText.Text = message?.ListPreviewLine ?? "";
         Preview.Visibility = Visibility.Visible;
     }
 
@@ -189,6 +196,7 @@ public partial class ChatNavigator
     private void HidePreview()
     {
         Preview.Visibility = Visibility.Collapsed;
+        PreviewAuthor.Text = PreviewMeta.Text = "";
         PreviewText.Text = "";
     }
 
@@ -276,6 +284,7 @@ public partial class ChatNavigator
         finally
         {
             jumpsInProgress--;
+            if (jumpsInProgress == 0 && viewportChanged) Schedule();
         }
     }
 }

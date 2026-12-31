@@ -111,10 +111,13 @@
                 Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}"
                 BorderThickness="1" CornerRadius="14">
             <Border.RenderTransform><TranslateTransform x:Name="PreviewPosition" /></Border.RenderTransform>
-            <DockPanel>
-                <TextBlock x:Name="PreviewKind" FontSize="12" FontWeight="SemiBold" Margin="0,0,8,0" />
-                <TextBlock x:Name="PreviewText" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                           Foreground="{DynamicResource Brush.TextMuted}" FontSize="12" />
+            <DockPanel TextElement.FontSize="12" TextElement.Foreground="{DynamicResource Brush.TextMuted}">
+                <TextBlock x:Name="PreviewKind" FontWeight="SemiBold" Margin="0,0,8,0" />
+                <TextBlock x:Name="PreviewAuthor" MaxWidth="128" TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="PreviewMeta" TextTrimming="CharacterEllipsis" />
+                <controls:MarqueeText x:Name="PreviewMarquee" IsActive="True">
+                    <TextBlock x:Name="PreviewText" TextWrapping="NoWrap" />
+                </controls:MarqueeText>
             </DockPanel>
         </Border>
     </Grid>

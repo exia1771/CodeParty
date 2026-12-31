@@ -106,6 +106,9 @@ public static class ChatScroll
     public static readonly DependencyProperty CanScrollToEndProperty = CanScrollToEndPropertyKey.DependencyProperty;
     public static bool GetCanScrollToEnd(DependencyObject element) => (bool)element.GetValue(CanScrollToEndProperty);
 
+    internal static bool IsAtEndOffset(ScrollViewer viewer) =>
+        viewer.ScrollableHeight - viewer.VerticalOffset <= EndHintTolerance;
+
     /// <summary>Predicate distinguishing message/card entries from chrome spacers or dividers for unseen visibility checks.</summary>
     public static Func<object, bool>? IsMessageItem { get; set; }
 
@@ -1205,7 +1208,7 @@ public static class ChatScroll
         private void UpdateEndHint()
         {
             if (viewer is null) return;
-            var canScroll = viewer.ScrollableHeight - viewer.VerticalOffset > EndHintTolerance;
+            var canScroll = !IsAtEndOffset(viewer);
             if (GetCanScrollToEnd(list) != canScroll) list.SetValue(CanScrollToEndPropertyKey, canScroll);
             if (GetUnseenCount(list) <= 0) return;
             if (IsAtBottomOffset() || IsLastMessageVisible())
@@ -1269,7 +1272,7 @@ public static class ChatScroll
             // departure instead of treating every combined change as layout-only.
             if (eventArgs.ExtentHeightChange != 0 || eventArgs.ViewportHeightChange != 0)
             {
-                if (followSettling || viewer.ScrollableHeight - viewer.VerticalOffset <= EndHintTolerance)
+                if (followSettling || IsAtEndOffset(viewer))
                 {
                     atBottom = true;
                 }
