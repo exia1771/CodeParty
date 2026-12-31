@@ -6,6 +6,33 @@ project="$hub_root/app/HarnessHub.Service/HarnessHub.Service.csproj"
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
+select_dotnet() {
+  if command -v dotnet >/dev/null; then
+    windows_dotnet=0
+  elif command -v wslpath >/dev/null && command -v dotnet.exe >/dev/null; then
+    windows_dotnet=1
+  else
+    fail 'No .NET SDK command found. Install the Linux .NET 10 SDK or make Windows dotnet.exe available in WSL.'
+  fi
+}
+
+publish_linux_server() {
+  local publish="$1" executable=dotnet project_path="$project" output_path="$1"
+  if (( windows_dotnet )); then
+    executable=dotnet.exe
+    mkdir -p -- "$publish"
+    project_path="$(wslpath -w "$project")"
+    output_path="$(wslpath -w "$publish")"
+  fi
+
+  "$executable" publish "$project_path" -c Release -r linux-x64 --self-contained true \
+    -o "$output_path" -p:NuGetLockFilePath=obj/packages.linux-x64.lock.json
+  if (( windows_dotnet )) && [[ -f "$publish/HarnessHub.Service" ]]; then
+    chmod a+x -- "$publish/HarnessHub.Service"
+  fi
+  [[ -x "$publish/HarnessHub.Service" ]] || fail 'Hub server publication failed.'
+}
+
 begin_update() {
   mkdir -p -- "$hub_root/artifacts/update"
   exec {update_lock}>"$hub_root/artifacts/update/linux.lock"
@@ -31,9 +58,7 @@ update_installed_server() {
   umask 022
   work="$(mktemp -d "$hub_root/artifacts/update/linux-x64.XXXXXXXX")"
   publish="$work/publish"
-  dotnet publish "$project" -c Release -r linux-x64 --self-contained true \
-    -o "$publish" -p:NuGetLockFilePath=obj/packages.linux-x64.lock.json
-  [[ -x "$publish/HarnessHub.Service" ]] || fail 'Hub server publication failed.'
+  publish_linux_server "$publish"
 
   # Back up the existing published files before stopping the server. Keep machine-local settings.
   while IFS= read -r -d '' relative; do
@@ -72,13 +97,19 @@ update_installed_server() {
 
 update_development_server() {
   local data_directory="$1" server_url="$2" process executable directory option cwd pid='' previous_cwd=''
-  local apphost="$hub_root/app/HarnessHub.Service/bin/Release/net10.0/HarnessHub.Service"
+  local native_apphost="$hub_root/app/HarnessHub.Service/bin/Release/net10.0/HarnessHub.Service"
+  local wsl_publish="$hub_root/artifacts/update/wsl-linux-x64/publish"
+  local wsl_apphost="$wsl_publish/HarnessHub.Service"
+  local apphost="$native_apphost"
   local -a arguments=() previous_arguments=()
   local index worker
   for process in /proc/[0-9]*; do
     [[ -O "$process" ]] || continue
     executable="$(readlink -- "$process/exe" 2>/dev/null)" || continue
-    [[ "$executable" == "$apphost" || "$executable" == "$apphost (deleted)" ]] || continue
+    case "$executable" in
+      "$native_apphost"|"$native_apphost (deleted)"|"$wsl_apphost"|"$wsl_apphost (deleted)") ;;
+      *) continue ;;
+    esac
     mapfile -d '' -t arguments 2>/dev/null < "$process/cmdline" || continue
     directory=''
     worker=0
@@ -109,7 +140,12 @@ update_development_server() {
     done
   fi
 
-  dotnet build "$project" -c Release
+  if (( windows_dotnet )); then
+    publish_linux_server "$wsl_publish"
+    apphost="$wsl_apphost"
+  else
+    dotnet build "$project" -c Release
+  fi
   # The foreground process must release the update lock so the next invocation can stop it.
   end_update
   trap - EXIT
@@ -129,12 +165,14 @@ case "${1:-}" in
   --system-service)
     [[ "$#" == 1 ]] || fail 'Pass --help to see the supported arguments.'
     cd -- "$hub_root"
+    select_dotnet
     begin_update
     update_installed_server
     ;;
   '')
     data_directory="$(realpath -m -- "${HARNESSHUB_DATA_DIR:-$HOME/.local/state/harnesshub}")"
     cd -- "$hub_root"
+    select_dotnet
     begin_update
     update_development_server "$data_directory" "${HARNESSHUB_SERVER_URL:-http://127.0.0.1:5617}"
     ;;

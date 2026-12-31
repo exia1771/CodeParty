@@ -25,12 +25,14 @@ python3 scripts/Publish-ServerPackage.py --version 1.0.3 --runtime linux-x64 --o
 
 ## 直接在 Linux / WSL2 源码目录构建并运行
 
-在 Linux / WSL2 机器上安装 [.NET SDK 10.0.103+](https://dotnet.microsoft.com/download/dotnet/10.0) 后，可直接在 `Hub/` 目录下使用内置脚本编译并以前台方式启动（或热更新已有的同目录开发服务）：
+使用 [.NET SDK 10.0.103+](https://dotnet.microsoft.com/download/dotnet/10.0) 从 `Hub/` 目录构建并以前台方式启动服务，或更新使用同一数据目录的开发服务：
 
 ```bash
 cd Hub
 bash scripts/update-server.sh
 ```
+
+脚本优先使用 Linux 的 `dotnet`。在 WSL2 中，如果只有 Windows 的 `dotnet.exe`，脚本会使用它发布自包含的 `linux-x64` 产物，并在 WSL 中运行。`--system-service` 更新也支持这个方式。
 
 默认数据目录为 `~/.local/state/harnesshub`，默认监听 `http://127.0.0.1:5617`（可通过环境变量 `HARNESSHUB_DATA_DIR` 与 `HARNESSHUB_SERVER_URL` 自定义）。按 `Ctrl+C` 或向该进程发送 `SIGTERM` 即可优雅停止网关及其所属租户工作进程。
 

@@ -25,12 +25,14 @@ python3 scripts/Publish-ServerPackage.py --version 1.0.3 --runtime linux-x64 --o
 
 ## Build and Run Directly from Source on Linux / WSL2
 
-With [.NET SDK 10.0.103+](https://dotnet.microsoft.com/download/dotnet/10.0) installed inside your Linux or WSL2 environment, run the built-in script from `Hub/` to build and launch the server in the foreground (or hot-restart an existing dev server using the same data directory):
+Use [.NET SDK 10.0.103+](https://dotnet.microsoft.com/download/dotnet/10.0) from `Hub/` to build and start the server in the foreground or update a development server using the same data directory:
 
 ```bash
 cd Hub
 bash scripts/update-server.sh
 ```
+
+The script prefers Linux `dotnet`. If WSL2 only has access to Windows `dotnet.exe`, the script uses it to publish a self-contained `linux-x64` build that runs in WSL. The `--system-service` update also supports this setup.
 
 By default, it uses `~/.local/state/harnesshub` as the data directory and listens on `http://127.0.0.1:5617` (override with `HARNESSHUB_DATA_DIR` and `HARNESSHUB_SERVER_URL`). Press `Ctrl+C` or send `SIGTERM` to gracefully stop the gateway and its owned tenant workers.
 
