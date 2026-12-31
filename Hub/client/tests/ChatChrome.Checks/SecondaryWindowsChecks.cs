@@ -105,91 +105,127 @@ internal static class SecondaryWindowsChecks
         Console.WriteLine("PASS: owned child windows inherit activation policy and survive rapid close/reopen cleanly");
     }
 
-    private static void CheckCreateGroupDialog(string? screenshots)
+    internal static void CheckCreateGroupDialog(string? screenshots)
     {
-        var codexId = Guid.NewGuid();
-        var geminiId = Guid.NewGuid();
-        var codex = new MemberViewModel("Codex", "developer", Color.FromRgb(0x3B, 0x82, 0xA6), Color.FromRgb(0x28, 0x66, 0x53), Presence.Working, "正在复核样式", [])
+        var friends = new List<MemberViewModel>();
+        var connectors = new List<ConnectorView>();
+        void Add(string name, string harness, string version, string color, string hostName, string path)
         {
-            AgentId = codexId
-        };
-        codex.UpdateConnection(1, DateTimeOffset.Now.AddSeconds(-8), true);
-        var gemini = new MemberViewModel("哈基米", "developer", Color.FromRgb(0x52, 0x8B, 0x7A), Color.FromRgb(0x2B, 0x64, 0x55), Presence.Idle, "", [])
+            var shade = (Color)ColorConverter.ConvertFromString(color);
+            var friend = new MemberViewModel(name, "developer", shade, shade, Presence.Idle, "", []) { AgentId = Guid.NewGuid() };
+            friend.UpdateConnection(1, DateTimeOffset.Now.AddSeconds(-8), null);
+            friends.Add(friend);
+            connectors.Add(new ConnectorView
+            {
+                ConnectorId = Guid.NewGuid(), AgentId = friend.AgentId!.Value, EntryType = "receiver", HarnessName = harness,
+                HarnessVersion = version, DisplayName = hostName, LocalWorkspaceRoot = path, ReceiverDefaultWorkspace = path,
+                ReceiverPathKind = "posix", ReceiverBrowseRoots = [path], IsReceiverOnline = true, CanInvite = true,
+                ProjectAllowlist = [], Capabilities = ["http"], ActiveTokenCount = 1, LastSeenAt = DateTimeOffset.Now.AddSeconds(-8)
+            });
+        }
+        Add("Codex", "Codex", "0.172.0", "#AF6857", "Studio-PC", "/home/demo/workspace/code-party");
+        Add("哈基米", "Antigravity", "1.5.18", "#2B8778", "Design-Book", "/home/demo/projects/design");
+        Add("大肥鱼", "DeepSeek", "0.2.2-rc.5", "#547F99", "Dev-Box", "/srv/projects/review");
+        Add("Astra", "Codex", "0.172.0", "#8069A4", "Studio-PC", "/home/demo/workspace");
+        Add("小海螺", "MiniMax", "0.8.2", "#B58049", "Dev-Box", "/srv/projects");
+        Add("Nova", "Antigravity", "1.5.18", "#5975AD", "Studio-PC", "/home/demo/web");
+        var codex = friends[0];
+        var gemini = friends[1];
+        var codexConnector = connectors[0];
+        var geminiConnector = connectors[1];
+        connectors.Add(codexConnector with
         {
-            AgentId = geminiId
-        };
-        gemini.UpdateConnection(1, DateTimeOffset.Now.AddSeconds(-15), true);
+            ConnectorId = Guid.NewGuid(), ReceiverPathKind = "windows", ReceiverDefaultWorkspace = @"D:\Projects",
+            ReceiverBrowseRoots = [@"D:\Projects"]
+        });
+        connectors.Add(codexConnector with { ConnectorId = Guid.NewGuid(), DisplayName = "Dev-Box" });
 
-        var shell = CreateShell(codex, gemini);
-        var codexConnector = new ConnectorView
-        {
-            ConnectorId = Guid.NewGuid(),
-            AgentId = codexId,
-            EntryType = "receiver",
-            HarnessName = "Codex CLI",
-            DisplayName = "工作站 WSL",
-            LocalWorkspaceRoot = "/mnt/d/projects/code-party/Hub",
-            ReceiverDefaultWorkspace = "/mnt/d/projects/code-party/Hub",
-            ReceiverPathKind = "posix",
-            ReceiverBrowseRoots = ["/mnt/d/projects/code-party"],
-            IsReceiverOnline = true,
-            CanInvite = true,
-            ProjectAllowlist = [],
-            Capabilities = ["http"],
-            ActiveTokenCount = 1,
-            LastSeenAt = DateTimeOffset.Now.AddSeconds(-8)
-        };
-        var geminiConnector = new ConnectorView
-        {
-            ConnectorId = Guid.NewGuid(),
-            AgentId = geminiId,
-            EntryType = "receiver",
-            HarnessName = "Antigravity",
-            DisplayName = "Windows 本机",
-            LocalWorkspaceRoot = @"D:\projects\code-party",
-            ReceiverDefaultWorkspace = @"D:\projects\code-party",
-            ReceiverPathKind = "windows",
-            ReceiverBrowseRoots = [@"D:\projects\code-party"],
-            IsReceiverOnline = true,
-            CanInvite = true,
-            ProjectAllowlist = [],
-            Capabilities = ["http"],
-            ActiveTokenCount = 1,
-            LastSeenAt = DateTimeOffset.Now.AddSeconds(-15)
-        };
-
-        shell.CreateGroup.Offer([codex, gemini], [codexConnector, geminiConnector]);
-        shell.CreateGroup.Name = "次级窗口设计统一联调";
-        shell.CreateGroup.Folder = @"D:\projects\code-party";
-        shell.CreateGroup.Choices[0].IsSelected = true;
-        shell.CreateGroup.Choices[0].WorkspacePath = "/mnt/d/projects/code-party/Hub";
-
-        var view = new CreateGroupDialog();
-        var host = new DialogHostWindow(null, "新建会话", view, shell, 560, 640, 440, 420)
-        {
-            ShowActivated = false,
-            ShowInTaskbar = false
-        };
+        var shell = CreateShell(connectors, friends.ToArray());
+        var host = new MainWindow(shell) { ShowActivated = false, ShowInTaskbar = false, Width = 1270, Height = 806 };
         host.Show();
+        void Click(Button button)
+        {
+            Assert(button.IsVisible && button.IsEnabled, $"disabled action {button.Name}");
+            ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+        }
+        void OpenCard(Button launcher)
+        {
+            Click(launcher);
+            var stop = DateTime.UtcNow.AddSeconds(5);
+            while (host.CreateGroupSurface is not { IsVisible: true } && DateTime.UtcNow < stop)
+            {
+                Drain();
+                Thread.Sleep(10);
+            }
+            Drain();
+            Assert(host.CreateGroupSurface is { IsVisible: true } && host.FindOpenDialogWindow("create-group") is null,
+                "main rail did not open a new conversation in the main window");
+        }
+        void Escape()
+        {
+            host.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(host)!, Environment.TickCount, Key.Escape)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Drain();
+        }
         try
         {
             Drain();
-            AssertCaption(host, "新建会话", "Chat");
-            Assert(view.FindName("RefreshReceiversButton") is null && !ContainsExactText(view, "新建会话"),
-                "CreateGroup must not repeat its title or expose the removed refresh button in its body");
-            var readingSolid = (Brush)Application.Current.FindResource("Brush.Surface.ReadingSolid");
-            Assert(Equals(host.Background, readingSolid) && !HubWindowChrome.GetUseBackdrop(host),
-                "DialogHostWindow must stay white-dominant (Brush.Surface.ReadingSolid) with UseBackdrop=False");
-            var nameBox = (TextBox)view.FindName("NameBox");
-            var folderBox = (TextBox)view.FindName("DefaultFolderBox");
-            var submitBtn = (Button)view.FindName("CreateSubmitButton");
-            Assert(nameBox.IsVisible && folderBox.IsVisible && submitBtn.IsVisible,
-                "CreateGroup essential controls must be visible");
-            var accentStrong = (Brush)Application.Current.FindResource("Brush.AccentStrong");
-            Assert(Equals(submitBtn.Background, accentStrong),
+            var launch = FindDescendants<Button>(host).Single(b => b.Name == "AddAction");
+            OpenCard(launch);
+            var view = host.CreateGroupSurface!;
+            Assert(shell.CreateGroup.Choices.Count == 6 && shell.CreateGroup.SelectedCount == 6,
+                $"opening from the rail should preselect the available receivers ({shell.CreateGroup.Choices.Count}, {shell.CreateGroup.Error})");
+            shell.CreateGroup.Name = "桌面端改版";
+            foreach (var row in shell.CreateGroup.Choices.Skip(3)) row.IsSelected = false;
+            Drain();
+            var submitBtn = view.CreateSubmitButton;
+            Assert(view.FriendChoicesList.Items.Count == 6 && view.WorkspaceList.Items.Count == 3,
+                $"expected 6 friends, 3 selected, got {view.FriendChoicesList.Items.Count}/{view.WorkspaceList.Items.Count}");
+            Assert(view.NameBox.IsVisible && view.DefaultFolderBox.IsVisible && submitBtn.IsVisible
+                && view.Card.Children.OfType<Thumb>().Count() == 8 && view.LeftMove.IsVisible && view.RightMove.IsVisible,
+                "essential inputs, resize grips or title handles missing");
+            Assert(Equals(submitBtn.Background, Application.Current.FindResource("Brush.AccentStrong")),
                 "CreateGroup primary CTA should use Brush.AccentStrong");
-
-            // Outside-root confirmation keeps "确认并创建" CTA behavior without rendering the bulky callout text block.
+            Save(host, screenshots, "create-group-light.png");
+            Assert(view.FormScroll.ScrollableHeight < 1, "three workspaces should fit without scrolling");
+            if (view.ThemeLeft.IsVisible)
+            {
+                Click(view.ThemeLeft);
+                Save(host, screenshots, "create-group-dark.png");
+                Click(view.ThemeLeft);
+            }
+            Click(view.Find);
+            view.SearchBox.Text = "Antigravity";
+            Drain();
+            Assert(view.FriendChoicesList.Items.Count == 2 && view.WorkspaceList.Items.Count == 3,
+                "the search filter leaked into the selected workspaces");
+            Click(view.ToggleAll);
+            Assert(view.WorkspaceList.Items.Count == 4, "select all should only affect matching friends");
+            Click(view.ToggleAll);
+            Assert(view.WorkspaceList.Items.Count == 2, "clearing filtered selection affected unrelated friends");
+            Escape();
+            Assert(view.FriendChoicesList.Items.Count == 6 && !view.SearchFrame.IsVisible, "Esc did not exit only search");
+            shell.CreateGroup.Choices[1].IsSelected = true;
+            Drain();
+            var combo = FindDescendants<ComboBox>(view.WorkspaceList).First();
+            combo.IsDropDownOpen = true;
+            Drain();
+            var drop = (Popup)combo.Template.FindName("PART_Popup", combo);
+            Assert(drop.IsOpen && combo.ItemContainerStyle == combo.FindResource("FriendsComboBoxItem"), "unthemed receiver menu");
+            Phase1MainWindowFixture.SaveElement((FrameworkElement)drop.Child, screenshots, "create-group-receivers.png");
+            combo.IsDropDownOpen = false;
+            var first = shell.CreateGroup.Choices[0];
+            first.WorkspacePath = "/home/demo/custom";
+            combo.SelectedIndex = 1;
+            Drain();
+            Assert(first.SelectedConnector == first.Connectors[1] && first.WorkspacePath.Length == 0, "path leaked across connectors");
+            combo.SelectedIndex = 0;
+            Drain();
+            Assert(first.WorkspacePath == "/home/demo/custom" && first.RequiresRemoteDirectoryVerification,
+                "returning to a connector must restore and verify its draft");
+            first.ResetWorkspace();
+            Assert(first.EffectiveWorkspacePath is null, "the default workspace could not be restored");
             var confirmSubmits = 0;
             var previousSubmit = shell.CreateGroup.Submit;
             shell.CreateGroup.Submit = () => { confirmSubmits++; return Task.FromResult<string?>(null); };
@@ -205,45 +241,41 @@ internal static class SecondaryWindowsChecks
             };
             shell.CreateGroup.SetOutsideRootConfirmation(confirmation);
             Drain();
-            var submitLabel = VisualTexts(submitBtn).FirstOrDefault(t => !string.IsNullOrWhiteSpace(t));
-            var visibleDialogTexts = VisualTexts(view).ToArray();
-            Assert(view.FindName("OutsideRootConfirmationCard") is null
-                && !visibleDialogTexts.Any(t => t.Contains("单次确认：根外绝对路径", StringComparison.Ordinal)
-                    || t.Contains("以上目录不在接收端已开放的浏览根目录内", StringComparison.Ordinal)
-                    || t.Contains("不会新增浏览根目录", StringComparison.Ordinal)
-                    || t.Contains("本机 WSL）：/mnt/d/projects/code-party/Hub", StringComparison.Ordinal)),
-                "CreateGroup still rendered redundant outside-root confirmation callout text: " + string.Join(" | ", visibleDialogTexts));
-            Assert(submitLabel == "确认并创建" && submitBtn.IsEnabled,
-                $"CreateGroup primary CTA did not switch to 确认并创建 while outside-root confirmation is armed: '{submitLabel}'");
-            submitBtn.Command.Execute(null);
+            Assert(view.ConfirmPanel.IsVisible && view.ConfirmCreate.IsEnabled && !view.CreateSubmitButton.IsEnabled,
+                "a separate confirmation must be required for outside-root paths");
+            Save(host, screenshots, "create-group-confirm.png");
+            Escape();
+            Assert(!view.ConfirmPanel.IsVisible && shell.IsCreateGroupOpen && confirmSubmits == 0, "Esc confirmed or closed the form");
+            shell.CreateGroup.SetOutsideRootConfirmation(confirmation);
             Drain();
-            Assert(confirmSubmits == 1, "Confirming CreateGroup via 确认并创建 did not execute SubmitCommand");
+            Click(view.ConfirmCreate);
+            Assert(confirmSubmits == 1, "outside-root confirmation did not execute SubmitCommand exactly once");
             shell.CreateGroup.ClearOutsideRootConfirmation();
             shell.CreateGroup.Submit = previousSubmit;
+            host.Width = 700;
+            host.Height = 800;
             Drain();
-            Save(host, screenshots, "create-group-light.png");
-
-            WithPalette("Dark", () =>
-            {
-                Drain();
-                var darkAccent = (Brush)Application.Current.FindResource("Brush.AccentStrong");
-                Assert(Equals(submitBtn.Background, darkAccent),
-                    "CreateGroup primary CTA did not adapt in Dark theme");
-                Save(host, screenshots, "create-group-dark.png");
-            });
-
-            host.Width = 440;
-            host.Height = 540;
+            Save(host, screenshots, "create-group-700.png");
+            host.Width = 570;
+            host.Height = 665;
             Drain();
-            AssertCaption(host, "新建会话", "Chat");
-            var submitBottom = submitBtn.TranslatePoint(new Point(0, submitBtn.ActualHeight), view).Y;
-            Assert(submitBottom <= view.ActualHeight + 1,
-                $"CreateGroup submit button clipped in narrow window (bottom={submitBottom:0.#}, height={view.ActualHeight:0.#})");
+            Assert(view.ChooseButton.IsVisible && !view.RosterPane.IsVisible && submitBtn.IsVisible, "compact form is clipped");
             Save(host, screenshots, "create-group-narrow.png");
+            Click(view.ChooseButton);
+            Assert(view.RosterPane.IsVisible && !view.FormPane.IsVisible, "compact friends entry did not open");
+            Escape();
+            Assert(view.FormPane.IsVisible && shell.IsCreateGroupOpen, "back from compact selection closed the form");
+            Click(view.CloseButton);
+            Assert(!shell.IsCreateGroupOpen && host.CreateGroupSurface is null, "manual close left the popup active");
+            OpenCard(launch);
+            Escape();
+            Assert(!shell.IsCreateGroupOpen && host.CreateGroupSurface is null, "Esc left the popup active");
+            Console.WriteLine("PASS: conversation popup, directory drafts, theme, selection, confirmation and compact layout");
         }
         finally
         {
-            host.ForceClose();
+            host.Close();
+            shell.Shutdown();
             Drain();
         }
     }
@@ -588,6 +620,12 @@ internal static class SecondaryWindowsChecks
             Click(FindDescendants<Button>(list).First(b => b.Name == "EditFriend" && b.DataContext == list.Items[1]));
             Assert(name.Text == "哈基米" && shell.EditFriend.AgentId == ((MemberViewModel)list.Items[1]).AgentId, "pencil selected the wrong friend");
             name.Text = "测试草稿";
+            var startChat = FindDescendants<Button>(list).First(b => b.Command == shell.OpenCreateGroupForFriendCommand && b.DataContext == list.Items[0]);
+            Click(startChat);
+            Until(() => main.CreateGroupSurface is { IsVisible: true });
+            Assert(shell.CreateGroup.Name == "Codex" && !popup.IsEnabled, "new conversation did not use the clicked friend");
+            PressKey(Key.Escape);
+            Assert(main.CreateGroupSurface is null && popup.IsEnabled && name.Text == "测试草稿", "closing new conversation discarded the underlying friend draft");
             Click(FindDescendants<Button>(list).First(b => b.Name == "SelectFriend" && b.DataContext == list.Items[0]));
             Assert(popup.Discard.IsVisible && name.Text == "测试草稿", "row switch lost unsaved profile");
             PressKey(Key.Escape);
@@ -1283,18 +1321,33 @@ internal static class SecondaryWindowsChecks
     private static CounterValue Counter(long value) =>
         new() { Value = value, Quality = MetricQuality.Reported, Source = "synthetic.test" };
 
-    private static MainWindowViewModel CreateShell(params MemberViewModel[] friends)
+    private static MainWindowViewModel CreateShell(params MemberViewModel[] friends) => CreateShell([], friends);
+
+    private static MainWindowViewModel CreateShell(IReadOnlyList<ConnectorView> connectors, params MemberViewModel[] friends)
     {
+        var team = new TeamView { TeamId = Guid.NewGuid(), Name = "Demo", CreatedAt = DateTimeOffset.UtcNow };
         var admin = ContextMenuServiceProxy.Make<IAdminService>((method, _) => method.Name switch
         {
-            nameof(IAdminService.GetTeamConnectorsAsync) => Task.FromResult(new ConnectorsResult { Connectors = [] }),
+            nameof(IAdminService.GetTeamConnectorsAsync) => Task.FromResult(new ConnectorsResult { Connectors = connectors.ToArray() }),
+            nameof(IAdminService.GetTeamAgentsAsync) => Task.FromResult(new AgentsResult
+            {
+                Agents = friends.Select(f => new AgentAdminView
+                {
+                    AgentId = f.AgentId!.Value, TeamId = team.TeamId, Name = f.Name, Role = "developer", Version = 1,
+                    Responsibilities = "", Permissions = [], Archived = false,
+                    ActiveConnectorCount = connectors.Count(c => c.AgentId == f.AgentId),
+                    ConnectorLastSeenAt = DateTimeOffset.UtcNow,
+                    DefaultConnectorId = connectors.FirstOrDefault(c => c.AgentId == f.AgentId)?.ConnectorId
+                }).ToArray()
+            }),
             nameof(IAdminService.GetTeamRolesAsync) => Task.FromResult(new TeamRolesResult { Roles = [] }),
-            nameof(IAdminService.GetTeamsAsync) => Task.FromResult(new TeamsResult { Teams = [] }),
+            nameof(IAdminService.GetTeamsAsync) => Task.FromResult(new TeamsResult { Teams = connectors.Count > 0 ? [team] : [] }),
             _ => throw new NotSupportedException(method.Name)
         });
         var shell = new MainWindowViewModel(
             new Info(),
-            ContextMenuServiceProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            ContextMenuServiceProxy.Make<IQueryService>((method, _) => method.Name == nameof(IQueryService.GetProjectsAsync)
+                ? Task.FromResult(new ProjectsResult { Projects = [] }) : throw new NotSupportedException(method.Name)),
             ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
             admin,
             ContextMenuServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),

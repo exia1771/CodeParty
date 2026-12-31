@@ -23,14 +23,13 @@ public partial class RemoteDirectoryPickerWindow : Window
         {
             Owner = owner;
         }
-        else
-        {
-            WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        }
+        WindowMonitor.PlaceIndependentWindow(this, owner);
+        Behaviors.HubWindowChrome.EnableEscapeClose(this);
 
         model.PropertyChanged += OnModelPropertyChanged;
         Loaded += (_, _) =>
         {
+            AddressBox.Focus();
             UpdateChosenPathDisplay();
             ScrollAddressToEnd(force: true);
             _ = model.LoadAsync();
@@ -52,7 +51,8 @@ public partial class RemoteDirectoryPickerWindow : Window
 
     private void OnModelPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is null or "" or nameof(RemoteDirectoryPickerViewModel.ChosenFullPath))
+        if (args.PropertyName is null or "" or nameof(RemoteDirectoryPickerViewModel.ChosenFullPath)
+            or nameof(RemoteDirectoryPickerViewModel.CanConfirm))
         {
             UpdateChosenPathDisplay();
         }
@@ -71,6 +71,7 @@ public partial class RemoteDirectoryPickerWindow : Window
 
     private void OnAddressSizeChanged(object sender, SizeChangedEventArgs args)
     {
+        UpdateChosenPathDisplay();
         if (!AddressBox.IsKeyboardFocused)
         {
             ScrollAddressToEnd(force: false);
@@ -82,7 +83,7 @@ public partial class RemoteDirectoryPickerWindow : Window
         if (!IsLoaded) return;
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
-            if (!force && AddressBox.IsKeyboardFocused) return;
+            if (model.HasCompletion || !force && AddressBox.IsKeyboardFocused) return;
             if (AddressBox.IsKeyboardFocused)
             {
                 AddressBox.CaretIndex = AddressBox.Text?.Length ?? 0;
@@ -99,12 +100,15 @@ public partial class RemoteDirectoryPickerWindow : Window
         if (string.IsNullOrEmpty(full))
         {
             ChosenPathText.Text = string.Empty;
+            ChosenPathHost.Visibility = Visibility.Collapsed;
             return;
         }
 
-        // Reserve icon width (14 + 7 margin) inside ChosenPathHost; fall back cleanly before layout.
-        var available = ChosenPathHost.ActualWidth > 24 ? ChosenPathHost.ActualWidth - 24 : 260;
+        // The address is already visible. Reserve a second line only for a different selection or a long path.
+        var available = Math.Max(80, AddressBox.ActualWidth - 26);
         ChosenPathText.Text = TrimPathStart(full, available, ChosenPathText);
+        ChosenPathHost.Visibility = model.CanConfirm && (model.SelectedEntry is not null && !model.HasCompletion || ChosenPathText.Text != full)
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 
     internal static string TrimPathStart(string path, double maxWidth, TextBlock target)
@@ -156,6 +160,25 @@ public partial class RemoteDirectoryPickerWindow : Window
         {
             CloseRootPickerPopup(restoreToButton: true);
             args.Handled = true;
+            return;
+        }
+        var key = args.Key == Key.System ? args.SystemKey : args.Key;
+        if (key == Key.Up && Keyboard.Modifiers == ModifierKeys.Alt)
+        {
+            args.Handled = true;
+            AddressBox.Focus();
+            _ = model.GoUpAsync();
+        }
+        else if (key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            args.Handled = true;
+            if (!args.IsRepeat) OnConfirmClick(sender, args);
+        }
+        else if (key == Key.Escape && model.HasCompletion)
+        {
+            args.Handled = model.RevertAddressInput();
+            AddressBox.Focus();
+            ScrollAddressToEnd(true);
         }
     }
 
@@ -283,16 +306,11 @@ public partial class RemoteDirectoryPickerWindow : Window
         return null;
     }
 
-    private void OnConfirmClick(object sender, RoutedEventArgs args)
+    private async void OnConfirmClick(object sender, RoutedEventArgs args)
     {
-        if (!model.CanConfirm)
-        {
-            return;
-        }
-
-        SelectedPath = model.ChosenFullPath;
+        if (await model.ConfirmPathAsync() is not { } path || !IsVisible) return;
+        SelectedPath = path;
         DialogResult = true;
-        Close();
     }
 
     private void OnDirectoryItemDoubleClick(object sender, MouseButtonEventArgs args)
@@ -300,32 +318,66 @@ public partial class RemoteDirectoryPickerWindow : Window
         if (sender is ListBoxItem { DataContext: ReceiverDirectoryEntry entry })
         {
             args.Handled = true;
+            AddressBox.Focus();
             _ = model.EnterEntryAsync(entry);
         }
     }
 
+    private void OnOpenDirectoryClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button { DataContext: ReceiverDirectoryEntry entry })
+        {
+            AddressBox.Focus();
+            _ = model.EnterEntryAsync(entry);
+        }
+    }
+
+    private void OnPreviewEntryLoaded(object sender, RoutedEventArgs args) => UpdatePreview((TextBlock)sender);
+
+    private void OnPreviewEntryChanged(object sender, DependencyPropertyChangedEventArgs args) => UpdatePreview((TextBlock)sender);
+
+    private void UpdatePreview(TextBlock text)
+    {
+        text.Text = text.DataContext is ReceiverDirectoryEntry entry ? model.PreviewOf(entry) : null;
+        text.Visibility = string.IsNullOrEmpty(text.Text) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private void OnDirectoryKeyDown(object sender, KeyEventArgs args)
     {
-        if (args.Key == Key.Enter && DirectoryList.SelectedItem is ReceiverDirectoryEntry entry)
+        if (args.Key is Key.Enter or Key.Right && DirectoryList.SelectedItem is ReceiverDirectoryEntry entry)
         {
             args.Handled = true;
+            AddressBox.Focus();
             _ = model.EnterEntryAsync(entry);
         }
     }
 
     private void OnAddressPreviewKeyDown(object sender, KeyEventArgs args)
     {
-        if (args.Key == Key.Enter)
+        if (Keyboard.Modifiers != ModifierKeys.None) return;
+        if (args.Key is Key.Up or Key.Down)
         {
-            // Intercept before ConfirmButton (IsDefault=True) so Enter navigates to the typed/pasted path.
             args.Handled = true;
-            _ = model.NavigateToAddressAsync();
+            if (model.CompleteAddress(args.Key == Key.Down ? 1 : -1))
+            {
+                var start = model.CompletionStart;
+                AddressBox.Select(start, AddressBox.Text.Length - start);
+                AddressBox.ScrollToHorizontalOffset(double.MaxValue);
+                DirectoryList.ScrollIntoView(model.SelectedEntry);
+            }
             return;
         }
 
+        if (args.Key == Key.Enter || model.HasCompletion && args.Key is Key.Right or Key.Tab)
+        {
+            args.Handled = true;
+            _ = model.EnterAddressAsync();
+            return;
+        }
         if (args.Key == Key.Escape && model.RevertAddressInput())
         {
             args.Handled = true;
+            ScrollAddressToEnd(true);
         }
     }
 }

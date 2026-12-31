@@ -736,10 +736,23 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--remote-picker-only"))
+            {
+                RemoteDirectoryPickerChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--friend-receivers-only"))
             {
                 FriendReceiversChecks.Run(output);
                 FriendModelSettingsChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--create-popup-only"))
+            {
+                CreateGroupPlacementChecks.Run();
+                SecondaryWindowsChecks.CheckCreateGroupDialog(output);
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }

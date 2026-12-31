@@ -420,7 +420,7 @@ internal static class FriendReceiversChecks
         create.Choices[0].ApplyRemotePickedWorkspace(create.Choices[0].SelectedConnector!.ConnectorId, "/home/dev/code-party");
 
         var view = new CreateGroupDialog();
-        var host = new DialogHostWindow(null, "新建会话", view, new CreateGroupDialogHost(create), 620, 720, 440, 420)
+        var host = new DialogHostWindow(null, "新建会话", view, new CreateGroupDialogHost(create), 960, 720, 440, 420)
         {
             ShowActivated = false,
             ShowInTaskbar = false
@@ -448,8 +448,8 @@ internal static class FriendReceiversChecks
                 && footerLock.IsVisible && footerLock.Text == Loc.T("Shell.0160"),
                 $"CreateGroup header/footer theme metadata mismatch (count='{selectedCount.Text}', hidden='{hiddenNotice.Text}', lock='{footerLock.Text}')");
 
-            // 3. Per-row inline browse button is icon-only (FolderOpen) with BrowseButtonText ToolTip & Shell.0172 accessible name; WorkspaceHint renders as Caption below input.
-            var list = (ItemsControl)view.FindName("FriendChoicesList");
+            // 3. Per-row inline browse button is icon-only (FolderOpen) with BrowseButtonText ToolTip & Shell.0172 accessible name; the full hint remains available to assistive technology.
+            var list = (ItemsControl)view.FindName("WorkspaceList");
             var rowBrowseButtons = Descendants<Button>(list).Where(b => b.Name == "BrowseMemberWorkspaceButton" && b.IsVisible).ToArray();
             Assert(rowBrowseButtons.Length == 1, $"expected 1 visible per-row browse button for 1 selected friend, got {rowBrowseButtons.Length}");
             var rowBrowseBtn = rowBrowseButtons[0];
@@ -458,15 +458,12 @@ internal static class FriendReceiversChecks
                 && Equals(rowBrowseBtn.ToolTip, create.Choices[0].BrowseButtonText)
                 && AutomationProperties.GetName(rowBrowseBtn) == Loc.F("Shell.0172", friendA.Name),
                 "per-row BrowseMemberWorkspaceButton did not switch to icon-only FolderOpen or lost ToolTip/AutomationName");
-            var hintTexts = Descendants<TextBlock>(list).Where(t => t.Name == "WorkspaceHintText" && t.IsVisible).ToArray();
-            Assert(hintTexts.Length == 1 && hintTexts[0].Text == create.Choices[0].WorkspaceHint,
-                "WorkspaceHint did not render as visible caption below selected friend's workspace input");
-
-            // Unchecked row dims avatar and receiver selector; selecting second friend updates count to 2.
-            var unselectedAvatar = Descendants<Avatar>(list).Last();
-            var unselectedCombo = Descendants<ComboBox>(list).Last();
-            Assert(unselectedAvatar.Opacity < 0.9 && unselectedCombo.Opacity < 0.9,
-                $"unchecked friend row did not dim avatar ({unselectedAvatar.Opacity}) or receiver selector ({unselectedCombo.Opacity})");
+            var field = Descendants<TextBox>(list).Single(t => t.Name == "MemberWorkspaceBox");
+            Assert(AutomationProperties.GetHelpText(field) == create.Choices[0].WorkspaceHint && Equals(field.ToolTip, create.Choices[0].WorkspaceHint),
+                "the compact workspace field lost its full hint");
+            var roster = (ItemsControl)view.FindName("FriendChoicesList");
+            Assert(Descendants<CheckBox>(roster).Count(b => b.IsChecked == false) == 1 && list.Items.Count == 1,
+                "the unselected friend must stay in the roster without a receiver row");
 
             create.Choices[1].IsSelected = true;
             Drain();
@@ -1889,76 +1886,35 @@ internal static class FriendReceiversChecks
             shell.IsSettingsOpen = false;
             Drain();
 
-            // A normal form is non-modal: the main chat stays usable, minimization and re-opening preserve the same draft,
-            // and Esc still closes cleanly without re-entrant Close().
+            // Reopening the main-window card returns to the same draft, including updated receiver capabilities.
             var friend = new MemberViewModel("目录验证", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []) { AgentId = f.Agent, Version = 1 };
             f.AddExisting(f.Agent, "远端", null, isOnline: true, canInvite: true);
             var originalConnector = f.Connectors.Single();
             shell.CreateGroup.Offer([friend], [originalConnector]);
             shell.CreateGroup.Choices[0].WorkspacePath = "/work/manual";
-            Exception? createCheckError = null;
-            var createModelessVerified = false;
-            mainWindow.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
-            {
-                try
-                {
-                    var host = mainWindow.OwnedWindows.OfType<DialogHostWindow>().FirstOrDefault(w => w.Title == "新建会话");
-                    Assert(host is { IsVisible: true, ResizeMode: ResizeMode.CanResize, SizeToContent: SizeToContent.Manual },
-                        "CreateGroup did not open in a resizable DialogHostWindow");
-                    Assert(!ComponentDispatcher.IsThreadModal, "CreateGroup must not block the main chat");
-                    var form = FindVisualChild<CreateGroupDialog>(host!)!;
-                    Assert(FindVisualChild<Button>(form, button => button.ToolTip as string == "关闭（Esc）") is null,
-                        "the create-group body duplicates window close");
-                    Assert(FindVisualChild<Button>(form, button => button.Name == "BrowseMemberWorkspaceButton" && Equals(button.ToolTip, "浏览远程目录")) is { Visibility: Visibility.Collapsed },
-                        "the form shows a browse control before the receiver has advertised roots");
-                    Assert(shell.CreateGroup.Choices[0].WorkspaceHint.Contains("尚未收到接收端的目录信息", StringComparison.Ordinal),
-                        "the form does not explain missing directory information");
-
-                    var updatedConnector = originalConnector with { ReceiverPathKind = "posix", ReceiverBrowseRoots = ["/work"] };
-                    shell.CreateGroup.Offer([friend], [updatedConnector], preserveSelection: true);
-                    host!.UpdateLayout();
-                    Assert(FindVisualChild<Button>(form, button => button.Name == "BrowseMemberWorkspaceButton" && Equals(button.ToolTip, "浏览远程目录")) is { IsVisible: true, IsEnabled: true },
-                        "the browse control does not appear when the same receiver advertises roots");
-                    Assert(shell.CreateGroup.Choices[0] is { IsSelected: true, WorkspacePath: "/work/manual" },
-                        "refresh discarded the selected member or manually entered directory");
-                    Assert(host.ShowInTaskbar, "the minimized dialog cannot be restored from the taskbar");
-                    var minimize = (Button)host.Template.FindName("MinimizeButton", host);
-                    var maximize = (Button)host.Template.FindName("MaximizeButton", host);
-                    var restore = (Button)host.Template.FindName("RestoreButton", host);
-                    Assert(minimize.IsVisible && maximize.IsVisible, "the dialog is missing the standard caption controls");
-                    SystemCommands.MaximizeWindowCommand.Execute(null, maximize);
-                    Assert(host.WindowState == WindowState.Maximized && restore.IsVisible, "the dialog cannot maximize and show Restore");
-                    SystemCommands.RestoreWindowCommand.Execute(null, restore);
-                    Assert(host.WindowState == WindowState.Normal, "the dialog cannot restore from maximized");
-                    SystemCommands.MinimizeWindowCommand.Execute(null, minimize);
-                    Assert(host.WindowState == WindowState.Minimized, "the dialog caption cannot minimize");
-                    var key = shell.CreateGroup.Key;
-                    shell.OpenCreateGroupCommand.Execute(null);
-                    Until(() => host.WindowState == WindowState.Normal);
-                    Assert(shell.IsCreateGroupOpen && !ComponentDispatcher.IsThreadModal && shell.CreateGroup.Key == key &&
-                        shell.CreateGroup.Choices[0].WorkspacePath == "/work/manual",
-                        "reopening the minimized modeless dialog lost the form or its draft");
-                    createModelessVerified = true;
-                    SendEscape(host!);
-                }
-                catch (Exception ex)
-                {
-                    createCheckError = ex;
-                    foreach (var open in mainWindow.OwnedWindows.OfType<DialogHostWindow>().ToList())
-                    {
-                        open.ForceClose();
-                    }
-                }
-            });
             shell.IsCreateGroupOpen = true;
             Drain();
-            if (createCheckError is not null)
-            {
-                throw new InvalidOperationException("CreateGroup modeless check failed: " + createCheckError.Message, createCheckError);
-            }
-
-            Assert(createModelessVerified && !shell.IsCreateGroupOpen && !ComponentDispatcher.IsThreadModal,
-                "CreateGroup modeless dialog did not verify or exit cleanly after Esc");
+            var form = mainWindow.CreateGroupSurface!;
+            Assert(form is { IsVisible: true } && !ComponentDispatcher.IsThreadModal
+                && mainWindow.FindOpenDialogWindow("create-group") is null, "new conversation must stay inside its host");
+            Assert(FindVisualChild<Button>(form, button => button.Name == "BrowseMemberWorkspaceButton") is { Visibility: Visibility.Collapsed },
+                "the form shows a browse control before the receiver has advertised roots");
+            Assert(shell.CreateGroup.Choices[0].WorkspaceHint.Contains("尚未收到接收端的目录信息", StringComparison.Ordinal),
+                "the form does not explain missing directory information");
+            var updatedConnector = originalConnector with { ReceiverPathKind = "posix", ReceiverBrowseRoots = ["/work"] };
+            shell.CreateGroup.Offer([friend], [updatedConnector], preserveSelection: true);
+            Drain();
+            Assert(FindVisualChild<Button>(form, button => button.Name == "BrowseMemberWorkspaceButton") is { IsVisible: true, IsEnabled: true },
+                "the browse control does not appear when the same receiver advertises roots");
+            var createKey = shell.CreateGroup.Key;
+            shell.OpenCreateGroupCommand.Execute(null);
+            Drain();
+            Assert(mainWindow.CreateGroupSurface == form && shell.CreateGroup.Key == createKey
+                && shell.CreateGroup.Choices[0] is { IsSelected: true, WorkspacePath: "/work/manual" },
+                "refresh or reopening discarded the selected member or manually entered directory");
+            SendEscape(mainWindow);
+            Drain();
+            Assert(!shell.IsCreateGroupOpen && mainWindow.CreateGroupSurface is null, "Esc left the creation card active");
 
             // Editing a group reached from the rail keeps that explicit target even after switching the main conversation.
             var other = new GroupViewModel("另一个群", "群聊", [Colors.SteelBlue, Colors.CadetBlue], [], new Channel())

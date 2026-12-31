@@ -34,7 +34,8 @@ public sealed class ShellLayoutStore(string dataDirectory)
         [property: JsonPropertyName("reply_thread_popup_width")] double? ReplyThreadPopupWidth = null,
         [property: JsonPropertyName("reply_thread_popup_height")] double? ReplyThreadPopupHeight = null,
         [property: JsonPropertyName("reply_thread_popup_left")] double? ReplyThreadPopupLeft = null,
-        [property: JsonPropertyName("reply_thread_popup_top")] double? ReplyThreadPopupTop = null);
+        [property: JsonPropertyName("reply_thread_popup_top")] double? ReplyThreadPopupTop = null,
+        [property: JsonPropertyName("create_group_bounds")] WindowBounds? CreateGroupBounds = null);
 
     public sealed record WindowSize(
         [property: JsonPropertyName("width")] double Width,

@@ -21,6 +21,13 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
     private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
     private readonly Guid connectorId;
     private readonly bool isWindowsPath;
+    private readonly DispatcherTimer addressDelay;
+    private readonly string homePath;
+    private IReadOnlyList<ReceiverDirectoryEntry> directory = [];
+    private readonly Dictionary<string, string> previews;
+    private string? filter;
+    private string? completionInput;
+    private bool appendSeparator;
     private CancellationTokenSource? loadCts;
     private long loadGeneration;
     private bool disposed;
@@ -46,6 +53,9 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         connectorId = connector.ConnectorId;
         ConnectorLabel = connector.Label;
         isWindowsPath = string.Equals(connector.PathKind, "windows", StringComparison.OrdinalIgnoreCase);
+        previews = new(isWindowsPath ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        addressDelay = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromMilliseconds(220) };
+        addressDelay.Tick += (_, _) => PreviewAddress();
 
         var roots = connector.BrowseRoots
             .Where(item => !string.IsNullOrWhiteSpace(item))
@@ -54,6 +64,7 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
             .ToList();
 
         Roots = roots;
+        homePath = ResolveAbsoluteStartPath(null, connector.DefaultWorkspace, roots, isWindowsPath);
         useAbsoluteMode = gateway.SupportsAbsoluteDirectoryBrowse;
         if (useAbsoluteMode)
         {
@@ -68,7 +79,8 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
 
         addressInput = CurrentFullPath;
 
-        RefreshCommand = new RelayCommand(() => _ = LoadAsync(), () => !isLoading && (useAbsoluteMode ? !string.IsNullOrWhiteSpace(currentAbsolutePath) : HasRoots));
+        RefreshCommand = new RelayCommand(() => _ = NavigateToAddressAsync(), () => !isLoading && (useAbsoluteMode ? !string.IsNullOrWhiteSpace(addressInput) : HasRoots));
+        HomeCommand = new RelayCommand(() => _ = NavigateToAddressAsync(HomeAddress), () => !string.IsNullOrEmpty(HomeAddress));
         GoUpCommand = new RelayCommand(() => _ = GoUpAsync(), () => CanGoUp);
         OpenSelectedCommand = new RelayCommand(() => _ = EnterSelectedAsync(), () => !isLoading && isDirectoryLoaded && SelectedEntry is not null);
         NavigateToAddressCommand = new RelayCommand(() => _ = NavigateToAddressAsync(), () => !isLoading);
@@ -90,6 +102,9 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
     public bool ShowsStatusLine => ShowsDirectoryList && !string.IsNullOrWhiteSpace(status);
 
     public ICommand RefreshCommand { get; }
+    public ICommand HomeCommand { get; }
+    private string? HomeAddress => useAbsoluteMode || IsInsideBrowseRoots(Roots, homePath, isWindowsPath ? "windows" : "posix")
+        ? homePath : Roots.FirstOrDefault();
     public ICommand GoUpCommand { get; }
     public ICommand OpenSelectedCommand { get; }
     public ICommand NavigateToAddressCommand { get; }
@@ -107,7 +122,7 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         {
             if (SetProperty(ref addressInput, value))
             {
-                CommandManager.InvalidateRequerySuggested();
+                AddressEdited();
             }
         }
     }
@@ -122,6 +137,9 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
                 return;
             }
 
+            CancelAddressWork();
+            filter = null;
+            appendSeparator = false;
             if (useAbsoluteMode)
             {
                 if (string.IsNullOrWhiteSpace(value))
@@ -147,31 +165,32 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         }
     }
 
-    public string RelativePath
-    {
-        get => relativePath;
-        private set
-        {
-            if (SetProperty(ref relativePath, value))
-            {
-                addressInput = CurrentFullPath;
-                OnPropertyChanged(nameof(CurrentFullPath));
-                OnPropertyChanged(nameof(ChosenFullPath));
-                OnPropertyChanged(nameof(AddressInput));
-                OnPropertyChanged(nameof(CanGoUp));
-                OnPropertyChanged(nameof(CanConfirm));
-                CommandManager.InvalidateRequerySuggested();
-            }
-        }
-    }
+    public string RelativePath => relativePath;
 
     public ReceiverDirectoryEntry? SelectedEntry
     {
         get => selectedEntry;
         set
         {
+            if (value is not null && !Entries.Contains(value)) return;
             if (SetProperty(ref selectedEntry, value))
             {
+                // Keep mouse and keyboard selection in the list in sync with the address
+                // without turning a preview into another remote navigation.
+                if (value is not null && isDirectoryLoaded && !isLoading)
+                {
+                    addressDelay.Stop();
+                    completionInput ??= addressInput;
+                    addressInput = ChosenFullPath;
+                    OnPropertyChanged(nameof(AddressInput));
+                }
+                else if (value is null && completionInput is { } original)
+                {
+                    // Deselecting a row must never leave a child in the box while confirming its parent.
+                    completionInput = null;
+                    addressInput = original;
+                    OnPropertyChanged(nameof(AddressInput));
+                }
                 OnPropertyChanged(nameof(ChosenFullPath));
                 OnPropertyChanged(nameof(CanConfirm));
                 CommandManager.InvalidateRequerySuggested();
@@ -249,11 +268,12 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         OnPropertyChanged(nameof(ShowsStatusLine));
     }
 
-    public bool CanGoUp => !isLoading && (useAbsoluteMode
+    public bool CanGoUp => !isLoading && (filter is not null || (useAbsoluteMode
         ? TryGetParentPath(currentAbsolutePath, isWindowsPath, out _)
-        : !string.IsNullOrEmpty(relativePath));
+        : !string.IsNullOrEmpty(relativePath)));
 
-    public bool CanConfirm => !isLoading && isDirectoryLoaded && string.IsNullOrWhiteSpace(error) && !string.IsNullOrWhiteSpace(ChosenFullPath);
+    public bool CanConfirm => !isLoading && isDirectoryLoaded && !HasError && (filter is null || SelectedEntry is not null)
+        && !string.IsNullOrWhiteSpace(ChosenFullPath);
 
     public string CurrentFullPath => useAbsoluteMode
         ? currentAbsolutePath
@@ -283,13 +303,135 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         }
     }
 
-    public async Task LoadAsync()
+    public bool HasCompletion => completionInput is not null;
+    public string EmptyText => filter is not null ? Loc.T("RemotePicker.NoMatches") : Loc.T("Ui.0207");
+    public int CompletionStart => completionInput is { } original && addressInput.StartsWith(original, StringComparison.OrdinalIgnoreCase)
+        ? Math.Max(original.Length, LeafStart(addressInput)) : LeafStart(addressInput);
+
+    private int LeafStart(string path) => (isWindowsPath ? path.LastIndexOfAny(['/', '\\']) : path.LastIndexOf('/')) + 1;
+
+    private bool SamePath(string a, string b) => string.Equals(a, b, isWindowsPath ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    private string WithSeparator(string path) => path.EndsWith('/') || isWindowsPath && path.EndsWith('\\')
+        ? path : path + (isWindowsPath ? "\\" : "/");
+
+    private string EntryPath(ReceiverDirectoryEntry entry) => useAbsoluteMode
+        ? JoinPath(currentAbsolutePath, ChildSegment(entry), isWindowsPath)
+        : JoinPath(selectedRoot!, entry.RelativePath, isWindowsPath);
+
+    internal string? PreviewOf(ReceiverDirectoryEntry entry) =>
+        isDirectoryLoaded ? previews.GetValueOrDefault(EntryPath(entry)) : null;
+
+    private void CancelAddressWork()
+    {
+        addressDelay.Stop();
+        completionInput = null;
+        loadGeneration++;
+        loadCts?.Cancel();
+        loadCts?.Dispose();
+        loadCts = null;
+        IsLoading = false;
+    }
+
+    // Filter a known directory without issuing requests per keystroke. Unknown parents and
+    // exact directory names are read only after the input settles.
+    private void AddressEdited()
+    {
+        if (disposed) return;
+        CancelAddressWork();
+        SelectedEntry = null;
+        Error = null;
+        filter = null;
+        var raw = CleanAddressInput(addressInput);
+        if (isDirectoryLoaded && TryNormalizeAbsoluteAddress(raw, isWindowsPath, out var path, useAbsoluteMode))
+        {
+            if (SamePath(path, CurrentFullPath))
+            {
+                ShowEntries();
+                return;
+            }
+            if (TrySplitPrefix(raw, path, out var parent, out var prefix) && SamePath(parent, CurrentFullPath))
+            {
+                filter = prefix;
+                ShowEntries();
+                if (Entries.Any(entry => SamePath(entry.Name, prefix))) addressDelay.Start();
+                return;
+            }
+        }
+        Status = Loc.T("Ui.0203");
+        IsLoading = true;
+        addressDelay.Start();
+    }
+
+    private bool TrySplitPrefix(string raw, string normalized, out string parent, out string prefix)
+    {
+        prefix = parent = string.Empty;
+        var windows = isWindowsPath || !normalized.StartsWith('/');
+        if (raw.EndsWith('/') || windows && raw.EndsWith('\\')
+            || !TryGetParentPath(normalized, windows, out parent)
+            || !useAbsoluteMode && MatchInitialRoot(Roots, parent, isWindowsPath, out _) is null) return false;
+        prefix = normalized[(normalized.LastIndexOf(windows ? '\\' : '/') + 1)..];
+        return prefix.Length > 0;
+    }
+
+    private void PreviewAddress()
+    {
+        addressDelay.Stop();
+        if (disposed) return;
+        var raw = CleanAddressInput(addressInput);
+        if (filter is null && TryNormalizeAbsoluteAddress(raw, isWindowsPath, out var path, useAbsoluteMode)
+            && TrySplitPrefix(raw, path, out var parent, out var prefix))
+        {
+            _ = NavigateCore(parent, prefix, addressInput);
+            return;
+        }
+        _ = NavigateCore(raw, typed: addressInput);
+    }
+
+    public bool CompleteAddress(int delta)
+    {
+        if (isLoading || HasError || !isDirectoryLoaded || Entries.Count == 0) return false;
+        var index = SelectedEntry is null ? (delta > 0 ? -1 : 0) : Entries.IndexOf(SelectedEntry);
+        SelectedEntry = Entries[(index + delta + Entries.Count) % Entries.Count];
+        return true;
+    }
+
+    public Task EnterAddressAsync()
+    {
+        if (SelectedEntry is { } selected) return EnterEntryAsync(selected);
+        if (filter is not null && !IsLoading && Entries.Count > 0)
+            return EnterEntryAsync(Entries.FirstOrDefault(entry => SamePath(entry.Name, filter)) ?? Entries[0]);
+        return NavigateToAddressAsync();
+    }
+
+    // The caller trusts a path returned by the picker. Resolve a highlighted child before
+    // returning it so a denied, moved or aliased directory never bypasses receiver validation.
+    internal async Task<string?> ConfirmPathAsync()
+    {
+        if (!CanConfirm || disposed) return null;
+        if (SelectedEntry is { } entry)
+        {
+            var wasAbsolute = useAbsoluteMode;
+            var load = EnterEntryAsync(entry);
+            var generation = loadGeneration;
+            await load;
+            // A legacy fallback may have opened a completely different published root.
+            // Display it for a fresh choice, but never accept it on the original click.
+            if (disposed || generation != loadGeneration || wasAbsolute != useAbsoluteMode || !CanConfirm) return null;
+        }
+        return ChosenFullPath;
+    }
+
+    public Task LoadAsync() => LoadDirectoryAsync();
+
+    private async Task LoadDirectoryAsync(string? typed = null)
     {
         if (disposed)
         {
             return;
         }
 
+        CancelAddressWork();
         if (useAbsoluteMode)
         {
             if (string.IsNullOrWhiteSpace(currentAbsolutePath))
@@ -321,8 +463,6 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         }
 
         var generation = ++loadGeneration;
-        loadCts?.Cancel();
-        loadCts?.Dispose();
         var cts = new CancellationTokenSource();
         loadCts = cts;
 
@@ -342,6 +482,7 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         });
 
         bool IsCurrent() => !disposed && !cts.IsCancellationRequested && generation == loadGeneration && ReferenceEquals(loadCts, cts);
+        void ApplyIfCurrent(Action action) => RunOnUi(() => { if (IsCurrent()) action(); });
 
         try
         {
@@ -360,9 +501,10 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
             {
                 var fallbackRoot = MatchInitialRoot(Roots, targetAbsolute, isWindowsPath, out var fallbackRelative)
                     ?? Roots.FirstOrDefault();
-                RunOnUi(() =>
+                ApplyIfCurrent(() =>
                 {
                     useAbsoluteMode = false;
+                    filter = null;
                     selectedRoot = fallbackRoot;
                     relativePath = fallbackRoot is not null ? fallbackRelative : string.Empty;
                     addressInput = CurrentFullPath;
@@ -371,7 +513,7 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
 
                 if (fallbackRoot is null)
                 {
-                    RunOnUi(() => ApplyLoadFailure(Loc.T("Ui.0204")));
+                    ApplyIfCurrent(() => ApplyLoadFailure(Loc.T("Ui.0204")));
                     return;
                 }
 
@@ -384,11 +526,11 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
                     return;
                 }
 
-                RunOnUi(() => ApplyDirectoryResult(legacyView.Entries, legacyView.ErrorCode, legacyView.State, legacyView.Truncated, legacyView.CanonicalPath, absolute: false));
+                ApplyIfCurrent(() => ApplyDirectoryResult(legacyView, null));
                 return;
             }
 
-            RunOnUi(() => ApplyDirectoryResult(view.Entries, view.ErrorCode, view.State, view.Truncated, view.CanonicalPath, absolute: requestedAbsolute));
+            ApplyIfCurrent(() => ApplyDirectoryResult(view, typed));
         }
         catch (OperationCanceledException) when (disposed || cts.IsCancellationRequested)
         {
@@ -399,21 +541,21 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         {
             if (IsCurrent())
             {
-                RunOnUi(() => ApplyLoadFailure(Loc.T("Ui.0205")));
+                ApplyIfCurrent(() => ApplyLoadFailure(Loc.T("Ui.0205")));
             }
         }
         catch (Exception exception)
         {
             if (IsCurrent())
             {
-                RunOnUi(() => ApplyLoadFailure(UiError.From(exception).Message));
+                ApplyIfCurrent(() => ApplyLoadFailure(UiError.From(exception).Message));
             }
         }
         finally
         {
             if (IsCurrent())
             {
-                RunOnUi(() => IsLoading = false);
+                ApplyIfCurrent(() => IsLoading = false);
             }
         }
     }
@@ -440,79 +582,57 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         Status = Loc.T("Ui.0206");
     }
 
-    private void ApplyDirectoryResult(
-        IReadOnlyList<ReceiverDirectoryEntry> entries,
-        string? errorCode,
-        string? state,
-        bool truncated,
-        string? canonicalPath,
-        bool absolute)
+    private void ApplyDirectoryResult(ReceiverDirectoryView view, string? typed)
     {
-        Entries.Clear();
-        var isReady = string.Equals(state, "ready", StringComparison.OrdinalIgnoreCase)
-            && string.IsNullOrWhiteSpace(errorCode);
-        if (!isReady)
+        if (!string.Equals(view.State, "ready", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(view.ErrorCode))
         {
-            IsDirectoryLoaded = false;
-            IsTruncated = false;
-            Error = DescribeErrorCode(errorCode);
-            Status = Loc.T("Ui.0206");
-            OnPropertyChanged(nameof(HasEntries));
-            RaiseDisplayStates();
+            ApplyLoadFailure(DescribeErrorCode(view.ErrorCode));
             return;
         }
 
-        if (absolute && !string.IsNullOrWhiteSpace(canonicalPath))
+        if (useAbsoluteMode && !string.IsNullOrWhiteSpace(view.CanonicalPath))
         {
-            // Keep receiver's CanonicalPath verbatim so valid leading/trailing spaces in directory names are preserved.
-            currentAbsolutePath = canonicalPath;
+            // Keep canonical paths verbatim, including legal spaces in POSIX names.
+            currentAbsolutePath = view.CanonicalPath;
             selectedRoot = FindExactRootMatch(Roots, currentAbsolutePath, isWindowsPath);
-            addressInput = currentAbsolutePath;
-            OnPropertyChanged(nameof(SelectedRoot));
-            OnPropertyChanged(nameof(CurrentFullPath));
-            OnPropertyChanged(nameof(ChosenFullPath));
-            OnPropertyChanged(nameof(AddressInput));
-            OnPropertyChanged(nameof(CanGoUp));
         }
 
-        foreach (var entry in entries)
+        directory = view.Entries;
+        IsTruncated = view.Truncated;
+        previews[CurrentFullPath] = directory.Count == 0 ? Loc.T("RemotePicker.Empty")
+            : string.Join(" · ", directory.Take(3).Select(entry => entry.Name)) + (directory.Count > 3 || IsTruncated ? " …" : "");
+        if (filter is not null && typed is not null && directory.Any(entry => SamePath(entry.Name, filter)))
         {
-            Entries.Add(entry);
+            _ = NavigateCore(typed, typed: typed);
+            return;
         }
 
-        IsTruncated = truncated;
+        addressInput = typed ?? (appendSeparator ? WithSeparator(CurrentFullPath) : CurrentFullPath);
         Error = null;
         IsDirectoryLoaded = true;
+        RaiseNavigationProperties();
+        ShowEntries();
+    }
+
+    private void ShowEntries()
+    {
+        Entries.Clear();
+        foreach (var entry in directory)
+            if (filter is null || entry.Name.StartsWith(filter, StringComparison.OrdinalIgnoreCase)) Entries.Add(entry);
+        OnPropertyChanged(nameof(EmptyText));
         OnPropertyChanged(nameof(HasEntries));
+        OnPropertyChanged(nameof(CanConfirm));
+        OnPropertyChanged(nameof(CanGoUp));
         RaiseDisplayStates();
-        Status = Entries.Count == 0
-            ? Loc.T("Ui.0207")
-            : truncated
-                ? Loc.F("Ui.0208", Entries.Count)
-                : Loc.F("Ui.0209", Entries.Count);
+        Status = Entries.Count == 0 ? EmptyText
+            : IsTruncated ? Loc.F("Ui.0208", Entries.Count) : Loc.F("Ui.0209", Entries.Count);
+        CommandManager.InvalidateRequerySuggested();
     }
 
     public Task EnterEntryAsync(ReceiverDirectoryEntry entry)
     {
-        if (isLoading)
-        {
-            return Task.CompletedTask;
-        }
-
-        if (useAbsoluteMode)
-        {
-            currentAbsolutePath = JoinPath(currentAbsolutePath, ChildSegment(entry), isWindowsPath);
-            selectedRoot = FindExactRootMatch(Roots, currentAbsolutePath, isWindowsPath);
-            selectedEntry = null;
-            isDirectoryLoaded = false;
-            addressInput = CurrentFullPath;
-            RaiseNavigationProperties();
-            return LoadAsync();
-        }
-
-        RelativePath = entry.RelativePath.Trim('/');
-        SelectedEntry = null;
-        return LoadAsync();
+        if (isLoading || !IsDirectoryLoaded || !Entries.Contains(entry)) return Task.CompletedTask;
+        return NavigateCore(EntryPath(entry), trailing: true);
     }
 
     public Task EnterSelectedAsync() =>
@@ -520,32 +640,10 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
 
     public Task GoUpAsync()
     {
-        if (!CanGoUp)
-        {
-            return Task.CompletedTask;
-        }
-
-        if (useAbsoluteMode)
-        {
-            if (!TryGetParentPath(currentAbsolutePath, isWindowsPath, out var parent))
-            {
-                return Task.CompletedTask;
-            }
-
-            currentAbsolutePath = parent;
-            selectedRoot = FindExactRootMatch(Roots, currentAbsolutePath, isWindowsPath);
-            selectedEntry = null;
-            isDirectoryLoaded = false;
-            addressInput = CurrentFullPath;
-            RaiseNavigationProperties();
-            return LoadAsync();
-        }
-
-        var trimmed = relativePath.Trim('/');
-        var slash = trimmed.LastIndexOf('/');
-        RelativePath = slash > 0 ? trimmed[..slash] : string.Empty;
-        SelectedEntry = null;
-        return LoadAsync();
+        if (!CanGoUp) return Task.CompletedTask;
+        if (filter is not null) return NavigateCore(CurrentFullPath, trailing: true);
+        return TryGetParentPath(CurrentFullPath, isWindowsPath, out var parent)
+            ? NavigateCore(parent, trailing: true) : Task.CompletedTask;
     }
 
     /// <summary>
@@ -553,14 +651,13 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
     /// In absolute-browse mode, any valid absolute path (including outside published roots) is sent to the receiver;
     /// in legacy mode, targets resolve against published roots.
     /// </summary>
-    public Task NavigateToAddressAsync(string? rawInput = null)
-    {
-        if (disposed)
-        {
-            return Task.CompletedTask;
-        }
+    public Task NavigateToAddressAsync(string? rawInput = null) => NavigateCore(rawInput ?? addressInput);
 
-        var candidate = CleanAddressInput(rawInput ?? addressInput);
+    private Task NavigateCore(string rawInput, string? prefix = null, string? typed = null, bool trailing = false)
+    {
+        if (disposed) return Task.CompletedTask;
+        CancelAddressWork();
+        var candidate = CleanAddressInput(rawInput);
         if (candidate.Length == 0)
         {
             Error = Loc.T("Ui.0210");
@@ -569,11 +666,7 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
 
         if (!TryNormalizeAbsoluteAddress(candidate, isWindowsPath, out var normalized, allowWindowsDriveOnPosix: useAbsoluteMode))
         {
-            Error = isWindowsPath
-                ? Loc.T("Ui.0211")
-                : useAbsoluteMode
-                    ? Loc.T("Ui.0212")
-                    : Loc.T("Ui.0213");
+            Error = isWindowsPath ? Loc.T("Ui.0211") : useAbsoluteMode ? Loc.T("Ui.0212") : Loc.T("Ui.0213");
             return Task.CompletedTask;
         }
 
@@ -581,47 +674,54 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         {
             currentAbsolutePath = normalized;
             selectedRoot = FindExactRootMatch(Roots, currentAbsolutePath, isWindowsPath);
-            selectedEntry = null;
-            isDirectoryLoaded = false;
-            addressInput = CurrentFullPath;
-            RaiseNavigationProperties();
-            return LoadAsync();
         }
-
-        var matchedRoot = MatchInitialRoot(Roots, normalized, isWindowsPath, out var nextRelative);
-        if (matchedRoot is null)
+        else
         {
-            Error = HasRoots
-                ? Loc.T("Ui.0214")
-                : Loc.T("Ui.0215");
-            return Task.CompletedTask;
+            var matchedRoot = MatchInitialRoot(Roots, normalized, isWindowsPath, out var nextRelative);
+            if (matchedRoot is null)
+            {
+                Error = HasRoots ? Loc.T("Ui.0214") : Loc.T("Ui.0215");
+                return Task.CompletedTask;
+            }
+            selectedRoot = matchedRoot;
+            relativePath = nextRelative;
         }
 
-        selectedRoot = matchedRoot;
-        relativePath = nextRelative;
+        filter = prefix;
+        appendSeparator = trailing;
         selectedEntry = null;
         isDirectoryLoaded = false;
-        addressInput = CurrentFullPath;
+        addressInput = typed ?? (trailing ? WithSeparator(CurrentFullPath) : CurrentFullPath);
         RaiseNavigationProperties();
-        return LoadAsync();
+        return LoadDirectoryAsync(typed);
     }
 
     /// <summary>Restores the editable address bar to the currently loaded path (used on Esc while editing).</summary>
     public bool RevertAddressInput()
     {
-        var changed = !string.Equals(addressInput, CurrentFullPath, StringComparison.Ordinal);
-        if (changed)
+        if (completionInput is { } original)
         {
-            AddressInput = CurrentFullPath;
-        }
-
-        if (isDirectoryLoaded && !string.IsNullOrWhiteSpace(error))
-        {
-            Error = null;
+            completionInput = null;
+            SelectedEntry = null;
+            addressInput = original;
+            OnPropertyChanged(nameof(AddressInput));
             return true;
         }
 
-        return changed;
+        var settled = appendSeparator ? WithSeparator(CurrentFullPath) : CurrentFullPath;
+        if (addressInput == settled && !(isDirectoryLoaded && HasError)) return false;
+        CancelAddressWork();
+        filter = null;
+        addressInput = settled;
+        SelectedEntry = null;
+        OnPropertyChanged(nameof(AddressInput));
+        if (isDirectoryLoaded)
+        {
+            Error = null;
+            ShowEntries();
+        }
+        else _ = LoadAsync();
+        return true;
     }
 
     public void Dispose()
@@ -632,10 +732,7 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         }
 
         disposed = true;
-        loadGeneration++;
-        loadCts?.Cancel();
-        loadCts?.Dispose();
-        loadCts = null;
+        CancelAddressWork();
     }
 
     private void RaiseNavigationProperties()

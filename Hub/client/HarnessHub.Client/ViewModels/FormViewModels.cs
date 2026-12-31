@@ -91,6 +91,7 @@ public sealed class ConnectorOption
         var metadata = ConnectorContractFields.Read(connector);
         ConnectorId = connector.ConnectorId;
         Label = ConnectorContractFields.ShortLabel(connector, metadata);
+        DeviceName = ConnectorContractFields.PreferredName(connector, metadata);
         DefaultWorkspace = ConnectorContractFields.EffectiveDefaultWorkspace(connector, metadata);
         PathKind = metadata.ReceiverPathKind;
         PathKindLabel = ConnectorContractFields.PathKindLabel(metadata.ReceiverPathKind);
@@ -103,6 +104,7 @@ public sealed class ConnectorOption
     public ConnectorView Connector { get; }
     public Guid ConnectorId { get; }
     public string Label { get; }
+    public string DeviceName { get; }
     public string? DefaultWorkspace { get; }
     public string? PathKind { get; }
     public string? PathKindLabel { get; }
@@ -194,6 +196,24 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
     private string workspacePath = string.Empty;
     private string localDefaultFolder = string.Empty;
     private bool hasCustomWorkspace;
+    // A new conversation may be comparing multiple devices. Remember typed overrides
+    // separately and reverify them when the selected receiver changes.
+    internal bool RememberWorkspaces { get; init; }
+    private readonly Dictionary<Guid, string> workspaceDrafts = [];
+    public string HarnessLabel => SelectedConnector?.Connector.HarnessName is { Length: > 0 } harness
+        ? $"{harness} {SelectedConnector.Connector.HarnessVersion}".TrimEnd() : Friend.FriendConnectionSummary;
+    public bool HasCustomWorkspace => hasCustomWorkspace;
+    public bool UsesLocalFolder => !hasCustomWorkspace && SelectedConnector?.IsLocalFolder == true && localDefaultFolder.Length > 0;
+    public string WorkspacePlaceholder => UsesLocalFolder ? localDefaultFolder : SelectedConnector?.DefaultWorkspace ?? Loc.T("Shell.CreateGroup.WorkspacePlaceholder");
+    public void ResetWorkspace() => WorkspacePath = selectedConnector?.MapLocalFolder(localDefaultFolder) ?? string.Empty;
+
+    private void NotifyWorkspace()
+    {
+        OnPropertyChanged(nameof(HasCustomWorkspace));
+        OnPropertyChanged(nameof(UsesLocalFolder));
+        OnPropertyChanged(nameof(WorkspacePlaceholder));
+        OnPropertyChanged(nameof(WorkspaceHint));
+    }
     private Guid? pickedFromRemotePickerConnectorId;
     private string? pickedFromRemotePickerPath;
 
@@ -220,7 +240,19 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
                 pickedFromRemotePickerPath = null;
             }
 
-            if (hasCustomWorkspace && string.Equals(value?.PathKind, "windows", StringComparison.OrdinalIgnoreCase)
+            if (RememberWorkspaces)
+            {
+                if (previous is not null)
+                {
+                    if (hasCustomWorkspace) workspaceDrafts[previous.ConnectorId] = workspacePath;
+                    else workspaceDrafts.Remove(previous.ConnectorId);
+                }
+                var saved = value is null ? null : workspaceDrafts.GetValueOrDefault(value.ConnectorId);
+                hasCustomWorkspace = saved is not null;
+                workspacePath = saved ?? value?.MapLocalFolder(localDefaultFolder) ?? string.Empty;
+                OnPropertyChanged(nameof(WorkspacePath));
+            }
+            else if (hasCustomWorkspace && string.Equals(value?.PathKind, "windows", StringComparison.OrdinalIgnoreCase)
                 && !IsWindowsAbsolutePath(workspacePath))
             {
                 // A POSIX manual path cannot be used by a Windows receiver; a Windows path can
@@ -236,11 +268,12 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
             }
 
             OnPropertyChanged(nameof(CanInvite));
+            OnPropertyChanged(nameof(HarnessLabel));
             OnPropertyChanged(nameof(CanBrowseWorkspace));
             OnPropertyChanged(nameof(BrowseButtonText));
             OnPropertyChanged(nameof(IsPickedFromRemoteDirectoryPicker));
             OnPropertyChanged(nameof(RequiresRemoteDirectoryVerification));
-            OnPropertyChanged(nameof(WorkspaceHint));
+            NotifyWorkspace();
             OnPropertyChanged(nameof(LocationBadge));
             OnPropertyChanged(nameof(ParticipationHint));
             SelectionStateChanged?.Invoke();
@@ -283,7 +316,7 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
                 && !(SelectedConnector is { IsLocalFolder: true } && string.Equals(trimmed, defaultPath, StringComparison.OrdinalIgnoreCase));
             OnPropertyChanged(nameof(IsPickedFromRemoteDirectoryPicker));
             OnPropertyChanged(nameof(RequiresRemoteDirectoryVerification));
-            OnPropertyChanged(nameof(WorkspaceHint));
+            NotifyWorkspace();
             SelectionStateChanged?.Invoke();
         }
     }
@@ -296,7 +329,7 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
         {
             OnPropertyChanged(nameof(IsPickedFromRemoteDirectoryPicker));
             OnPropertyChanged(nameof(RequiresRemoteDirectoryVerification));
-            OnPropertyChanged(nameof(WorkspaceHint));
+            NotifyWorkspace();
             SelectionStateChanged?.Invoke();
             return;
         }
@@ -411,7 +444,7 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
             OnPropertyChanged(nameof(WorkspacePath));
         }
 
-        OnPropertyChanged(nameof(WorkspaceHint));
+        NotifyWorkspace();
     }
 
     public void SetConnectors(IEnumerable<ConnectorView> connectors, string? localDeviceFingerprint = null, bool supportsAbsoluteDirectoryBrowse = false)
@@ -650,6 +683,8 @@ public sealed class CreateGroupViewModel : FormViewModel
     public bool HasChoices => Choices.Count > 0;
 
     public int SelectedCount => Choices.Count(choice => choice.IsSelected);
+    public string NamePlaceholder => SelectedCount == 1 ? Choices.First(row => row.IsSelected).Friend.Name : Loc.T("Shell.CreateGroup.NameHint");
+    public IEnumerable<MemberViewModel> AvatarPreview => Choices.Where(row => row.IsSelected).Take(4).Select(row => row.Friend);
 
     public string SelectedCountText => Loc.F("Shell.CreateGroup.SelectedCount", SelectedCount);
 
@@ -749,7 +784,7 @@ public sealed class CreateGroupViewModel : FormViewModel
                 continue;
             }
 
-            var choice = new FriendChoice(friend);
+            var choice = new FriendChoice(friend) { RememberWorkspaces = true };
             choice.SetConnectors(available, localDeviceFingerprint, supportsAbsoluteDirectoryBrowse);
             choice.ApplyLocalDefaultFolder(folder);
             if (previous is not null)
@@ -771,16 +806,25 @@ public sealed class CreateGroupViewModel : FormViewModel
 
         HiddenUnavailableCount = hidden;
         OnPropertyChanged(nameof(HasChoices));
-        OnPropertyChanged(nameof(SelectedCount));
-        OnPropertyChanged(nameof(SelectedCountText));
+        NotifySelection();
         CommandManager.InvalidateRequerySuggested();
     }
 
     private void OnChoiceSelectionStateChanged()
     {
         ClearOutsideRootConfirmation();
+        // Connector and path edits invalidate confirmation, but leave the chosen roster unchanged.
+        if (notifiedCount != SelectedCount) NotifySelection();
+    }
+
+    private int notifiedCount;
+    private void NotifySelection()
+    {
+        notifiedCount = SelectedCount;
         OnPropertyChanged(nameof(SelectedCount));
         OnPropertyChanged(nameof(SelectedCountText));
+        OnPropertyChanged(nameof(NamePlaceholder));
+        OnPropertyChanged(nameof(AvatarPreview));
     }
 
     public void SetError(string? message)
@@ -816,8 +860,7 @@ public sealed class CreateGroupViewModel : FormViewModel
         Name = string.Empty;
         Folder = string.Empty;
         HiddenUnavailableCount = 0;
-        OnPropertyChanged(nameof(SelectedCount));
-        OnPropertyChanged(nameof(SelectedCountText));
+        NotifySelection();
     }
 }
 

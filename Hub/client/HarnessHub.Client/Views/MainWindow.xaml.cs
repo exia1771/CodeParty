@@ -41,7 +41,6 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, string> dialogTitleKeys = new(StringComparer.Ordinal)
     {
         ["member-detail"] = "Shell.0119",
-        ["create-group"] = "Shell.0120",
         ["invite"] = "Shell.0121",
         ["group-settings"] = "Shell.0122",
         ["access"] = "Shell.0123",
@@ -567,16 +566,7 @@ public partial class MainWindow : Window
                 if (layout.RailOverlay) viewModel.IsRailExpanded = false;
                 break;
             case nameof(MainWindowViewModel.IsCreateGroupOpen):
-                SyncDialogWindow("create-group", () => viewModel.IsCreateGroupOpen, Loc.T("Shell.0120"),
-                    () =>
-                    {
-                        var view = new Shell.CreateGroupDialog();
-                        return (view, (Action)view.FocusFirst);
-                    },
-                    560, 640, 440, 420,
-                    modal: false,
-                    canClose: () => viewModel.CloseCreateGroupCommand.CanExecute(null),
-                    onUserClose: () => Execute(viewModel.CloseCreateGroupCommand));
+                SyncCreateGroup();
                 break;
             case nameof(MainWindowViewModel.IsInviteOpen):
                 SyncDialogWindow("invite", () => viewModel.IsInviteOpen, Loc.T("Shell.0121"),
@@ -849,7 +839,60 @@ public partial class MainWindow : Window
 
     /// <summary>Where focus belongs in the topmost open overlay (same order as Esc closes them); null when none is open.</summary>
     private Action? TopOverlayFocus() =>
+        CreateGroupSurface is { } create ? create.FocusFirst :
         FriendSurface is { } popup ? popup.FocusFirst : viewModel.IsSettingsOpen ? Settings.FocusClose : null;
+
+    internal Shell.CreateGroupDialog? CreateGroupSurface => CreateGroupLayer.Content as Shell.CreateGroupDialog;
+    private IInputElement? beforeCreateGroup;
+
+    private void SyncCreateGroup()
+    {
+        if (isClosed) return;
+        if (viewModel.IsCreateGroupOpen)
+        {
+            if (WindowState == WindowState.Minimized) SystemCommands.RestoreWindow(this);
+            if (!IsActive) Activate();
+            if (CreateGroupSurface is { } current)
+            {
+                current.FocusFirst();
+                return;
+            }
+            if (viewModel.IsSettingsOpen) viewModel.IsSettingsOpen = false;
+            beforeCreateGroup = Keyboard.FocusedElement;
+            Rail.CloseHoverCard(restoreFocus: false);
+            FriendsLayer.IsEnabled = false;
+            CreateGroupLayer.Content = new Shell.CreateGroupDialog(appearance);
+            CreateGroupLayer.Visibility = Visibility.Visible;
+            UpdateOverlayBackground();
+        }
+        else if (CreateGroupSurface is not null)
+        {
+            CreateGroupLayer.Visibility = Visibility.Collapsed;
+            CreateGroupLayer.Content = null;
+            FriendsLayer.IsEnabled = true;
+            UpdateOverlayBackground();
+            var target = beforeCreateGroup;
+            beforeCreateGroup = null;
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+            {
+                if (CreateGroupSurface is not null || !IsActive || isClosed) return;
+                if (target is UIElement { IsVisible: true, IsEnabled: true } element && IsAncestorOf(element)
+                    && (FriendSurface is null || FriendsLayer.IsAncestorOf(element)) && element.Focus()) return;
+                if (TopOverlayFocus() is { } focus) focus();
+                else if (viewModel.IsChatSection) ChatView.FocusComposer();
+            });
+        }
+    }
+
+    // Starting a conversation from the friends list stacks the two surfaces temporarily.
+    private void UpdateOverlayBackground()
+    {
+        var covered = FriendSurface is not null || CreateGroupSurface is not null;
+        MainSurface.IsHitTestVisible = !covered;
+        if (!covered) MainSurface.Effect = null;
+        else if (!SystemParameters.HighContrast && RenderCapability.Tier >= 0x20000)
+            MainSurface.Effect ??= new System.Windows.Media.Effects.BlurEffect { Radius = 5 };
+    }
 
     internal bool HasDetachedFriendEditor => preferredDialogOwners.ContainsKey("edit-friend")
         || pendingDialogs.Contains("edit-friend") || dialogWindows.ContainsKey("edit-friend");
@@ -870,23 +913,20 @@ public partial class MainWindow : Window
             if (viewModel.IsSettingsOpen) viewModel.IsSettingsOpen = false;
             beforeFriends = Keyboard.FocusedElement;
             Rail.CloseHoverCard(restoreFocus: false);
-            MainSurface.IsHitTestVisible = false;
-            if (!SystemParameters.HighContrast && RenderCapability.Tier >= 0x20000)
-                MainSurface.Effect = new System.Windows.Media.Effects.BlurEffect { Radius = 5 };
             FriendsLayer.Content = new Shell.FriendsPopup(this, viewModel, appearance);
             FriendsLayer.Visibility = Visibility.Visible;
+            UpdateOverlayBackground();
         }
         else if (FriendSurface is not null)
         {
             FriendsLayer.Visibility = Visibility.Collapsed;
             FriendsLayer.Content = null;
-            MainSurface.Effect = null;
-            MainSurface.IsHitTestVisible = true;
+            UpdateOverlayBackground();
             var target = beforeFriends;
             beforeFriends = null;
             Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
             {
-                if (FriendSurface is not null || !IsActive || isClosed) return;
+                if (CreateGroupSurface is not null || FriendSurface is not null || !IsActive || isClosed) return;
                 if (target is UIElement { IsVisible: true, IsEnabled: true } element && IsAncestorOf(element)) element.Focus();
                 else if (viewModel.IsChatSection) ChatView.FocusComposer();
             });
@@ -1219,6 +1259,12 @@ public partial class MainWindow : Window
     {
         if (eventArgs.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
         {
+            if (CreateGroupSurface is { } createSearch)
+            {
+                createSearch.Search();
+                eventArgs.Handled = true;
+                return;
+            }
             if (FriendSurface is { } searchPopup)
             {
                 searchPopup.Search();
@@ -1274,6 +1320,10 @@ public partial class MainWindow : Window
         {
             Execute(viewModel.CloseDeleteConfirmCommand);
         }
+        else if (CreateGroupSurface is { } create)
+        {
+            create.Escape();
+        }
         else if (FriendSurface is { } friends)
         {
             friends.Escape();
@@ -1285,10 +1335,6 @@ public partial class MainWindow : Window
         else if (viewModel.IsAccessOpen)
         {
             Execute(viewModel.CloseAccessCommand);
-        }
-        else if (viewModel.IsCreateGroupOpen)
-        {
-            Execute(viewModel.CloseCreateGroupCommand);
         }
         else if (viewModel.IsInviteOpen)
         {

@@ -36,6 +36,8 @@
 
 头像详情轮次用 `ChatChrome.Checks -- --member-turn-history-only` 验证真实弹层、分页展开、部分统计、切换好友与分支、清除历史、失败重读和旧服务回退。加 `--screenshots <绝对目录>` 导出合成数据的折叠、展开及中英文弹层截图。`--receiver-cost-only` 另验最近一轮与实时数据的区分和金额格式。
 
+新建会话使用 `ChatChrome.Checks -- --create-popup-only` 从主窗打开，检查双栏与窄窗、好友筛选、工作区草稿、根外确认、拖动和八向拉伸、位置尺寸恢复。用 `--remote-picker-only` 检查路径补全、键盘导航、输入防抖、过期结果、拒绝访问及旧接收端兼容。两组均使用合成数据，可加 `--screenshots <绝对目录>` 导出截图。
+
 好友与发现弹层用 `ChatChrome.Checks -- --friends-popup-only` 从主窗打开，验证双栏与窄窗切换、原位搜索、角色和模型下拉框、思考档位渐变、草稿保护、保存和 Esc 关闭。加 `--screenshots <绝对目录>` 可导出浅色、深色和不同速度下的合成截图。用 `--friend-receivers-only` 检查接收端配对、默认端切换和仅为新会话保存速度。
 
 好友模型设置用 `ChatChrome.Checks -- --friend-model-only` 检查资料保存、取消、部分失败重试、外部改名冲突、接收端选择、空目录、级别联动和延后回执。加 `--screenshots <绝对目录>` 导出合成数据的编辑窗口和模型面板。
