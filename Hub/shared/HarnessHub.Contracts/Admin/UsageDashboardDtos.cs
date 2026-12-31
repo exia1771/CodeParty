@@ -20,6 +20,11 @@ public record UsageDashboardQuery
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TimeZoneId { get; init; }
 
+    /// <summary>Optional calendar dates in the query time zone, intersected with From/To.</summary>
+    [JsonPropertyName("selected_dates")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<DateOnly>? SelectedDates { get; init; }
+
     [JsonPropertyName("agent_ids")]
     public IReadOnlyList<Guid>? AgentIds { get; init; }
 

@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
@@ -53,7 +54,8 @@ internal static class UsageOverviewChecks
             var bars = Chart<UniformGrid>("Bars");
             var calendarPanel = Chart<Border>("CalendarPanel");
             var pageRange = Chart<TextBlock>("PageRange");
-            var undated = Chart<TextBlock>("Undated");
+            var undated = Chart<Button>("Undated");
+            var popup = Chart<Popup>("DayPopup");
             var earlier = Chart<Button>("Earlier");
             var later = Chart<Button>("Later");
             var pager = Chart<StackPanel>("Pager");
@@ -75,7 +77,7 @@ internal static class UsageOverviewChecks
             }
 
             static ToggleButton Day(UniformGrid grid, DateOnly date) => grid.Children.OfType<ToggleButton>().Single(button =>
-                button.IsEnabled && button.ToolTip is string label && label.StartsWith($"{date:yyyy-MM-dd}", StringComparison.Ordinal));
+                button.IsEnabled && AutomationProperties.GetName(button).StartsWith($"{date:yyyy-MM-dd}", StringComparison.Ordinal));
 
             void ToggleDay(ToggleButton button, DateOnly? expected)
             {
@@ -109,11 +111,12 @@ internal static class UsageOverviewChecks
             Assert(initial.Days.Single(d => d.Date == peak.AddDays(2)) is { Value: 0m, HasRecord: true }
                 && initial.Days.First(d => d.InRange) is { Value: null, HasRecord: false },
                 "A missing date was filled with a reported zero or a recorded zero was discarded");
-            Assert(cell.ToolTip is string tip && tip.Contains("1,240,000,000", StringComparison.Ordinal)
-                && tip.Contains("98.0%", StringComparison.Ordinal) && Equals(cell.ToolTip, bar.ToolTip),
+            var tip = AutomationProperties.GetName(cell);
+            Assert(cell.ToolTip is null && bar.ToolTip is null && tip.Contains("1,240,000,000", StringComparison.Ordinal)
+                && tip.Contains("98.0%", StringComparison.Ordinal) && tip == AutomationProperties.GetName(bar),
                 "Trend and calendar should show the same exact daily values");
             cell.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
-            Assert(Equals(bar.Tag, "linked") && Equals(cell.Tag, "linked"), "Hover did not highlight both representations of a day");
+            Assert(!popup.IsOpen && Equals(bar.Tag, "linked") && Equals(cell.Tag, "linked"), "Hover did not highlight both representations of a day");
             cell.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseLeaveEvent });
             Assert(bar.Tag is null && cell.Tag is null, "Linked hover remained after leaving the calendar");
 
@@ -129,6 +132,20 @@ internal static class UsageOverviewChecks
             }
 
             ToggleDay(Day(calendar, peak), peak);
+            Drain();
+            Assert(popup.IsOpen && ReferenceEquals(popup.PlacementTarget, cell)
+                && popup.DataContext is UsageActivityDay { Facts.Length: 4 } detail
+                && detail.Facts.Select(f => f.Icon).Distinct().Count() == 4
+                && detail.Facts[0].Value == "1,240,000,000" && detail.Facts[3].Value == "98.0%",
+                "Clicking a day must show the exact date metrics and four distinct icons");
+            if (screenshots is not null)
+            {
+                SaveWindow((FrameworkElement)popup.Child, screenshots, "usage-day-popup.png");
+                SaveWindow(window, screenshots, "usage-day-selection.png", popup);
+            }
+            PopupEscapeChecks.Press(cell);
+            Drain();
+            Assert(!popup.IsOpen && vm.LedgerDay == peak && window.IsVisible, "Escape must dismiss the popup before the selection");
             Assert(Day(bars, peak).IsChecked == true && Day(calendar, peak).IsTabStop
                 && vm.LedgerTotal is { Tokens: 1_240_000_000L, TurnsText: "168" } && vm.IsLast30Days,
                 "The calendar did not select the matching bar, query its day and retain the original scope");
@@ -172,10 +189,14 @@ internal static class UsageOverviewChecks
             var latest = vm.GetActivityPage(0)!;
             var recentRange = pageRange.Text;
             Assert(earlier.IsEnabled && !later.IsEnabled && !string.IsNullOrEmpty(recentRange)
-                && Day(calendar, latest.End).IsVisible && undated.IsVisible && undated.ToolTip is string details
+                && Day(calendar, latest.End).IsVisible && undated.IsVisible && undated.ToolTip is null && AutomationProperties.GetName(undated) is string details
                 && details.Contains(Loc.T("Usage.0237"), StringComparison.Ordinal) && details.Contains("100,000,000", StringComparison.Ordinal),
                 "History must open at the latest day and keep non-dated usage outside the calendar");
+            Invoke(undated);
+            Assert(popup.IsOpen && popup.DataContext == undated.DataContext && !vm.HasLedgerDay,
+                "Undated details should open without selecting a calendar day");
             for (var page = 1; page < latest.Count; page++) Invoke(earlier);
+            Assert(!popup.IsOpen, "Paging left a stale popup");
             var oldestRange = pageRange.Text;
             Assert(!earlier.IsEnabled && later.IsEnabled && oldestRange != recentRange
                 && latest.End.DayNumber - latest.Start.DayNumber > 450 && Day(calendar, latest.Start).IsVisible,
@@ -580,7 +601,7 @@ internal static class UsageOverviewChecks
         Drain();
     }
 
-    private static void SaveWindow(Window window, string directory, string fileName)
+    internal static void SaveWindow(FrameworkElement window, string directory, string fileName, Popup? popup = null)
     {
         Directory.CreateDirectory(directory);
         window.UpdateLayout();
@@ -590,6 +611,21 @@ internal static class UsageOverviewChecks
         var height = Math.Max(1, (int)Math.Round(window.ActualHeight * dpi.DpiScaleY));
         var rtb = new RenderTargetBitmap(width, height, dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
         rtb.Render(window);
+        if (popup is { Child: FrameworkElement card, PlacementTarget: FrameworkElement target })
+        {
+            var rect = popup.PlacementRectangle.IsEmpty ? new Rect(target.RenderSize) : popup.PlacementRectangle;
+            var placement = popup.CustomPopupPlacementCallback(
+                new Size(card.ActualWidth * dpi.DpiScaleX, card.ActualHeight * dpi.DpiScaleY),
+                new Size(rect.Width * dpi.DpiScaleX, rect.Height * dpi.DpiScaleY), default)[0].Point;
+            var origin = target.TranslatePoint(new Point(placement.X / dpi.DpiScaleX, rect.Top + placement.Y / dpi.DpiScaleY), window);
+            Assert(origin.X >= -1 && origin.X + card.ActualWidth <= window.ActualWidth + 1,
+                "Day details extend beyond the dashboard");
+            var layer = new DrawingVisual();
+            using (var dc = layer.RenderOpen())
+                dc.DrawRectangle(new VisualBrush(card) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(card.RenderSize) },
+                    null, new Rect(origin, card.RenderSize));
+            rtb.Render(layer);
+        }
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(rtb));
         using var fs = File.Create(Path.Combine(directory, fileName));

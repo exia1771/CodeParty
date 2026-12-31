@@ -6,10 +6,18 @@ using HarnessHub.Contracts.Admin;
 
 namespace HarnessHub.Client.ViewModels;
 
-internal sealed record UsageActivityDay(DateOnly Date, bool InRange, decimal? Value, string Tooltip, bool HasRecord = false);
+internal sealed record UsageActivityFact(string Icon, string Label, string Value);
+
+internal sealed record UsageActivityDay(DateOnly Date, bool InRange, decimal? Value, string Title,
+    UsageActivityFact[] Facts, bool Partial = false, string? Note = null)
+{
+    public bool HasRecord => Facts.Length != 0;
+    public string AccessibleText => string.Join(Environment.NewLine, new[] { Title, Partial ? Loc.T("Usage.0106") : null }
+        .Concat(Facts.Select(f => $"{f.Label} {f.Value}")).Append(Note).Where(s => !string.IsNullOrEmpty(s)));
+}
 
 internal sealed record UsageActivityPage(
-    DateOnly Start, DateOnly End, int Index, int Count, UsageActivityDay[] Days, string? UndatedTooltip);
+    DateOnly Start, DateOnly End, int Index, int Count, UsageActivityDay[] Days, UsageActivityDay? Undated);
 
 public sealed partial class UsageDashboardViewModel
 {
@@ -33,16 +41,16 @@ public sealed partial class UsageDashboardViewModel
         for (var i = 0; i < pageSize; i++)
         {
             var date = DateOnly.FromDayNumber(pageStart + i);
-            var title = $"{date:yyyy-MM-dd}";
+            var title = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             days[i] = date < start || date > end
-                ? new(date, false, null, title)
+                ? new(date, false, null, title, [])
                 : dated.TryGetValue(date, out var data)
                     ? ActivitySample(date, title, data)
-                    : new(date, true, null, $"{title}\n{Loc.T("Usage.0135")}");
+                    : new(date, true, null, title, [], Note: Loc.T("Usage.0135"));
         }
         var unknown = view.ByDay.FirstOrDefault(day => day.DateUnknown || day.Date is null);
         return new(start, end, index, pageCount, days,
-            unknown is null ? null : ActivitySample(default, Loc.T("Usage.0237"), unknown).Tooltip);
+            unknown is null ? null : ActivitySample(default, Loc.T("Usage.0237"), unknown));
     }
 
     private UsageActivityDay ActivitySample(DateOnly date, string title, UsageDashboardDayView day)
@@ -61,14 +69,14 @@ public sealed partial class UsageDashboardViewModel
         if (tokens is { Value: not null, Quality: "estimated" }) tokenText = "≈" + tokenText;
         var costText = cost.Amount is not { } amount ? "—" : amount != 0 && Math.Abs(amount) < 0.01m
             ? ExchangeRateConverter.FormatAmount(amount) : amount.ToString("N2", CultureInfo.InvariantCulture);
-        if (day.Completeness == "partial" || tokens.Completeness == "partial" || cache.IsPartial || cost.IsPartial)
-            title += $" · {Loc.T("Usage.0106")}";
-        var tooltip = $"{title}\n{Loc.T("Usage.0056")}   {tokenText}\n"
-            + $"{Loc.F("Usage.0058", SelectedDisplayCurrency)}   {costText}\n"
-            + $"{Loc.T("Usage.0182")}   {day.TurnCount.ToString("N0", Loc.Culture)}\n"
-            + $"{Loc.T("Usage.CacheHit.Title")}   {cache.PrimaryText}";
-        if (cost.IsMissingRate) tooltip += "\n" + cost.TooltipText;
-        return new(date, true, value, tooltip, HasRecord: true);
+        return new(date, true, value, title,
+        [
+            new("Token", Loc.T("Usage.0056"), tokenText),
+            new("Wallet", Loc.F("Usage.0058", SelectedDisplayCurrency), costText),
+            new("Chat", Loc.T("Usage.0182"), day.TurnCount.ToString("N0", Loc.Culture)),
+            new("Cache", Loc.T("Usage.CacheHit.Title"), cache.PrimaryText)
+        ], day.Completeness == "partial" || tokens.Completeness == "partial" || cache.IsPartial || cost.IsPartial,
+            cost.IsMissingRate ? cost.TooltipText : null);
     }
 
     internal static string ActivityAxisLabel(decimal number, string metric)

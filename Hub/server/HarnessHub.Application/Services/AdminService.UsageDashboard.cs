@@ -27,6 +27,7 @@ public sealed partial class AdminService
         RequireDesktopAdmin();
         query ??= new();
         var timeZone = ResolveUsageTimeZone(query.TimeZoneId);
+        var selectedDates = ResolveUsageDates(query);
         if (query.From is { } from && query.To is { } to && to <= from)
             throw Fail.Validation("to must be later than from.", "to");
         if (query.From is { } start && query.To is { } end && UsageRangeTooLong(start, end, query.TimeZoneId, timeZone))
@@ -57,19 +58,20 @@ public sealed partial class AdminService
         var lifetime = AgentLifetimeCosts.Load(session, agentIds);
 
         var unknownDatesExcluded = 0;
-        if (query.From is not null || query.To is not null)
+        if (query.From is not null || query.To is not null || selectedDates is not null)
         {
             unknownDatesExcluded = entries.Count(row => row.OccurredAt is null);
             entries = entries.Where(row =>
                 row.OccurredAt is { } at &&
                 (query.From is null || at >= query.From.Value.ToUniversalTime()) &&
-                (query.To is null || at < query.To.Value.ToUniversalTime())).ToList();
+                (query.To is null || at < query.To.Value.ToUniversalTime()) &&
+                (selectedDates is null || selectedDates.Contains(UsageDate(at, timeZone)))).ToList();
         }
 
         if (query.ModelProvider is not null || query.ModelId is not null)
             entries = entries.Where(row => MatchesDashboardModel(query, row.ModelProvider, row.ModelId)).ToList();
 
-        var runRows = LoadRunUsage(session, teamId, agentIds, query);
+        var runRows = LoadRunUsage(session, teamId, agentIds, query, timeZone, selectedDates);
         var generatedAt = clock.UtcNow;
         var usageBySource = entries.ToLookup(row => sourceByAgent[row.AgentId]);
         var runsBySource = runRows.ToLookup(row => sourceByAgent[row.AgentId]);
@@ -99,6 +101,13 @@ public sealed partial class AdminService
 
         var view = all.ToView(teamId, query, generatedAt, lifetimeTotal);
         return view with { Friends = friends, ByModel = allModels, ByDay = allDays, Notes = notes };
+    }
+
+    private static HashSet<DateOnly>? ResolveUsageDates(UsageDashboardQuery query)
+    {
+        if (query.SelectedDates is { Count: 0 or > 366 })
+            throw Fail.Validation("Select between 1 and 366 calendar days.", "selected_dates");
+        return query.SelectedDates?.ToHashSet();
     }
 
     private static TimeZoneInfo ResolveUsageTimeZone(string? id)
@@ -178,7 +187,8 @@ public sealed partial class AdminService
     }
 
     private static IReadOnlyList<RunUsageRow> LoadRunUsage(
-        IDataSession session, Guid teamId, Guid[] agentIds, UsageDashboardQuery query)
+        IDataSession session, Guid teamId, Guid[] agentIds, UsageDashboardQuery query,
+        TimeZoneInfo timeZone, HashSet<DateOnly>? selectedDates)
     {
         var runs = (from run in session.QueryNoTracking<Run>()
                     join task in session.QueryNoTracking<TaskItem>() on run.TaskId equals task.Id
@@ -192,6 +202,7 @@ public sealed partial class AdminService
             if (started == default) continue;
             if (query.From is { } from && started < from.ToUniversalTime()) continue;
             if (query.To is { } to && started >= to.ToUniversalTime()) continue;
+            if (selectedDates is not null && !selectedDates.Contains(UsageDate(started, timeZone))) continue;
             var spans = session.QueryNoTracking<ExecutionSpan>().Where(span => span.RunId == run.Id).ToList();
             if (spans.Count == 0) continue;
             var latest = (

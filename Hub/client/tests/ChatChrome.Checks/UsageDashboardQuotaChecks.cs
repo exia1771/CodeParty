@@ -166,6 +166,7 @@ internal static partial class UsageDashboardChecks
         public int Reads;
         public bool MissingQuota;
         public DateTimeOffset? ModelReset { get; init; }
+        public DateTimeOffset? SnapshotTime { get; init; }
 
 
         private Guid Owner(int index) => friends[index >= friends.Length ? 0 : index];
@@ -204,7 +205,7 @@ internal static partial class UsageDashboardChecks
 
         private ReceiverQuotaSourceView[] ReadSources()
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = SnapshotTime ?? DateTimeOffset.UtcNow;
             ReceiverQuotaMeter Period(string label, string? value, int hours) => new()
             {
                 Id = $"p{hours}", Label = label, Unit = "percent", Kind = "period", Remaining = value,

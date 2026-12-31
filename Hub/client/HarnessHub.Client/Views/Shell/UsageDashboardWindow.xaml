@@ -347,7 +347,7 @@
                 <StackPanel x:Name="ScrollContentHost" Margin="17,11,17,14">
                     <StackPanel x:Name="StatusBannerHost">
                     <Border Style="{StaticResource SurfacePanel}" Margin="0,0,0,10" Padding="14,10"
-                            Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}">
+                            x:Name="InitialLoading" Visibility="{Binding ShowInitialLoading, Converter={StaticResource VisibleWhen}}">
                         <TextBlock Text="{loc:T Usage.0295}" Style="{StaticResource Text.Caption}" />
                     </Border>
 
@@ -456,6 +456,10 @@
             </ScrollViewer>
             <shell:UsageDashboardRequestsView x:Name="RequestsViewHost" Grid.Row="2" Margin="16,4,16,16"
                                                   Visibility="{Binding IsRequestsTab, Converter={StaticResource VisibleWhen}}" />
+            <ProgressBar Grid.Row="2" Height="2" VerticalAlignment="Top" IsHitTestVisible="False"
+                         Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}"
+                         IsIndeterminate="{Binding IsLoading}" Foreground="{DynamicResource Brush.AccentStrong}"
+                         Background="Transparent" BorderThickness="0" />
             <Canvas x:Name="TooltipOverlayCanvas" Grid.RowSpan="3" Panel.ZIndex="100" IsHitTestVisible="False" ClipToBounds="True">
                 <controls:ChartTooltipOverlay x:Name="ChartTooltipOverlay" />
             </Canvas>

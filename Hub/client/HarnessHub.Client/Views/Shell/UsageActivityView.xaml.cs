@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 
@@ -11,11 +12,9 @@ namespace HarnessHub.Client.Views.Shell;
 
 public partial class UsageActivityView : UserControl
 {
-    private sealed record Tile(UsageActivityDay Day, string Label, double Height, bool Peak, double Tint)
-    {
-        public string Tooltip => Day.Tooltip;
-    }
+    private sealed record Tile(UsageActivityDay Day, string Label, double Height, bool Peak, double Tint);
 
+    private bool synchronizing;
     private UsageDashboardViewModel? model;
     private UsageActivityPage? page;
 
@@ -67,14 +66,18 @@ public partial class UsageActivityView : UserControl
         var next = model?.GetActivityPage(index);
         if (index > 0 && next is not null && (page?.Start != next.Start || page.End != next.End))
             next = model?.GetActivityPage(0);
+        var samePage = next is not null && page?.Index == next.Index && page.Start == next.Start && page.End == next.End;
+        if (!samePage)
+        {
+            ClosePopup();
+            Calendar.Children.Clear();
+            Bars.Children.Clear();
+            Markers.Children.Clear();
+        }
         page = next;
-        Bars.Children.Clear();
-        Markers.Children.Clear();
-        Weekdays.Children.Clear();
-        Calendar.Children.Clear();
-        Chart.Visibility = EmptyChart.Visibility = Pager.Visibility = Visibility.Collapsed;
-        PageRange.Text = string.Empty;
         if (model is null || page is null) return;
+        Pager.Visibility = page.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        if (page.Count <= 1) PageRange.Text = string.Empty;
 
         var metric = model.LedgerMetric;
         var title = metric switch
@@ -91,25 +94,26 @@ public partial class UsageActivityView : UserControl
         var limit = metric == "rate" ? 100m : max ?? 0;
         if (page.Count > 1)
         {
-            Pager.Visibility = Visibility.Visible;
             Earlier.IsEnabled = page.Index < page.Count - 1;
             Later.IsEnabled = page.Index > 0;
             var endFormat = days[0].Date.Year == days[^1].Date.Year ? "M/d" : "yyyy/M/d";
             PageRange.Text = $"{days[0].Date:yyyy/M/d} – {days[^1].Date.ToString(endFormat, CultureInfo.InvariantCulture)}";
         }
-        Undated.Visibility = page.UndatedTooltip is null ? Visibility.Collapsed : Visibility.Visible;
-        Undated.ToolTip = page.UndatedTooltip;
+        Undated.Visibility = page.Undated is null ? Visibility.Collapsed : Visibility.Visible;
+        Undated.DataContext = page.Undated;
 
+        Chart.Visibility = max is null ? Visibility.Collapsed : Visibility.Visible;
+        EmptyChart.Visibility = max is null ? Visibility.Visible : Visibility.Collapsed;
         if (max is null)
         {
-            EmptyChart.Visibility = Visibility.Visible;
+            Bars.Children.Clear();
+            Markers.Children.Clear();
             var hasData = days.Any(d => d.HasRecord);
             EmptyText.Text = hasData ? Loc.F("Usage.Activity.Missing", title) : Loc.T("Usage.0135");
             ShowTurns.Visibility = hasData && metric != "turns" ? Visibility.Visible : Visibility.Collapsed;
         }
         else
         {
-            Chart.Visibility = Visibility.Visible;
             Maximum.Text = limit > 0 ? UsageDashboardViewModel.ActivityAxisLabel(limit, metric) : "";
             Midpoint.Text = limit > 0 ? UsageDashboardViewModel.ActivityAxisLabel(limit / 2, metric) : "";
             Baseline.Text = UsageDashboardViewModel.ActivityAxisLabel(0, metric);
@@ -118,12 +122,14 @@ public partial class UsageActivityView : UserControl
         for (var i = 1; i <= 7; i++)
         {
             var day = (DayOfWeek)(i % 7);
-            Weekdays.Children.Add(AxisText(Loc.Culture.DateTimeFormat.GetShortestDayName(day)));
+            SetAxis(Weekdays, i - 1, Loc.Culture.DateTimeFormat.GetShortestDayName(day));
         }
         var markerCount = Math.Min(days.Length, 4);
         var markers = Enumerable.Range(0, markerCount)
             .Select(i => (int)Math.Round(i * (days.Length - 1) / (double)Math.Max(1, markerCount - 1)))
             .ToHashSet();
+        var cellIndex = 0;
+        var barIndex = 0;
         foreach (var day in page.Days)
         {
             var date = day.Date;
@@ -132,52 +138,123 @@ public partial class UsageActivityView : UserControl
             var intensity = day.Value > 0 && max > 0 ? (double)(day.Value.Value / max.Value) : 0d;
             var height = day.Value > 0 && limit > 0 ? Math.Max(1, (double)(day.Value.Value / limit) * 96) : 0;
             var tile = new Tile(day, label, height, day == peak, day.Value is null ? 0.03 : Math.Round(intensity * 5) switch { 0 or 1 => 0.07, 2 => 0.14, 3 => 0.20, 4 => 0.35, _ => 0.55 });
-            Calendar.Children.Add(DayButton(tile, "CalendarDay"));
+            SetDay(Calendar, cellIndex++, tile, "CalendarDay");
             if (!day.InRange || max is null) continue;
-            var position = Bars.Children.Count;
-            Bars.Children.Add(DayButton(tile, "DayBar"));
-            var marker = AxisText(markers.Contains(position) ? date.ToString("M/d", CultureInfo.InvariantCulture) : "");
-            marker.Margin = new Thickness(-20, 0, -20, 0);
-            Markers.Children.Add(marker);
+            SetDay(Bars, barIndex, tile, "DayBar");
+            SetAxis(Markers, barIndex, markers.Contains(barIndex) ? date.ToString("M/d", CultureInfo.InvariantCulture) : "");
+            barIndex++;
         }
         UpdateSelection();
     }
 
-    private TextBlock AxisText(string label) => new()
+    private void SetAxis(UniformGrid grid, int index, string text)
     {
-        Style = (Style)FindResource("Axis"),
-        TextAlignment = TextAlignment.Center,
-        Text = label
-    };
+        if (index == grid.Children.Count)
+            grid.Children.Add(new TextBlock
+            {
+                Style = (Style)FindResource("Axis"), TextAlignment = TextAlignment.Center,
+                Margin = grid == Markers ? new Thickness(-20, 0, -20, 0) : default
+            });
+        ((TextBlock)grid.Children[index]).Text = text;
+    }
 
-    private ToggleButton DayButton(Tile tile, string style) => new()
+    private void SetDay(UniformGrid grid, int index, Tile tile, string style)
     {
-        DataContext = tile,
-        Style = (Style)FindResource(style),
-        IsEnabled = tile.Day.InRange
-    };
+        if (index == grid.Children.Count)
+        {
+            grid.Children.Add(new ToggleButton
+            {
+                DataContext = tile, Style = (Style)FindResource(style), IsEnabled = tile.Day.InRange
+            });
+            return;
+        }
+        var button = (ToggleButton)grid.Children[index];
+        var old = (Tile)button.DataContext;
+        if (old.Height == tile.Height && old.Peak == tile.Peak && old.Tint == tile.Tint
+            && old.Label == tile.Label && old.Day.AccessibleText == tile.Day.AccessibleText) return;
+        button.DataContext = tile;
+        if (DayPopup.PlacementTarget == button) DayPopup.DataContext = tile.Day;
+    }
 
     private void UpdateSelection()
     {
-        foreach (var grid in new[] { Bars, Calendar })
+        synchronizing = true;
+        try
         {
-            var buttons = grid.Children.OfType<ToggleButton>().Where(b => b.IsEnabled).ToArray();
-            var selected = buttons.FirstOrDefault(b => ((Tile)b.DataContext).Day.Date == model?.LedgerDay);
-            var tabStop = selected ?? buttons.LastOrDefault();
-            foreach (var button in buttons)
+            foreach (var grid in new[] { Bars, Calendar })
             {
-                button.IsChecked = button == selected;
-                button.IsTabStop = button == tabStop;
+                var buttons = grid.Children.OfType<ToggleButton>().Where(b => b.IsEnabled).ToArray();
+                var tabStop = buttons.FirstOrDefault(b => ((Tile)b.DataContext).Day.Date == model?.LedgerDay)
+                    ?? buttons.LastOrDefault();
+                foreach (var button in buttons)
+                {
+                    button.IsChecked = model?.DaySelection.Contains(((Tile)button.DataContext).Day.Date) == true;
+                    button.IsTabStop = button == tabStop;
+                }
             }
         }
+        finally { synchronizing = false; }
     }
 
     private void SelectDay(object sender, RoutedEventArgs e)
     {
-        // Ignore the paired button's checked state change when reflecting the VM's selection.
-        if (model is not null && sender is ToggleButton { DataContext: Tile tile } button
-            && button.IsChecked != (model.LedgerDay == tile.Day.Date))
-            model.SelectLedgerDay(tile.Day.Date);
+        if (!synchronizing) ChooseDay((ToggleButton)sender, Keyboard.Modifiers);
+    }
+
+    internal void ChooseDay(ToggleButton button, ModifierKeys modifiers)
+    {
+        if (model is null || !button.IsEnabled || button.DataContext is not Tile tile) return;
+        ClosePopup();
+        model.SelectLedgerDay(tile.Day.Date, modifiers);
+        if (model.DaySelection.Contains(tile.Day.Date)) OpenDay(button, tile.Day);
+    }
+
+    private void ShowUndated(object sender, RoutedEventArgs e)
+    {
+        if (page?.Undated is { } day) OpenDay(Undated, day);
+    }
+
+    private void OpenDay(FrameworkElement button, UsageActivityDay day)
+    {
+        ClosePopup();
+        // Keep all calendar cells available for subsequent Ctrl/Shift clicks.
+        DayPopup.PlacementRectangle = button.Parent == Calendar
+            ? new Rect(0, -button.TranslatePoint(new Point(), Calendar).Y, button.ActualWidth, Calendar.ActualHeight)
+            : Rect.Empty;
+        DayPopup.PlacementTarget = button;
+        DayPopup.DataContext = day;
+        DayPopup.CustomPopupPlacementCallback = PlaceDay;
+        DayPopup.IsOpen = true;
+    }
+
+    private CustomPopupPlacement[] PlaceDay(Size size, Size target, Point offset)
+    {
+        // WPF supplies physical pixels. Keep the card inside the dashboard at
+        // either edge and leave its arrow centered on the clicked column.
+        var button = (FrameworkElement)DayPopup.PlacementTarget;
+        var window = Window.GetWindow(this);
+        var dpi = VisualTreeHelper.GetDpi(button);
+        var left = button.TranslatePoint(new Point(), window).X * dpi.DpiScaleX;
+        var centered = (target.Width - size.Width) / 2;
+        var x = Math.Clamp(centered, -left, Math.Max(-left, window.ActualWidth * dpi.DpiScaleX - left - size.Width));
+        var top = DayPopup.PlacementRectangle.IsEmpty ? 0 : DayPopup.PlacementRectangle.Top;
+        var origin = button.PointToScreen(new Point(0, top));
+        var work = WindowMonitor.FromPoint(origin)?.WorkArea;
+        var below = work is { } area && origin.Y - size.Height < area.Top && origin.Y + target.Height + size.Height <= area.Bottom;
+        Tip.VerticalAlignment = below ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+        Tip.Margin = below ? new Thickness(0, -5, 0, 0) : new Thickness(0, 0, 0, -5);
+        Tip.RenderTransformOrigin = new Point(0.5, 0.5);
+        Tip.RenderTransform = new MatrixTransform(1, 0, 0, below ? -1 : 1, (centered - x) / dpi.DpiScaleX, 0);
+        return [new(new Point(x, below ? target.Height : -size.Height), PopupPrimaryAxis.Horizontal)];
+    }
+
+    internal bool ClosePopup()
+    {
+        if (!DayPopup.IsOpen) return false;
+        DayPopup.IsOpen = false;
+        DayPopup.PlacementTarget = null;
+        DayPopup.DataContext = null;
+        return true;
     }
 
     private void NavigateDays(object sender, KeyEventArgs e)
@@ -187,7 +264,7 @@ public partial class UsageActivityView : UserControl
         if (e.Key == Key.Enter)
         {
             e.Handled = true;
-            model.SelectLedgerDay(tile.Day.Date);
+            ChooseDay(button, Keyboard.Modifiers);
             return;
         }
         if (e.Key == Key.Escape && model.LedgerDay.HasValue)
@@ -212,6 +289,9 @@ public partial class UsageActivityView : UserControl
         if (grid == Bars && Bars.Children.Count == 0) grid = Calendar;
         var next = grid.Children.OfType<ToggleButton>().FirstOrDefault(b => ((Tile)b.DataContext).Day.Date.DayNumber == target);
         if (next is null) return;
+        ClosePopup();
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+            model.SelectLedgerDay(((Tile)next.DataContext).Day.Date, Keyboard.Modifiers);
         foreach (var dayButton in grid.Children.OfType<ToggleButton>()) dayButton.IsTabStop = dayButton == next;
         next.Focus();
     }
@@ -227,6 +307,6 @@ public partial class UsageActivityView : UserControl
     private void SetHighlight(Tile? tile)
     {
         foreach (var button in Bars.Children.OfType<ToggleButton>().Concat(Calendar.Children.OfType<ToggleButton>()))
-            button.Tag = ReferenceEquals(button.DataContext, tile) ? "linked" : null;
+            button.Tag = tile is not null && ((Tile)button.DataContext).Day.Date == tile.Day.Date ? "linked" : null;
     }
 }

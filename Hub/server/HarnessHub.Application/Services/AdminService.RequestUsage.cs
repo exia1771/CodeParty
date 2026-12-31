@@ -16,6 +16,7 @@ public sealed partial class AdminService
         RequireDesktopAdmin();
         query ??= new();
         var timeZone = ResolveUsageTimeZone(query.TimeZoneId);
+        var selectedDates = ResolveUsageDates(query);
         if (query.Offset < 0 || query.Limit is < 1 or > 500)
             throw Fail.Validation("Request usage requires offset >= 0 and limit 1..500.", "limit");
         if (query.From is { } from && query.To is { } to && (to <= from || UsageRangeTooLong(from, to, query.TimeZoneId, timeZone)))
@@ -47,11 +48,12 @@ public sealed partial class AdminService
         }).Where(row => MatchesDashboardModel(query, row.Entry.Model?.Provider, row.Entry.Model?.ModelId)).ToArray();
 
         var excluded = 0;
-        if (query.From is not null || query.To is not null)
+        if (query.From is not null || query.To is not null || selectedDates is not null)
         {
             excluded = rows.Count(row => row.Entry.OccurredAt is null);
             rows = rows.Where(row => row.Entry.OccurredAt is { } at &&
-                (query.From is null || at >= query.From) && (query.To is null || at < query.To)).ToArray();
+                (query.From is null || at >= query.From) && (query.To is null || at < query.To) &&
+                (selectedDates is null || selectedDates.Contains(UsageDate(at, timeZone)))).ToArray();
         }
 
         return new()

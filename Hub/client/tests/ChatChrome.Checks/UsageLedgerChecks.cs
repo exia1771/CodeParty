@@ -15,7 +15,7 @@ internal static partial class UsageDashboardChecks
 {
     private static void VerifyLedger(FixedExchangeRateProvider rates, string? screenshots)
     {
-        var samples = new QuotaSamples();
+        var samples = new QuotaSamples { SnapshotTime = DateTimeOffset.UtcNow };
         var hub = new UsageHub(samples);
         var agents = samples.ReadAgents(hub.TeamId).Agents;
         var queries = new List<UsageDashboardQuery>();
@@ -58,6 +58,10 @@ internal static partial class UsageDashboardChecks
             Assert(vm.LedgerTokens?.Caption == "↑ 20.62B   ↓ 50.05M" && vm.LedgerTokens.HasBar
                 && vm.LedgerCache is { HasBar: true } cache && cache.Caption.Contains('/'),
                 "Token arrows and paired cache samples should be visible beneath the totals");
+            var firstCalendarCell = ((UniformGrid)activity.FindName("Calendar")).Children[0];
+            var firstBar = ((UniformGrid)activity.FindName("Bars")).Children[0];
+            var firstContainer = table.ItemContainerGenerator.ContainerFromIndex(0);
+            var priorPools = vm.QuotaPools.ToArray();
             var priorReads = samples.Reads;
             var priorQueries = queries.Count;
             var refresh = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window)!, 0, Key.F5)
@@ -66,6 +70,12 @@ internal static partial class UsageDashboardChecks
             WaitFor(() => !vm.IsLoading && !vm.IsQuotasLoading && samples.Reads > priorReads
                 && queries.Count > priorQueries, "F5 reloads usage and quota");
             Assert(refresh.Handled && !vm.IncludeArchived, "F5 must stay local to the current unarchived team");
+            Assert(ReferenceEquals(firstCalendarCell, ((UniformGrid)activity.FindName("Calendar")).Children[0])
+                && ReferenceEquals(firstBar, ((UniformGrid)activity.FindName("Bars")).Children[0]), "F5 recreated day controls");
+            Assert(firstContainer is not null && ReferenceEquals(firstContainer, table.ItemContainerGenerator.ContainerFromIndex(0)),
+                "An unchanged F5 recreated ledger rows");
+            Assert(priorPools.Length == vm.QuotaPools.Count && priorPools.Zip(vm.QuotaPools).All(pair => ReferenceEquals(pair.First, pair.Second)),
+                "An unchanged F5 recreated quota pools");
             var selectors = metrics.Children.OfType<RadioButton>().ToArray();
             Assert(selectors.Select(button => button.Tag).SequenceEqual(new[] { "tokens", "rate", "cost", "turns" })
                 && ReferenceEquals(selectors[1].DataContext, vm.LedgerCache)
@@ -148,10 +158,114 @@ internal static partial class UsageDashboardChecks
                 && vm.LedgerTotal?.TurnsText == "3,700" && queries.Count == queryCount + 1,
                 "Selecting the same day from the bar must restore the period without a new query");
 
+            var enabled = calendar.Children.OfType<ToggleButton>().Where(b => b.IsEnabled).ToArray();
+            void Pick(int offset, ModifierKeys keys)
+            {
+                activity.ChooseDay(enabled[^(offset + 1)], keys);
+                WaitFor(() => !vm.LedgerDayLoading, "multi-day selection");
+                Drain();
+                Assert(vm.LedgerDayError is null && enabled.Select(b => b.IsChecked)
+                    .SequenceEqual(bars.Children.OfType<ToggleButton>().Select(b => b.IsChecked)), "Calendar and trend diverged");
+            }
+            Pick(0, ModifierKeys.None);
+            Pick(2, ModifierKeys.Control);
+            Assert(queries[^1].SelectedDates?.SequenceEqual([lastDay.AddDays(-2), lastDay]) == true
+                && vm.LedgerTotal?.Tokens == 2_067_095_000L && vm.LedgerRows[0].Tokens == 1_020_350_000L
+                && enabled[^2].IsChecked == false && vm.LedgerRange == range,
+                "Disjoint selection must exclude the gap from totals and model attribution");
+            var timeButton = Find<Button>("TimePresetSelector");
+            var picker = Find<UsageDateRangePicker>("DatePicker");
+            void Invoke(Button button)
+            {
+                ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+                Drain();
+            }
+            Invoke(timeButton);
+            Button DateButton(int offset) => Descendants<Button>(picker).Single(b => Equals(b.DataContext, lastDay.AddDays(-offset)));
+            Assert(Equals(DateButton(0).Tag, "single") && Equals(DateButton(2).Tag, "single") && DateButton(1).Tag is null,
+                "Date picker lost the gap between selected days");
+            var beforeDraft = queries.Count;
+            picker.PickDay(lastDay.AddDays(-4), ModifierKeys.Control);
+            Assert(queries.Count == beforeDraft && vm.DaySelection.Dates.Length == 2, "Editing a draft queried the dashboard");
+            Drain();
+            if (screenshots is not null) SaveWindow(window, screenshots, "usage-date-multi.png", timeButton);
+            PopupEscapeChecks.Press(DateButton(4));
+            Drain();
+            Assert(!Find<Popup>("DatePopup").IsOpen && queries.Count == beforeDraft, "Escape applied a multi-date draft");
+            Invoke(timeButton);
+            picker.PickDay(lastDay.AddDays(-4), ModifierKeys.Control);
+            Invoke((Button)picker.FindName("ApplySelection"));
+            WaitFor(() => !vm.LedgerDayLoading && vm.DaySelection.Dates.Length == 3, "apply selected days");
+            Assert(queries.Count == beforeDraft + 1 && enabled[^5].IsChecked == true, "Applying the picker must synchronize the chart once");
+            Pick(4, ModifierKeys.Control);
+            Assert(vm.DaySelection.Dates.Length == 2 && enabled[^5].IsChecked == false, "Ctrl did not remove a date");
+            Pick(0, ModifierKeys.None);
+            Pick(5, ModifierKeys.Shift);
+            Assert(vm.DaySelection.Dates.Length == 6 && queries[^1].SelectedDates is null && queries[^1].To == end,
+                "Reverse Shift must select an inclusive contiguous range without a new wire field");
+            Pick(2, ModifierKeys.Shift);
+            Assert(vm.DaySelection.Dates.Length == 3 && vm.DaySelection.Contains(lastDay), "Repeated Shift lost its anchor");
+            Pick(6, ModifierKeys.Control);
+            Pick(5, ModifierKeys.Control | ModifierKeys.Shift);
+            Assert(vm.DaySelection.Dates.Length == 5 && enabled[^5].IsChecked == false, "Ctrl+Shift did not add an interval");
+            if (screenshots is not null)
+            {
+                SaveWindow(window, screenshots, "usage-heatmap-multi.png");
+                UsageOverviewChecks.SaveWindow(window, screenshots, "usage-multi-detail.png", (Popup)activity.FindName("DayPopup"));
+            }
+            activity.ClosePopup();
+            // Keep the selected totals, day controls and scroll anchor during both legs of a delayed refresh.
+            var pendingPeriod = new TaskCompletionSource<UsageDashboardView>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pendingSelection = new TaskCompletionSource<UsageDashboardView>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var liveHandler = hub.CustomQueryHandler;
+            var oldRows = vm.LedgerRows.ToArray();
+            var oldTotal = vm.LedgerTotal;
+            var oldSelection = vm.DaySelection;
+            var oldHeight = window.Height;
+            window.Height = 580;
+            Drain();
+            scroll.ScrollToVerticalOffset(90);
+            Drain();
+            var offset = scroll.VerticalOffset;
+            var y = activity.TranslatePoint(new Point(), window).Y;
+            var cellBefore = calendar.Children[0];
+            var barBefore = bars.Children[0];
+            var itemBefore = table.ItemContainerGenerator.ContainerFromIndex(0);
+            hub.CustomQueryHandler = query =>
+            {
+                queries.Add(query);
+                return query.SelectedDates is null ? pendingPeriod.Task : pendingSelection.Task;
+            };
+            void StableLayout()
+            {
+                Drain();
+                Assert(!Find<Border>("InitialLoading").IsVisible && offset > 0 && Math.Abs(scroll.VerticalOffset - offset) < 1
+                    && Math.Abs(activity.TranslatePoint(new Point(), window).Y - y) < 1 && vm.DaySelection == oldSelection
+                    && ReferenceEquals(cellBefore, calendar.Children[0]) && ReferenceEquals(barBefore, bars.Children[0])
+                    && ReferenceEquals(itemBefore, table.ItemContainerGenerator.ContainerFromIndex(0))
+                    && vm.LedgerRows.Count == oldRows.Length && ReferenceEquals(vm.LedgerTotal, oldTotal),
+                    "Refreshing shifted the viewport, rebuilt an unchanged row or dropped the selection");
+            }
+            var reload = vm.RefreshAsync();
+            StableLayout();
+            pendingPeriod.SetResult(LedgerSample(hub.TeamId, agents, queries[^1]));
+            WaitFor(() => vm.LedgerDayLoading, "refresh selected dates");
+            StableLayout();
+            pendingSelection.SetResult(LedgerSample(hub.TeamId, agents, queries[^1]));
+            Pump(reload);
+            StableLayout();
+            hub.CustomQueryHandler = liveHandler;
+            vm.SelectLedgerDay(null);
+            window.Height = oldHeight;
+            scroll.ScrollToTop();
+            Drain();
+
             var delayed = new TaskCompletionSource<UsageDashboardView>(TaskCreationOptions.RunContinuationsAsynchronously);
             hub.CustomQueryHandler = _ => delayed.Task;
+            var cardHeight = Find<Border>("LedgerCard").ActualHeight;
             vm.SelectLedgerDay(lastDay);
             Drain();
+            Assert(Find<Border>("LedgerCard").ActualHeight >= cardHeight - 1, "Waiting for a different day collapsed the ledger");
             Assert(vm.LedgerDayLoading && vm.LedgerTotal is null && table.Items.Count == 0,
                 "A pending day must not show the period totals under the day label");
             var clear = Find<Button>("ClearLedgerDay");
@@ -226,14 +340,20 @@ internal static partial class UsageDashboardChecks
         var from = query.From!.Value;
         var start = DateOnly.FromDateTime(from.LocalDateTime);
         var count = DateOnly.FromDateTime(query.To!.Value.LocalDateTime).DayNumber - start.DayNumber;
-        var days = weights.TakeLast(count).Select((w, i) => new UsageDashboardDayView
+        var samples = weights.TakeLast(count).Select((w, i) => (Date: start.AddDays(i), Weight: w))
+            .Where(sample => query.SelectedDates?.Contains(sample.Date) != false).ToArray();
+        var days = samples.Select(sample =>
         {
-            Date = start.AddDays(i), Completeness = "complete",
-            InputTokens = Metric(206_209_000L * w), OutputTokens = Metric(500_500L * w), TotalTokens = Metric(206_709_500L * w),
-            TurnCount = 37L * w, CostByCurrency = Cost(258.091m * w),
-            CacheHits = Cache(206_209_000L * w, 203_430_166L * w, 37L * w)
+            var w = sample.Weight;
+            return new UsageDashboardDayView
+            {
+                Date = sample.Date, Completeness = "complete",
+                InputTokens = Metric(206_209_000L * w), OutputTokens = Metric(500_500L * w), TotalTokens = Metric(206_709_500L * w),
+                TurnCount = 37L * w, CostByCurrency = Cost(258.091m * w),
+                CacheHits = Cache(206_209_000L * w, 203_430_166L * w, 37L * w)
+            };
         }).ToArray();
-        var weight = weights.TakeLast(count).Sum();
+        var weight = samples.Sum(sample => sample.Weight);
         var friends = new[]
         {
             Friend(0, Model("GPT-5.4", 101_800_000, 235_000, 16, 185.774m, 990),

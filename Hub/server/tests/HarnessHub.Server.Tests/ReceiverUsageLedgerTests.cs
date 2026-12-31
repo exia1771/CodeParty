@@ -576,6 +576,19 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         var requests = await Admin.GetRequestUsageAsync(receiver.TeamId, new() { TimeZoneId = timeZoneId, From = start, To = end });
         Assert.Equal(date, Assert.Single(requests.ByDay).Date);
         Assert.Equal(2, requests.Totals.RequestCount);
+
+        var sparse = new RequestUsageQuery
+        {
+            TimeZoneId = timeZoneId, SelectedDates = [date.AddDays(-1), date.AddDays(1), date.AddDays(1)]
+        };
+        var filtered = await Admin.GetUsageDashboardAsync(receiver.TeamId, sparse);
+        Assert.Equal(10L, filtered.TotalTokens.Value);
+        Assert.Equal(2L, filtered.TurnCount);
+        Assert.Equal(10L, Assert.Single(Assert.Single(filtered.Friends).ByModel).TotalTokens.Value);
+        Assert.Equal(new[] { date.AddDays(-1), date.AddDays(1) }, filtered.ByDay.Select(day => day.Date!.Value));
+        var filteredRequests = await Admin.GetRequestUsageAsync(receiver.TeamId, sparse with { From = start });
+        Assert.Equal(date.AddDays(1), Assert.Single(filteredRequests.ByDay).Date);
+        Assert.Equal(1, filteredRequests.Totals.RequestCount);
     }
 
     [Fact]

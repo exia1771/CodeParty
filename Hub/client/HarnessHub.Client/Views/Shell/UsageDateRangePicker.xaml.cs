@@ -16,6 +16,7 @@ public partial class UsageDateRangePicker : UserControl
     private DateOnly firstMonth;
     private DateOnly focusDate;
     private DateOnly? anchor;
+    private UsageDaySelection? picked;
     private bool compact;
     private bool settingFields;
 
@@ -40,13 +41,22 @@ public partial class UsageDateRangePicker : UserControl
             var button = new Button { Content = preset.Label, Tag = preset.Value, Style = (Style)FindResource("Preset") };
             QuickDateRanges.Children.Add(button);
         }
-        MarkPreset(Model.TimePreset);
         anchor = null;
+        picked = Model.HasLedgerDay ? Model.DaySelection : null;
+        MarkPreset(picked is null ? Model.TimePreset : UsageDashboardTimePreset.CustomRange);
         RangeError.Visibility = Visibility.Collapsed;
         var (from, to) = Model.GetDateRangeDraft();
         SetFields(from, to);
-        focusDate = ParseDate(to) ?? DateOnly.FromDateTime(DateTime.Today);
+        focusDate = picked?.Active ?? ParseDate(to) ?? DateOnly.FromDateTime(DateTime.Today);
         var endMonth = new DateOnly(focusDate.Year, focusDate.Month, 1);
+        // Keep a selection spanning adjacent months visible even after selecting backwards.
+        if (!compact && picked is { Dates.Length: > 1 } && endMonth < new DateOnly(9999, 12, 1))
+        {
+            var nextMonth = endMonth.AddMonths(1);
+            if (picked.Dates[0] >= endMonth && picked.Dates[^1] >= nextMonth
+                && picked.Dates[^1].Year == nextMonth.Year && picked.Dates[^1].Month == nextMonth.Month)
+                endMonth = nextMonth;
+        }
         ShowMonths(compact || endMonth == DateOnly.MinValue ? endMonth : endMonth.AddMonths(-1));
     }
 
@@ -63,7 +73,9 @@ public partial class UsageDateRangePicker : UserControl
 
     private void SelectPreset(object sender, RoutedEventArgs e)
     {
-        Model.TimePreset = (UsageDashboardTimePreset)((Button)sender).Tag;
+        var preset = (UsageDashboardTimePreset)((Button)sender).Tag;
+        if (Model.TimePreset == preset) Model.SelectLedgerDay(null);
+        else Model.TimePreset = preset;
         Dismissed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -134,6 +146,7 @@ public partial class UsageDateRangePicker : UserControl
     private void EditDate(object sender, TextChangedEventArgs e)
     {
         if (settingFields || !IsVisible) return;
+        picked = null;
         anchor = ParseDate(CustomToBox.Text) is null ? ParseDate(CustomFromBox.Text) : null;
         RangeError.Visibility = Visibility.Collapsed;
         MarkPreset(UsageDashboardTimePreset.CustomRange);
@@ -141,11 +154,30 @@ public partial class UsageDateRangePicker : UserControl
         if (!anchor.HasValue) RangeSummary.Text = Loc.T("Usage.Range.Enter");
     }
 
-    private void SelectDay(object sender, RoutedEventArgs e)
+    private void SelectDay(object sender, RoutedEventArgs e) =>
+        PickDay((DateOnly)((Button)sender).DataContext, Keyboard.Modifiers);
+
+    internal void PickDay(DateOnly date, ModifierKeys modifiers)
     {
-        var date = (DateOnly)((Button)sender).DataContext;
         RangeError.Visibility = Visibility.Collapsed;
         SetTabStop(date);
+        if ((modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) != 0)
+        {
+            var draft = picked ?? (anchor is { } startDay ? UsageDaySelection.Single(startDay) : UsageDaySelection.Empty);
+            var next = draft.Change(date, modifiers);
+            if (next is null || date == DateOnly.MaxValue)
+            {
+                RangeError.Text = Loc.T(next is null ? "Usage.Range.Limit" : "Usage.0125");
+                RangeError.Visibility = Visibility.Visible;
+                return;
+            }
+            picked = next;
+            anchor = null;
+            MarkPreset(UsageDashboardTimePreset.CustomRange);
+            ShowSelection();
+            return;
+        }
+        picked = null;
         if (anchor is not { } first)
         {
             anchor = date;
@@ -161,9 +193,19 @@ public partial class UsageDateRangePicker : UserControl
         Commit();
     }
 
+    private void ApplyPicked(object sender, RoutedEventArgs e) => Commit();
+
+    private void ClearPicked(object sender, RoutedEventArgs e)
+    {
+        picked = UsageDaySelection.Empty;
+        RangeError.Visibility = Visibility.Collapsed;
+        ShowSelection();
+    }
+
     private void Commit()
     {
-        if (Model.TryApplyCustomRange(CustomFromBox.Text, CustomToBox.Text))
+        if (picked is not null ? Model.TryApplyPickedDays(picked)
+            : Model.TryApplyCustomRange(CustomFromBox.Text, CustomToBox.Text))
             Dismissed?.Invoke(this, EventArgs.Empty);
         else
         {
@@ -184,6 +226,21 @@ public partial class UsageDateRangePicker : UserControl
 
     private void ShowSelection(DateOnly? preview = null)
     {
+        RangeFields.Visibility = picked is null ? Visibility.Visible : Visibility.Collapsed;
+        PickedActions.Visibility = picked is null ? Visibility.Collapsed : Visibility.Visible;
+        if (picked is not null)
+        {
+            PickedCount.Text = Loc.F("Usage.Range.Selected", picked.Dates.Length);
+            foreach (var button in dayButtons)
+            {
+                var day = (DateOnly)button.DataContext;
+                var previous = day > DateOnly.MinValue && picked.Contains(day.AddDays(-1));
+                var next = day < DateOnly.MaxValue && picked.Contains(day.AddDays(1));
+                button.Tag = !picked.Contains(day) ? null : previous ? next ? "middle" : "end" : next ? "start" : "single";
+            }
+            return;
+        }
+
         var start = ParseDate(CustomFromBox.Text);
         var end = ParseDate(CustomToBox.Text);
         if (anchor.HasValue && preview.HasValue)
@@ -255,6 +312,12 @@ public partial class UsageDateRangePicker : UserControl
         }
         else if (e.OriginalSource is Button { DataContext: DateOnly date })
         {
+            if (picked is not null && e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
+            {
+                Commit();
+                e.Handled = true;
+                return;
+            }
             var step = e.Key switch
             {
                 Key.Left => -1,

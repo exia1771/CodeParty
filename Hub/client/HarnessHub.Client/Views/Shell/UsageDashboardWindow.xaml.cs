@@ -27,6 +27,9 @@ public partial class UsageDashboardWindow : Window
         DashboardScroll.ScrollChanged += OnDashboardScrollChanged;
         MouseLeave += OnWindowMouseLeave;
         Deactivated += OnWindowDeactivated;
+        PreviewMouseDown += (_, _) => ActivityView.ClosePopup();
+        LocationChanged += (_, _) => ActivityView.ClosePopup();
+        PreviewGotKeyboardFocus += (_, _) => ActivityView.ClosePopup();
         if (applyTitleBar is not null)
             SourceInitialized += (_, _) => applyTitleBar(this);
         Loaded += (_, _) =>
@@ -81,6 +84,7 @@ public partial class UsageDashboardWindow : Window
     private void HideOverlays()
     {
         ChartTooltipOverlay.Hide();
+        ActivityView.ClosePopup();
         QuotaGrid.ClosePopup();
     }
 
@@ -105,7 +109,7 @@ public partial class UsageDashboardWindow : Window
             return;
         }
         if (e.Key != Key.Escape) return;
-        if (QuotaGrid.ClosePopup()) e.Handled = true;
+        if (ActivityView.ClosePopup() || QuotaGrid.ClosePopup()) e.Handled = true;
         else if (DatePopup.IsOpen)
         {
             CloseDateRange();
@@ -140,6 +144,13 @@ public partial class UsageDashboardWindow : Window
         else if (e.PropertyName is nameof(UsageDashboardViewModel.LedgerMetric) or nameof(UsageDashboardViewModel.LedgerSort))
         {
             SyncLedgerControls();
+        }
+        else if (e.PropertyName == nameof(UsageDashboardViewModel.LedgerDayLoading))
+        {
+            // A different selection must not display stale totals. Hold the occupied
+            // space while its rows are in flight so the scroll viewer cannot jump.
+            LedgerCard.MinHeight = viewModel.LedgerDayLoading ? LedgerCard.ActualHeight : 0;
+            LedgerMetrics.MinHeight = viewModel.LedgerDayLoading ? LedgerMetrics.ActualHeight : 0;
         }
         else if (e.PropertyName is nameof(UsageDashboardViewModel.ActiveTab)
             or nameof(UsageDashboardViewModel.CurrentView) or nameof(UsageDashboardViewModel.IsLoading))

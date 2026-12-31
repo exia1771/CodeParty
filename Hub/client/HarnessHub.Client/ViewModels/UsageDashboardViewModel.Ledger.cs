@@ -1,10 +1,13 @@
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Windows;
+using System.Windows.Input;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Errors;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -42,6 +45,36 @@ public sealed record UsageLedgerRow(
     };
 }
 
+// Both the date picker draft and the live charts use a stable Shift anchor.
+internal sealed record UsageDaySelection(DateOnly[] Dates, DateOnly? Anchor, DateOnly? Active)
+{
+    public static readonly UsageDaySelection Empty = new([], null, null);
+    public const int Limit = 366;
+    public bool IsContinuous => Dates.Length > 0 && Dates[^1].DayNumber - Dates[0].DayNumber + 1 == Dates.Length;
+    public bool Contains(DateOnly day) => Array.BinarySearch(Dates, day) >= 0;
+    public static UsageDaySelection Single(DateOnly date) => new([date], date, date);
+
+    public UsageDaySelection? Change(DateOnly date, ModifierKeys modifiers)
+    {
+        var add = modifiers.HasFlag(ModifierKeys.Control);
+        if (modifiers.HasFlag(ModifierKeys.Shift) && Anchor is { } first)
+        {
+            var count = Math.Abs(date.DayNumber - first.DayNumber) + 1;
+            if (count > Limit) return null;
+            var range = Enumerable.Range(Math.Min(first.DayNumber, date.DayNumber), count).Select(DateOnly.FromDayNumber);
+            var dates = add ? Dates.Union(range).Order().ToArray() : range.ToArray();
+            return dates.Length > Limit ? null : new(dates, first, date);
+        }
+        if (!add) return Dates.Length == 1 && Contains(date) ? Empty : Single(date);
+        if (Contains(date))
+        {
+            var remaining = Dates.Where(d => d != date).ToArray();
+            return remaining.Length == 0 ? Empty : new(remaining, date, remaining.MinBy(d => Math.Abs(date.DayNumber - d.DayNumber)));
+        }
+        return Dates.Length >= Limit ? null : new(Dates.Append(date).Order().ToArray(), date, date);
+    }
+}
+
 public sealed partial class UsageDashboardViewModel
 {
     private readonly Dictionary<Guid, MemberViewModel> ledgerFriends = [];
@@ -53,24 +86,32 @@ public sealed partial class UsageDashboardViewModel
     private bool ledgerDescending = true;
 
     internal UsageDashboardView? CurrentView => currentView;
-    public DateOnly? LedgerDay { get; private set; }
+    internal UsageDaySelection DaySelection { get; private set; } = UsageDaySelection.Empty;
+    public DateOnly? LedgerDay => DaySelection.Active;
     public bool LedgerDayLoading => dayRequest is not null;
     public string? LedgerDayError { get; private set; }
     public bool HasLedgerDayError => !string.IsNullOrEmpty(LedgerDayError);
     public bool HasLedgerDay => LedgerDay.HasValue;
-    public string LedgerDayText => LedgerDay?.ToString("yyyy/MM/dd", CultureInfo.InvariantCulture) ?? string.Empty;
+    public string LedgerDayText => DaySelection.Dates switch
+    {
+        [] => string.Empty,
+        [var day] => day.ToString("yyyy/MM/dd", CultureInfo.InvariantCulture),
+        var days when DaySelection.IsContinuous => $"{days[0]:yyyy/MM/dd} – {days[^1]:yyyy/MM/dd}",
+        var days => Loc.F("Usage.Range.Selected", days.Length)
+    };
     public string LedgerRange => currentView is { From: { } from, To: { } to }
         ? from.LocalDateTime.Year == to.LocalDateTime.AddTicks(-1).Year
             ? $"{from.LocalDateTime:MM/dd} – {to.LocalDateTime.AddTicks(-1):MM/dd}"
             : $"{from.LocalDateTime:yyyy/MM/dd} – {to.LocalDateTime.AddTicks(-1):yyyy/MM/dd}"
         : TimeWindowBadge;
-    public IReadOnlyList<UsageLedgerRow> LedgerRows { get; private set; } = [];
+    private readonly ObservableCollection<UsageLedgerRow> ledgerRows = [];
+    public IReadOnlyList<UsageLedgerRow> LedgerRows => ledgerRows;
     public UsageLedgerRow? LedgerTotal { get; private set; }
-    public string? LedgerNotice { get; private set; }
-    public UsageLedgerMetric? LedgerTokens { get; private set; }
-    public UsageLedgerMetric? LedgerEstimate { get; private set; }
-    public UsageLedgerMetric? LedgerTurns { get; private set; }
-    public UsageLedgerMetric? LedgerCache { get; private set; }
+    public string? LedgerNotice { get; private set => SetProperty(ref field, value); }
+    public UsageLedgerMetric? LedgerTokens { get; private set => SetProperty(ref field, value); }
+    public UsageLedgerMetric? LedgerEstimate { get; private set => SetProperty(ref field, value); }
+    public UsageLedgerMetric? LedgerTurns { get; private set => SetProperty(ref field, value); }
+    public UsageLedgerMetric? LedgerCache { get; private set => SetProperty(ref field, value); }
 
     public string LedgerMetric
     {
@@ -97,7 +138,7 @@ public sealed partial class UsageDashboardViewModel
     public string LedgerSort => ledgerSort;
     public bool LedgerDescending => ledgerDescending;
 
-    private void OrderLedger()
+    private void OrderLedger(IEnumerable<UsageLedgerRow>? rows = null)
     {
         IComparable? Value(UsageLedgerRow row) => ledgerSort switch
         {
@@ -110,10 +151,10 @@ public sealed partial class UsageDashboardViewModel
             "rate" => row.Cache.HitRate,
             _ => row.Tokens
         };
-        var knownFirst = LedgerRows.OrderBy(row => Value(row) is null);
-        LedgerRows = (ledgerDescending ? knownFirst.ThenByDescending(Value) : knownFirst.ThenBy(Value))
+        var knownFirst = (rows ?? LedgerRows).OrderBy(row => Value(row) is null);
+        var ordered = (ledgerDescending ? knownFirst.ThenByDescending(Value) : knownFirst.ThenBy(Value))
             .ThenBy(row => row.Name).ThenBy(row => row.Model).ToArray();
-        OnPropertyChanged(nameof(LedgerRows));
+        UpdateItems(ledgerRows, ordered, SameLedgerRow);
         OnPropertyChanged(nameof(LedgerSort));
         OnPropertyChanged(nameof(LedgerDescending));
     }
@@ -122,24 +163,84 @@ public sealed partial class UsageDashboardViewModel
         ExchangeRateConverter.ConvertCosts(scope.CostByCurrency, IsExplicitZeroUsage(scope),
             scope.Completeness, SelectedDisplayCurrency, ExchangeRateSnapshot);
 
+    // Do not reset the ItemsSource on every poll. Retain unchanged WPF containers
+    // and replace only the rows whose displayed data or ordering changed.
+    private static void UpdateItems<T>(ObservableCollection<T> items, IReadOnlyList<T> next, Func<T, T, bool> same)
+    {
+        for (var i = 0; i < next.Count; i++)
+        {
+            if (i == items.Count) items.Add(next[i]);
+            else if (!same(items[i], next[i])) items[i] = next[i];
+        }
+        while (items.Count > next.Count) items.RemoveAt(items.Count - 1);
+    }
+
+    private static bool SameLedgerRow(UsageLedgerRow a, UsageLedgerRow b) =>
+        a.Name == b.Name && a.Model == b.Model && a.Friend == b.Friend && a.Tooltip == b.Tooltip
+        && a.Tokens == b.Tokens && a.Data.InputTokens.Value == b.Data.InputTokens.Value
+        && a.Data.OutputTokens.Value == b.Data.OutputTokens.Value && a.Data.TurnCount == b.Data.TurnCount
+        && a.Cost == b.Cost && a.Converted.TooltipText == b.Converted.TooltipText && a.Cache == b.Cache;
+
     // A friend's ByDay and ByModel are separate marginals. Only the scoped query can
     // attribute an individual day's tokens and paired cache samples to its actual models.
-    internal void SelectLedgerDay(DateOnly? date)
+    internal void SelectLedgerDay(DateOnly? date, ModifierKeys modifiers = ModifierKeys.None)
     {
-        if (date == LedgerDay) date = null;
+        var selection = date is { } day ? DaySelection.Change(day, modifiers) : UsageDaySelection.Empty;
+        if (selection is null)
+        {
+            LedgerDayError = Loc.T("Usage.Range.Limit");
+            RebuildLedger();
+            return;
+        }
+        ApplyLedgerDays(selection);
+    }
+
+    internal void ApplyLedgerDays(UsageDaySelection selection)
+    {
         ResetLedgerDay();
-        if (date is not { } selected || ledgerQuery is null || currentView is null || IsLoading)
+        var days = selection.Dates;
+        if (days.Length == 0 || ledgerQuery is null || currentView is null)
         {
             RebuildLedger();
             return;
         }
-        LedgerDay = selected;
-        var timeZone = TimeZoneInfo.Local;
-        var from = UsageDayStart(selected, timeZone);
-        var to = UsageDayStart(selected.AddDays(1), timeZone);
-        dayRequest = new CancellationTokenSource();
+        DaySelection = selection;
+        _ = RequestLedgerDaysAsync();
+    }
+
+    private Task RequestLedgerDaysAsync()
+    {
+        if (ledgerQuery is null || currentView is null) return Task.CompletedTask;
+        var selection = DaySelection;
+        var days = selection.Dates;
+        // Keep ordinary single-day and range queries compatible with earlier gateways.
+        // A sparse selection can span multiple years in the all-history calendar.
+        var bounded = days[^1].DayNumber - days[0].DayNumber < UsageDaySelection.Limit;
+        var query = ledgerQuery with
+        {
+            From = bounded ? UsageDayStart(days[0], TimeZoneInfo.Local) : null,
+            To = bounded ? UsageDayStart(days[^1].AddDays(1), TimeZoneInfo.Local) : null,
+            SelectedDates = selection.IsContinuous ? null : days
+        };
+        var previous = dayRequest;
+        var request = dayRequest = new CancellationTokenSource();
+        previous?.Cancel();
+        LedgerDayError = null;
         RebuildLedger();
-        _ = LoadLedgerDayAsync(currentView.TeamId, ledgerQuery with { From = from, To = to }, dayRequest);
+        return LoadLedgerDayAsync(currentView.TeamId, query, request);
+    }
+
+    internal bool TryApplyPickedDays(UsageDaySelection selection)
+    {
+        var days = selection.Dates;
+        if (days.Length == 0 || GetActivityPage(0) is { } page && days[0] >= page.Start && days[^1] <= page.End)
+        {
+            ApplyLedgerDays(selection);
+            return true;
+        }
+        // Expand the chart window only when a chosen date lies outside it.
+        return TryApplyCustomRange(days[0].ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            days[^1].ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), selection);
     }
 
     private void ResetLedgerDay()
@@ -147,7 +248,7 @@ public sealed partial class UsageDashboardViewModel
         var previous = dayRequest;
         dayRequest = null;
         previous?.Cancel();
-        LedgerDay = null;
+        DaySelection = UsageDaySelection.Empty;
         LedgerDayError = null;
         ledgerDayView = null;
     }
@@ -158,12 +259,22 @@ public sealed partial class UsageDashboardViewModel
         {
             var result = await gateway.AdminAsync(gateway.Generation, request.Token,
                 admin => admin.GetUsageDashboardAsync(team, query, request.Token));
-            if (dayRequest == request) ledgerDayView = result;
+            if (dayRequest != request) return;
+            if (query.SelectedDates is not null && result.ByDay.Any(d => d.Date is not { } day || !DaySelection.Contains(day)))
+                LedgerDayError = Loc.T("Usage.Range.UpdateGateway");
+            else
+                ledgerDayView = result;
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception error)
         {
-            if (dayRequest == request) LedgerDayError = DescribeError(error);
+            if (dayRequest == request)
+            {
+                var failure = UiError.From(error);
+                LedgerDayError = query.SelectedDates is not null && (error is NotSupportedException
+                    || failure.Code is BusinessErrorCodes.ValidationError or BusinessErrorCodes.UnsupportedContractVersion)
+                    ? $"{failure.Message} {Loc.T("Usage.Range.UpdateGateway")}" : failure.Message;
+            }
         }
         finally
         {
@@ -186,15 +297,18 @@ public sealed partial class UsageDashboardViewModel
     private void RebuildLedger()
     {
         var scope = HasLedgerDay ? ledgerDayView : currentView;
-        LedgerTotal = null;
-        LedgerNotice = null;
-        LedgerRows = [];
-        LedgerTokens = LedgerEstimate = LedgerTurns = LedgerCache = null;
-        if (scope is not null)
+        var rows = new List<UsageLedgerRow>();
+        var oldTotal = LedgerTotal;
+        if (scope is null)
+        {
+            LedgerTotal = null;
+            LedgerNotice = null;
+            LedgerTokens = LedgerEstimate = LedgerTurns = LedgerCache = null;
+        }
+        else
         {
             // The service totals include unrounded currency, unknowns and paired samples.
             // Never sum rounded cells or average the per-model hit percentages.
-            var rows = new List<UsageLedgerRow>();
             foreach (var friend in scope.Friends)
             {
                 ledgerFriends.TryGetValue(friend.AgentId, out var member);
@@ -203,23 +317,21 @@ public sealed partial class UsageDashboardViewModel
                 foreach (var model in friend.ByModel)
                     rows.Add(BuildLedgerRow(friend.Name, model.ModelUnknown ? Loc.T("Usage.0124") : model.ModelId ?? "—", member, model));
             }
-            LedgerRows = rows;
             LedgerTotal = BuildLedgerRow(Loc.T("Usage.Ledger.Total"), "", null, scope, true);
             SetLedgerMetrics(scope, LedgerTotal);
         }
-        OrderLedger();
+        OrderLedger(rows);
+        OnPropertyChanged(nameof(DaySelection));
         OnPropertyChanged(nameof(LedgerDay));
         OnPropertyChanged(nameof(HasLedgerDay));
         OnPropertyChanged(nameof(LedgerDayText));
         OnPropertyChanged(nameof(LedgerDayLoading));
         OnPropertyChanged(nameof(LedgerDayError));
         OnPropertyChanged(nameof(HasLedgerDayError));
-        OnPropertyChanged(nameof(LedgerTotal));
-        OnPropertyChanged(nameof(LedgerTokens));
-        OnPropertyChanged(nameof(LedgerEstimate));
-        OnPropertyChanged(nameof(LedgerTurns));
-        OnPropertyChanged(nameof(LedgerCache));
-        OnPropertyChanged(nameof(LedgerNotice));
+        if (oldTotal is not null && LedgerTotal is not null && SameLedgerRow(oldTotal, LedgerTotal))
+            LedgerTotal = oldTotal;
+        else if (oldTotal != LedgerTotal)
+            OnPropertyChanged(nameof(LedgerTotal));
     }
 
     private UsageLedgerRow BuildLedgerRow(string name, string model, MemberViewModel? member, UsageDashboardTotals scope, bool total = false)

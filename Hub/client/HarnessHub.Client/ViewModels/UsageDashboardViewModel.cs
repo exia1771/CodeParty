@@ -957,6 +957,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             if (SetProperty(ref isLoading, value))
             {
                 OnPropertyChanged(nameof(IsAnyLoading));
+                OnPropertyChanged(nameof(ShowInitialLoading));
                 OnPropertyChanged(nameof(ShowEmptyState));
                 OnPropertyChanged(nameof(ShowTurnEmptyBanner));
                 OnPropertyChanged(nameof(HasChartContent));
@@ -1015,11 +1016,12 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
     public bool HasValidationError => !string.IsNullOrWhiteSpace(ValidationError);
 
+    public bool ShowInitialLoading => IsLoading && currentView is null;
     public bool HasLoadedView => currentView is not null && !IsUnsupported;
 
     public bool HasChartContent => HasLoadedView && !ShowEmptyState;
 
-    public bool ShowEmptyState => !IsLoading && !IsUnsupported && !HasError
+    public bool ShowEmptyState => !IsUnsupported && !HasError
         && currentView is not null
         && currentView.Friends.All(friend => friend.TurnCount == 0 && friend.RunCount == 0 && friend.TotalTokens.Value is null or 0)
         && currentView.ByModel.Count == 0
@@ -1764,7 +1766,9 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         await RefreshAsync();
     }
 
-    public async Task RefreshAsync()
+    public Task RefreshAsync() => RefreshScopeAsync(null);
+
+    private async Task RefreshScopeAsync(UsageDaySelection? pickedDays)
     {
         if (IsQuotasTab)
         {
@@ -1772,7 +1776,9 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             return;
         }
 
-        if (HasLedgerDay)
+        // A refresh keeps the last successful display in place. A new time scope
+        // or a different team must not inherit a previous calendar selection.
+        if (HasLedgerDay && (IsRequestsTab || currentView?.TeamId != SelectedTeam?.TeamId || pickedDays is not null))
         {
             ResetLedgerDay();
             RebuildLedger();
@@ -1805,6 +1811,12 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         {
             ValidationError = rangeError;
             return;
+        }
+
+        if (HasLedgerDay && (ledgerQuery?.From != fromUtc || ledgerQuery?.To != toUtc))
+        {
+            ResetLedgerDay();
+            RebuildLedger();
         }
 
         turnScopeDirty = false;
@@ -1890,9 +1902,17 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
                 RebuildModelOptions();
             }
 
+            if (ledgerQuery is { } prior && (prior.ModelId != query.ModelId || prior.ModelProvider != query.ModelProvider
+                || prior.IncludeArchived != query.IncludeArchived || !((prior.AgentIds ?? []).SequenceEqual(query.AgentIds ?? []))))
+                ledgerDayView = null;
             ledgerQuery = query;
             currentView = view;
             ApplyView();
+            if (seq != querySequence) return;
+            if (pickedDays is { Dates.Length: > 0 })
+                DaySelection = pickedDays;
+            if (HasLedgerDay)
+                await RequestLedgerDaysAsync();
         }
         catch (NotSupportedException)
         {
@@ -1969,7 +1989,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         {
             suppressFilterReload = false;
         }
-        return RefreshAsync();
+        return RefreshScopeAsync(UsageDaySelection.Empty);
     }
 
     public Task SetModelFilterAsync(string? provider, string? modelId, string? displayLabel)
@@ -2024,6 +2044,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             list.Add(new UsageFriendFilterOption(kv.Key, kv.Value.Name + suffix, kv.Value.Archived, kv.Value.IsClone));
         }
 
+        if (FriendOptions.SequenceEqual(list)) return;
         var prevSuppress = suppressFilterReload;
         suppressFilterReload = true;
         try
@@ -2075,6 +2096,11 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             }
         }
 
+        if (ModelOptions.SequenceEqual(list))
+        {
+            SyncSelectedModelOption();
+            return;
+        }
         var prevSuppress = suppressFilterReload;
         suppressFilterReload = true;
         try
@@ -2120,7 +2146,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             && string.Equals(opt.Provider ?? string.Empty, provider ?? string.Empty, StringComparison.Ordinal);
     }
 
-    internal bool TryApplyCustomRange(string fromText, string toText)
+    internal bool TryApplyCustomRange(string fromText, string toText, UsageDaySelection? pickedDays = null)
     {
         if (!TryParseCustomRange(fromText, toText, out _, out _, out var error))
         {
@@ -2132,7 +2158,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         CustomFromText = fromText;
         CustomToText = toText;
         TimePreset = UsageDashboardTimePreset.CustomRange;
-        _ = RefreshAsync();
+        _ = RefreshScopeAsync(pickedDays ?? UsageDaySelection.Empty);
         return true;
     }
 

@@ -128,7 +128,7 @@
                             Width="1" Margin="0,2" Background="{DynamicResource Brush.BorderHairline}" />
                 </Grid>
             </Border>
-            <DockPanel>
+            <DockPanel x:Name="RangeFields">
                 <TextBox x:Name="CustomFromBox" Style="{StaticResource DateField}" AutomationProperties.Name="{loc:T Usage.0291}"
                          ToolTip="{loc:T Usage.0291}" />
                 <TextBlock Text="&#x2192;" Margin="8,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
@@ -137,6 +137,15 @@
                 <TextBlock x:Name="RangeSummary" Margin="6,0,0,0" HorizontalAlignment="Right" VerticalAlignment="Center"
                            Foreground="{DynamicResource Brush.AccentStrong}" FontSize="12" FontWeight="SemiBold" />
             </DockPanel>
+            <DockPanel x:Name="PickedActions" Visibility="Collapsed">
+                <Button DockPanel.Dock="Right" Style="{StaticResource SoftButton}" Padding="14,6" Click="ApplyPicked"
+                        x:Name="ApplySelection" Content="{loc:T Usage.Range.Apply}" />
+                <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Padding="10,6" Margin="0,0,6,0"
+                        Click="ClearPicked" Content="{loc:T Usage.Range.Clear}" />
+                <TextBlock x:Name="PickedCount" VerticalAlignment="Center" FontWeight="SemiBold"
+                           Foreground="{DynamicResource Brush.AccentStrong}" />
+            </DockPanel>
+            <TextBlock Text="{loc:T Usage.Range.Hint}" Foreground="{DynamicResource Brush.TextMuted}" FontSize="12" Margin="0,7,0,0" />
             <TextBlock x:Name="RangeError" Visibility="Collapsed" Foreground="{DynamicResource Brush.Danger}"
                        TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0" />
         </StackPanel>

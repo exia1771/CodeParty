@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Globalization;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels.Members;
@@ -50,7 +51,8 @@ public sealed partial class UsageDashboardViewModel
     }
 
     public string QuotaGridSortText => Loc.T($"Usage.Quota.Grid.{QuotaGridOrder}");
-    public IReadOnlyList<UsageQuotaPool> QuotaPools { get; private set; } = [];
+    private readonly ObservableCollection<UsageQuotaPool> quotaPools = [];
+    public IReadOnlyList<UsageQuotaPool> QuotaPools => quotaPools;
     public string QuotaGridStatus => HasQuotaError ? QuotaError!
         : IsQuotaUnsupported ? QuotaUnsupportedText
         : QuotaPools.Count != 0 ? ""
@@ -85,9 +87,11 @@ public sealed partial class UsageDashboardViewModel
                 pools[index] = pool with { Prefix = $"{pool.Owner} / {tag} · " };
             }
         }
-        QuotaPools = QuotaGridOrder == UsageQuotaGridOrder.Default
+        IReadOnlyList<UsageQuotaPool> ordered = QuotaGridOrder == UsageQuotaGridOrder.Default
             ? pools : pools.OrderBy(p => p.SortValue(QuotaGridOrder)).ToArray();
-        OnPropertyChanged(nameof(QuotaPools));
+        UpdateItems(quotaPools, ordered, static (a, b) =>
+            a.ConnectorId == b.ConnectorId && a.Name == b.Name && a.Prefix == b.Prefix && a.Detail == b.Detail
+            && a.Status == b.Status && a.Balances.SequenceEqual(b.Balances) && a.Periods.SequenceEqual(b.Periods));
         OnPropertyChanged(nameof(QuotaGridStatus));
         OnPropertyChanged(nameof(QuotaGridSortText));
     }
