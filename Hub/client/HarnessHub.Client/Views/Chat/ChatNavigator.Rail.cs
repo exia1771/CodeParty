@@ -20,6 +20,7 @@ public partial class ChatNavigator
     private int jumpsInProgress;
     private bool pageDirty = true;
     private bool selectionDirty;
+    private Button? previewButton;
     private MarkerTarget? SelectedTarget => selected >= 0 ? markerBuckets[selected].Current : null;
 
     private void ResetSelection()
@@ -132,8 +133,8 @@ public partial class ChatNavigator
         var step = Markers.Height / pageSize;
         if (pageDirty)
         {
-            HidePreview();
             while (Markers.Children.Count > pageSize) Markers.Children.RemoveAt(Markers.Children.Count - 1);
+            Button? hovered = null, focused = null;
             for (var i = 0; i < pageSize; i++)
             {
                 if (i == Markers.Children.Count)
@@ -150,8 +151,12 @@ public partial class ChatNavigator
                 button.Height = step;
                 button.Content = markerBuckets[pageStart + i];
                 Canvas.SetTop(button, i * step);
-                if (button.IsKeyboardFocused || button.IsMouseOver) ShowPreview(button);
+                if (button.IsMouseOver) hovered = button;
+                if (button.IsKeyboardFocused) focused = button;
             }
+            // Refresh the active preview once, without restarting its scroll on a layout pass.
+            if ((hovered ?? focused) is { } active) ShowPreview(active);
+            else HidePreview();
             Earlier.IsEnabled = pageStart > 0;
             Later.IsEnabled = pageStart + pageSize < markerBuckets.Count;
             pageDirty = false;
@@ -178,25 +183,54 @@ public partial class ChatNavigator
     private void ShowPreview(Button button)
     {
         var bucket = (MarkerBucket)button.Content;
-        // The page arrows are symmetric. Only the grouping button shifts the marker stack up.
-        var modeHeight = ModeButton.Visibility == Visibility.Visible ? ModeButton.Height : 0;
-        PreviewPosition.Y = Canvas.GetTop(button) + button.Height / 2 - (Markers.Height + modeHeight) / 2;
+        var changedMarker = previewButton != button;
+        previewButton = button;
+        UpdatePreviewMaxWidth();
         PreviewKind.SetResourceReference(TextBlock.ForegroundProperty, bucket.BrushKey);
         var target = bucket.Current;
         PreviewKind.Text = Loc.T("Chat.Navigator." + target.Kind);
         var message = target.LocalItem;
-        PreviewAuthor.Text = message is { IsMine: false } ? $"{message.AuthorName} · " : "";
-        PreviewMeta.Text = message is null ? target.Description : $"{message.TimeText}  ";
-        PreviewText.Text = message?.ListPreviewLine ?? "";
+        var author = message is { IsMine: false } ? message.AuthorName : target.RemoteAuthor ?? "";
+        PreviewAuthor.Text = author;
+        PreviewAuthor.Visibility = author.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PreviewMeta.Text = message is not null ? message.TimeText : target.RemoteTime ?? target.Description;
+        var body = message is null ? target.RemoteBody ?? ""
+            : string.IsNullOrWhiteSpace(message.DisplayBody) ? message.ListPreviewLine : message.DisplayBody.Trim();
+        if (changedMarker || PreviewText.Text != body) PreviewMarquee.Reset();
+        PreviewText.Text = body;
+        PreviewMarquee.Visibility = body.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         Preview.Visibility = Visibility.Visible;
+        PositionPreview();
     }
 
-    private void OnMarkerLeave(object sender, RoutedEventArgs args) => HidePreview();
+    private void PositionPreview()
+    {
+        if (previewButton is not { } button || Preview.Visibility != Visibility.Visible) return;
+        // The page arrows are symmetric. Only the grouping button shifts the marker stack up.
+        var modeHeight = ModeButton.Visibility == Visibility.Visible ? ModeButton.Height : 0;
+        var idealY = Canvas.GetTop(button) + button.Height / 2 - (Markers.Height + modeHeight) / 2;
+        var height = Preview.ActualHeight > 0 ? Preview.ActualHeight : Preview.DesiredSize.Height;
+        if (ActualHeight > 0 && height > 0)
+        {
+            var limit = Math.Max(0, (ActualHeight - height) / 2);
+            idealY = Math.Clamp(idealY, -limit, limit);
+        }
+        PreviewPosition.Y = idealY;
+    }
+
+    private void OnMarkerLeave(object sender, RoutedEventArgs args)
+    {
+        if (sender == previewButton) HidePreview();
+    }
 
     private void HidePreview()
     {
+        if (previewButton is null) return;
+        previewButton = null;
+        PreviewMarquee.Reset();
         Preview.Visibility = Visibility.Collapsed;
         PreviewAuthor.Text = PreviewMeta.Text = "";
+        PreviewAuthor.Visibility = Visibility.Collapsed;
         PreviewText.Text = "";
     }
 

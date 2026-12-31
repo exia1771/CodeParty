@@ -75,7 +75,7 @@ public partial class ChatView
         var column = ColumnFor(area, area);
         if (Math.Abs(column - ChatColumnWidth) >= 0.5) ChatColumnWidth = column;
         if (Math.Abs(column - ActivityWidth) >= 0.5) ActivityWidth = column;
-        Navigator?.SetAvailableWidth(area);
+        Navigator?.SetAvailableWidth(area, column);
         UpdateActivityCapacity();
         UpdateTraceShadeLayout();
     }

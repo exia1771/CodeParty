@@ -16,6 +16,11 @@ public partial class ChatNavigator : UserControl
     internal const double MinimumVisibleAreaWidth = 680;
     // 46 DIP rail, 15 DIP at the right edge and 3 DIP beside the reading column.
     internal const double ReadingColumnGutter = 64;
+    internal const double MinPreviewWidth = 144;
+    internal const double MaxPreviewWidth = 320;
+    private const double PreviewColumnGap = 6;
+    private const double PreviewLeftInset = 8;
+    private const double DefaultRailWidth = 46;
 
     public static readonly DependencyProperty ListProperty = DependencyProperty.Register(
         nameof(List), typeof(ListBox), typeof(ChatNavigator), new PropertyMetadata(null, (element, args) => ((ChatNavigator)element).OnListChanged(args)));
@@ -29,18 +34,21 @@ public partial class ChatNavigator : UserControl
     private bool markersDirty = true;
     private bool widthAvailable;
     private bool viewportChanged = true;
+    private double availableArea;
+    private double readingColumnWidth;
 
     public ChatNavigator()
     {
         InitializeComponent();
-        SizeChanged += (_, _) => { ResetPageLayout(); Schedule(); };
+        SizeChanged += (_, _) => { UpdatePreviewMaxWidth(); PositionPreview(); ResetPageLayout(); Schedule(); };
+        Preview.SizeChanged += (_, _) => PositionPreview();
         IsVisibleChanged += (_, _) =>
         {
             if (IsVisible) markerRetriesPaused = false;
             else HidePreview();
             Schedule();
         };
-        Loaded += (_, _) => { AttachMarkerGroup(); UpdateVisibility(); };
+        Loaded += (_, _) => { AttachMarkerGroup(); UpdatePreviewMaxWidth(); UpdateVisibility(); };
         Unloaded += (_, _) => DetachMarkerGroup();
     }
 
@@ -56,10 +64,27 @@ public partial class ChatNavigator : UserControl
         set => SetValue(GroupProperty, value);
     }
 
-    internal void SetAvailableWidth(double area)
+    internal void SetAvailableWidth(double area, double columnWidth)
     {
+        availableArea = area;
+        readingColumnWidth = columnWidth;
         widthAvailable = area >= MinimumVisibleAreaWidth;
+        UpdatePreviewMaxWidth();
         UpdateVisibility();
+    }
+
+    private void UpdatePreviewMaxWidth()
+    {
+        var area = availableArea > 0 ? availableArea : ActualWidth + Margin.Right;
+        if (area <= 0) return;
+        var column = readingColumnWidth > 0 ? readingColumnWidth : ChatView.ColumnFor(area);
+        var railWidth = Rail.ActualWidth > 0 ? Rail.ActualWidth : DefaultRailWidth;
+        var previewRight = area - Margin.Right - railWidth - Preview.Margin.Right;
+        var columnRight = (area + column) / 2;
+        var blankSpace = previewRight - columnRight - PreviewColumnGap;
+        var limit = Math.Max(0, previewRight - PreviewLeftInset);
+        var desired = Math.Clamp(blankSpace, MinPreviewWidth, MaxPreviewWidth);
+        Preview.MaxWidth = Math.Floor(Math.Min(desired, limit));
     }
 
     // The outer viewer continues to report extent and viewport changes while this overlay is collapsed.
