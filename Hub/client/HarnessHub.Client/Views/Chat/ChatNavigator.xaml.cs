@@ -14,7 +14,7 @@ namespace HarnessHub.Client.Views.Chat;
 public partial class ChatNavigator : UserControl
 {
     internal const double MinimumVisibleAreaWidth = 680;
-    // 52 DIP rail, 10 DIP reserved for the scrollbar and 2 DIP beside the reading column.
+    // 46 DIP rail, 15 DIP at the right edge and 3 DIP beside the reading column.
     internal const double ReadingColumnGutter = 64;
 
     public static readonly DependencyProperty ListProperty = DependencyProperty.Register(

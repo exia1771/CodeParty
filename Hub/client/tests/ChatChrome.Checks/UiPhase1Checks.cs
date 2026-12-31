@@ -496,6 +496,27 @@ internal static class UiPhase1Checks
         Pause(120);
     }
 
+    private static void CheckPreviewPosition(ChatNavigator navigator, Button marker)
+    {
+        Drain();
+        var preview = (Border)navigator.FindName("Preview");
+        var hint = Bounds(preview, navigator);
+        var target = Bounds(marker, navigator);
+        var gap = Bounds((Grid)navigator.FindName("Rail"), navigator).Left - hint.Right;
+        Assert(preview.IsVisible && !preview.IsHitTestVisible && hint.Left >= 0 && gap is >= 7 and <= 9
+            && Math.Abs(hint.Top + hint.Height / 2 - target.Top - target.Height / 2) <= 1,
+            $"preview did not follow the marker on the left: preview={hint}, marker={target}, gap={gap}");
+    }
+
+    private static void CheckHoverPreview(ChatNavigator navigator, Button marker, Action? capture = null)
+    {
+        marker.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = Mouse.MouseEnterEvent });
+        CheckPreviewPosition(navigator, marker);
+        capture?.Invoke();
+        marker.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = Mouse.MouseLeaveEvent });
+        Assert(!((Border)navigator.FindName("Preview")).IsVisible, "preview stayed open after mouse leave");
+    }
+
     private static void CheckNavigatorOverflow(string? screenshots)
     {
         var friend = WorkPanelChecks.Friend("合成好友", Colors.Teal, Colors.SteelBlue);
@@ -532,16 +553,18 @@ internal static class UiPhase1Checks
             WaitFor(() => nav.IsVisible && marks.Children.Count == 9);
             var earlier = (Button)nav.FindName("Earlier");
             var later = (Button)nav.FindName("Later");
-            Assert(rail.IsVisible && rail.ActualHeight <= 345 && marks.Children.Count == 9
-                && marks.Children.OfType<Button>().All(b => b.ActualWidth == 48 && b.ActualHeight == 30),
-                $"unexpected compact navigation dimensions: height={rail.ActualHeight}, rows={marks.Children.Count}");
+            var rightGap = Bounds(history, chat).Right - Bounds(rail, chat).Right;
+            Assert(rail.IsVisible && rail.ActualWidth == 46 && rail.ActualHeight <= 345 && marks.Children.Count == 9
+                && Math.Abs(rightGap - 15) <= 1 && marks.Children.OfType<Button>().All(b => b.ActualWidth == 42 && b.ActualHeight == 30),
+                $"unexpected navigation dimensions: rail={rail.RenderSize}, right gap={rightGap}, rows={marks.Children.Count}");
             var before = viewer.VerticalOffset;
             ClickMarker(earlier);
             Assert(later.IsEnabled && Math.Abs(viewer.VerticalOffset - before) < 1, "paging the rail moved the chat");
+            CheckHoverPreview(nav, (Button)marks.Children[5],
+                () => Phase1MainWindowFixture.SaveElement(chat, screenshots, "chat-navigator-hover.png"));
             var first = (Button)marks.Children[0];
             first.Focus();
-            Drain();
-            Assert(((Border)nav.FindName("Preview")).IsVisible, "keyboard focus did not provide a single preview");
+            CheckPreviewPosition(nav, first);
             Phase1MainWindowFixture.SaveElement(chat, screenshots, "chat-navigator-compact.png");
             first.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(first)!, Environment.TickCount, Key.Home)
                 { RoutedEvent = UIElement.PreviewKeyDownEvent });
@@ -694,13 +717,22 @@ internal static class UiPhase1Checks
                 requested = id;
                 return Task.FromResult(new MessageNavigationTarget(group, root, null));
             };
+            void StepGroup(Button marker, Key key, Guid expected)
+            {
+                marker.Focus();
+                var press = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(marker)!, Environment.TickCount, key)
+                    { RoutedEvent = UIElement.PreviewKeyDownEvent };
+                marker.RaiseEvent(press);
+                WaitFor(() => requested == expected);
+                Assert(press.Handled && requested == expected, $"{key} did not select the expected grouped reply");
+            }
             ClickMarker(related[0]);
-            var pager = (Grid)navigator.FindName("Pager");
-            Assert(requested == involved[0].MessageId && pager.IsVisible, "first click did not jump directly to the first item");
-            ClickMarker((Button)navigator.FindName("Next"));
-            Assert(requested == involved[1].MessageId, "next did not use the second reply ID");
-            ClickMarker((Button)navigator.FindName("Previous"));
-            Assert(requested == involved[0].MessageId, "previous did not restore the first item");
+            Assert(requested == involved[0].MessageId, "first click did not jump directly to the first item");
+            Assert(navigator.FindName("Pager") is null && navigator.FindName("PositionEditor") is null,
+                "group selection should not add a floating pager or number input");
+            ClickMarker(related[0]);
+            Assert(requested == involved[1].MessageId, "repeat click did not use the second reply ID");
+            StepGroup(related[0], Key.Left, involved[0].MessageId);
 
             queried.Clear();
             involved.Insert(1, involved[0]);
@@ -711,14 +743,9 @@ internal static class UiPhase1Checks
             WaitFor(HasThree);
             Assert(queried.Count == 1 && queried[0].SequenceEqual([rootId]) && HasThree(),
                 "live folded reply did not update its group or introduced a duplicate");
-            ClickMarker((Button)navigator.FindName("PositionButton"));
-            var editor = (TextBox)navigator.FindName("PositionEditor");
-            Assert(editor.IsVisible, "ordinal input was not shown");
-            editor.Text = "3";
-            editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor)!, Environment.TickCount, Key.Enter)
-                { RoutedEvent = UIElement.PreviewKeyDownEvent });
-            WaitFor(() => requested == added.MessageId);
-            Assert(requested == added.MessageId && !editor.IsVisible, "ordinal did not jump to the third reply");
+            var rail = (Grid)navigator.FindName("Rail");
+            var groupedMarker = markers.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b).Contains("3 条"));
+            StepGroup(groupedMarker, Key.Left, added.MessageId);
             Save(chat, screenshots, "chat-navigator-group.png");
             var dark = new ResourceDictionary
             {
@@ -730,27 +757,27 @@ internal static class UiPhase1Checks
                 Drain();
                 Assert(related[0].Background == navigator.FindResource("Brush.Warning")
                     && related[1].Foreground == navigator.FindResource("Brush.Info"), "marker colors did not follow the theme");
-                Save(chat, screenshots, "chat-navigator-dark.png");
+                CheckHoverPreview(navigator, groupedMarker, () => Save(chat, screenshots, "chat-navigator-dark.png"));
             }
             finally { Application.Current.Resources.MergedDictionaries.Remove(dark); }
             window.Width = 1540;
             window.Height = 720;
             Pause(220);
-            var rail = (Grid)navigator.FindName("Rail");
-            Assert(pager.VerticalAlignment == VerticalAlignment.Center && rail.IsVisible
-                && Bounds(pager, chat).Right < Bounds(rail, chat).Left, "wide group controls did not sit beside the marker");
-            Save(chat, screenshots, "chat-navigator-wide.png");
+            CheckHoverPreview(navigator, groupedMarker, () => Save(chat, screenshots, "chat-navigator-wide.png"));
+            CheckHoverPreview(navigator, (Button)markers.Children[4], () => Save(chat, screenshots, "chat-navigator-long.png"));
             window.Width = 760;
             window.Height = 600;
             Pause(220);
-            Assert(pager.VerticalAlignment == VerticalAlignment.Bottom && Bounds(pager, chat).Top > Bounds(rail, chat).Bottom,
-                "group controls overlapped the compact rail after resizing");
+            var railBounds = Bounds(rail, navigator);
+            Assert(rail.IsVisible && Math.Abs(railBounds.Top + railBounds.Height / 2 - navigator.ActualHeight / 2) <= 1,
+                "compact rail still reserved space for a floating pager after resizing");
+            CheckHoverPreview(navigator, groupedMarker);
             var mode = (Button)navigator.FindName("ModeButton");
             ClickMarker(mode);
-            Assert(!pager.IsVisible && !HasThree(), "individual mode kept a grouped marker");
+            Assert(!HasThree(), "individual mode kept a grouped marker");
             ClickMarker(mode);
-            Assert(pager.IsVisible && ((Button)navigator.FindName("PositionButton")).Content?.ToString() == "3 / 3",
-                "switching modes lost the current reply");
+            Assert(HasThree(), "returning to grouped mode did not restore the marker");
+            StepGroup(groupedMarker, Key.Right, involved[0].MessageId);
 
             // Loaded flat replies navigate to their own row without opening the thread or fetching it again.
             var reply = new MessageItemViewModel(friend, "@Synthetic Ming 合成定位回复", DateTimeOffset.Now.AddMinutes(-58))
@@ -777,7 +804,7 @@ internal static class UiPhase1Checks
             AssertNoFloatingReply();
         }
         finally { window.Close(); }
-        Console.WriteLine("PASS: compact navigation, one-screen hiding, paging, grouping, ordinal input, flat reply highlight and smooth jumps");
+        Console.WriteLine("PASS: compact navigation, one-screen hiding, rail paging, grouped clicks and arrow keys without a pager, flat reply highlight and smooth jumps");
     }
 
     private static void CheckMergedOverview(string? screenshots)

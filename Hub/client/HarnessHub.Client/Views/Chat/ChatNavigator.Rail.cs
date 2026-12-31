@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Input;
 using HarnessHub.Client.Localization;
 
@@ -32,9 +31,7 @@ public partial class ChatNavigator
         viewportChanged = true;
         markerBuckets.Clear();
         Markers.Children.Clear();
-        EndEditing();
         HidePreview();
-        Pager.Visibility = Visibility.Collapsed;
         Rail.Visibility = Visibility.Collapsed;
     }
 
@@ -86,7 +83,6 @@ public partial class ChatNavigator
         }
         else selected = -1;
         selectionDirty = true;
-        if (PositionEditor.IsVisible) EndEditing();
         if (!browsingPage && !Rail.IsMouseOver && !Rail.IsKeyboardFocusWithin)
             RevealBucket(viewportBucket);
     }
@@ -111,16 +107,11 @@ public partial class ChatNavigator
         if (pageSize == 0)
         {
             var pitch = ActualHeight <= 420 ? 28d : 30d;
-            // Park the pager below the rail if placing it beside a marker would cover the reading column.
-            var docked = grouped && canGroup && (ActualWidth - ChatView.GetColumnWidth(this)) / 2 < 188;
-            var reserve = docked ? 40 : 0;
-            Rail.Margin = new Thickness(0, 0, 0, reserve);
-            Pager.VerticalAlignment = docked ? VerticalAlignment.Bottom : VerticalAlignment.Center;
-            Pager.Margin = docked ? new Thickness(0, 0, 0, 3) : new Thickness(0, 0, 64, 0);
-            var slots = Math.Min(MaxSlots, (int)((ActualHeight - reserve - 14) / pitch));
+            var slots = Math.Min(MaxSlots, (int)((ActualHeight - 14) / pitch));
             if (slots < 1 || markerBuckets.Count == 0)
             {
-                Rail.Visibility = Pager.Visibility = Visibility.Collapsed;
+                HidePreview();
+                Rail.Visibility = Visibility.Collapsed;
                 Markers.Children.Clear();
                 return;
             }
@@ -156,7 +147,7 @@ public partial class ChatNavigator
                 button.Height = step;
                 button.Content = markerBuckets[pageStart + i];
                 Canvas.SetTop(button, i * step);
-                if (button.IsKeyboardFocused || button.IsMouseOver) ShowPreview((MarkerBucket)button.Content);
+                if (button.IsKeyboardFocused || button.IsMouseOver) ShowPreview(button);
             }
             Earlier.IsEnabled = pageStart > 0;
             Later.IsEnabled = pageStart + pageSize < markerBuckets.Count;
@@ -177,27 +168,16 @@ public partial class ChatNavigator
                 : prefix + bucket.Current.Description);
             AutomationProperties.SetItemStatus(button, current ? Loc.T("Chat.0571") : "");
         }
-
-        var slot = selected - pageStart;
-        if (slot < 0 || slot >= pageSize || !markerBuckets[selected].HasMore)
-        {
-            Pager.Visibility = Visibility.Collapsed;
-            EndEditing();
-            return;
-        }
-        var active = markerBuckets[selected];
-        Pager.Visibility = Visibility.Visible;
-        Pager.SetResourceReference(TextElement.ForegroundProperty, active.BrushKey);
-        PagerPosition.Y = Pager.VerticalAlignment == VerticalAlignment.Bottom ? 0
-            : (slot + .5 - pageSize / 2d) * step - (ModeButton.IsVisible ? step / 2 : 0);
-        PositionButton.Content = $"{active.Position + 1} / {active.Targets.Count}";
-        PositionButton.ToolTip = Loc.F("Chat.Navigator.Position", active.Position + 1, active.Targets.Count);
     }
 
-    private void OnMarkerEnter(object sender, RoutedEventArgs args) => ShowPreview((MarkerBucket)((Button)sender).Content);
+    private void OnMarkerEnter(object sender, RoutedEventArgs args) => ShowPreview((Button)sender);
 
-    private void ShowPreview(MarkerBucket bucket)
+    private void ShowPreview(Button button)
     {
+        var bucket = (MarkerBucket)button.Content;
+        // The page arrows are symmetric. Only the grouping button shifts the marker stack up.
+        var modeHeight = ModeButton.Visibility == Visibility.Visible ? ModeButton.Height : 0;
+        PreviewPosition.Y = Canvas.GetTop(button) + button.Height / 2 - (Markers.Height + modeHeight) / 2;
         PreviewKind.SetResourceReference(TextBlock.ForegroundProperty, bucket.BrushKey);
         PreviewKind.Text = Loc.T("Chat.Navigator." + bucket.Current.Kind);
         PreviewText.Text = bucket.Current.Description;
@@ -245,23 +225,14 @@ public partial class ChatNavigator
         Navigate(index, activated && index == selected && bucket.HasMore ? (bucket.Position + 1) % bucket.Targets.Count : bucket.Position);
     }
 
-    private void OnStepClick(object sender, RoutedEventArgs args) => Step(sender == Previous ? -1 : 1);
-
-    private void Step(int delta)
-    {
-        if (selected < 0) return;
-        var bucket = markerBuckets[selected];
-        Navigate(selected, (bucket.Position + delta + bucket.Targets.Count) % bucket.Targets.Count);
-    }
-
     private void OnRailKeyDown(object sender, KeyEventArgs args)
     {
         if (args.OriginalSource is not Button button || button.Content is not MarkerBucket bucket) return;
         var index = pageStart + Markers.Children.IndexOf(button);
         if (args.Key is Key.Left or Key.Right && bucket.HasMore)
         {
-            selected = index;
-            Step(args.Key == Key.Left ? -1 : 1);
+            var delta = args.Key == Key.Left ? -1 : 1;
+            Navigate(index, (bucket.Position + delta + bucket.Targets.Count) % bucket.Targets.Count);
         }
         else
         {
@@ -279,46 +250,6 @@ public partial class ChatNavigator
             RenderPage();
             Markers.Children[target - pageStart].Focus();
         }
-        args.Handled = true;
-    }
-
-    private void OnEditPosition(object sender, RoutedEventArgs args)
-    {
-        PositionEditor.Text = (markerBuckets[selected].Position + 1).ToString();
-        PositionButton.Visibility = Visibility.Collapsed;
-        PositionEditor.Visibility = Visibility.Visible;
-        PositionEditor.Focus();
-        PositionEditor.SelectAll();
-    }
-
-    private void OnPositionLostFocus(object sender, KeyboardFocusChangedEventArgs args) => EndEditing();
-
-    private void EndEditing()
-    {
-        PositionEditor.Visibility = Visibility.Collapsed;
-        PositionButton.Visibility = Visibility.Visible;
-    }
-
-    private void OnPagerKeyDown(object sender, KeyEventArgs args)
-    {
-        if (PositionEditor.IsVisible)
-        {
-            if (args.Key is not (Key.Enter or Key.Escape)) return;
-            if (args.Key == Key.Enter)
-            {
-                if (!int.TryParse(PositionEditor.Text, out var n) || n <= 0 || n > markerBuckets[selected].Targets.Count)
-                {
-                    PositionEditor.SelectAll();
-                    args.Handled = true;
-                    return;
-                }
-                Navigate(selected, n - 1);
-            }
-            EndEditing();
-            PositionButton.Focus();
-        }
-        else if (args.Key is Key.Left or Key.Right) Step(args.Key == Key.Left ? -1 : 1);
-        else return;
         args.Handled = true;
     }
 
