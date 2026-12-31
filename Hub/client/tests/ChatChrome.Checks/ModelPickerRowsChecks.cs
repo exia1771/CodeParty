@@ -125,6 +125,16 @@ internal static partial class ModelPickerWindowChecks
                     var x = mark.TranslatePoint(new Point(mark.ActualWidth / 2, 0), track).X;
                     var handle = track.EffortThumb.TranslatePoint(new Point(track.EffortThumb.ActualWidth / 2, 0), track).X;
                     Assert(Math.Abs(x - handle) < 2, $"misaligned tick at {x} vs. thumb at {handle}");
+                    if (!SystemParameters.HighContrast)
+                    {
+                        var centers = track.Wave.Centers;
+                        Assert(track.Wave.SpectrumBrush is { IsFrozen: true, MappingMode: BrushMappingMode.Absolute } gradient
+                            && (centers.Length < 2 || gradient.GradientStops.Any(stop => stop.Color == EffortWave.ColorAt(3, 7).Color))
+                            && Enumerable.Range(0, centers.Length).All(i => gradient.GradientStops.Any(stop =>
+                                Math.Abs(stop.Offset * gradient.EndPoint.X - centers[i]) < .1 && stop.Color == EffortWave.ColorAt(i, centers.Length).Color))
+                            && mark.Background == EffortWave.TintAt(index, centers.Length) && mark.Foreground == track.Note.Ink,
+                            "the profile gradient must follow each picker's own scale, note and selected label");
+                    }
                 }
             }
             SaveElement(view, screenshots, "model-picker-expanded.png");

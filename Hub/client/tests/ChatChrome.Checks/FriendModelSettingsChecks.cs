@@ -6,14 +6,19 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Members;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
@@ -26,6 +31,8 @@ internal static class FriendModelSettingsChecks
     public static void Run(string? screenshots)
     {
         CheckSelectors(screenshots);
+        CheckNewConversationSpeed(screenshots);
+        CheckRestoreWithdrawnSpeed();
         var context = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         try
@@ -151,15 +158,17 @@ internal static class FriendModelSettingsChecks
         {
             Drain();
             var model = (ComboBox)panel.FindName("ModelPicker");
-            var effort = (ListBox)panel.FindName("EffortPicker");
+            var effort = (ModelEffortTrack)panel.FindName("EffortPicker");
             Assert(new ComboBoxAutomationPeer(model).GetName() == "好友模型" && model.Focusable,
                 "model selector lost its accessible name or keyboard navigation");
-            Assert(new ListBoxAutomationPeer(effort).GetName() == "好友思考级别", "effort selector lost its accessible name");
+            Assert(AutomationProperties.GetName(effort) == "好友思考级别", "effort selector lost its accessible name");
             model.SelectedIndex = 0;
             Drain();
             Assert(f.Model.SelectedModel?.ModelId == "synthetic-a" && f.Model.Efforts.Select(item => item.Value).SequenceEqual(["", "low"]),
                 "native model selection did not update its allowed effort list");
             Assert(f.Model.SelectedEffort?.Value == "" && f.Model.SelectedEffort.DisplayName == "提供方默认", "empty effort lost its native default meaning");
+            Assert(effort.IsVisible && effort.EffortStepsList.Children.Count == 2 && !effort.ModelSpeedButton.IsVisible,
+                "a receiver without speed support lost its effort track or gained a speed action");
             model.SelectedIndex = 1;
             Drain();
             Assert(f.Model.Efforts.Select(item => item.Value).SequenceEqual(["high", "max"]) && f.Model.SelectedEffort?.Value == "high",
@@ -183,6 +192,192 @@ internal static class FriendModelSettingsChecks
         finally { window.Close(); }
         f.Model.Close();
         Assert(f.Requests.Count == 0 && !f.Model.HasDraft, "cancel sent the selection or left a draft pending");
+    }
+
+    private static void CheckNewConversationSpeed(string? screenshots)
+    {
+        using var f = new Fixture(responding: true);
+        f.View = f.View with
+        {
+            NewConversationServiceTierRevision = 0,
+            Catalog = new ReceiverModelCatalog
+            {
+                Version = "synthetic-speeds",
+                Models = [
+                    new() { ModelId = "gpt-6.3-astra", ReasoningEfforts = ["medium", "low", "high", "xhigh", "max", "ultra", "persistent"],
+                        ServiceTiers = ["fast", "ultrafast"], DefaultServiceTier = "fast" },
+                    new() { ModelId = "synthetic-small", ReasoningEfforts = [], ServiceTiers = ["fast"] },
+                    new() { ModelId = "synthetic-legacy", ReasoningEfforts = ["high"] }],
+                NativeDefault = new ReceiverNativeModelDefault { Provider = "openai", ModelId = "gpt-6.3-astra", ReasoningEffort = "HIGH" }
+            }
+        };
+        Open(f);
+        var vm = f.Model;
+        var panel = new FriendModelSettingsPanel { DataContext = vm, VerticalAlignment = VerticalAlignment.Top };
+        var window = new Window { Width = 560, Height = 270, Content = panel, ShowActivated = false, ShowInTaskbar = false,
+            Title = "HarnessHub synthetic new conversation speed" };
+        window.Show();
+        try
+        {
+            Drain();
+            var track = (ModelEffortTrack)panel.FindName("EffortPicker");
+            var model = (ComboBox)panel.FindName("ModelPicker");
+            var speed = track.ModelSpeedButton;
+            var inherit = (Button)panel.FindName("InheritSpeed");
+            Assert(!vm.HasDraft && vm.CaptureDraft() is null && track.IsVisible && speed.IsVisible && !inherit.IsVisible
+                && track.Tone is { Note: "E4", Tempo: "Andante", Bpm: 88 } && track.State?.Brand == "OpenAI"
+                && track.State.SpeedIcon == "LightningFast" && track.EffortStepsList.Children.Count == 7
+                && track.EffortStepsList.Children[0] is Button { Tag: "low" } && panel.ActualHeight <= 172,
+                $"the native model, effort or new-conversation speed was not previewed in one compact card ({panel.RenderSize})");
+            Assert(track.IsSpeedFlowActive == (!Motion.IsReduced && !SystemParameters.HighContrast),
+                "the new conversation speed waveform ignored motion preferences");
+            UiPhase1Checks.Save(panel, screenshots, "friend-model-wave.png");
+            model.IsDropDownOpen = true;
+            Drain();
+            Assert(model.ItemContainerGenerator.ContainerFromIndex(1) is ComboBoxItem { IsVisible: true },
+                "the native model menu did not open");
+            Assert(panel.TryHandleEscape() && !model.IsDropDownOpen && !panel.TryHandleEscape(),
+                "Escape did not dismiss only the model menu");
+            Drain();
+
+            void Invoke(Button button)
+            {
+                Assert(button.IsVisible && button.IsEnabled && button.Focusable, "model action is inaccessible");
+                ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+                Drain();
+            }
+            Invoke((Button)track.EffortStepsList.Children[0]);
+            Assert(vm.IsDeferred && vm.HasDraft && vm.SelectedEffort?.Value == "low", "an effort change lost its deferred indicator");
+            Invoke((Button)track.EffortStepsList.Children[2]);
+            Assert(!vm.HasDraft && !vm.CanApply && vm.SelectedEffort?.Value == "high",
+                "returning to the normalized native selection still targeted existing conversations");
+            Invoke(speed);
+            Assert(track.State?.SpeedIcon == "LightningUltrafast" && vm.HasDraft && !vm.IsDeferred && f.Requests.Count == 0 &&
+                vm.CaptureDraft()?.Command is { ModelId: null, ReasoningEffort: null, Provider: null,
+                    NewConversationServiceTier: "ultrafast", ExpectedNewConversationServiceTierRevision: 0 },
+                "a speed-only edit would change existing model settings or was sent before Save");
+            Invoke(inherit);
+            Assert(!vm.HasDraft && !inherit.IsVisible && track.State?.SpeedIcon == "LightningFast" && f.Requests.Count == 0,
+                "restoring an unsaved speed should discard the draft without writing a native preference");
+            Invoke(speed);
+            Invoke(speed);
+            Assert(track.State?.SpeedIcon == "Lightning" && !track.IsSpeedFlowActive, "standard speed retained the accelerated animation");
+            var reduced = Motion.IsReduced;
+            try
+            {
+                Motion.SetUserReduced(true);
+                Invoke(track.EffortThumb);
+                Assert(track.State?.SpeedIcon == "LightningFast" && !track.IsSpeedFlowActive
+                    && track.SpeedBackground.Background is SolidColorBrush { HasAnimatedProperties: false },
+                    "the speed pill ignored reduced motion");
+            }
+            finally { Motion.SetUserReduced(reduced); }
+            Assert(!vm.HasDraft, "cycling back to the inherited speed left an edit");
+            Invoke(speed);
+            Wait(vm.SaveDraftAsync(vm.CaptureDraft()));
+            Assert(!vm.HasDraft && f.View is { Desired: null, Revision: 0, NewConversationServiceTier: "ultrafast",
+                NewConversationServiceTierRevision: 1 } && f.Requests.Count == 1,
+                "speed-only Save changed the connector intent or did not persist the new default");
+
+            Invoke((Button)track.EffortStepsList.Children[3]);
+            Assert(vm.SelectedEffort?.Value == "xhigh" && track.Tone?.Note == "F4", "clicking an effort mark did not update the draft");
+            var end = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(track)!, Environment.TickCount, Key.End)
+                { RoutedEvent = UIElement.PreviewKeyDownEvent };
+            track.RaiseEvent(end);
+            Drain();
+            Assert(end.Handled && vm.SelectedEffort?.Value == "persistent", "End did not select the last advertised effort");
+            Invoke(speed);
+            Assert(vm.CaptureDraft()?.Command is { ModelId: "gpt-6.3-astra", ReasoningEffort: "persistent",
+                NewConversationServiceTier: "default", ExpectedNewConversationServiceTierRevision: 1 },
+                "combined draft lost its effort or explicit Standard selection");
+            Wait(vm.ApplyAsync());
+            Assert(!vm.HasDraft && f.View.Revision == 1 && f.View.NewConversationServiceTierRevision == 2,
+                "combined model and speed save remained dirty");
+            Invoke(inherit);
+            Wait(vm.RefreshAsync());
+            Assert(vm.HasDraft && vm.CanApply && !inherit.IsVisible && track.State?.SpeedIcon == "LightningFast"
+                && vm.CaptureDraft()?.Command is { ModelId: null, NewConversationServiceTier: null,
+                    ExpectedNewConversationServiceTierRevision: 2 },
+                "restoring the native speed did not replace explicit Standard with an unsaved clear");
+            Invoke(speed);
+            Invoke(speed);
+            Assert(!vm.HasDraft && inherit.IsVisible && track.State?.SpeedIcon == "Lightning",
+                "selecting the saved speed did not cancel the pending clear");
+
+            window.Width = 360;
+            Drain();
+            Assert(model.ActualWidth > 90 && track.TrackScroll.ScrollableWidth == 0,
+                "the seven short effort labels or model selection did not fit at narrow width");
+            Invoke(speed);
+            f.View = f.View with { NewConversationServiceTierRevision = 3, NewConversationServiceTier = "ultrafast" };
+            Wait(vm.RefreshAsync());
+            Assert(vm.HasDraft && !vm.CanApply && vm.CaptureDraft() is null && vm.Failure is not null,
+                "a polling update silently rebased a pending speed edit");
+            model.SelectedIndex = 1;
+            Drain();
+            Assert(vm.SelectedEffort is null && speed.IsVisible && track.Tone is null,
+                "a model with speed but no adjustable effort lost its speed action");
+            Invoke(speed);
+            Assert(vm.CaptureDraft()?.Command is { ModelId: "synthetic-small", ReasoningEffort: null,
+                NewConversationServiceTier: "fast" }, "a withdrawn speed leaked onto the next model");
+            model.SelectedIndex = 2;
+            Drain();
+            Assert(track.IsVisible && !speed.IsVisible && vm.CaptureDraft()?.Command is { ExpectedNewConversationServiceTierRevision: null },
+                "an unsupported model retained another model's speed draft");
+            model.SelectedIndex = 0;
+            vm.SetDefaultConnectorId(Guid.NewGuid());
+            Drain();
+            Assert(!speed.IsVisible && !inherit.IsVisible, "a non-default receiver offered to set the speed of new conversations");
+            vm.SetDefaultConnectorId(vm.SelectedConnector!.ConnectorId, selectIfPresent: true);
+            Drain();
+            Assert(speed.IsVisible, "the speed action did not return when the receiver became the default");
+            f.View = f.View with { Online = false };
+            Wait(vm.RefreshAsync());
+            Drain();
+            Assert(!model.IsEnabled && !track.IsEnabled && !speed.IsEnabled && !inherit.IsEnabled,
+                "offline speed or effort was editable");
+            f.View = f.View with { Online = true, NewConversationServiceTierRevision = null };
+            Wait(vm.RefreshAsync());
+            Drain();
+            Assert(track.IsVisible && !speed.IsVisible && !inherit.IsVisible,
+                "a legacy Hub with catalog metadata offered an unsupported speed edit");
+        }
+        finally { window.Close(); }
+    }
+
+    private static void CheckRestoreWithdrawnSpeed()
+    {
+        using var f = new Fixture();
+        Open(f);
+        var vm = f.Model;
+        var desired = new ReceiverModelSelection { ModelId = "withdrawn", Revision = 5, ReasoningEffort = "high" };
+        f.View = f.View with
+        {
+            Catalog = new ReceiverModelCatalog { Version = "empty", Models = [] },
+            Desired = desired, Revision = desired.Revision, NewConversationServiceTier = "fast",
+            NewConversationServiceTierRevision = 7
+        };
+        Wait(vm.RefreshAsync());
+        Assert(vm.SelectedModel is null && vm.ShowInheritSpeed && vm.InheritSpeedCommand.CanExecute(null),
+            "a withdrawn model trapped a saved speed override");
+        vm.InheritSpeedCommand.Execute(null);
+        var draft = vm.CaptureDraft() ?? throw new InvalidOperationException("missing native speed restore draft");
+        var json = System.Text.Json.JsonSerializer.SerializeToElement(draft.Command);
+        Assert(draft.Command is { ModelId: null, Provider: null, ReasoningEffort: null, ExpectedRevision: 5 }
+            && json.GetProperty("expected_new_conversation_service_tier_revision").GetInt64() == 7
+            && !json.TryGetProperty("new_conversation_service_tier", out _),
+            "a speed clear must omit the tier and carry only the original revision guards");
+        f.View = f.View with { NewConversationServiceTier = "default", NewConversationServiceTierRevision = 8 };
+        Wait(vm.RefreshAsync());
+        Assert(vm.HasDraft && !vm.CanApply && vm.ShowInheritSpeed && vm.Failure is not null,
+            "an external speed change silently rebased an unsaved clear");
+        Wait(vm.SaveDraftAsync(draft));
+        Assert(f.Requests.Count == 0, "a stale clear overwrote a newer choice");
+        vm.InheritSpeedCommand.Execute(null);
+        Wait(vm.SaveDraftAsync(vm.CaptureDraft()));
+        Assert(!vm.HasDraft && !vm.ShowInheritSpeed && f.Requests.Count == 1
+            && f.View is { NewConversationServiceTier: null, NewConversationServiceTierRevision: 9, Revision: 5 }
+            && f.View.Desired == desired, "restoring native speed changed the existing connector model intent");
     }
 
     private static void CheckApplyDisablesImmediately()
@@ -412,10 +607,10 @@ internal static class FriendModelSettingsChecks
             {
                 Drain();
                 var modelCombo = (ComboBox)panel.FindName("ModelPicker");
-                var effortCombo = (ListBox)panel.FindName("EffortPicker");
+                var effortTrack = (ModelEffortTrack)panel.FindName("EffortPicker");
                 Assert(modelCombo.SelectedItem is FriendModelChoice { ModelId: "claude-sonnet" }
-                    && effortCombo.SelectedItem is FriendEffortChoice { Value: "" },
-                    "FriendModelSettingsPanel ComboBoxes did not bind default receiver's loaded model and effort");
+                    && effortTrack.State is { SelectedIndex: >= 0 } row && row.Efforts[row.SelectedIndex].Value == "",
+                    "FriendModelSettingsPanel did not bind the default receiver's loaded model and effort");
 
                 AppLocalization.Current.Apply(LanguageChoice.EnUs);
                 Drain();
@@ -487,7 +682,7 @@ internal static class FriendModelSettingsChecks
         public TaskCompletionSource<CommandResult<ReceiverModelSettingsView>>? BlockSubmit;
         public List<(RequestReceiverModelSettingsCommand Command, string Key)> Requests { get; } = [];
 
-        public Fixture(bool twoConnectors = false)
+        public Fixture(bool twoConnectors = false, bool responding = false)
         {
             var connectors = new List<ConnectorView> { Connector(Agent), Connector(OtherAgent) };
             if (twoConnectors) connectors.Insert(1, Connector(Agent));
@@ -539,8 +734,12 @@ internal static class FriendModelSettingsChecks
                     Requests.Add((command, ((CommandOptions)args[2]!).IdempotencyKey));
                     if (BlockSubmit is { } pending) return pending.Task;
                     if (FailSubmit) { FailSubmit = false; return Task.FromException<CommandResult<ReceiverModelSettingsView>>(new IOException("SYNTHETIC_FIXED_FAILURE")); }
-                    View = View with { Revision = View.Revision + 1, Desired = new ReceiverModelSelection { Revision = View.Revision + 1,
-                        ModelId = command.ModelId, ReasoningEffort = command.ReasoningEffort }, Receipt = null };
+                    if (command.ModelId is { } modelId)
+                        View = View with { Revision = View.Revision + 1, Desired = new ReceiverModelSelection { Revision = View.Revision + 1,
+                            Provider = command.Provider, ModelId = modelId, ReasoningEffort = command.ReasoningEffort }, Receipt = null };
+                    if (command.ExpectedNewConversationServiceTierRevision is { } revision)
+                        View = View with { NewConversationServiceTierRevision = revision + 1,
+                            NewConversationServiceTier = command.NewConversationServiceTier };
                     return Task.FromResult(Result(View with { ConnectorId = (Guid)args[0]! }));
                 }
                 throw new NotSupportedException(method.Name);
@@ -548,7 +747,8 @@ internal static class FriendModelSettingsChecks
             Model = new FriendModelSettingsViewModel(new ServiceGateway(
                 ModelSettingsServiceProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
                 ModelSettingsServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)), admin,
-                ModelSettingsServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name))));
+                ModelSettingsServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name))))
+                { IsResponding = (_, _) => responding };
         }
         private static ConnectorView Connector(Guid agent) => new() { ConnectorId = Guid.NewGuid(), AgentId = agent, EntryType = "http",
             HarnessName = "Synthetic", ProjectAllowlist = [], Capabilities = [], ActiveTokenCount = 1 };

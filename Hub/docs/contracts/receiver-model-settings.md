@@ -34,7 +34,7 @@ body：`{receiver_instance_id,catalog:{version,models:[{model_id,reasoning_effor
 
 仅本机IAdminService.GetReceiverModelSettingsAsync(connectorId)与RequestReceiverModelSettingsAsync(connectorId,command,options)，无远程管理路由。固定显式ConnectorId，不用“最近在线”猜写入目标。请求比较expected_catalog_version与expected_revision，目录/版本冲突409；模型与级别不属于该目录422；未提供目录或过期离线不允许提交。幂等键复用现有admin命令管线，同键相同请求返回首次意图；实际权限/撤销仍需重验。
 
-新请求revision单调+1，清除旧回执，仅显示待应用；目录变化保持desired以便显式失败/重新选择，不回落本机默认，也不能将新目录下的未知旧选择发给原生。新实例的旧回执不能沿用为已生效。
+提交模型或思考级别时 revision 单调 +1，清除旧回执，仅显示待应用；目录变化保持desired以便显式失败/重新选择，不回落本机默认，也不能将新目录下的未知旧选择发给原生。新实例的旧回执不能沿用为已生效。
 
 ## 应用与回执
 
@@ -66,4 +66,13 @@ Hub 通过 `meta.entries.receiver_model_service_tiers` 公布此能力。支持�
 - 目录项可带 `service_tiers`，包含原生确认可供该模型使用的额外速度 `fast` 和 `ultrafast`。标准速度 `default` 随额外速度一并可选。可选的 `default_service_tier` 表示该模型继承 Receiver 或原生设置时默认使用的速度。
 - 目录可带 `speed_billing`，只接受 `chatgpt` 或 `api`。由接收端根据原生认证方式报告，缺省表示未知。模型可用速度由接收端根据原生目录及工作区权限确定。
 - 带速度元数据的目录以 `receiver-model-settings-v3\n` 开头。`part` 指 UTF-8 字节数、冒号和原始值。前缀后依次附 `part(speed_billing 或空串)`、模型数和冒号。模型按 v2 的顺序处理，每个模型写 `part(provider 或空串)`、`part(model_id)`、级别数和冒号、每个排序后的级别 `part`，再写额外速度数和冒号、每个按 ordinal 排序的速度 `part`、`part(default_service_tier 或空串)`。SHA256 的输出沿用小写十六进制，旧目录沿用 v1/v2。
-- 好友级设置沿用模型和思考级别。速度意图只进入[分支路由覆盖](receiver-route-model-settings.md#分支速度覆盖2026-11-19)。
+- 好友级 `desired` 仅含模型和思考级别。速度意图只进入[分支路由覆盖](receiver-route-model-settings.md#分支速度覆盖2026-11-19)。
+
+### 新会话默认速度
+
+好友资料可以为默认接收端保存新会话速度。没有指定默认端时，仅在好友有一个可用的已配对端时允许保存。已撤销或待配对的端不计入数量。该偏好按 Connector 保存，切换默认端不会把偏好转移到其他端。
+
+- 桌面同时携带 `X-HarnessHub-Model-Service-Tiers: 1` 与 `X-HarnessHub-New-Conversation-Service-Tier: 1`。当前实例同步声明分支和速度支持后，`GetReceiverModelSettingsAsync` 返回独立的 `new_conversation_service_tier_revision`，初值为 0。缺少版本时客户端关闭编辑。已保存速度为 `new_conversation_service_tier`，缺省时沿用原生默认速度。旧桌面和 Receiver 同步响应均不附加这两个字段。
+- `RequestReceiverModelSettingsAsync` 沿用在线、目录、好友模型版本和幂等校验。修改速度须带 `expected_new_conversation_service_tier_revision`，保存后速度版本加一。可传 `default`、`fast` 或 `ultrafast`，指定版本并省略速度会恢复原生默认。两个字段都缺省时保留原偏好。
+- 单改速度时发送 `model_id: null`，`provider` 和 `reasoning_effort` 均为空，保留好友模型版本、意图及回执。明确同时更改模型时在同一事务保存两项。显式速度须匹配已选模型，未选时使用可与目录匹配的 `native_default`。模型不明、思考级别无法匹配或速度不可用时拒绝保存。
+- 仅在新建群聊或首次创建已选端的私聊时，按建会话当时的模型、思考级别及速度为初始分支写入一条[分支覆盖](receiver-route-model-settings.md#分支速度覆盖2026-11-19)。接收端不再是默认或唯一端、同步目录所属实例或安装 ID 与租约不符、目录不再支持该组合时，跳过初始化。打开已有会话、重建原生线程、切换接收端、邀请成员或增加分支均不追补。保存偏好不代表应用成功，仍由 Receiver 在首条输入前确认分支覆盖。

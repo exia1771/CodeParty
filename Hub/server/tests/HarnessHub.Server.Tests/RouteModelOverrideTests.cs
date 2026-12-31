@@ -347,6 +347,232 @@ public sealed class RouteModelOverrideTests(ServerTestFixture fixture) : IClassF
     }
 
     [Fact]
+    public async Task New_conversation_speed_uses_the_native_default_only_on_new_projects_and_keeps_existing_confirmations()
+    {
+        var setup = await SetupAsync();
+        var catalog = SpeedCatalog() with
+        {
+            NativeDefault = new ReceiverNativeModelDefault { Provider = "openai", ModelId = "fixed-model", ReasoningEffort = "low" }
+        };
+        await AcceptSyncAsync(setup, catalog, true, speedSupports: true);
+        await Admin.RequestRouteModelOverrideAsync(setup.ProjectId,
+            Request(setup, catalog, 0, "fixed-model", "high") with { ServiceTier = "default" }, fixture.Options());
+        var applied = Receipt(setup, 1, "applied", "fixed-model", "high") with { ServiceTier = "default" };
+        await AcceptSyncAsync(setup, catalog, true, [applied], speedSupports: true);
+        var old = await Admin.GetRouteModelSettingsAsync(setup.ProjectId, setup.MembershipId);
+        var queries = fixture.GetService<IQueryService>();
+        var branches = await queries.GetConversationBranchesAsync(setup.ProjectId);
+        var second = (await Admin.CreateConversationBranchAsync(setup.ProjectId, new CreateConversationBranchCommand
+        {
+            ExpectedBranchRevision = branches.BranchRevision, ExpectedActiveBranchId = branches.ActiveBranchId, CreateOnly = true
+        }, fixture.Options())).Data.Branches.Single(item => item.BranchId != branches.ActiveBranchId);
+        var saved = (await Admin.RequestReceiverModelSettingsAsync(setup.ConnectorId, SpeedCommand(catalog, "fast"), fixture.Options())).Data;
+        Assert.Equal(0, saved.Revision);
+        Assert.Null(saved.Desired);
+        Assert.Equal(1, saved.NewConversationServiceTierRevision);
+        Assert.Equal("fast", saved.NewConversationServiceTier);
+        var unchanged = await Admin.GetRouteModelSettingsAsync(setup.ProjectId, setup.MembershipId, branches.ActiveBranchId);
+        Assert.Equal(old.Override, unchanged.Override);
+        Assert.Equal(applied, unchanged.Receipt);
+        Assert.Equal(0, (await Admin.GetRouteModelSettingsAsync(setup.ProjectId, setup.MembershipId, second.BranchId)).RouteRevision);
+
+        var directCommand = new OpenDirectConversationCommand { ConnectorId = setup.ConnectorId };
+        var agentId = setup.World.Developer.Agent.AgentId;
+        var direct = (await Admin.OpenDirectConversationAsync(agentId, directCommand, fixture.Options())).Data;
+        var member = Assert.Single((await queries.GetMembersAsync(direct.ProjectId)).Members);
+        var branch = (await queries.GetConversationBranchesAsync(direct.ProjectId)).ActiveBranchId;
+        var url = $"/api/v1/receiver-model-settings/intent?receiver_instance_id={setup.InstanceId:D}&supports_branch_overrides=true";
+        using var legacy = await setup.Client.GetAsync(url);
+        legacy.EnsureSuccessStatusCode();
+        using var legacyBody = JsonDocument.Parse(await legacy.Content.ReadAsStringAsync());
+        Assert.Empty(legacyBody.RootElement.GetProperty("data").GetProperty("route_overrides").EnumerateArray());
+        using var read = await setup.Client.GetAsync(url + "&supports_service_tiers=true");
+        read.EnsureSuccessStatusCode();
+        using var body = JsonDocument.Parse(await read.Content.ReadAsStringAsync());
+        var intent = body.RootElement.GetProperty("data").Deserialize<ReceiverModelSettingsIntentView>(HarnessJson.Options)!;
+        Assert.Null(intent.Desired);
+        var route = Assert.Single(intent.RouteOverrides!, item => item.ProjectId == direct.ProjectId);
+        Assert.Equal((member.MembershipId, (Guid?)branch, 1L, "fixed-model", "low", "fast"),
+            (route.MembershipId, route.BranchId, route.Revision, route.ModelId, route.ReasoningEffort, route.ServiceTier));
+        var confirmation = Receipt(setup, 1, "applied", "fixed-model", "low") with
+            { ProjectId = direct.ProjectId, MembershipId = member.MembershipId, BranchId = branch, ServiceTier = "fast" };
+        var sync = await AcceptSyncAsync(setup, catalog, true, [confirmation], speedSupports: true);
+        Assert.Null(sync.NewConversationServiceTierRevision);
+        Assert.Null(sync.NewConversationServiceTier);
+        await Admin.RequestReceiverModelSettingsAsync(setup.ConnectorId, SpeedCommand(catalog, "ultrafast", 1), fixture.Options());
+        Assert.Equal(direct.ProjectId, (await Admin.OpenDirectConversationAsync(agentId, directCommand, fixture.Options())).Data.ProjectId);
+        Assert.Equal(confirmation, (await Admin.GetRouteModelSettingsAsync(direct.ProjectId, member.MembershipId)).Receipt);
+        var group = await CreateLockedGroupAsync(setup);
+        Assert.Equal("ultrafast", group.Effective.ServiceTier);
+        Assert.Equal("low", group.Effective.ReasoningEffort);
+        Assert.Null(group.Receipt);
+        var cleared = (await Admin.RequestReceiverModelSettingsAsync(setup.ConnectorId,
+            SpeedCommand(catalog, null, 2), fixture.Options())).Data;
+        Assert.Equal(3, cleared.NewConversationServiceTierRevision);
+        Assert.Null(cleared.NewConversationServiceTier);
+        var inherited = await CreateLockedGroupAsync(setup);
+        Assert.Equal(0, inherited.RouteRevision);
+        Assert.Null(inherited.Override);
+        Assert.Null(inherited.Effective.ServiceTier);
+        Assert.Equal("ultrafast", (await Admin.GetRouteModelSettingsAsync(group.ProjectId, group.MembershipId)).Override!.ServiceTier);
+    }
+
+    [Fact]
+    public async Task New_conversations_ignore_speed_capabilities_from_a_previous_instance_or_installation()
+    {
+        var setup = await SetupAsync();
+        var catalog = SpeedCatalog() with { NativeDefault = new ReceiverNativeModelDefault { ModelId = "fixed-model", ReasoningEffort = "high" } };
+        await AcceptSyncAsync(setup, catalog, true, speedSupports: true);
+        await Admin.RequestReceiverModelSettingsAsync(setup.ConnectorId, SpeedCommand(catalog, "fast"), fixture.Options());
+
+        var restarted = setup with { InstanceId = Guid.NewGuid(), StartedAt = setup.StartedAt.AddSeconds(1) };
+        await RenewAsync(restarted);
+        Assert.Null((await Admin.GetReceiverModelSettingsAsync(setup.ConnectorId)).NewConversationServiceTierRevision);
+        var beforeSync = await CreateLockedGroupAsync(restarted);
+        Assert.Equal(0, beforeSync.RouteRevision);
+
+        try
+        {
+            // After expiry another installation could reuse the original instance id.
+            fixture.Clock.Offset = TimeSpan.FromMinutes(3);
+            var replacement = setup with { InstallationId = Guid.NewGuid(), StartedAt = fixture.Clock.UtcNow };
+            await RenewAsync(replacement, seq: 2);
+            Assert.Equal(0, (await CreateLockedGroupAsync(replacement)).RouteRevision);
+            var synced = await AcceptSyncAsync(replacement, catalog, true, speedSupports: true);
+            Assert.Empty(synced.RouteOverrides!);
+            Assert.Equal("fast", (await CreateLockedGroupAsync(replacement)).Effective.ServiceTier);
+        }
+        finally { fixture.Clock.Offset = TimeSpan.Zero; }
+    }
+
+    [Fact]
+    public async Task Speed_only_submission_has_its_own_revision_and_preserves_connector_model_and_receipt()
+    {
+        var setup = await SetupAsync();
+        var catalog = SpeedCatalog();
+        await AcceptSyncAsync(setup, catalog, true, speedSupports: true);
+        await ErrorAsync(BusinessErrorCodes.ValidationError, () => Admin.RequestReceiverModelSettingsAsync(setup.ConnectorId,
+            SpeedCommand(catalog, "fast"), fixture.Options())); // no known native or desired model yet
+        var combined = SpeedCommand(catalog, "default") with { ModelId = "fixed-model", ReasoningEffort = "high" };
+        await ErrorAsync(BusinessErrorCodes.ValidationError, () => Admin.RequestReceiverModelSettingsAsync(setup.ConnectorId,
+            combined with { NewConversationServiceTier = "invalid" }, fixture.Options()));
+        Assert.Null((await Admin.GetReceiverModelSettingsAsync(setup.ConnectorId)).Desired);
+        var initial = (await Admin.RequestReceiverModelSettingsAsync(setup.ConnectorId, combined, fixture.Options())).Data;
+        Assert.Equal(1, initial.Revision);
+        var receipt = new ReceiverModelReceipt { Revision = 1, ModelId = "fixed-model", ReasoningEffort = "high", State = "applied", AppliedRoutes = 1 };
+        using var sync = await setup.Client.PostAsJsonAsync(Endpoint, new ReceiverModelSettingsSync
+        {
+            ReceiverInstanceId = setup.InstanceId, SupportsRouteOverrides = true, SupportsBranchOverrides = true, SupportsServiceTiers = true,
+            Receipt = receipt, RouteReceipts = [Receipt(setup, 0, "applied", "fixed-model", "high") with { ConnectorRevision = 1 }]
+        }, HarnessJson.Options);
+        sync.EnsureSuccessStatusCode();
+        var command = SpeedCommand(catalog, "fast", 1) with { ExpectedRevision = 1 };
+        var options = fixture.Options();
+        var saved = await Admin.RequestReceiverModelSettingsAsync(setup.ConnectorId, command, options);
+        Assert.Equal(saved.CommandId, (await Admin.RequestReceiverModelSettingsAsync(setup.ConnectorId, command, options)).CommandId);
+        await ErrorAsync(BusinessErrorCodes.VersionConflict, () => Admin.RequestReceiverModelSettingsAsync(setup.ConnectorId, command, fixture.Options()));
+        var after = await Admin.GetReceiverModelSettingsAsync(setup.ConnectorId);
+        Assert.Equal(initial.Desired, after.Desired);
+        Assert.Equal(1, after.Revision);
+        Assert.Equal(receipt, after.Receipt);
+        Assert.Equal(2, after.NewConversationServiceTierRevision);
+        var unchanged = await Admin.GetRouteModelSettingsAsync(setup.ProjectId, setup.MembershipId);
+        Assert.Null(unchanged.Override);
+        Assert.Equal("applied", unchanged.Receipt!.State);
+        var group = await CreateLockedGroupAsync(setup);
+        Assert.Equal(("fixed-model", "high", "fast"), (group.Effective.ModelId, group.Effective.ReasoningEffort, group.Effective.ServiceTier));
+
+        var legacy = combined with { ExpectedRevision = 1, ReasoningEffort = "low", ExpectedNewConversationServiceTierRevision = null, NewConversationServiceTier = null };
+        Assert.DoesNotContain("new_conversation_service_tier", JsonSerializer.Serialize(legacy, HarnessJson.Options), StringComparison.Ordinal);
+        var changed = (await Admin.RequestReceiverModelSettingsAsync(setup.ConnectorId, legacy, fixture.Options())).Data;
+        Assert.Equal("fast", changed.NewConversationServiceTier);
+        Assert.Equal(2, changed.NewConversationServiceTierRevision);
+        Assert.Equal("low", (await CreateLockedGroupAsync(setup)).Effective.ReasoningEffort);
+    }
+
+    [Fact]
+    public async Task New_conversation_speed_requires_a_supported_default_receiver_and_is_negotiated_on_desktop()
+    {
+        var setup = await SetupAsync();
+        var catalog = SpeedCatalog() with { NativeDefault = new ReceiverNativeModelDefault { ModelId = "fixed-model", ReasoningEffort = "high" } };
+        await AcceptSyncAsync(setup, catalog, true, speedSupports: true);
+        var agentId = setup.World.Developer.Agent.AgentId;
+        var otherId = (await Admin.CreateConnectorAsync(agentId, new CreateConnectorCommand
+            { EntryType = "acp", ProjectAllowlist = [], DisplayName = "other" }, fixture.Options())).Data.ConnectorId;
+        var command = SpeedCommand(catalog, "fast");
+        await ErrorAsync(BusinessErrorCodes.VersionConflict, () => Admin.RequestReceiverModelSettingsAsync(setup.ConnectorId, command, fixture.Options()));
+        var current = Assert.Single((await Admin.GetTeamAgentsAsync(setup.World.Team.TeamId)).Agents, item => item.AgentId == agentId);
+        var selected = (await Admin.UpdateAgentAsync(agentId,
+            new UpdateAgentCommand { ExpectedVersion = current.Version, DefaultConnectorId = setup.ConnectorId }, fixture.Options())).Data;
+        using var client = fixture.App.GetTestClient();
+        await using var remote = new RemoteServiceFactory(new DesktopConnectionOptions
+            { ServerUrl = "http://localhost", AccessToken = ServerTestFixture.DesktopToken }, client);
+        var admin = remote.Create<IAdminService>();
+        Assert.Equal(0, (await admin.GetReceiverModelSettingsAsync(setup.ConnectorId)).NewConversationServiceTierRevision);
+        var result = (await admin.RequestReceiverModelSettingsAsync(setup.ConnectorId, command, fixture.Options())).Data;
+        Assert.Equal("fast", result.NewConversationServiceTier);
+        Assert.Equal("fast", (await CreateLockedGroupAsync(setup)).Effective.ServiceTier);
+        using var read = new HttpRequestMessage(HttpMethod.Post, DesktopProtocol.Path + "/rpc/admin");
+        read.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ServerTestFixture.DesktopToken);
+        read.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
+        read.Headers.Add(DesktopProtocol.ModelServiceTiersHeader, DesktopProtocol.ModelServiceTiersVersion);
+        read.Content = JsonContent.Create(new DesktopCall
+        {
+            Method = DesktopProtocol.MethodKey(typeof(IAdminService).GetMethod(nameof(IAdminService.GetReceiverModelSettingsAsync))!),
+            Arguments = [JsonSerializer.SerializeToElement(setup.ConnectorId)]
+        }, options: HarnessJson.Options);
+        using var response = await client.SendAsync(read);
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("service_tiers", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("new_conversation_service_tier", body, StringComparison.Ordinal);
+
+        // A legacy desktop can still save only the model and deserialize the original command result.
+        using var write = new HttpRequestMessage(HttpMethod.Post, DesktopProtocol.Path + "/rpc/admin");
+        write.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ServerTestFixture.DesktopToken);
+        write.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
+        write.Headers.Add(DesktopProtocol.ModelServiceTiersHeader, DesktopProtocol.ModelServiceTiersVersion);
+        write.Content = JsonContent.Create(new DesktopCall
+        {
+            Method = DesktopProtocol.MethodKey(typeof(IAdminService).GetMethod(nameof(IAdminService.RequestReceiverModelSettingsAsync))!),
+            Arguments = [JsonSerializer.SerializeToElement(setup.ConnectorId), JsonSerializer.SerializeToElement(new
+            {
+                expected_catalog_version = catalog.Version, expected_revision = 0, model_id = "fixed-model", reasoning_effort = "low"
+            }), JsonSerializer.SerializeToElement(fixture.Options(), HarnessJson.Options)]
+        }, options: HarnessJson.Options);
+        using var updated = await client.SendAsync(write);
+        updated.EnsureSuccessStatusCode();
+        var updatedBody = await updated.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("new_conversation_service_tier", updatedBody, StringComparison.Ordinal);
+        Assert.Equal("low", JsonSerializer.Deserialize<CommandResult<ReceiverModelSettingsView>>(updatedBody, HarnessJson.Options)!.Data.Desired!.ReasoningEffort);
+        Assert.Equal("fast", (await admin.GetReceiverModelSettingsAsync(setup.ConnectorId)).NewConversationServiceTier);
+
+        await Admin.UpdateAgentAsync(agentId, new UpdateAgentCommand { ExpectedVersion = selected.Version, DefaultConnectorId = otherId }, fixture.Options());
+        Assert.Null((await CreateLockedGroupAsync(setup)).Override);
+        using var downgraded = await setup.Client.PostAsJsonAsync(Endpoint, new ReceiverModelSettingsSync
+            { ReceiverInstanceId = setup.InstanceId, SupportsRouteOverrides = true, SupportsBranchOverrides = true }, HarnessJson.Options);
+        downgraded.EnsureSuccessStatusCode();
+        Assert.Null((await admin.GetReceiverModelSettingsAsync(setup.ConnectorId)).NewConversationServiceTierRevision);
+        await ErrorAsync(BusinessErrorCodes.UnsupportedCapability, () => admin.RequestReceiverModelSettingsAsync(setup.ConnectorId,
+            SpeedCommand(catalog, "default", 1) with { ExpectedRevision = 1 }, fixture.Options()));
+    }
+
+    private static RequestReceiverModelSettingsCommand SpeedCommand(ReceiverModelCatalog catalog, string? tier, long revision = 0) =>
+        new() { ExpectedCatalogVersion = catalog.Version, ExpectedRevision = 0, ModelId = null,
+            ExpectedNewConversationServiceTierRevision = revision, NewConversationServiceTier = tier };
+
+    private async Task<RouteModelSettingsView> CreateLockedGroupAsync(Setup setup)
+    {
+        var group = (await Admin.CreateProjectWithInvitesAsync(setup.World.Team.TeamId, new CreateProjectWithInvitesCommand
+        {
+            Name = "New group", LockReceivers = true,
+            Members = [new InviteMemberSelection { AgentId = setup.World.Developer.Agent.AgentId, ConnectorId = setup.ConnectorId }]
+        }, fixture.Options())).Data;
+        var member = Assert.Single((await fixture.GetService<IQueryService>().GetMembersAsync(group.ProjectId)).Members);
+        return await Admin.GetRouteModelSettingsAsync(group.ProjectId, member.MembershipId);
+    }
+
+    [Fact]
     public async Task Intent_read_and_catalog_free_receipt_preserve_saved_selection_and_speed_catalog()
     {
         var setup = await SetupAsync();
@@ -766,11 +992,11 @@ public sealed class RouteModelOverrideTests(ServerTestFixture fixture) : IClassF
         return setup;
     }
 
-    private async Task RenewAsync(Setup setup)
+    private async Task RenewAsync(Setup setup, long seq = 1)
     {
         using var response = await fixture.PostCommandRawAsync(setup.Client, Guid.Empty, CommandOperations.ReceiversRenew,
             JsonSerializer.SerializeToElement(new ReceiverRenewCommand { InstallationId = setup.InstallationId, ReceiverInstanceId = setup.InstanceId,
-                InstanceStartedAt = setup.StartedAt, Seq = 1, TtlSeconds = 120 }, HarnessJson.Options), ReceiverKeys.Renew(setup.InstanceId, 1));
+                InstanceStartedAt = setup.StartedAt, Seq = seq, TtlSeconds = 120 }, HarnessJson.Options), ReceiverKeys.Renew(setup.InstanceId, seq));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 

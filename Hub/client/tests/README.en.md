@@ -20,6 +20,8 @@ Child window close protection: `ChatChrome.Checks -- --flat-shell-only` includes
 
 `FriendModelSettingsChecks.CheckApplyDisablesImmediately` verifies immediate button disablement during submission, deduplication of pending-receipt or already-applied selections, and retry after changing selection or failure. `FriendConversationMenuChecks` opens the real `ContextMenu` via UIA to verify target isolation ("select A, right-click B"), latest profile revision handling, and hiding in group chats / unbound / demo contexts.
 
+Run `ChatChrome.Checks -- --friends-popup-only` to open Friends & Discovery from the main window and check two-pane and compact layouts, inline search, role and model menus, effort gradients, draft handling, save and Esc. Add `--screenshots <absolute-directory>` to capture synthetic light and dark views at different speeds. Use `--friend-receivers-only` for pairing, default receiver changes and speed preferences for new conversations.
+
 Friend model settings: `ChatChrome.Checks/FriendModelSettingsChecks` exercises the real `FriendModelSettingsPanel` across explicit receivers, model/effort coupling, empty default / no-reasoning states, submit vs. applied distinction, busy/partial/failed states, catalog withdrawal, stale revisions / invalid values, target switching / late completions, idempotent retries, and offline states. `--screenshots <abs-dir>` exports `friend-model-settings.png` without connecting to user databases or live models.
 
 Client agents add ViewModel, interaction, and native UI checks here; new test projects are added to the solution by the integration owner with centrally managed package versions.

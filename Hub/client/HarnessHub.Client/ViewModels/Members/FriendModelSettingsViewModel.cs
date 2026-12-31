@@ -4,6 +4,7 @@ using System.Windows.Input;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Receivers;
@@ -12,7 +13,7 @@ using HarnessHub.Client.Localization;
 namespace HarnessHub.Client.ViewModels.Members;
 
 /// <summary>Connector-wide draft. Only the profile's Save action submits it.</summary>
-public sealed class FriendModelSettingsViewModel : ObservableObject
+public sealed class FriendModelSettingsViewModel : ObservableObject, IModelEffortEditor
 {
     private readonly ServiceGateway gateway;
     private readonly DispatcherTimer timer;
@@ -33,6 +34,10 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
     private FriendConnectorChoice? selectedConnector;
     private FriendModelChoice? selectedModel;
     private FriendEffortChoice? selectedEffort;
+    private SpeedDraft? speedDraft;
+    private ModelPickerRowState? row;
+    // A null draft leaves speed untouched. A draft with a null value clears the saved override.
+    private sealed record SpeedDraft(long Revision, string? Value, string? Provider = null, string? ModelId = null);
     private string status = Loc.T("Settings.0246");
     private string? error;
     private string? requestSignature;
@@ -44,6 +49,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
         timer.Tick += (_, _) => _ = RefreshAsync();
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => opened && SelectedConnector is not null && !IsSubmitting);
+        InheritSpeedCommand = new RelayCommand(InheritSpeed, () => CanEditSelection && ShowInheritSpeed);
     }
 
     public ObservableCollection<FriendConnectorChoice> Connectors { get; } = [];
@@ -51,6 +57,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
     public ObservableCollection<FriendEffortChoice> Efforts { get; } = [];
     internal Func<Guid, Guid, bool>? IsResponding { get; init; }
     public ICommand RefreshCommand { get; }
+    public ICommand InheritSpeedCommand { get; }
 
     public FriendConnectorChoice? SelectedConnector
     {
@@ -68,6 +75,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
             snapshot = null;
             updatingSelection = true;
             userEditedSelection = false;
+            speedDraft = null;
             selectedModel = null;
             selectedEffort = null;
             updatingSelection = false;
@@ -92,9 +100,13 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         {
             if (value is not null && !Models.Contains(value)) return;
             if (!SetProperty(ref selectedModel, value)) return;
-            if (!updatingSelection) userEditedSelection = true;
             var previous = selectedEffort?.Value;
             ReplaceEfforts(previous, chooseFirst: true);
+            if (!updatingSelection)
+            {
+                userEditedSelection = !HasAcceptedSelection;
+                if (speedDraft?.Value is not null) speedDraft = null;
+            }
             Changed();
         }
     }
@@ -106,7 +118,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         {
             if (value is not null && !Efforts.Contains(value)) return;
             if (!SetProperty(ref selectedEffort, value)) return;
-            if (!updatingSelection) userEditedSelection = true;
+            if (!updatingSelection) userEditedSelection = !HasAcceptedSelection;
             Changed();
         }
     }
@@ -116,7 +128,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
     public bool CanChooseConnector => opened && !loadingConnectors && !submitting;
     public bool HasModels => Models.Count > 0;
     public bool ShowConnector => Connectors.Count > 1;
-    public bool IsDeferred => snapshot is { Online: true } && (MatchingReceipt?.State == "deferred"
+    public bool IsDeferred => (speedDraft is null || HasModelDraft) && snapshot is { Online: true } && (MatchingReceipt?.State == "deferred"
         || (currentAgentId is Guid agent && IsResponding?.Invoke(agent, snapshot.ConnectorId) == true));
     private ReceiverModelReceipt? MatchingReceipt => snapshot is { ReceiverInstanceId: not null, Desired: { } target, Receipt: { } receipt }
         && receipt.Revision == snapshot.Revision && target.Revision == snapshot.Revision
@@ -124,19 +136,25 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         ? receipt : null;
     public string? Hint => Error is not null ? null : SelectedConnector is null || IsLoading ? Status :
         snapshot is { Online: false } ? Loc.T("Settings.0258") : !HasModels ? Loc.T("Settings.0259") : null;
-    public string? Failure => Error ?? (MatchingReceipt is { State: "failed" } failed
-        ? Loc.F("Settings.ModelRejected", FailureName(failed.ErrorCode)) : null);
-    internal bool HasDraft => userEditedSelection && !HasAcceptedSelection;
+    public string? Failure => Error ?? (SpeedConflict ? Loc.T("Settings.0256")
+        : MatchingReceipt is { State: "failed" } failed ? Loc.F("Settings.ModelRejected", FailureName(failed.ErrorCode)) : null);
+    private bool HasModelDraft => userEditedSelection && !HasAcceptedSelection;
+    public bool HasDraft => HasModelDraft || speedDraft is not null;
     internal string? DraftError => HasDraft && !CanApply ? Error ?? Hint ?? Loc.T("Settings.0256") : null;
 
     internal sealed record Draft(Guid ConnectorId, RequestReceiverModelSettingsCommand Command);
 
     internal Draft? CaptureDraft() => HasDraft && CanApply && snapshot?.Catalog is { } catalog
-        && SelectedConnector is { } connector && SelectedModel is { } model
+        && SelectedConnector is { } connector
         ? new Draft(connector.ConnectorId, new RequestReceiverModelSettingsCommand
         {
             ExpectedCatalogVersion = catalog.Version, ExpectedRevision = snapshot.Revision,
-            Provider = model.Provider, ModelId = model.ModelId, ReasoningEffort = SelectedEffort?.Value
+            // A speed-only edit must leave the connector model revision and existing conversations untouched.
+            Provider = HasModelDraft ? SelectedModel?.Provider : null,
+            ModelId = HasModelDraft ? SelectedModel?.ModelId : null,
+            ReasoningEffort = HasModelDraft ? SelectedEffort?.Value : null,
+            ExpectedNewConversationServiceTierRevision = speedDraft?.Revision,
+            NewConversationServiceTier = speedDraft?.Value
         }) : null;
 
     internal async Task<string?> SaveDraftAsync(Draft? draft)
@@ -151,13 +169,94 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
     public bool CanEditSelection => snapshot is { Online: true } && !submitting && !loadingSettings;
     public bool HasEfforts => Efforts.Count > 0;
     public bool HasNoAdjustableEffort => SelectedModel is not null && !HasEfforts;
-    public bool CanApply => opened && CanEditSelection && SelectedConnector is not null && SelectedModel is not null
-        && ModelSelection.Allowed(SelectedModel.Option, SelectedEffort?.Value)
-        && !HasAcceptedSelection;
-    private bool HasAcceptedSelection => snapshot?.Desired is { } desired && desired.Revision == snapshot.Revision
-        && desired.ModelId == SelectedModel?.ModelId && desired.Provider == SelectedModel?.Provider && desired.ReasoningEffort == SelectedEffort?.Value
-        && MatchingReceipt?.State != "failed";
+    public bool CanApply => opened && CanEditSelection && SelectedConnector is not null && snapshot?.Catalog is not null
+        && !SpeedConflict && (!HasAcceptedSelection || speedDraft is not null)
+        && (!HasModelDraft && speedDraft is { Value: null }
+            || SelectedModel is { } model && ModelSelection.Allowed(model.Option, SelectedEffort?.Value));
+    private bool HasAcceptedSelection => snapshot?.Desired is { } desired
+        ? desired.Revision == snapshot.Revision && desired.ModelId == SelectedModel?.ModelId
+            && desired.Provider == SelectedModel?.Provider && desired.ReasoningEffort == SelectedEffort?.Value
+            && MatchingReceipt?.State != "failed"
+        : snapshot?.Catalog?.NativeDefault is { } native && SelectedModel is { } model
+            && model == FindModel(native.ModelId, native.Provider)
+            && SelectedEffort == MatchEffort(native.ReasoningEffort, fallbackNativeDefault: true);
     public Guid? DefaultConnectorId => defaultConnectorId;
+
+    private bool IsDefaultReceiver => SelectedConnector is { } connector &&
+        (connector.ConnectorId == defaultConnectorId || defaultConnectorId is null && Connectors.Count == 1);
+    private bool SupportsSpeed => IsDefaultReceiver && snapshot is { Catalog: not null, NewConversationServiceTierRevision: not null };
+    private IReadOnlyList<string> SpeedModes => SupportsSpeed
+        && SelectedModel is { } model && ModelSelection.Allowed(model.Option, SelectedEffort?.Value)
+        ? ModelSpeedPresentation.AvailableModes(model.Option) : [];
+    private bool SpeedConflict => speedDraft is { } draft &&
+        (!SupportsSpeed || draft.Revision != snapshot?.NewConversationServiceTierRevision
+         || draft.Value is { } value && (draft.ModelId != SelectedModel?.ModelId
+             || draft.Provider != SelectedModel?.Provider || !SpeedModes.Contains(value)));
+
+    public bool ShowInheritSpeed => SupportsSpeed && (speedDraft?.Value is not null
+        || snapshot?.NewConversationServiceTier is not null && (speedDraft is null || SpeedConflict));
+
+    private void InheritSpeed()
+    {
+        if (!CanEditSelection || !ShowInheritSpeed || snapshot?.NewConversationServiceTierRevision is not { } revision) return;
+        // Even a withdrawn model may have left a connector speed preference behind.
+        speedDraft = snapshot.NewConversationServiceTier is null ? null : new(revision, null);
+        Changed();
+    }
+
+    private string NativeSpeed(IReadOnlyList<string> modes) =>
+        SelectedModel?.Option.DefaultServiceTier is { } inherited && modes.Contains(inherited) ? inherited : ModelServiceTiers.Standard;
+
+    private string SavedSpeed(IReadOnlyList<string> modes) =>
+        snapshot?.NewConversationServiceTier is { } saved && modes.Contains(saved) ? saved : NativeSpeed(modes);
+
+    private string CurrentSpeed(IReadOnlyList<string> modes) =>
+        !SpeedConflict && speedDraft is { } draft ? draft.Value ?? NativeSpeed(modes) : SavedSpeed(modes);
+
+    private string NextSpeed(IReadOnlyList<string> modes)
+    {
+        var current = CurrentSpeed(modes);
+        for (var i = 0; i < modes.Count; i++)
+            if (modes[i] == current) return modes[(i + 1) % modes.Count];
+        return modes[0];
+    }
+
+    void IModelEffortEditor.CycleSpeed()
+    {
+        if (!CanEditSelection || snapshot?.NewConversationServiceTierRevision is not { } revision
+            || SelectedModel is not { } model || SpeedModes is not { Count: > 0 } modes) return;
+        var next = NextSpeed(modes);
+        speedDraft = next == SavedSpeed(modes) ? null : new(revision, next, model.Provider, model.ModelId);
+        Changed();
+    }
+
+    void IModelEffortEditor.SelectEffort(string value)
+    {
+        if (CanEditSelection && Efforts.FirstOrDefault(choice => choice.Value == value) is { } option)
+            SelectedEffort = option;
+    }
+
+    public ModelPickerRowState? Row => row ??= DescribeModel();
+
+    private ModelPickerRowState? DescribeModel()
+    {
+        if (SelectedModel is not { } model || SelectedConnector is not { } connector) return null;
+        RouteServiceTierChoice? speed = null;
+        if (SpeedModes is { Count: > 0 } modes)
+        {
+            var mode = CurrentSpeed(modes);
+            speed = new(mode, ModelSpeedPresentation.Name(mode),
+                Loc.F("Settings.FriendModelSpeedHint", ModelSpeedPresentation.Name(NextSpeed(modes)))
+                + "\n" + ModelSpeedPresentation.Describe(model.Option, snapshot?.Catalog?.SpeedBilling, mode),
+                IsSelected: true, IsConfirmed: false);
+        }
+        if (!HasEfforts && speed is null) return null;
+        var choices = RouteModelPickerViewModel.OrderEfforts(Efforts, option => option.Value)
+            .Select(option => new RouteEffortChoice(option.Value, option == SelectedEffort)).ToArray();
+        return new(connector.ConnectorId, model.ModelId, model.Provider, connector.Connector.HarnessName,
+            choices, speed, CanEditSelection);
+    }
+
     public string Status { get => status; private set => SetProperty(ref status, value); }
     public string? Error { get => error; private set => SetProperty(ref error, value); }
     public string RequestedText => snapshot?.Desired is { } desired
@@ -255,6 +354,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
                 OnPropertyChanged(nameof(SelectedConnector));
                 if (snapshot is null && !IsLoading) _ = RefreshAsync();
             }
+            Changed();
             return;
         }
 
@@ -263,6 +363,8 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
             selectedConnector = preserved;
             OnPropertyChanged(nameof(SelectedConnector));
         }
+        if (!IsDefaultReceiver) speedDraft = null;
+        Changed();
     }
 
     public async Task ReloadConnectorsAsync()
@@ -349,6 +451,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         rebuildingConnectors = false;
         updatingSelection = false;
         userEditedSelection = false;
+        speedDraft = null;
         selectedConnector = null;
         selectedModel = null;
         selectedEffort = null;
@@ -415,6 +518,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
                 command, new CommandOptions { IdempotencyKey = $"friend-model-{key}" }));
             if (!Current(owner)) return;
             userEditedSelection = false;
+            speedDraft = null;
             Accept(result.Data, draft.ConnectorId);
             requestSignature = null;
         }
@@ -439,6 +543,8 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         if (view.ConnectorId != connectorId || (snapshot is not null && view.Revision < snapshot.Revision)) return;
         var previous = snapshot;
         snapshot = view;
+        if (speedDraft is { } speed && view.NewConversationServiceTierRevision > speed.Revision
+            && speed.Value == view.NewConversationServiceTier) speedDraft = null;
         var catalogChanged = previous is null || previous.Catalog?.Version != view.Catalog?.Version;
         var nativeChanged = !Equals(previous?.Catalog?.NativeDefault, view.Catalog?.NativeDefault);
         var desiredChanged = !Equals(previous?.Desired, view.Desired);
@@ -479,7 +585,8 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
             if (catalogChanged)
             {
                 Models.Clear();
-                foreach (var item in view.Catalog?.Models ?? []) Models.Add(new FriendModelChoice(item));
+                foreach (var item in view.Catalog?.Models ?? [])
+                    Models.Add(new FriendModelChoice(item) { Harness = SelectedConnector?.Connector.HarnessName });
             }
 
             try
@@ -584,8 +691,9 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
 
     private void Changed()
     {
+        row = null;
         foreach (var property in new[] { nameof(IsSubmitting), nameof(IsLoading), nameof(CanChooseConnector), nameof(CanEditSelection),
-            nameof(CanApply), nameof(HasEfforts), nameof(HasNoAdjustableEffort), nameof(IsDeferred),
+            nameof(CanApply), nameof(HasDraft), nameof(Row), nameof(ShowInheritSpeed), nameof(HasEfforts), nameof(HasNoAdjustableEffort), nameof(IsDeferred),
             nameof(HasModels), nameof(ShowConnector), nameof(Hint), nameof(Failure) }) OnPropertyChanged(property);
         CommandManager.InvalidateRequerySuggested();
     }
@@ -601,6 +709,9 @@ public sealed record FriendConnectorChoice(ConnectorView Connector, bool IsDefau
 
 public sealed record FriendModelChoice(ReceiverModelOption Option)
 {
+    internal string? Harness { get; init; }
+    public string Brand => ModelPickerRowState.ResolveBrand(Provider, ModelId, Harness);
+    public string Title => ModelLabel.Of(Provider, ModelLabel.PickerTitle(ModelId));
     public string ModelId => Option.ModelId;
     public string? Provider => Option.Provider;
     /// <summary>"provider · model", or the model alone when the harness reports no provider.</summary>

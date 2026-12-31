@@ -95,6 +95,9 @@ public sealed record ReceiverModelSettingsView
     [JsonPropertyName("desired")] public ReceiverModelSelection? Desired { get; init; }
     [JsonPropertyName("receipt")] public ReceiverModelReceipt? Receipt { get; init; }
     [JsonPropertyName("online")] public bool Online { get; init; }
+    /// <summary>Desktop only. A revision (including zero) allows editing the speed for future conversations.</summary>
+    [JsonPropertyName("new_conversation_service_tier_revision")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? NewConversationServiceTierRevision { get; init; }
+    [JsonPropertyName("new_conversation_service_tier")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? NewConversationServiceTier { get; init; }
     /// <summary>Every route of this connector with route revision &gt; 0; only for an instance that declared supports_route_overrides.</summary>
     [JsonPropertyName("route_overrides")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<RouteModelOverrideView>? RouteOverrides { get; init; }
 }
@@ -105,6 +108,10 @@ public sealed record RequestReceiverModelSettingsCommand
     [JsonPropertyName("expected_revision")] public required long ExpectedRevision { get; init; }
     /// <summary>Optional provider; the model identity is (provider, model_id). Null when the harness has none (receiver-model-settings.md §Provider).</summary>
     [JsonPropertyName("provider")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Provider { get; init; }
-    [JsonPropertyName("model_id")] public required string ModelId { get; init; }
+    /// <summary>Send null to change only the new-conversation speed and preserve the connector's model intent and receipt.</summary>
+    [JsonPropertyName("model_id")] public required string? ModelId { get; init; }
     [JsonPropertyName("reasoning_effort")] public string? ReasoningEffort { get; init; }
+    /// <summary>Omit to leave speed unchanged. When supplied, a null tier restores the native default.</summary>
+    [JsonPropertyName("expected_new_conversation_service_tier_revision")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? ExpectedNewConversationServiceTierRevision { get; init; }
+    [JsonPropertyName("new_conversation_service_tier")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? NewConversationServiceTier { get; init; }
 }

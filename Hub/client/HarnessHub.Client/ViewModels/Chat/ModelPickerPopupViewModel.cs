@@ -995,8 +995,11 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
 }
 
 /// <summary>One independently editable friend in the model picker.</summary>
-public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
+public sealed class ModelPickerMemberItem : ObservableObject, IDisposable, IModelEffortEditor
 {
+    void IModelEffortEditor.SelectEffort(string value) => Owner.SelectRowEffort(this, value);
+    void IModelEffortEditor.CycleSpeed() => Owner.CycleRowSpeed(this);
+
     internal ModelPickerPopupViewModel Owner { get; }
     private ModelPickerRowState? row;
     public ModelPickerRowState Row => row ??= Owner.Describe(this);

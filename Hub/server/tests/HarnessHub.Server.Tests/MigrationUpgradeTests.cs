@@ -20,6 +20,36 @@ public sealed class MigrationUpgradeTests : IDisposable
     }
 
     [Fact]
+    public async Task Existing_model_intents_keep_their_receipts_and_start_without_a_new_conversation_speed()
+    {
+        await using var connection = new SqliteConnection($"Data Source={Path.Combine(directory, "receiver-speeds.db")};Pooling=False");
+        await connection.OpenAsync();
+        await using var context = new HarnessHubDbContext(new DbContextOptionsBuilder<HarnessHubDbContext>().UseSqlite(connection).Options);
+        await context.GetService<IMigrator>().MigrateAsync("20261227063000_AddAgentRolePromptSnapshot");
+        await using (var seed = connection.CreateCommand())
+        {
+            seed.CommandText = """
+                PRAGMA foreign_keys = OFF;
+                INSERT INTO receiver_model_settings (connector_id, installation_id, receiver_instance_id, access_token_id,
+                    catalog_version, catalog_json, revision, desired_json, receipt_json, updated_at, route_overrides_instance_id)
+                VALUES ($id, $id, $id, $id, 'version', '{}', 7, '{"revision":7}', '{"state":"applied"}', '2026-12-30T01:00:00.000Z', $id);
+                """;
+            seed.Parameters.AddWithValue("$id", Guid.NewGuid().ToString());
+            await seed.ExecuteNonQueryAsync();
+        }
+        await context.Database.MigrateAsync();
+        var row = await context.ReceiverModelSettings.SingleAsync();
+        Assert.True(row.SupportsRouteOverrides);
+        Assert.False(row.SupportsServiceTiers);
+        Assert.Null(row.NewConversationServiceTier);
+        Assert.Equal(0, row.NewConversationServiceTierRevision);
+        Assert.Equal(7, row.Revision);
+        Assert.Equal("""{"revision":7}""", row.DesiredJson);
+        Assert.Equal("""{"state":"applied"}""", row.ReceiptJson);
+        Assert.False(context.Database.HasPendingModelChanges());
+    }
+
+    [Fact]
     public async Task Chat_anchor_history_upgrade_preserves_the_existing_single_receipt()
     {
         await using var connection = new SqliteConnection($"Data Source={Path.Combine(directory, "chat-anchors.db")};Pooling=False");

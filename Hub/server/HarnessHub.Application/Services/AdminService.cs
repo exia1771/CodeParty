@@ -276,6 +276,7 @@ public sealed partial class AdminService : IAdminService
                     if (connector is not null)
                     {
                         membership.SelectParticipationConnector(connector.Id);
+                        NewConversationModelDefaults.Initialize(context.Session, project, membership);
                         BranchPermissionPolicies.ReconcileBase(context.Session, membership);
                         connector.AddProject(project.Id);
                         if (command.WorkspacePath is not null || command.UseDefaultWorkspace == true)
@@ -488,6 +489,7 @@ public sealed partial class AdminService : IAdminService
                         context.Principal.PrincipalId,
                         project.ReceiversLocked ? WorkspaceForReceiverInvite(context, connector, selection.WorkspacePath) : null);
                     membership.SelectParticipationConnector(connector.Id);
+                    NewConversationModelDefaults.Initialize(context.Session, project, membership);
                     BranchPermissionPolicies.ReconcileBase(context.Session, membership);
                     context.Session.Add(membership);
                     connector.AddProject(project.Id);

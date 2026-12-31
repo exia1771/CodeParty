@@ -102,6 +102,8 @@ Hub 保存或清除会话设置时会写入 `receiver.model_override_requested`�
 
 `RequestRouteModelOverrideCommand` 和已保存的覆盖可带 `service_tier`。当前目录需支持所选 `(provider, model_id, reasoning_effort)` 与速度。`default` 明确选择 Standard，缺省继承 Receiver 或原生默认速度。清除整项覆盖时省略速度。目录能力及版本见[模型速度](receiver-model-settings.md#模型速度2026-11-19)。
 
+建会话时若有[新会话默认速度](receiver-model-settings.md#新会话默认速度)，初始分支使用版本 1 的普通路由覆盖，并等待原生确认。此后调整默认速度不会改写该分支，用户仍可单独切换或清除分支覆盖。
+
 Codex 普通好友和分支克隆在已加载会话的 Provider、模型和思考级别不变时，可直接更新该分支的速度。无需等待当前回合、排队输入、后台任务或其他分支空闲，也不关闭、恢复或替换原生线程。已开始的回合（含 `turn/steer` 追加输入）保持原速度；从下一次 `turn/start` 起按最新选择发送 `serviceTierForTurn`。同时变更模型、Provider 或思考级别仍按原有空闲切换处理。
 
 回执带上与当前意图一致的 `service_tier`，其中 `applied` 还需目录继续支持该速度。资格被撤回后保留覆盖，旧生效回执失效，支持此能力的 Receiver 可报 `catalog_changed`。旧 Receiver 的同步响应略过带显式速度的覆盖，针对这些覆盖的旧格式回执被忽略。更换回支持速度的 Receiver 后重新确认。

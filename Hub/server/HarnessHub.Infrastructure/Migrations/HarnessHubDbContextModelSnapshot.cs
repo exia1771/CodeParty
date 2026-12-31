@@ -3431,6 +3431,14 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("installation_id");
 
+                    b.Property<string>("NewConversationServiceTier")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("new_conversation_service_tier");
+
+                    b.Property<long>("NewConversationServiceTierRevision")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("new_conversation_service_tier_revision");
+
                     b.Property<string>("ReceiptJson")
                         .HasColumnType("TEXT")
                         .HasColumnName("receipt_json");
@@ -3447,6 +3455,10 @@ namespace HarnessHub.Infrastructure.Migrations
                     b.Property<string>("RouteOverridesInstanceId")
                         .HasColumnType("TEXT")
                         .HasColumnName("route_overrides_instance_id");
+
+                    b.Property<bool>("SupportsServiceTiers")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("supports_service_tiers");
 
                     b.Property<string>("UpdatedAt")
                         .IsRequired()

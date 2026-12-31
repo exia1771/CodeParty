@@ -12,6 +12,7 @@ public static class DesktopProtocol
     public const string SessionHeader = "X-HarnessHub-Desktop-Session";
     public const string ClientIdHeader = "X-HarnessHub-Client-Id";
     public const string ModelServiceTiersHeader = "X-HarnessHub-Model-Service-Tiers";
+    public const string NewConversationServiceTierHeader = "X-HarnessHub-New-Conversation-Service-Tier";
     public const string NativeModelDefaultsHeader = "X-HarnessHub-Native-Model-Defaults";
     public const string ReceiverModelSettingsIntentReadHeader = "X-HarnessHub-Receiver-Model-Settings-Intent-Read";
     public const string BackgroundTaskHistoryHeader = "X-HarnessHub-Background-Task-History";
