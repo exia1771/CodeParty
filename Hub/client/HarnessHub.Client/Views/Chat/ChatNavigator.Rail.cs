@@ -1,14 +1,17 @@
+using System.Text;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using HarnessHub.Client.Localization;
+using HarnessHub.Client.ViewModels.Chat;
 
 namespace HarnessHub.Client.Views.Chat;
 
 public partial class ChatNavigator
 {
     private const int MaxSlots = 11;
+    private const int MaxPreviewBodyLength = 1200;
     private int pageStart;
     private int viewportBucket;
     private int pageSize;
@@ -20,6 +23,7 @@ public partial class ChatNavigator
     private int jumpsInProgress;
     private bool pageDirty = true;
     private bool selectionDirty;
+    private Button? previewButton;
     private MarkerTarget? SelectedTarget => selected >= 0 ? markerBuckets[selected].Current : null;
 
     private void ResetSelection()
@@ -178,25 +182,92 @@ public partial class ChatNavigator
     private void ShowPreview(Button button)
     {
         var bucket = (MarkerBucket)button.Content;
-        // The page arrows are symmetric. Only the grouping button shifts the marker stack up.
-        var modeHeight = ModeButton.Visibility == Visibility.Visible ? ModeButton.Height : 0;
-        PreviewPosition.Y = Canvas.GetTop(button) + button.Height / 2 - (Markers.Height + modeHeight) / 2;
+        previewButton = button;
+        UpdatePreviewMaxWidth();
         PreviewKind.SetResourceReference(TextBlock.ForegroundProperty, bucket.BrushKey);
         var target = bucket.Current;
         PreviewKind.Text = Loc.T("Chat.Navigator." + target.Kind);
         var message = target.LocalItem;
-        PreviewAuthor.Text = message is { IsMine: false } ? $"{message.AuthorName} · " : "";
-        PreviewMeta.Text = message is null ? target.Description : $"{message.TimeText}  ";
-        PreviewText.Text = message?.ListPreviewLine ?? "";
+        var author = message is { IsMine: false } ? $"{message.AuthorName} · " : "";
+        PreviewAuthor.Text = author;
+        PreviewAuthor.Visibility = author.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PreviewMeta.Text = message is not null ? message.TimeText : target.RemoteTime ?? target.Description;
+        var body = message is not null ? PreviewBodyOf(message) : target.RemoteBody ?? "";
+        PreviewText.Text = body;
+        PreviewMarquee.Visibility = body.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PreviewMarquee.Reset();
         Preview.Visibility = Visibility.Visible;
+        PositionPreview();
+    }
+
+    private void PositionPreview()
+    {
+        if (previewButton is not { } button || Preview.Visibility != Visibility.Visible) return;
+        // The page arrows are symmetric. Only the grouping button shifts the marker stack up.
+        var modeHeight = ModeButton.Visibility == Visibility.Visible ? ModeButton.Height : 0;
+        var idealY = Canvas.GetTop(button) + button.Height / 2 - (Markers.Height + modeHeight) / 2;
+        var height = Preview.ActualHeight > 0 ? Preview.ActualHeight : Preview.DesiredSize.Height;
+        if (ActualHeight > 0 && height > 0)
+        {
+            var limit = Math.Max(0, (ActualHeight - height) / 2);
+            idealY = Math.Clamp(idealY, -limit, limit);
+        }
+        PreviewPosition.Y = idealY;
+    }
+
+    private static string PreviewBodyOf(MessageItemViewModel message)
+    {
+        var raw = message.HasDisplayBody ? message.DisplayBody : message.Body;
+        var normalized = NormalizePreviewBody(raw);
+        return normalized.Length > 0 ? normalized : message.ListPreviewLine;
+    }
+
+    internal static string NormalizePreviewBody(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "";
+        var trimmed = text.Trim();
+        var builder = new StringBuilder(Math.Min(trimmed.Length, MaxPreviewBodyLength + 1));
+        var blankLines = 0;
+        var lineSpaces = 0;
+        var truncated = false;
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            var ch = trimmed[i];
+            if (ch == '\r')
+            {
+                if (i + 1 < trimmed.Length && trimmed[i + 1] == '\n') i++;
+                ch = '\n';
+            }
+            if (ch == '\n')
+            {
+                if (builder.Length == 0) continue;
+                builder.Length -= lineSpaces;
+                lineSpaces = 0;
+                if (++blankLines > 2) continue;
+                if (builder.Length >= MaxPreviewBodyLength) { truncated = true; break; }
+                builder.Append('\n');
+                continue;
+            }
+            blankLines = 0;
+            if (builder.Length >= MaxPreviewBodyLength) { truncated = true; break; }
+            builder.Append(ch);
+            lineSpaces = ch is ' ' or '\t' ? lineSpaces + 1 : 0;
+        }
+        if (lineSpaces > 0) builder.Length -= lineSpaces;
+        while (builder.Length > 0 && builder[^1] == '\n') builder.Length--;
+        if (truncated && builder.Length > 0) builder.Append('\u2026');
+        return builder.ToString();
     }
 
     private void OnMarkerLeave(object sender, RoutedEventArgs args) => HidePreview();
 
     private void HidePreview()
     {
+        previewButton = null;
+        PreviewMarquee.Reset();
         Preview.Visibility = Visibility.Collapsed;
         PreviewAuthor.Text = PreviewMeta.Text = "";
+        PreviewAuthor.Visibility = Visibility.Collapsed;
         PreviewText.Text = "";
     }
 

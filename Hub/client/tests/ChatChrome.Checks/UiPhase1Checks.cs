@@ -503,8 +503,13 @@ internal static class UiPhase1Checks
         var hint = Bounds(preview, navigator);
         var target = Bounds(marker, navigator);
         var gap = Bounds((Grid)navigator.FindName("Rail"), navigator).Left - hint.Right;
-        Assert(preview.IsVisible && !preview.IsHitTestVisible && hint.Left >= 0 && gap is >= 7 and <= 9
-            && Math.Abs(hint.Top + hint.Height / 2 - target.Top - target.Height / 2) <= 1,
+        var markerCenter = target.Top + target.Height / 2;
+        var centered = Math.Abs(hint.Top + hint.Height / 2 - markerCenter) <= 1;
+        var clampedAtEdge = (hint.Top <= 1 || hint.Bottom >= navigator.ActualHeight - 1)
+            && markerCenter >= hint.Top - 1 && markerCenter <= hint.Bottom + 1;
+        Assert(preview.IsVisible && !preview.IsHitTestVisible && hint.Left >= 0
+            && hint.Top >= -0.5 && hint.Bottom <= navigator.ActualHeight + 0.5
+            && gap is >= 7 and <= 9 && (centered || clampedAtEdge),
             $"preview did not follow the marker on the left: preview={hint}, marker={target}, gap={gap}");
     }
 
@@ -628,7 +633,8 @@ internal static class UiPhase1Checks
             }
             WaitFor(() => AtEnd() && marks.Children.Count == 6);
             CheckCurrent("上一条回复");
-            var latest = new MessageItemViewModel(null, "我的消息 10　请整理本周的项目进度，把已完成的工作、待处理的问题和需要确认的事项分别列出来。最后再附一份下周的计划，按优先级排序。",
+            var latest = new MessageItemViewModel(null,
+                "我的消息 10\n1. 请整理本周的项目进度，把已完成的工作、待处理的问题和需要确认的事项分别列出来。\n2. 最后再附一份下周的计划，按优先级排序并写明风险点与预计完成时间。",
                 now.AddMinutes(10)) { MessageId = Guid.NewGuid() };
             group.Append(latest);
             var tail = new MessageItemViewModel(friend, "收到，正在处理。", now.AddMinutes(11)) { MessageId = Guid.NewGuid() };
@@ -640,34 +646,45 @@ internal static class UiPhase1Checks
             var marquee = (MarqueeText)nav.FindName("PreviewMarquee");
             var body = (TextBlock)nav.FindName("PreviewText");
             var kind = (TextBlock)nav.FindName("PreviewKind");
+            var author = (TextBlock)nav.FindName("PreviewAuthor");
             var meta = (TextBlock)nav.FindName("PreviewMeta");
-            double Shift() => ((TranslateTransform)body.RenderTransform).X;
+            double ShiftX() => ((TranslateTransform)body.RenderTransform).X;
+            double ShiftY() => ((TranslateTransform)body.RenderTransform).Y;
             CheckHoverPreview(nav, (Button)marks.Children[5], () =>
                 Assert(!marquee.IsOverflowing && !marquee.IsScrolling && body.Text == "上一条回复"
-                    && ((TextBlock)nav.FindName("PreviewAuthor")).Text.Contains(friend.Name), "short reply scrolled or lost its author"));
+                    && author.Visibility == Visibility.Visible && author.Text.Contains(friend.Name)
+                    && Bounds(marquee, nav).Top >= Bounds(kind, nav).Bottom - 0.5,
+                    "short reply scrolled, lost its author, or broke two-row layout"));
             CheckHoverPreview(nav, (Button)marks.Children[6], () =>
             {
-                Assert(kind.Text == "我发的" && meta.Text.Trim() == latest.TimeText && body.Text == latest.ListPreviewLine
-                    && body.Text.Length > 60 && marquee.IsOverflowing, "long preview lost its fixed header or message tail");
+                var expectedBody = ChatNavigator.NormalizePreviewBody(latest.DisplayBody);
                 var label = Bounds(kind, nav);
                 var time = Bounds(meta, nav);
+                var bodyRect = Bounds(marquee, nav);
+                Assert(kind.Text == "我发的" && author.Visibility == Visibility.Collapsed && meta.Text == latest.TimeText
+                    && body.Text == expectedBody && body.Text.Contains('\n') && body.TextWrapping == TextWrapping.Wrap
+                    && marquee.Orientation == Orientation.Vertical && marquee.ActualHeight <= ChatNavigator.PreviewBodyMaxHeight + 0.5
+                    && marquee.IsOverflowing
+                    && Math.Abs(label.Top - time.Top) <= 1.5 && time.Left >= label.Right - 0.5 && bodyRect.Top >= label.Bottom - 0.5,
+                    $"long preview lost its two-row header, line breaks, max height or vertical overflow: height={marquee.ActualHeight}, overflow={marquee.IsOverflowing}, label={label}, time={time}, body={bodyRect}");
                 Pause(180);
-                Assert(Shift() == 0, "preview started moving without a reading pause");
+                Assert(ShiftY() == 0 && ShiftX() == 0, "preview started moving without a reading pause");
                 Phase1MainWindowFixture.SaveElement(chat, screenshots, "chat-navigator-rest.png");
                 if (Motion.IsReduced) return;
-                WaitFor(() => Shift() < -36);
-                Assert(marquee.IsScrolling && Shift() < -36 && Bounds(kind, nav) == label && Bounds(meta, nav) == time,
-                    "marquee did not move the message independently of its label and time");
+                WaitFor(() => ShiftY() < -18);
+                Assert(marquee.IsScrolling && ShiftY() < -18 && ShiftX() == 0
+                    && Bounds(kind, nav) == label && Bounds(meta, nav) == time,
+                    $"vertical marquee did not move the body independently of its header: shiftY={ShiftY()}, shiftX={ShiftX()}");
                 Phase1MainWindowFixture.SaveElement(chat, screenshots, "chat-navigator-moving.png");
             });
-            Assert(!marquee.IsScrolling && Shift() == 0, "leaving a marker did not reset the marquee");
+            Assert(!marquee.IsScrolling && ShiftY() == 0 && ShiftX() == 0, "leaving a marker did not reset the marquee");
             if (!Motion.IsReduced)
             {
                 Motion.SetUserReduced(true);
                 try
                 {
                     CheckHoverPreview(nav, (Button)marks.Children[6], () =>
-                        Assert(!marquee.IsScrolling && Shift() == 0, "reduced motion did not suppress the marquee"));
+                        Assert(!marquee.IsScrolling && ShiftY() == 0 && ShiftX() == 0, "reduced motion did not suppress the marquee"));
                 }
                 finally { Motion.SetUserReduced(false); }
             }
@@ -691,8 +708,10 @@ internal static class UiPhase1Checks
             Assert(AtEnd() && marks.Children.Count == 8 && Current() == marks.Children[7] && host.NavigationCalls == 0,
                 "late marker data did not refresh the last highlight in place");
             CheckHoverPreview(nav, (Button)marks.Children[7], () =>
-                Assert(meta.Text.Contains(second.CreatedAt.ToLocalTime().ToString("MM-dd HH:mm:ss")) && !marquee.IsScrolling,
-                    "newest grouped reply was not selected or its metadata scrolled"));
+                Assert(meta.Text.Contains(second.CreatedAt.ToLocalTime().ToString("MM-dd HH:mm:ss"))
+                    && body.Text.Contains(friend.Name) && !marquee.IsScrolling
+                    && Bounds(meta, nav).Right <= Bounds((Border)nav.FindName("Preview"), nav).Right - 8,
+                    "newest grouped reply was not selected, lost its author, clipped time, or scrolled"));
             Console.WriteLine("PASS: latest marker on append, return and late results, manual selection and fixed-header preview marquee");
         }
         finally { window.Close(); }
@@ -871,8 +890,21 @@ internal static class UiPhase1Checks
             window.Width = 1540;
             window.Height = 720;
             Pause(220);
-            CheckHoverPreview(navigator, groupedMarker, () => Save(chat, screenshots, "chat-navigator-wide.png"));
-            CheckHoverPreview(navigator, (Button)markers.Children[4], () => Save(chat, screenshots, "chat-navigator-long.png"));
+            void CheckBlankAreaFit(string? shot)
+            {
+                var readingWidth = Bounds(history, chat).Width;
+                var columnRight = (readingWidth + chat.ChatColumnWidth) / 2;
+                var previewBounds = Bounds((Border)navigator.FindName("Preview"), chat);
+                var railRect = Bounds(rail, chat);
+                Assert(previewBounds.Left >= columnRight && previewBounds.Right <= railRect.Left - 7,
+                    $"wide preview overlapped reading column or rail: area={readingWidth}, column={chat.ChatColumnWidth}, columnRight={columnRight}, preview={previewBounds}, rail={railRect}");
+                if (shot is not null) Save(chat, screenshots, shot);
+            }
+            CheckHoverPreview(navigator, groupedMarker, () => CheckBlankAreaFit("chat-navigator-wide.png"));
+            CheckHoverPreview(navigator, (Button)markers.Children[4], () => CheckBlankAreaFit("chat-navigator-long.png"));
+            window.Width = 1800;
+            Pause(220);
+            CheckHoverPreview(navigator, (Button)markers.Children[4], () => CheckBlankAreaFit("chat-navigator-ultrawide.png"));
             window.Width = 760;
             window.Height = 600;
             Pause(220);

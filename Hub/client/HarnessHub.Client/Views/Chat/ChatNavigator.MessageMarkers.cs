@@ -22,7 +22,8 @@ public partial class ChatNavigator
 
     private enum MarkerKind { Mine, Mention, Reply }
 
-    private sealed record MarkerTarget(Guid? Id, Guid? RootId, int Index, MarkerKind Kind, string Description, MessageItemViewModel? LocalItem);
+    private sealed record MarkerTarget(Guid? Id, Guid? RootId, int Index, MarkerKind Kind, string Description, MessageItemViewModel? LocalItem,
+        string? RemoteTime = null, string? RemoteBody = null);
 
     private sealed class MarkerBucket(MarkerTarget first)
     {
@@ -203,7 +204,7 @@ public partial class ChatNavigator
                 // A flat reply has its own row. Only off-page replies use their thread as a position estimate.
                 targets.Add(loaded.TryGetValue(mark.MessageId, out var row)
                     ? LocalTarget(row.Message, row.Index, kind)
-                    : new MarkerTarget(mark.MessageId, root, index, kind, DescribeMarker(mark), null));
+                    : RemoteTarget(mark, root, index, kind));
             }
         }
 
@@ -236,7 +237,7 @@ public partial class ChatNavigator
         return new(message.MessageId, message.ParentMessageId ?? message.MessageId, index, kind, preview, message);
     }
 
-    private string DescribeMarker(MessageMarkerView mark)
+    private MarkerTarget RemoteTarget(MessageMarkerView mark, Guid root, int index, MarkerKind kind)
     {
         var author = mark.AuthorAgentId is { } id
             ? markerGroup?.MentionMembers.FirstOrDefault(member => member.AgentId == id)?.Name ?? Loc.T("Ui.0046")
@@ -244,7 +245,12 @@ public partial class ChatNavigator
         var where = mark.MessageId == mark.RootId ? Loc.T("Chat.0563") : Loc.T("Chat.0564");
         var relation = mark.MentionsSelf && mark.RepliesToSelf ? Loc.T("Chat.0565")
             : mark.MentionsSelf ? Loc.T("Chat.0566") : mark.RepliesToSelf ? Loc.T("Chat.0567") : "";
-        return $"{author} · {where}{relation} · {mark.CreatedAt.ToLocalTime():MM-dd HH:mm:ss}";
+        var time = mark.CreatedAt.ToLocalTime().ToString("MM-dd HH:mm:ss");
+        var detail = $"{where}{relation}";
+        var description = $"{author} · {detail} · {time}";
+        return new(mark.MessageId, root, index, kind, description, null,
+            RemoteTime: time,
+            RemoteBody: mark.AuthorAgentId is not null ? $"{author} · {detail}" : detail);
     }
 
 }

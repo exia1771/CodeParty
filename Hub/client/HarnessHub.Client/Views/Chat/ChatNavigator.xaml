@@ -107,18 +107,26 @@
         </Grid>
 
         <Border x:Name="Preview" Visibility="Collapsed" IsHitTestVisible="False" HorizontalAlignment="Right"
-                VerticalAlignment="Center" Margin="0,0,8,0" MaxWidth="480" Padding="12,5"
+                VerticalAlignment="Center" Margin="0,0,8,0" MaxWidth="320" Padding="10,7"
                 Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}"
-                BorderThickness="1" CornerRadius="14">
+                BorderThickness="1" CornerRadius="12" SnapsToDevicePixels="True">
             <Border.RenderTransform><TranslateTransform x:Name="PreviewPosition" /></Border.RenderTransform>
-            <DockPanel TextElement.FontSize="12" TextElement.Foreground="{DynamicResource Brush.TextMuted}">
-                <TextBlock x:Name="PreviewKind" FontWeight="SemiBold" Margin="0,0,8,0" />
-                <TextBlock x:Name="PreviewAuthor" MaxWidth="128" TextTrimming="CharacterEllipsis" />
-                <TextBlock x:Name="PreviewMeta" TextTrimming="CharacterEllipsis" />
-                <controls:MarqueeText x:Name="PreviewMarquee" IsActive="True">
-                    <TextBlock x:Name="PreviewText" TextWrapping="NoWrap" />
+            <StackPanel TextElement.FontSize="12">
+                <DockPanel x:Name="PreviewHeader" HorizontalAlignment="Left" LastChildFill="True">
+                    <TextBlock x:Name="PreviewKind" DockPanel.Dock="Left" FontWeight="SemiBold" Margin="0,0,6,0"
+                               VerticalAlignment="Center" />
+                    <TextBlock x:Name="PreviewAuthor" DockPanel.Dock="Left" MaxWidth="76"
+                               Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" />
+                    <TextBlock x:Name="PreviewMeta" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                </DockPanel>
+                <controls:MarqueeText x:Name="PreviewMarquee" Orientation="Vertical" Speed="22" FadeWidth="18"
+                                      IsActive="True" MaxHeight="72" Margin="0,4,0,0">
+                    <TextBlock x:Name="PreviewText" TextWrapping="Wrap" LineHeight="18"
+                               LineStackingStrategy="BlockLineHeight" Foreground="{DynamicResource Brush.Text}" />
                 </controls:MarqueeText>
-            </DockPanel>
+            </StackPanel>
         </Border>
     </Grid>
 </UserControl>

@@ -8,14 +8,20 @@ using HarnessHub.Client.Behaviors;
 namespace HarnessHub.Client.Controls;
 
 /// <summary>
-/// Single-line marquee for a long name (2026-11-24 Exia: the right panel's workspace row scrolls a long folder name).
-/// The child keeps its natural width and is clipped to this decorator. While the child fits nothing happens. When it
-/// overflows, the right edge fades out at rest; only while the mouse is over it or keyboard focus is inside it does the
-/// child glide left to show its end, pause, and start again. Leaving resets it to the start. Reduced motion (system
-/// setting or the app's own switch) keeps the faded rest state; the host shows the full text in a tooltip either way.
+/// Marquee decorator for overflowing content: horizontal single-line names (2026-11-24 Exia: workspace folder names)
+/// or vertical multi-line previews with a max height. The child keeps its natural extent along the scrolling axis and
+/// is clipped to this decorator. While the child fits nothing happens. When it overflows, the trailing edge fades out
+/// at rest; while active, hovered, or keyboard-focused the child glides to reveal its end, pauses, and repeats.
+/// Leaving resets it to the start. Reduced motion keeps the faded rest state.
 /// </summary>
 public sealed class MarqueeText : Decorator
 {
+    public static readonly DependencyProperty OrientationProperty = DependencyProperty.Register(
+        nameof(Orientation), typeof(Orientation), typeof(MarqueeText),
+        new FrameworkPropertyMetadata(Orientation.Horizontal,
+            FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsArrange,
+            (target, _) => ((MarqueeText)target).Reset()));
+
     public static readonly DependencyProperty SpeedProperty = DependencyProperty.Register(
         nameof(Speed), typeof(double), typeof(MarqueeText), new FrameworkPropertyMetadata(40d));
 
@@ -40,7 +46,7 @@ public sealed class MarqueeText : Decorator
     private static readonly TimeSpan EndPause = TimeSpan.FromMilliseconds(1200);
 
     private readonly TranslateTransform shift = new();
-    private double naturalWidth;
+    private double naturalExtent;
     private double overflow;
 
     public MarqueeText()
@@ -64,41 +70,70 @@ public sealed class MarqueeText : Decorator
 
     private void OnReducedMotionChanged() => UpdateMotion();
 
+    /// <summary>Scrolling axis: horizontal (default, single-line) or vertical (wrapped text capped by MaxHeight).</summary>
+    public Orientation Orientation { get => (Orientation)GetValue(OrientationProperty); set => SetValue(OrientationProperty, value); }
+
     /// <summary>Scroll speed in DIP per second.</summary>
     public double Speed { get => (double)GetValue(SpeedProperty); set => SetValue(SpeedProperty, value); }
 
-    /// <summary>Width of the fade on the right edge while an overflowing text rests.</summary>
+    /// <summary>Length of the fade on the trailing edge while overflowing content rests.</summary>
     public double FadeWidth { get => (double)GetValue(FadeWidthProperty); set => SetValue(FadeWidthProperty, value); }
 
     /// <summary>Optional host-driven activation (e.g. parent row hover or focus) in addition to direct hover/focus.</summary>
     public bool IsActive { get => (bool)GetValue(IsActiveProperty); set => SetValue(IsActiveProperty, value); }
 
-    /// <summary>True while the child is wider than the space it was given.</summary>
+    /// <summary>True while the child exceeds the space it was given along <see cref="Orientation"/>.</summary>
     public bool IsOverflowing => (bool)GetValue(IsOverflowingProperty);
 
     /// <summary>True while the marquee animation runs.</summary>
     public bool IsScrolling => (bool)GetValue(IsScrollingProperty);
 
+    /// <summary>Stops any running animation, resets the offset to zero and forces fresh overflow measurement.</summary>
+    internal void Reset()
+    {
+        Stop();
+        overflow = 0;
+        if (IsOverflowing) SetValue(IsOverflowingKey, false);
+        UpdateMask(RenderSize);
+        InvalidateMeasure();
+        InvalidateArrange();
+    }
+
     protected override Size MeasureOverride(Size constraint)
     {
         if (Child is null) return default;
+        if (Orientation == Orientation.Vertical)
+        {
+            Child.Measure(new Size(constraint.Width, double.PositiveInfinity));
+            naturalExtent = Child.DesiredSize.Height;
+            return new Size(Math.Min(Child.DesiredSize.Width, constraint.Width), Math.Min(naturalExtent, constraint.Height));
+        }
         Child.Measure(new Size(double.PositiveInfinity, constraint.Height));
-        naturalWidth = Child.DesiredSize.Width;
-        return new Size(Math.Min(naturalWidth, constraint.Width), Child.DesiredSize.Height);
+        naturalExtent = Child.DesiredSize.Width;
+        return new Size(Math.Min(naturalExtent, constraint.Width), Child.DesiredSize.Height);
     }
 
     protected override Size ArrangeOverride(Size arrangeSize)
     {
         if (Child is null) return arrangeSize;
         Child.RenderTransform = shift;
-        Child.Arrange(new Rect(0, 0, Math.Max(arrangeSize.Width, naturalWidth), arrangeSize.Height));
-        var nextOverflow = Math.Max(0, naturalWidth - arrangeSize.Width);
+        double nextOverflow;
+        if (Orientation == Orientation.Vertical)
+        {
+            Child.Arrange(new Rect(0, 0, arrangeSize.Width, Math.Max(arrangeSize.Height, naturalExtent)));
+            nextOverflow = Math.Max(0, naturalExtent - arrangeSize.Height);
+        }
+        else
+        {
+            Child.Arrange(new Rect(0, 0, Math.Max(arrangeSize.Width, naturalExtent), arrangeSize.Height));
+            nextOverflow = Math.Max(0, naturalExtent - arrangeSize.Width);
+        }
         var changed = Math.Abs(nextOverflow - overflow) > 0.5;
         overflow = nextOverflow;
         var overflowing = overflow > 0.5;
         if (IsOverflowing != overflowing) SetValue(IsOverflowingKey, overflowing);
         if (changed && IsScrolling) Stop();
-        UpdateMask(arrangeSize.Width);
+        UpdateMask(arrangeSize);
         UpdateMotion();
         return arrangeSize;
     }
@@ -109,7 +144,7 @@ public sealed class MarqueeText : Decorator
         if (wanted == IsScrolling) return;
         if (wanted) Start();
         else Stop();
-        UpdateMask(RenderSize.Width);
+        UpdateMask(RenderSize);
     }
 
     private void Start()
@@ -122,31 +157,37 @@ public sealed class MarqueeText : Decorator
         animation.KeyFrames.Add(new DiscreteDoubleKeyFrame(-overflow, KeyTime.FromTimeSpan(StartPause + travel + EndPause)));
         animation.Freeze();
         SetValue(IsScrollingKey, true);
-        shift.BeginAnimation(TranslateTransform.XProperty, animation);
+        shift.BeginAnimation(Orientation == Orientation.Vertical ? TranslateTransform.YProperty : TranslateTransform.XProperty, animation);
     }
 
     private void Stop()
     {
         shift.BeginAnimation(TranslateTransform.XProperty, null);
+        shift.BeginAnimation(TranslateTransform.YProperty, null);
         shift.X = 0;
+        shift.Y = 0;
         if (IsScrolling) SetValue(IsScrollingKey, false);
     }
 
-    private void UpdateMask(double width)
+    private void UpdateMask(Size size)
     {
-        if (overflow <= 0.5 || IsScrolling || width <= FadeWidth)
+        var vertical = Orientation == Orientation.Vertical;
+        var extent = vertical ? size.Height : size.Width;
+        if (overflow <= 0.5 || IsScrolling || extent <= FadeWidth)
         {
             if (OpacityMask is not null) OpacityMask = null;
             return;
         }
 
+        var start = vertical ? new Point(0, extent - FadeWidth) : new Point(extent - FadeWidth, 0);
+        var end = vertical ? new Point(0, extent) : new Point(extent, 0);
         if (OpacityMask is LinearGradientBrush { IsFrozen: true } mask
-            && mask.StartPoint.X == width - FadeWidth && mask.EndPoint.X == width) return;
+            && mask.StartPoint == start && mask.EndPoint == end) return;
         var fade = new LinearGradientBrush
         {
             MappingMode = BrushMappingMode.Absolute,
-            StartPoint = new Point(width - FadeWidth, 0),
-            EndPoint = new Point(width, 0),
+            StartPoint = start,
+            EndPoint = end,
             GradientStops = { new GradientStop(Colors.Black, 0), new GradientStop(Colors.Transparent, 1) }
         };
         fade.Freeze();
