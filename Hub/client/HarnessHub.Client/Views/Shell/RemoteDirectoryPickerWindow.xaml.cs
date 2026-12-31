@@ -41,6 +41,20 @@ public partial class RemoteDirectoryPickerWindow : Window
         };
     }
 
+    private void OnHeaderDown(object sender, MouseButtonEventArgs args)
+    {
+        if (!Behaviors.WindowDrag.IsDragSurface(PickerHeader, args.OriginalSource as DependencyObject)) return;
+        args.Handled = true;
+        if (args.ClickCount == 1 && args.LeftButton == MouseButtonState.Pressed) DragMove();
+    }
+
+    protected override void OnStateChanged(EventArgs e)
+    {
+        // Keep the resize border, but do not maximize via a system shortcut or snap.
+        if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
+        else base.OnStateChanged(e);
+    }
+
     protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);

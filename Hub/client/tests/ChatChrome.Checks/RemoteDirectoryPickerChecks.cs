@@ -80,6 +80,10 @@ internal static class RemoteDirectoryPickerChecks
             }
 
             Until(() => vm.CanConfirm && vm.Entries.Count == 4);
+            window.WindowState = WindowState.Maximized;
+            Drain();
+            Check(window.WindowState == WindowState.Normal && window.ResizeMode == ResizeMode.CanResize,
+                "picker should remain resizable without maximizing");
             window.Activate();
             box.Focus();
             Press(Key.Down);

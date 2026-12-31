@@ -191,9 +191,11 @@ internal static class FriendReceiversChecks
             Assert(pairing.HasIssuedToken && pairing.IssuedToken == "SYNTHETIC_PAIRING_TOKEN_1",
                 "pairing window did not surface the issued token");
 
-            var tokenBox = (TextBox)window.FindName("IssuedTokenBox");
+            var tokenBox = window.PairingCard.IssuedTokenBox;
             Assert(tokenBox.IsReadOnly && tokenBox.Text == "SYNTHETIC_PAIRING_TOKEN_1", "token box did not display read-only token");
-            pairing.CopyTokenCommand.Execute(null);
+            Assert(window.PairingCard.CopyTokenButton.IsVisible && window.PairingCard.RegenerateButton.IsVisible
+                && !window.PairingCard.IssueTokenButton.IsVisible, "issued token actions are incorrect");
+            ((IInvokeProvider)new ButtonAutomationPeer(window.PairingCard.CopyTokenButton).GetPattern(PatternInterface.Invoke)!).Invoke();
             Drain();
             Assert(f.LastCopiedText == "SYNTHETIC_PAIRING_TOKEN_1" && pairing.CopyStatus == "Token 已复制",
                 "copy token command did not copy pairing token");
@@ -627,17 +629,27 @@ internal static class FriendReceiversChecks
                 && Descendants<TextBlock>(window).Any(t => t.Name == "CaptionSubtitleText" && t.IsVisible && t.Text == pickerVm.ConnectorLabel),
                 "receiver label was not moved into the title bar subtitle");
             var upBtn = (Button)window.FindName("UpButton");
-            var refreshBtn = (Button)window.FindName("RefreshButton");
+            var home = window.HomeButton;
+            var confirm = window.ConfirmButton;
+            var close = window.CloseButton;
+            double CenterY(FrameworkElement element) => element.TranslatePoint(new Point(0, element.ActualHeight / 2), window).Y;
+            Assert(window.PickerHeader.IsAncestorOf(confirm) && window.PickerHeader.IsAncestorOf(close)
+                && confirm.Style == window.FindResource("Friends.PrimaryIcon") && close.Style == window.FindResource("Friends.Icon")
+                && Math.Abs(CenterY(confirm) - CenterY(close)) < 1
+                && window.AddressFrame.IsAncestorOf(home) && window.AddressFrame.IsAncestorOf(upBtn)
+                && home.TranslatePoint(default, window).X < window.AddressBox.TranslatePoint(default, window).X
+                && upBtn.TranslatePoint(default, window).X >= window.AddressBox.TranslatePoint(new Point(window.AddressBox.ActualWidth, 0), window).X - 1
+                && Math.Abs(CenterY(home) - CenterY(upBtn)) < 1 && Math.Abs(CenterY(home) - CenterY(window.AddressBox)) < 1,
+                "remote picker header or address actions are misaligned");
             var rootBtn = (ToggleButton)window.FindName("RootPickerButton");
-            var statusText = (TextBlock)window.FindName("StatusText");
             Assert(Descendants<HubIcon>(upBtn).Single().Kind == "ArrowUp" && Descendants<TextBlock>(upBtn).Length == 0
                 && Equals(upBtn.ToolTip, Loc.T("Shell.0224"))
-                && Descendants<HubIcon>(refreshBtn).Single().Kind == "Refresh" && Descendants<TextBlock>(refreshBtn).Length == 0
-                && Equals(refreshBtn.ToolTip, Loc.T("Shell.0226"))
+                && window.FindName("RefreshButton") is null && home.Command == pickerVm.HomeCommand
+                && upBtn.Command == pickerVm.GoUpCommand && close.Command == SystemCommands.CloseWindowCommand
                 && rootBtn.IsVisible && Descendants<HubIcon>(rootBtn).Any(i => i.Kind == "Bookmark")
-                && window.FindName("GoButton") is null
-                && statusText.IsVisible && statusText.Text == "2 个子目录" && !statusText.Text.Contains("双击进入", StringComparison.Ordinal),
-                $"remote directory picker navigation bar or concise status mismatch (status='{statusText.Text}')");
+                && window.FindName("GoButton") is null && window.FindName("StatusText") is null
+                && Descendants<TextBlock>(window.PickerHeader).All(t => !t.Text.Contains("子目录", StringComparison.Ordinal)),
+                "remote directory picker actions changed or the folder count returned");
             SaveWindowScreenshot(window, screenshots, "remote-picker-v13-light.png");
 
             // Bookmark keyboard workflow (activated window): focus RootPickerButton -> open via keyboard -> focus moves into RootPicker item ->
@@ -803,7 +815,6 @@ internal static class FriendReceiversChecks
             Drain();
             Assert(((FrameworkElement)window.FindName("EmptyStatePanel")).IsVisible
                 && !((FrameworkElement)window.FindName("DirectoryList")).IsVisible
-                && !((FrameworkElement)window.FindName("StatusText")).IsVisible
                 && pickerVm.CanConfirm,
                 "empty directory did not show centered empty state while keeping Confirm enabled");
             SaveWindowScreenshot(window, screenshots, "remote-picker-v13-empty.png");

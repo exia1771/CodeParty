@@ -1,71 +1,10 @@
-<Window x:Class="HarnessHub.Client.Views.Members.ReceiverPairingWindow" Style="{StaticResource HubWindow}"
+<Window x:Class="HarnessHub.Client.Views.Members.ReceiverPairingWindow" Style="{StaticResource MemberPanelWindow}"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
-        Title="{loc:T Member.0572}" Width="480" Height="420" MinWidth="380" MinHeight="300"
-        behaviors:HubWindowChrome.TitleIcon="Link"
+        xmlns:members="clr-namespace:HarnessHub.Client.Views.Members"
+        Title="{loc:T Member.0572}" Width="456" Height="174" MinWidth="380" MinHeight="164"
         ResizeMode="CanResize" WindowStartupLocation="CenterOwner"
-        behaviors:HubWindowChrome.UseBackdrop="False"
-        FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
-        Background="{DynamicResource Brush.Surface.ReadingSolid}" UseLayoutRounding="True"
-        TextOptions.TextFormattingMode="Ideal">
-    <Border Style="{StaticResource Secondary.CanvasSurface}">
-        <DockPanel>
-            <Border DockPanel.Dock="Top" Style="{StaticResource Secondary.HeaderBar}">
-                <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Secondary.PageLead}" Margin="0" />
-            </Border>
-
-            <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
-                <DockPanel>
-                    <Button x:Name="RefreshReceiversButton" DockPanel.Dock="Left" Style="{StaticResource GhostButton}"
-                            Content="{loc:T Member.0573}" Command="{Binding RefreshReceiversCommand}" IsEnabled="{Binding CanRefresh}"
-                            AutomationProperties.Name="{loc:T Member.0574}" />
-                    <Button x:Name="DoneButton" DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" Content="{loc:T Background.0028}"
-                            IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}"
-                            AutomationProperties.Name="{loc:T Member.0575}" Click="OnDoneClick" />
-                </DockPanel>
-            </Border>
-
-            <ScrollViewer Style="{StaticResource DialogScrollViewer}" Padding="22,14,22,18">
-                <StackPanel>
-                    <Button x:Name="IssueTokenButton" Style="{StaticResource CardPrimaryButton}" HorizontalAlignment="Left"
-                            Content="{Binding IssueButtonText}" Command="{Binding IssueCommand}" IsEnabled="{Binding CanIssue}"
-                            ToolTip="{loc:T Member.0576}"
-                            ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                            AutomationProperties.Name="{Binding IssueButtonText}"
-                            AutomationProperties.HelpText="{loc:T Member.0576}" />
-
-                    <Border x:Name="IssuedTokenCard" Style="{StaticResource Secondary.CalloutAccent}" Margin="0,12,0,0"
-                            Visibility="{Binding HasIssuedToken, Converter={StaticResource VisibleWhen}}">
-                        <StackPanel>
-                            <TextBlock Text="{loc:T Member.0577}" FontSize="13" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,0,0,8" />
-                            <TextBox x:Name="IssuedTokenBox" Style="{StaticResource Secondary.ReadOnlyCodeBox}"
-                                     Text="{Binding IssuedToken, Mode=OneWay}" TextWrapping="Wrap"
-                                     MinHeight="56" VerticalContentAlignment="Top"
-                                     AutomationProperties.Name="{loc:T Member.0578}" />
-                            <WrapPanel Margin="0,8,0,0" VerticalAlignment="Center">
-                                <Button x:Name="CopyTokenButton" Style="{StaticResource CardPrimaryButton}" Content="{loc:T Member.0579}" FontSize="12.5"
-                                        Command="{Binding CopyTokenCommand}" AutomationProperties.Name="{loc:T Member.0580}" Margin="0,0,8,0" />
-                                <TextBlock x:Name="CopyTokenStatus" behaviors:LiveRegion.IsLive="True" Text="{Binding CopyStatus}"
-                                           Style="{StaticResource Text.Caption}" Foreground="{DynamicResource Brush.AccentStrong}"
-                                           VerticalAlignment="Center" Visibility="{Binding CopyStatus, Converter={StaticResource VisibleWhen}}" />
-                            </WrapPanel>
-                            <TextBlock Text="{loc:T Member.0581}"
-                                       Style="{StaticResource Secondary.Hint}" Foreground="{DynamicResource Brush.Warning}"
-                                       Margin="0,6,0,0" />
-                        </StackPanel>
-                    </Border>
-
-                    <TextBlock x:Name="PairingStatus" Text="{Binding Status}" Style="{StaticResource Secondary.Hint}"
-                               behaviors:LiveRegion.IsLive="True" Margin="0,8,0,0"
-                               Visibility="{Binding Status, Converter={StaticResource VisibleWhen}}" />
-                    <TextBlock x:Name="PairingError" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}"
-                               behaviors:LiveRegion.IsLive="True" behaviors:LiveRegion.IsAssertive="True"
-                               Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
-                </StackPanel>
-            </ScrollViewer>
-        </DockPanel>
-    </Border>
+        FontFamily="{StaticResource Font.Ui}" Background="{DynamicResource Brush.Surface.Card}">
+    <members:ReceiverPairingCard x:Name="PairingCard" />
 </Window>

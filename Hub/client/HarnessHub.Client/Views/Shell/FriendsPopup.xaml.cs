@@ -29,6 +29,8 @@ public partial class FriendsPopup : UserControl
         shell = viewModel;
         InitializeComponent();
         DirectoryView.EditRequested += Select;
+        Editor.ReceiverSettings.PairingRequested += OpenPairing;
+        PairingCard.CloseRequested += (_, _) => ClosePairing();
         ResizeEdges.BoundsCommitted += (_, _) => RememberBounds();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
@@ -51,6 +53,39 @@ public partial class FriendsPopup : UserControl
         shell.EditFriend.PropertyChanged -= OnDraftChanged;
         shell.FriendModelSettings.PropertyChanged -= OnDraftChanged;
         shell.FriendReceivers.PropertyChanged -= OnReceiverChanged;
+    }
+
+    private void OpenPairing(ReceiverPairingViewModel pairing)
+    {
+        if (PairingCard.DataContext is null)
+        {
+            PairingCard.DataContext = pairing;
+            pairing.PropertyChanged += OnPairingChanged;
+            Workspace.IsEnabled = false;
+            PairingLayer.Visibility = Visibility.Visible;
+        }
+        PairingCard.FocusFirst();
+    }
+
+    // A theme swap can unload and reload the visual tree. The editor owns the
+    // pairing lifetime and disposes it when closing or changing friends.
+    private void OnPairingChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (sender is ReceiverPairingViewModel { IsDisposed: true }) ClosePairing();
+    }
+
+    private void ClosePairing()
+    {
+        if (PairingCard.DataContext is not ReceiverPairingViewModel pairing ||
+            (!pairing.IsDisposed && pairing.IsBusy)) return;
+        pairing.PropertyChanged -= OnPairingChanged;
+        PairingLayer.Visibility = Visibility.Collapsed;
+        PairingCard.DataContext = null;
+        Workspace.IsEnabled = true;
+        if (pairing.IsDisposed) return;
+        _ = shell.FriendReceivers.PairingClosedAsync(pairing);
+        if (Editor.ReceiverSettings.OpenPairingButton.IsVisible)
+            Editor.ReceiverSettings.OpenPairingButton.Focus();
     }
 
     private void OnReceiverChanged(object? sender, PropertyChangedEventArgs args)
@@ -277,7 +312,8 @@ public partial class FriendsPopup : UserControl
     internal void FocusFirst()
     {
         if (!IsVisible) return;
-        if (AddPopup.IsVisible) AddPopup.FocusFirst();
+        if (PairingLayer.IsVisible) PairingCard.FocusFirst();
+        else if (AddPopup.IsVisible) AddPopup.FocusFirst();
         else if (Discard.IsVisible) Keep.Focus();
         else if (DirectoryPane.IsVisible) DirectoryView.FocusFirst();
         else Editor.FocusFirst();
@@ -285,14 +321,15 @@ public partial class FriendsPopup : UserControl
 
     internal void Search()
     {
-        if (!HasDirectory || AddPopup.IsVisible || Discard.IsVisible || shell.EditFriend.IsExtraPromptExpanded) return;
+        if (!HasDirectory || PairingLayer.IsVisible || AddPopup.IsVisible || Discard.IsVisible || shell.EditFriend.IsExtraPromptExpanded) return;
         if (!DirectoryPane.IsVisible) OnBack(this, EventArgs.Empty);
         DirectoryView.StartSearch();
     }
 
     internal void Escape()
     {
-        if (AddPopup.IsVisible) AddPopup.Dismiss();
+        if (PairingLayer.IsVisible) ClosePairing();
+        else if (AddPopup.IsVisible) AddPopup.Dismiss();
         else if (Discard.IsVisible) OnKeep(this, EventArgs.Empty);
         else if (Editor.IsVisible && Editor.TryHandleEscape()) return;
         else if (DirectoryPane.IsVisible && DirectoryView.CloseSubform()) return;

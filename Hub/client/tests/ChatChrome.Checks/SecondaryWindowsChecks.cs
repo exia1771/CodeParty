@@ -386,6 +386,8 @@ internal static class SecondaryWindowsChecks
                     credentials[0] = credentials[0] with { RevokedAt = now };
                     request = null;
                     return Success(new OkResult { Ok = true });
+                case nameof(IAdminService.IssueReceiverPairingAsync):
+                    return Success(new IssueAccessTokenResult { AccessTokenId = Guid.NewGuid(), Token = "DEMO-ONLY-NOT-A-REAL-TOKEN" });
                 case nameof(IAdminService.IssueReceiverCredentialAsync):
                     var added = new ReceiverCredentialView
                     {
@@ -564,8 +566,9 @@ internal static class SecondaryWindowsChecks
         }
         void PressKey(Key key)
         {
-            main.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(main)!, Environment.TickCount, key)
-                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            // Esc can start an asynchronous receiver refresh. Dispatch input as WPF does.
+            main.Dispatcher.Invoke(() => main.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,
+                PresentationSource.FromVisual(main)!, Environment.TickCount, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent }));
             Drain();
         }
         static void Until(Func<bool> ready)
@@ -731,6 +734,38 @@ internal static class SecondaryWindowsChecks
             Save(main, screenshots, "friends-popup-search.png");
             PressKey(Key.Escape);
             Assert(!search.IsVisible && list.Items.Count == 3 && popup.IsVisible, "Esc did not close only search");
+            var pair = popup.PairingCard;
+            Click(editor.ReceiverSettings.OpenPairingButton);
+            Assert(pair.IsVisible && !popup.Workspace.IsEnabled && !main.OwnedWindows.OfType<ReceiverPairingWindow>().Any()
+                && pair.DataContext is ReceiverPairingViewModel { HasIssuedToken: false } && pair.IssueTokenButton.IsEnabled,
+                "the friend editor should open its own pairing popup without issuing a token");
+            var pairing = (ReceiverPairingViewModel)pair.DataContext;
+            CheckActions(pair.IssueTokenButton, pair.CloseButton, popup.PairingSurface, "friends-pairing.png");
+            Click(pair.IssueTokenButton);
+            Until(() => pairing.HasIssuedToken && !pairing.IsBusy && pair.CopyTokenButton.IsEnabled);
+            Assert(pair.IssuedTokenBox.IsReadOnly && pair.IssuedTokenBox.Text == pairing.IssuedToken
+                && pair.CopyTokenButton.Command == pairing.CopyTokenCommand && !pair.IssueTokenButton.IsVisible
+                && pair.RegenerateButton.IsVisible, "pairing did not switch to copy and regenerate actions");
+            if (!SystemParameters.HighContrast)
+            {
+                var light = popup.PairingSurface.Background;
+                shell.Settings.Theme = ThemeChoice.Dark;
+                Drain();
+                Assert(pair.IsVisible && pairing.HasIssuedToken && popup.PairingSurface.Background != light
+                    && popup.PairingSurface.Background == main.FindResource("Brush.Surface.Card"),
+                    "open pairing card did not follow the global theme");
+                Save(main, screenshots, "friends-pairing-dark.png");
+                shell.Settings.Theme = ThemeChoice.Light;
+                Drain();
+            }
+            Click(pair.RefreshReceiversButton);
+            Until(() => pairing.Status == Loc.T("Member.0397"));
+            PressKey(Key.Escape);
+            Assert(pairing.IsDisposed && !pairing.HasIssuedToken && pair.IssuedTokenBox.Text.Length == 0
+                && !pair.IsVisible && editor.IsVisible && popup.Workspace.IsEnabled, "Esc failed to clear only the pairing popup");
+            Until(() => !shell.FriendReceivers.IsLoading);
+            Assert(shell.Discover.FriendsLoadError is null && Math.Abs(list.TranslatePoint(default, main).Y - before) < 1,
+                $"pairing refresh disturbed the directory: {shell.Discover.FriendsLoadError}");
             var receiverTop = editor.ReceiverSettings.TranslatePoint(default, editor).Y;
             var editorClosed = false;
             shell.PropertyChanged += (_, e) =>
@@ -823,6 +858,11 @@ internal static class SecondaryWindowsChecks
             Click(FindDescendants<Button>(list).First(b => b.Name == "EditFriend"));
             Assert(editor.IsVisible && !directory.IsVisible && editor.ShowBackButton, "compact profile did not replace the directory");
             Save(main, screenshots, "friends-popup-narrow-editor.png");
+            Click(editor.ReceiverSettings.OpenPairingButton);
+            Assert(pair.IssueTokenButton.IsVisible && !pair.CopyTokenButton.IsVisible, "reopening retained the previous token");
+            CheckActions(pair.IssueTokenButton, pair.CloseButton, popup.PairingSurface, "friends-pairing-narrow.png");
+            Click(pair.CloseButton);
+            Assert(editor.IsVisible && !pair.IsVisible, "closing compact pairing dismissed the editor");
             PressKey(Key.Escape);
             Assert(directory.IsVisible && !editor.IsVisible, "compact Esc did not return to the list");
             main.Width = 1230;

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.ViewModels.Members;
 
 namespace HarnessHub.Client.Views.Members;
@@ -14,6 +15,14 @@ public partial class ReceiverPairingWindow : Window
         InitializeComponent();
         this.model = model;
         DataContext = model;
+        WindowDrag.SetIsEnabled(PairingCard.Header, true);
+        PairingCard.MinimizeButton.Visibility = Visibility.Visible;
+        PairingCard.CloseRequested += (_, _) => Close();
+        PairingCard.IssuedTokenCard.IsVisibleChanged += (_, args) =>
+        {
+            if (IsLoaded && args.NewValue is true && WindowState == WindowState.Normal && Height < 340) Height = 340;
+        };
+        Loaded += (_, _) => PairingCard.FocusFirst();
         if (owner is not null && owner.IsLoaded)
         {
             Owner = owner;
@@ -36,8 +45,6 @@ public partial class ReceiverPairingWindow : Window
         }
         OwnedWindowFocus.ReturnToOwner(this);
     }
-
-    private void OnDoneClick(object sender, RoutedEventArgs args) => Close();
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {

@@ -99,7 +99,6 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
     public bool ShowsErrorState => !isLoading && HasError;
     public bool ShowsEmptyState => !isLoading && !HasError && isDirectoryLoaded && Entries.Count == 0;
     public bool ShowsDirectoryList => !isLoading && !HasError && Entries.Count > 0;
-    public bool ShowsStatusLine => ShowsDirectoryList && !string.IsNullOrWhiteSpace(status);
 
     public ICommand RefreshCommand { get; }
     public ICommand HomeCommand { get; }
@@ -236,13 +235,7 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
     public string? Status
     {
         get => status;
-        private set
-        {
-            if (SetProperty(ref status, value))
-            {
-                OnPropertyChanged(nameof(ShowsStatusLine));
-            }
-        }
+        private set => SetProperty(ref status, value);
     }
 
     public string? Error
@@ -265,7 +258,6 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         OnPropertyChanged(nameof(ShowsErrorState));
         OnPropertyChanged(nameof(ShowsEmptyState));
         OnPropertyChanged(nameof(ShowsDirectoryList));
-        OnPropertyChanged(nameof(ShowsStatusLine));
     }
 
     public bool CanGoUp => !isLoading && (filter is not null || (useAbsoluteMode
@@ -624,8 +616,7 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         OnPropertyChanged(nameof(CanConfirm));
         OnPropertyChanged(nameof(CanGoUp));
         RaiseDisplayStates();
-        Status = Entries.Count == 0 ? EmptyText
-            : IsTruncated ? Loc.F("Ui.0208", Entries.Count) : Loc.F("Ui.0209", Entries.Count);
+        Status = Entries.Count == 0 ? EmptyText : null;
         CommandManager.InvalidateRequerySuggested();
     }
 

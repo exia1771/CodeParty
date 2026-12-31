@@ -8,6 +8,8 @@ namespace HarnessHub.Client.Views.Members;
 public partial class FriendReceiversPanel : UserControl
 {
     private ReceiverPairingWindow? pairingWindow;
+    internal event Action<ReceiverPairingViewModel>? PairingRequested;
+
     public FriendReceiversPanel()
     {
         InitializeComponent();
@@ -54,6 +56,13 @@ public partial class FriendReceiversPanel : UserControl
             return;
         }
 
+        if (PairingRequested is { } showEmbedded)
+        {
+            showEmbedded(pairing);
+            return;
+        }
+
+        // Editors owned by a detached chat keep a resizable window with the same card.
         var window = new ReceiverPairingWindow(Window.GetWindow(this), pairing);
         pairingWindow = window;
         // The popup can change friends without closing the main window that owns this token window.
