@@ -136,6 +136,8 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
     }
 
     public bool HasCredentials => Credentials.Count > 0;
+    public int ActiveCredentialCount => Credentials.Count(credential => !credential.IsRevoked);
+    public bool HasRevokedCredentials => Credentials.Any(credential => credential.IsRevoked);
 
     public string NewCredentialLabel
     {
@@ -424,6 +426,8 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
 
         Sync(Credentials, ordered);
         OnPropertyChanged(nameof(HasCredentials));
+        OnPropertyChanged(nameof(ActiveCredentialCount));
+        OnPropertyChanged(nameof(HasRevokedCredentials));
     }
 
     /// <summary>Makes <paramref name="target"/> match <paramref name="wanted"/> with minimal moves (keeps focus on unchanged rows).</summary>
@@ -722,6 +726,11 @@ public sealed class DiscoveredReceiverItem : ObservableObject
     public string Title => view.HarnessVersion is { Length: > 0 } version ? $"{view.HarnessName} {version}" : view.HarnessName;
 
     // The announcement has no separate OS field. Show the host and installation id it actually sent.
+    public string DeviceSummary => string.Join(" · ", new[]
+    {
+        view.Host, view.InstallationId.ToString("N")[..8]
+    }.Where(part => !string.IsNullOrWhiteSpace(part)));
+
     public string RequestDetail => string.Join(" · ", new[]
     {
         view.Host, view.InstallationId.ToString("N")[..8], Title
@@ -760,6 +769,7 @@ public sealed class DiscoveredReceiverItem : ObservableObject
         var statusChanged = fresh.Status != view.Status;
         view = fresh;
         OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(DeviceSummary));
         OnPropertyChanged(nameof(RequestDetail));
         if (statusChanged)
         {

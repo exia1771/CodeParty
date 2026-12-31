@@ -192,7 +192,7 @@ internal static class ReceiverModelSettingsRules
         return token?.IsUsable(now) == true && lease?.IsHeldBy(settings.ReceiverInstanceId, now) == true && lease.InstallationId == settings.InstallationId;
     }
 
-    internal static ReceiverModelSettingsView View(IDataSession session, Guid connectorId, ReceiverModelSettings? settings, DateTimeOffset now)
+    internal static ReceiverModelSettingsView View(IDataSession session, Guid connectorId, ReceiverModelSettings? settings, DateTimeOffset now, bool desktop = false)
     {
         var online = IsOnline(session, settings, now);
         // An instance replacement invalidates its predecessor's receipt immediately,
@@ -202,6 +202,9 @@ internal static class ReceiverModelSettingsRules
         return new ReceiverModelSettingsView { ConnectorId = connectorId, ReceiverInstanceId = settings?.ReceiverInstanceId,
             Catalog = Read<ReceiverModelCatalog>(settings?.CatalogJson), Revision = settings?.Revision ?? 0,
             Desired = Read<ReceiverModelSelection>(settings?.DesiredJson),
+            NewConversationServiceTier = desktop ? settings?.NewConversationServiceTier : null,
+            NewConversationServiceTierRevision = desktop && currentIdentity && settings!.SupportsServiceTiers
+                ? settings.NewConversationServiceTierRevision : null,
             Receipt = currentIdentity ? Read<ReceiverModelReceipt>(settings?.ReceiptJson) : null, Online = online };
     }
 

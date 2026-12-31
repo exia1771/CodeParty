@@ -843,6 +843,9 @@ internal sealed class ReceiverModelSettingsConfiguration : IEntityTypeConfigurat
         builder.Property(item => item.ReceiptJson).HasColumnName("receipt_json");
         builder.Property(item => item.UpdatedAt).HasColumnName("updated_at").IsRequired();
         builder.Property(item => item.RouteOverridesInstanceId).HasColumnName("route_overrides_instance_id");
+        builder.Property(item => item.SupportsServiceTiers).HasColumnName("supports_service_tiers");
+        builder.Property(item => item.NewConversationServiceTier).HasColumnName("new_conversation_service_tier");
+        builder.Property(item => item.NewConversationServiceTierRevision).HasColumnName("new_conversation_service_tier_revision");
         builder.Ignore(item => item.SupportsRouteOverrides);
         builder.HasOne<Connector>().WithOne().HasForeignKey<ReceiverModelSettings>(item => item.ConnectorId).OnDelete(DeleteBehavior.Cascade);
     }

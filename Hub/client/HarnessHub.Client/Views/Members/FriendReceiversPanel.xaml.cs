@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.ViewModels;
 
 namespace HarnessHub.Client.Views.Members;
 
@@ -10,24 +11,29 @@ public partial class FriendReceiversPanel : UserControl
     public FriendReceiversPanel()
     {
         InitializeComponent();
-        DataContextChanged += (_, _) => AttachConfirm();
+        DataContextChanged += (_, e) =>
+        {
+            DetachConfirm(e.OldValue);
+            if (IsLoaded) AttachConfirm();
+        };
         Loaded += (_, _) => AttachConfirm();
+        Unloaded += (_, _) => DetachConfirm(DataContext);
     }
 
     private void AttachConfirm()
     {
-        if (DataContext is FriendReceiversViewModel viewModel && viewModel.ConfirmDelete is null)
-        {
-            viewModel.ConfirmDelete = request => Shell.ConfirmWindow.AskAsync(Window.GetWindow(this), request);
-        }
+        if (DataContext is FriendReceiversViewModel viewModel)
+            viewModel.ConfirmDelete ??= ConfirmDelete;
     }
 
-    private void OnOpenReceiverMenu(object sender, RoutedEventArgs eventArgs)
+    private void DetachConfirm(object? data)
     {
-        var button = (Button)sender;
-        button.ContextMenu.PlacementTarget = button;
-        button.ContextMenu.IsOpen = true;
+        if (data is FriendReceiversViewModel vm && vm.ConfirmDelete == ConfirmDelete)
+            vm.ConfirmDelete = null;
     }
+
+    private Task<bool> ConfirmDelete(ConfirmRequest request) =>
+        Shell.ConfirmWindow.AskAsync(Window.GetWindow(this), request);
 
     private void OnOpenPairingClick(object sender, RoutedEventArgs eventArgs)
     {
@@ -50,8 +56,15 @@ public partial class FriendReceiversPanel : UserControl
 
         var window = new ReceiverPairingWindow(Window.GetWindow(this), pairing);
         pairingWindow = window;
+        // The popup can change friends without closing the main window that owns this token window.
+        void OnPairingChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (pairing.IsDisposed && window.IsVisible) window.Close();
+        }
+        pairing.PropertyChanged += OnPairingChanged;
         window.Closed += (_, _) =>
         {
+            pairing.PropertyChanged -= OnPairingChanged;
             if (ReferenceEquals(pairingWindow, window)) pairingWindow = null;
             _ = viewModel.PairingClosedAsync(pairing);
         };

@@ -128,6 +128,12 @@ public partial class DialogHostWindow : Window
             return;
         }
 
+        if (ContentHost.Content is EditFriendDialog editor && editor.TryHandleEscape())
+        {
+            args.Handled = true;
+            return;
+        }
+
         if (canClose is not null && !canClose())
         {
             args.Handled = true;

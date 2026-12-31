@@ -917,14 +917,14 @@ internal static partial class ChatWindowEditChecks
                 mainWindow.Activate();
                 WaitUntil(() => mainWindow.IsActive);
                 vm.OpenContextFriendEditorCommand.Execute(mainFriend);
-                WaitUntil(() => vm.IsEditFriendOpen && mainWindow.FindOpenDialogWindow("edit-friend") is { IsVisible: true });
+                WaitUntil(() => vm.IsEditFriendOpen && mainWindow.FriendSurface is { IsVisible: true });
                 Drain();
-                var mainEditor = mainWindow.FindOpenDialogWindow("edit-friend")!;
-                Assert(ReferenceEquals(mainEditor.Owner, mainWindow), "main window's own entry must stay owned by the main window");
+                Assert(mainWindow.FindOpenDialogWindow("edit-friend") is null && mainWindow.IsAncestorOf(mainWindow.FriendSurface!),
+                    "main window's own editor must stay inside the main window");
                 Assert(vm.EditFriend.AgentId == mainFriend.AgentId, "main window's own entry must edit its own friend");
                 WaitUntil(() => vm.CloseEditFriendCommand.CanExecute(null));
-                PressEscape(mainEditor);
-                WaitUntil(() => !vm.IsEditFriendOpen && mainWindow.FindOpenDialogWindow("edit-friend") is null);
+                PressEscape(mainWindow);
+                WaitUntil(() => !vm.IsEditFriendOpen && mainWindow.FriendSurface is null);
 
                 popWindow.Close();
                 Drain();

@@ -47,7 +47,6 @@ public partial class MainWindow : Window
         ["access"] = "Shell.0123",
         ["delete-confirm"] = "Settings.0104",
         ["edit-friend"] = "Shell.0124",
-        ["friends"] = "Shell.0125",
         ["overview"] = "Shell.0126"
     };
     private readonly HashSet<string> pendingDialogs = [];
@@ -616,6 +615,7 @@ public partial class MainWindow : Window
                     onUserClose: () => Execute(viewModel.CloseAccessCommand));
                 break;
             case nameof(MainWindowViewModel.IsDeleteConfirmOpen):
+                FriendSurface?.Sync();
                 SyncDialogWindow("delete-confirm", () => viewModel.IsDeleteConfirmOpen, Loc.T("Settings.0104"),
                     () =>
                     {
@@ -628,6 +628,12 @@ public partial class MainWindow : Window
                     onUserClose: () => Execute(viewModel.CloseDeleteConfirmCommand));
                 break;
             case nameof(MainWindowViewModel.IsEditFriendOpen):
+                // An editor requested from a detached chat stays with that window.
+                if (!HasDetachedFriendEditor)
+                {
+                    SyncFriendSurface();
+                    break;
+                }
                 SyncDialogWindow("edit-friend", () => viewModel.IsEditFriendOpen, Loc.T("Shell.0124"),
                     () =>
                     {
@@ -639,18 +645,15 @@ public partial class MainWindow : Window
                     canClose: () => viewModel.CloseEditFriendCommand.CanExecute(null),
                     onUserClose: () => Execute(viewModel.CloseEditFriendCommand),
                     allowReparent: false);
+                FriendSurface?.Sync();
                 break;
             case nameof(MainWindowViewModel.IsFriendsOpen):
-                SyncDialogWindow("friends", () => viewModel.IsFriendsOpen, Loc.T("Shell.0125"),
-                    () =>
-                    {
-                        var view = new Shell.FriendsDialog();
-                        return (view, (Action)view.FocusFirst);
-                    },
-                    600, 660, 440, 420,
-                    modal: false,
-                    canClose: () => viewModel.CloseFriendsCommand.CanExecute(null),
-                    onUserClose: () => Execute(viewModel.CloseFriendsCommand));
+                if (!viewModel.IsFriendsOpen && FriendSurface?.HasDirectory == true && viewModel.IsEditFriendOpen && !HasDetachedFriendEditor)
+                    viewModel.CloseEditFriendWithHost();
+                SyncFriendSurface();
+                break;
+            case nameof(MainWindowViewModel.FriendsDialogFriends):
+                FriendSurface?.Sync();
                 break;
             case nameof(MainWindowViewModel.IsOverviewOpen):
                 SyncDialogWindow("overview", () => viewModel.IsOverviewOpen, Loc.T("Shell.0126"),
@@ -846,7 +849,49 @@ public partial class MainWindow : Window
 
     /// <summary>Where focus belongs in the topmost open overlay (same order as Esc closes them); null when none is open.</summary>
     private Action? TopOverlayFocus() =>
-        viewModel.IsSettingsOpen ? Settings.FocusClose : null;
+        FriendSurface is { } popup ? popup.FocusFirst : viewModel.IsSettingsOpen ? Settings.FocusClose : null;
+
+    internal bool HasDetachedFriendEditor => preferredDialogOwners.ContainsKey("edit-friend")
+        || pendingDialogs.Contains("edit-friend") || dialogWindows.ContainsKey("edit-friend");
+    private IInputElement? beforeFriends;
+    internal Shell.FriendsPopup? FriendSurface => FriendsLayer.Content as Shell.FriendsPopup;
+
+    private void SyncFriendSurface()
+    {
+        if (isClosed) return;
+        if (viewModel.IsFriendsOpen || (viewModel.IsEditFriendOpen && !HasDetachedFriendEditor))
+        {
+            if (FriendSurface is { } open)
+            {
+                open.Sync();
+                return;
+            }
+
+            if (viewModel.IsSettingsOpen) viewModel.IsSettingsOpen = false;
+            beforeFriends = Keyboard.FocusedElement;
+            Rail.CloseHoverCard(restoreFocus: false);
+            MainSurface.IsHitTestVisible = false;
+            if (!SystemParameters.HighContrast && RenderCapability.Tier >= 0x20000)
+                MainSurface.Effect = new System.Windows.Media.Effects.BlurEffect { Radius = 5 };
+            FriendsLayer.Content = new Shell.FriendsPopup(this, viewModel, appearance);
+            FriendsLayer.Visibility = Visibility.Visible;
+        }
+        else if (FriendSurface is not null)
+        {
+            FriendsLayer.Visibility = Visibility.Collapsed;
+            FriendsLayer.Content = null;
+            MainSurface.Effect = null;
+            MainSurface.IsHitTestVisible = true;
+            var target = beforeFriends;
+            beforeFriends = null;
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+            {
+                if (FriendSurface is not null || !IsActive || isClosed) return;
+                if (target is UIElement { IsVisible: true, IsEnabled: true } element && IsAncestorOf(element)) element.Focus();
+                else if (viewModel.IsChatSection) ChatView.FocusComposer();
+            });
+        }
+    }
 
     /// <summary>Move focus into an opened overlay and give it back to the invoker on close.</summary>
     private void TrackOverlayFocus(bool opened, Action focusOverlay)
@@ -1174,6 +1219,12 @@ public partial class MainWindow : Window
     {
         if (eventArgs.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
         {
+            if (FriendSurface is { } searchPopup)
+            {
+                searchPopup.Search();
+                eventArgs.Handled = true;
+                return;
+            }
             if (viewModel.OpenSearchCommand.CanExecute(null))
             {
                 viewModel.OpenSearchCommand.Execute(null);
@@ -1222,6 +1273,10 @@ public partial class MainWindow : Window
         else if (viewModel.IsDeleteConfirmOpen)
         {
             Execute(viewModel.CloseDeleteConfirmCommand);
+        }
+        else if (FriendSurface is { } friends)
+        {
+            friends.Escape();
         }
         else if (viewModel.IsEditFriendOpen)
         {

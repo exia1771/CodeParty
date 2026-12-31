@@ -1987,19 +1987,20 @@ internal static class FriendReceiversChecks
             SendEscape(editHost);
             Drain();
 
-            // Friend discovery and a friend's editor also stay independent of the currently viewed conversation.
+            // Discovery is now a main-window surface and reopening it preserves the credential draft.
             shell.OpenFriendsCommand.Execute(null);
             Drain();
-            var friendsHost = mainWindow.OwnedWindows.OfType<DialogHostWindow>().Single(w => w.Title == "好友与发现");
-            Assert(friendsHost.ShowInTaskbar && !ComponentDispatcher.IsThreadModal, "friend discovery blocked the main chat");
+            var friendsHost = mainWindow.FriendSurface;
+            Assert(friendsHost is { IsVisible: true } && !ComponentDispatcher.IsThreadModal
+                && mainWindow.FindOpenDialogWindow("friends") is null, "discovery escaped the main window");
             shell.Discover.NewCredentialLabel = "恢复时保留的草稿";
-            friendsHost.WindowState = WindowState.Minimized;
             shell.OpenFriendsCommand.Execute(null);
             Drain();
-            Assert(friendsHost.WindowState == WindowState.Normal && shell.Discover.NewCredentialLabel == "恢复时保留的草稿",
-                "bringing the discovery window forward reset its draft");
-            SendEscape(friendsHost);
+            Assert(mainWindow.FriendSurface == friendsHost && shell.Discover.NewCredentialLabel == "恢复时保留的草稿",
+                "reopening discovery reset its draft");
+            SendEscape(mainWindow);
             Drain();
+            Assert(!shell.IsFriendsOpen && !shell.IsEditFriendOpen && mainWindow.FriendSurface is null, "Esc left discovery or its editor alive");
 
             var secondFriend = new MemberViewModel("另一个好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
             {
@@ -2010,19 +2011,19 @@ internal static class FriendReceiversChecks
             shell.SelectedFriend = friend;
             shell.OpenEditFriendCommand.Execute(null);
             Drain();
-            var friendHost = mainWindow.OwnedWindows.OfType<DialogHostWindow>().Single(w => w.Title == "编辑好友资料");
-            Assert(friendHost.ShowInTaskbar && !ComponentDispatcher.IsThreadModal, "friend editor blocked the main chat");
+            var friendHost = mainWindow.FriendSurface;
+            Assert(friendHost is { IsVisible: true } && mainWindow.FindOpenDialogWindow("edit-friend") is null,
+                "main editor opened an independent window");
             var friendKey = shell.EditFriend.Key;
             shell.EditFriend.Name = "原好友草稿";
             shell.SelectedGroup = group;
             shell.SelectedFriend = secondFriend;
-            friendHost.WindowState = WindowState.Minimized;
             shell.OpenContextFriendEditorCommand.Execute(secondFriend);
             Drain();
-            Assert(shell.IsEditFriendOpen && friendHost.WindowState == WindowState.Normal
+            Assert(shell.IsEditFriendOpen && mainWindow.FriendSurface == friendHost
                 && shell.EditFriend.AgentId == friend.AgentId && shell.EditFriend.Key == friendKey && shell.EditFriend.Name == "原好友草稿",
-                "changing the main chat or reopening the friend editor discarded/retargeted the draft");
-            SendEscape(friendHost);
+                "changing the main chat discarded or retargeted the draft");
+            SendEscape(mainWindow);
             Drain();
 
             shell.SelectedFriend = friend;
@@ -3067,17 +3068,43 @@ internal static class FriendReceiversChecks
             var avatar = (Button)dialog.FindName("PickAvatarButton");
             var name = (TextBox)dialog.FindName("NameBox");
             var role = (ComboBox)dialog.FindName("RoleBox");
-            var toggle = (ToggleButton)dialog.FindName("PromptToggle");
+            var expand = (Button)dialog.FindName("ExpandPromptButton");
             var prompt = (TextBox)dialog.FindName("PromptBox");
+            var large = (TextBox)dialog.FindName("ExpandedPromptBox");
             var namePos = name.TranslatePoint(new Point(), dialog);
             var rolePos = role.TranslatePoint(new Point(), dialog);
             Assert(avatar.Focusable && avatar.IsEnabled && role.IsEnabled && role.SelectedItem == editFriend.Roles.Selected
                 && namePos.X > avatar.TranslatePoint(new Point(avatar.ActualWidth, 0), dialog).X
-                && Math.Abs(namePos.X - rolePos.X) < 1 && namePos.Y < rolePos.Y && role.ActualWidth > 120,
+                && rolePos.X > namePos.X + name.ActualWidth && Math.Abs(namePos.Y - rolePos.Y) < 1
+                && role.ActualWidth > 90 && role.Style == dialog.FindResource("FriendsComboBox"),
                 "avatar, name and role are not aligned or usable on the narrow editor");
-            Assert(!prompt.IsVisible && editFriend.ExtraPromptSummary == Loc.T("Ui.0188") && toggle.Focusable,
-                "prompt should start collapsed with its localized empty state");
+            Assert(prompt.IsVisible && prompt.AcceptsReturn && prompt.MaxLength == EditFriendViewModel.ExtraPromptLimit
+                && expand.Focusable && !large.IsVisible, "the inline multiline prompt must be editable without expanding it");
+            Assert(!dialog.IsEmbedded && !((FrameworkElement)dialog.FindName("ProfileHeader")).IsVisible
+                && ((FrameworkElement)dialog.FindName("StandaloneFooter")).IsVisible,
+                "the standalone editor duplicated the window title or hid its actions");
             ModelPickerWindowChecks.Save(window, screenshots, $"friend-editor-{palette}.png");
+
+            dialog.IsEmbedded = true;
+            dialog.ShowBackButton = true;
+            var reset = (Button)dialog.FindName("ResetButton");
+            var saveButton = (Button)dialog.FindName("SaveButton");
+            var backRequested = false;
+            var resetRequested = false;
+            var closeRequested = false;
+            dialog.BackRequested += (_, _) => backRequested = true;
+            dialog.ResetRequested += (_, _) => resetRequested = true;
+            dialog.CloseRequested += (_, _) => closeRequested = true;
+            Drain();
+            Assert(!reset.IsVisible && saveButton.IsVisible && saveButton.Command == editFriend.SubmitCommand
+                && !((FrameworkElement)dialog.FindName("StandaloneFooter")).IsVisible,
+                "embedded editor should show header actions and hide the clean reset action");
+            dialog.HasChanges = true;
+            Drain();
+            InvokeButton((Button)dialog.FindName("BackButton"));
+            InvokeButton(reset);
+            InvokeButton((Button)dialog.FindName("CloseButton"));
+            Assert(backRequested && resetRequested && closeRequested, "embedded editor didn't route actions to its host");
 
             avatar.ContextMenu.PlacementTarget = avatar;
             avatar.ContextMenu.IsOpen = true;
@@ -3087,27 +3114,31 @@ internal static class FriendReceiversChecks
             InvokeMenuItem(clear);
             Assert(editFriend.AvatarChange == "" && friend.AvatarRef is not null, "clear should only change the draft avatar");
 
-            var provider = (IToggleProvider)new ToggleButtonAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)!;
-            provider.Toggle();
-            Drain();
-            Assert(prompt.IsVisible && prompt.AcceptsReturn && prompt.MaxLength == EditFriendViewModel.ExtraPromptLimit,
-                "expanding the prompt should expose the multiline editor with its existing limit");
             prompt.Text = "  Synthetic\r\nexample  ";
-            provider.Toggle();
+            InvokeButton(expand);
+            Assert(large.IsVisible && large.AcceptsReturn && large.MaxLength == EditFriendViewModel.ExtraPromptLimit
+                && large.Text == prompt.Text && !saveButton.IsEnabled, "expanded prompt did not isolate its draft from save");
+            large.Text = "Discard this draft";
+            Assert(dialog.TryHandleEscape(), "Escape did not close the expanded prompt");
             Drain();
-            Assert(!prompt.IsVisible && editFriend.ExtraPromptSummary == "Synthetic example"
-                && editFriend.ResponsibilitiesChange == prompt.Text, "prompt preview should not change the entered text");
+            Assert(!large.IsVisible && !dialog.TryHandleEscape() && editFriend.ExtraPromptSummary == "Synthetic example"
+                && editFriend.ResponsibilitiesChange == prompt.Text, "Escape applied a cancelled prompt or blocked parent dismissal");
+            InvokeButton(expand);
+            large.Text = "  Keep this\r\ntext  ";
+            InvokeButton((Button)dialog.FindName("ApplyPromptButton"));
+            Assert(!large.IsVisible && prompt.Text == "  Keep this\r\ntext  " && editFriend.ResponsibilitiesChange == prompt.Text,
+                "applying the expanded prompt lost text or whitespace");
 
             role.SelectedIndex = 1;
             Drain();
             var save = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
             editFriend.Submit = () => save.Task;
-            editFriend.SubmitCommand.Execute(null);
+            InvokeButton(saveButton);
             Assert(editFriend.RoleChange == "dev" && editFriend.IsConfirmingRoleChange && !editFriend.IsBusy,
                 "changing the role skipped its permission confirmation");
-            editFriend.SubmitCommand.Execute(null);
+            InvokeButton(saveButton);
             Drain();
-            Assert(editFriend.IsBusy && !name.IsEnabled && !role.IsEnabled && !avatar.IsEnabled && !panel.IsEnabled && !toggle.IsEnabled
+            Assert(editFriend.IsBusy && !name.IsEnabled && !role.IsEnabled && !avatar.IsEnabled && !panel.IsEnabled && !expand.IsEnabled && !prompt.IsEnabled
                 && !FindVisualChild<FriendModelSettingsPanel>(dialog)!.IsEnabled, "saving left part of the form editable");
             save.SetResult(null);
             Until(() => !editFriend.IsBusy && name.IsEnabled);
@@ -3118,6 +3149,13 @@ internal static class FriendReceiversChecks
             window.ForceClose();
             Drain();
         }
+    }
+
+    private static void InvokeButton(Button button)
+    {
+        Assert(button.IsVisible && button.IsEnabled && button.Focusable, $"button '{button.Name}' is not keyboard accessible");
+        ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+        Drain();
     }
 
     private static void InvokeMenuItem(MenuItem item)
@@ -3158,38 +3196,29 @@ internal static class FriendReceiversChecks
             {
                 Drain();
                 var list = (ItemsControl)panel.FindName("ReceiversList");
-                MenuItem OpenAction(Guid connectorId, ICommand command)
+                Button RowAction(Guid connectorId, ICommand command)
                 {
                     var receiver = f.Model.Receivers.Single(r => r.ConnectorId == connectorId);
-                    var button = FindVisualChild<Button>(list, b => b.Name == "ReceiverMenuButton" && ReferenceEquals(b.DataContext, receiver))!;
-                    Assert(button is { Focusable: true, IsEnabled: true } && new ButtonAutomationPeer(button).GetName().Contains(receiver.ShortId),
-                        "receiver menu button is not keyboard accessible or lacks a target name");
-                    button.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(button)!, 0, Key.Enter)
-                    {
-                        RoutedEvent = Keyboard.KeyDownEvent
-                    });
-                    Drain();
-                    var menu = button.ContextMenu;
-                    var items = menu.Items.OfType<MenuItem>().Where(i => i.IsVisible).ToArray();
-                    Assert(menu.IsOpen && items.Length == (receiver.IsPending ? 1 : 2)
-                        && items.All(i => i.IsEnabled && ReferenceEquals(i.CommandParameter, receiver)),
-                        "Enter did not open actions for this specific receiver");
-                    return items.Single(i => i.Command == command);
+                    var actions = FindVisualChildren<Button>(list, b => b.IsVisible && ReferenceEquals(b.DataContext, receiver)).ToArray();
+                    Assert(actions.Length == (receiver.IsPending ? 1 : 2)
+                        && actions.All(b => b.Focusable && b.IsEnabled && b.ContextMenu is null
+                            && ReferenceEquals(b.CommandParameter, receiver)
+                            && new ButtonAutomationPeer(b).GetName().Contains(receiver.ShortId)),
+                        "receiver actions must be direct, accessible icon buttons targeting this receiver");
+                    return actions.Single(b => b.Command == command);
                 }
                 Assert(f.Model.Receivers[0].ConnectorId == c1 && f.Model.Receivers[0].IsDefault
                     && !f.Model.Receivers.Single(r => r.ConnectorId == pendingId).CanSetDefault,
                     "default receiver was not sorted first or pending receiver was marked SetDefault-able");
 
-                var pendingAction = OpenAction(pendingId, f.Model.DeleteReceiverCommand);
-                ((ContextMenu)pendingAction.Parent).IsOpen = false;
-                Drain();
-                InvokeMenuItem(OpenAction(c1, f.Model.ClearDefaultCommand));
+                _ = RowAction(pendingId, f.Model.DeleteReceiverCommand);
+                InvokeButton(RowAction(c1, f.Model.ClearDefaultCommand));
                 Until(() => !f.Model.IsBusy && f.AgentDefaultConnectorId is null && f.Model.Receivers.All(r => !r.IsDefault));
 
                 // Apply c2 as default receiver -> updates Agent, FriendReceivers, and FriendModelSettings immediately.
                 var row2 = f.Model.Receivers.Single(r => r.ConnectorId == c2);
                 Assert(f.Model.SetDefaultCommand.CanExecute(row2), "SetDefaultCommand disabled on eligible receiver");
-                InvokeMenuItem(OpenAction(c2, f.Model.SetDefaultCommand));
+                InvokeButton(RowAction(c2, f.Model.SetDefaultCommand));
                 Until(() => !f.Model.IsBusy && f.AgentDefaultConnectorId == c2 && modelSettings.SelectedConnector?.ConnectorId == c2);
                 Drain();
                 Assert(f.Model.Receivers[0].ConnectorId == c2 && f.Model.Receivers[0].IsDefault
@@ -3204,7 +3233,7 @@ internal static class FriendReceiversChecks
                         "delete receiver confirmation did not warn about default receiver");
                     return false;
                 };
-                InvokeMenuItem(OpenAction(c2, f.Model.DeleteReceiverCommand));
+                InvokeButton(RowAction(c2, f.Model.DeleteReceiverCommand));
                 Drain();
                 Assert(f.RevokeCalls.Count == 0 && f.Model.Receivers.Any(r => r.ConnectorId == c2),
                     "cancelling delete receiver revoked the connector anyway");
@@ -3215,7 +3244,7 @@ internal static class FriendReceiversChecks
                     Until(() => !confirm.Model.IsBusy);
                     return true;
                 };
-                InvokeMenuItem(OpenAction(c2, f.Model.DeleteReceiverCommand));
+                InvokeButton(RowAction(c2, f.Model.DeleteReceiverCommand));
                 Until(() => !f.Model.IsBusy && f.RevokeCalls.Count == 1 && !f.Model.Receivers.Any(r => r.ConnectorId == c2));
                 Drain();
                 Assert(f.AgentDefaultConnectorId is null && f.Model.DefaultConnectorId is null

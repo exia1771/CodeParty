@@ -2274,11 +2274,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             return;
         }
 
-        if (IsEditFriendOpen && EditFriend.AgentId == agentId)
-        {
-            if (!CloseEditFriendCommand.CanExecute(null)) return;
-            IsEditFriendOpen = false;
-        }
+        // Keep the active draft intact if the reader cancels or the archive request fails.
+        if (IsEditFriendOpen && EditFriend.AgentId == agentId && !CloseEditFriendCommand.CanExecute(null)) return;
 
         DeleteConfirm.Start(
             agentId,
@@ -2326,7 +2323,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             return UiError.From(exception).Message;
         }
 
-        IsDeleteConfirmOpen = false;
+        if (IsEditFriendOpen && EditFriend.AgentId == agentId) IsEditFriendOpen = false;
         Discover.ClearAcceptedIf(agentId);
         await LoadFriendsAsync();
         if (friendsScope is { } scope && IsDialogScopeCurrent(scope))
@@ -2337,6 +2334,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                 _ = Discover.RefreshNowAsync();
             }
         }
+        IsDeleteConfirmOpen = false;
         // The service archived their direct chat too; the reload takes it out of the lists.
         await LoadProjectsAsync(select: null);
         if (connection is not null)

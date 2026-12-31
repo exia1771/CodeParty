@@ -36,6 +36,8 @@
 
 头像详情轮次用 `ChatChrome.Checks -- --member-turn-history-only` 验证真实弹层、分页展开、部分统计、切换好友与分支、清除历史、失败重读和旧服务回退。加 `--screenshots <绝对目录>` 导出合成数据的折叠、展开及中英文弹层截图。`--receiver-cost-only` 另验最近一轮与实时数据的区分和金额格式。
 
+好友与发现弹层用 `ChatChrome.Checks -- --friends-popup-only` 从主窗打开，验证双栏与窄窗切换、原位搜索、角色和模型下拉框、思考档位渐变、草稿保护、保存和 Esc 关闭。加 `--screenshots <绝对目录>` 可导出浅色、深色和不同速度下的合成截图。用 `--friend-receivers-only` 检查接收端配对、默认端切换和仅为新会话保存速度。
+
 好友模型设置用 `ChatChrome.Checks -- --friend-model-only` 检查资料保存、取消、部分失败重试、外部改名冲突、接收端选择、空目录、级别联动和延后回执。加 `--screenshots <绝对目录>` 导出合成数据的编辑窗口和模型面板。
 
 会话模型选择器用 `--model-picker-perf-only` 测三人窗口首次点击与 8 次重开的处理时间、分发器空闲时间、返回时可见行数及波形更新频率。渲染回调频率不代表显示器帧率。用 `--model-picker-save-only` 检查多好友自动保存、Esc 放弃本次修改、忙碌延期、失败回退和分支隔离。用 `--model-picker-window-only` 检查下拉框与面板分层关闭、焦点归位、标题横拖与位置记忆、窗口拉伸与尺寸记忆、好友筛选、拖动取消和键盘操作。`--model-picker-track-only` 验证头像与模型图标、各行刻度、音名和速度文字对齐、加速时整条波形变化、切换模型时滑块与高亮线同步过渡、单音波形、窄窗及主题。`--model-speed-only` 验证快速模式动效、减少动态效果和原生速度回执。均可加 `--screenshots <绝对目录>` 导出合成截图。

@@ -4,6 +4,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Localization;
@@ -30,7 +31,19 @@ public partial class ModelEffortTrack : UserControl
         private set => SetValue(ToneProperty, value);
     }
     public EffortNoteVisual Note { get; } = new();
-    private ModelPickerMemberItem? Item => DataContext as ModelPickerMemberItem;
+    private IModelEffortEditor? Editor => DataContext as IModelEffortEditor;
+
+    /// <summary>Give the waveform more headroom when the track is displayed in a full-width card.</summary>
+    public double RailHeight
+    {
+        get => Surface.RowDefinitions[0].Height.Value;
+        set
+        {
+            Surface.RowDefinitions[0].Height = new GridLength(value);
+            Canvas.SetTop(Handle, (value - Handle.Height) / 2);
+        }
+    }
+
     private DispatcherTimer? softwareClock;
     private bool rendering;
     private TimeSpan previousRender;
@@ -178,14 +191,25 @@ public partial class ModelEffortTrack : UserControl
         var changed = preview >= 0 && preview != index;
         preview = index;
         Tone = index < 0 ? null : EffortTone.At(index, state.Efforts.Count);
+        var highContrast = SystemParameters.HighContrast;
+        var color = highContrast ? SystemColors.HighlightBrush : EffortWave.ColorAt(index, state.Efforts.Count);
+        Note.SetColors(color, Foreground);
         for (var j = 0; j < state.Efforts.Count; j++)
         {
             var button = (Button)EffortStepsList.Children[j];
             var current = j == index;
             button.FontWeight = current ? FontWeights.SemiBold : FontWeights.Normal;
-            if (current) button.SetResourceReference(BackgroundProperty, "Brush.Surface.SelectedRow");
-            else button.Background = Brushes.Transparent;
-            button.SetResourceReference(ForegroundProperty, current ? "Brush.AccentStrong" : "Brush.TextMuted");
+            if (current && !highContrast)
+            {
+                button.Background = EffortWave.TintAt(j, state.Efforts.Count);
+                button.Foreground = Note.Ink;
+            }
+            else
+            {
+                if (current) button.SetResourceReference(BackgroundProperty, "Brush.Surface.SelectedRow");
+                else button.Background = Brushes.Transparent;
+                button.SetResourceReference(ForegroundProperty, current ? "Brush.AccentStrong" : "Brush.TextMuted");
+            }
             AutomationProperties.SetName(button, Loc.F("Chat.0412", state.Efforts[j].DisplayName)
                 + (current ? Loc.T("Chat.0413") : string.Empty));
         }
@@ -193,18 +217,36 @@ public partial class ModelEffortTrack : UserControl
         Handle.Visibility = named || state.HasSpeed ? Visibility.Visible : Visibility.Collapsed;
         EffortThumb.Visibility = named ? Visibility.Visible : Visibility.Collapsed;
         var active = state.SpeedIcon is "LightningFast" or "LightningUltrafast";
-        var color = SystemParameters.HighContrast ? SystemColors.HighlightBrush : EffortWave.ColorAt(index, state.Efforts.Count);
         var paper = (Brush)FindResource("Brush.Surface.Card");
-        Note.SetColors(color, Foreground);
         Note.SetTempo(Animations ? Tone?.Bpm ?? 0 : 0);
         if (changed) Note.Pulse();
         Dot.Fill = active ? SystemColors.HighlightTextBrush : color;
         Dot.Stroke = active ? color : paper;
         if (state.HasSpeed)
-            SpeedBackground.Background = active ? color : (Brush)FindResource("Brush.Surface.Sunken");
+            PaintSpeed(active ? color : (Brush)FindResource("Brush.Surface.Sunken"));
         SpeedBolt.Foreground = active ? SystemColors.HighlightTextBrush : (Brush)FindResource("Brush.TextMuted");
-        AutomationProperties.SetName(EffortThumb, named ? state.Efforts[index].DisplayName : Loc.T("Chat.ModelPicker.Choose"));
+        // The profile's entire speed pill toggles the mode. Keep just one tab stop for that action.
+        var speedPill = state.HasSpeed && Editor is not ModelPickerMemberItem;
+        EffortThumb.IsTabStop = !speedPill;
+        EffortThumb.ToolTip = speedPill ? state.Speed?.Description : null;
+        AutomationProperties.SetName(EffortThumb, speedPill ? state.SpeedButtonName
+            : named ? state.Efforts[index].DisplayName : Loc.T("Chat.ModelPicker.Choose"));
         PositionHandle();
+    }
+
+    private void PaintSpeed(Brush next)
+    {
+        if (Animations && SpeedBackground.IsVisible
+            && SpeedBackground.Background is SolidColorBrush current && next is SolidColorBrush target
+            && current.Color != target.Color)
+        {
+            // Retarget from the painted color on rapid clicks. Never animate a shared theme brush.
+            var brush = new SolidColorBrush(target.Color);
+            brush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(current.Color, target.Color, Motion.Expand)
+                { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop });
+            SpeedBackground.Background = brush;
+        }
+        else SpeedBackground.Background = next;
     }
 
     private void OnSurfaceSizeChanged(object sender, SizeChangedEventArgs args) => PositionHandle();
@@ -236,6 +278,9 @@ public partial class ModelEffortTrack : UserControl
 
     private void UpdateClock()
     {
+        if (!Animations
+            && SpeedBackground.Background is SolidColorBrush { IsFrozen: false, HasAnimatedProperties: true } transition)
+            transition.BeginAnimation(SolidColorBrush.ColorProperty, null);
         Note.SetTempo(Animations ? Tone?.Bpm ?? 0 : 0);
         var period = Animations ? State?.SpeedIcon switch
         {
@@ -302,16 +347,17 @@ public partial class ModelEffortTrack : UserControl
 
     private void SelectMark(object sender, RoutedEventArgs args)
     {
-        if (Item is { } item && sender is Button { Tag: string value })
-            item.Owner.SelectRowEffort(item, value);
+        if (sender is Button { Tag: string value }) Editor?.SelectEffort(value);
     }
     private void OnSpeed(object sender, RoutedEventArgs args)
     {
-        if (Item is { } item) item.Owner.CycleRowSpeed(item);
+        Editor?.CycleSpeed();
     }
     private void ShowLevels(object sender, RoutedEventArgs args)
     {
-        if (Item is { } item) ParentPicker()?.ShowLevels(item, EffortThumb);
+        if (Editor is ModelPickerMemberItem item) ParentPicker()?.ShowLevels(item, EffortThumb);
+        else if (State?.HasSpeed == true) Editor?.CycleSpeed();
+        else if (preview >= 0) EffortStepsList.Children[preview].Focus();
     }
     private ModelPickerPopupView? ParentPicker()
     {
@@ -323,11 +369,13 @@ public partial class ModelEffortTrack : UserControl
     private void OnTrackKey(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape && pressing) { CancelDrag(); e.Handled = true; return; }
-        if (Item is not { } item || State is not { CanPick: true, HasEfforts: true } state) return;
+        if (Editor is not { } editor || State is not { CanPick: true, HasEfforts: true } state) return;
         var count = state.Efforts.Count;
         var next = e.Key switch
         {
             Key.Home => 0, Key.End => count - 1,
+            Key.Down when editor is not ModelPickerMemberItem => Math.Max(0, preview - 1),
+            Key.Up when editor is not ModelPickerMemberItem => Math.Min(count - 1, preview + 1),
             Key.Left => preview < 0 ? count - 1 : Math.Max(0, preview - 1),
             Key.Right => Math.Min(count - 1, preview + 1),
             _ => -1
@@ -336,14 +384,15 @@ public partial class ModelEffortTrack : UserControl
         e.Handled = true;
         if (next == preview) return;
         ((Button)EffortStepsList.Children[next]).Focus();
-        item.Owner.SelectRowEffort(item, state.Efforts[next].Value);
+        editor.SelectEffort(state.Efforts[next].Value);
     }
 
     private void BeginDrag(object sender, MouseButtonEventArgs e)
     {
-        if (State is not { CanPick: true, HasEfforts: true }
-            || ModelPickerPopupHost.IsWithin(ModelSpeedButton, e.OriginalSource as DependencyObject)) return;
-        tapThumb = ModelPickerPopupHost.IsWithin(EffortThumb, e.OriginalSource as DependencyObject);
+        if (State is not { CanPick: true, HasEfforts: true }) return;
+        var onSpeed = ModelPickerPopupHost.IsWithin(ModelSpeedButton, e.OriginalSource as DependencyObject);
+        if (onSpeed && Editor is ModelPickerMemberItem) return;
+        tapThumb = onSpeed || ModelPickerPopupHost.IsWithin(EffortThumb, e.OriginalSource as DependencyObject);
         downX = e.GetPosition(Rail).X;
         offset = tapThumb ? downX - Wave.CurrentX : 0;
         var prior = Mouse.Captured;
@@ -382,7 +431,7 @@ public partial class ModelEffortTrack : UserControl
 
     private void EndDrag(object sender, MouseButtonEventArgs e)
     {
-        if (!pressing || Item is not { } item || State is not { } state) return;
+        if (!pressing || Editor is not { } editor || State is not { } state) return;
         e.Handled = true;
         if (!tapThumb) MoveTo(e.GetPosition(Rail).X);
         var index = preview;
@@ -391,7 +440,7 @@ public partial class ModelEffortTrack : UserControl
         if (tapThumb) ShowLevels(sender, e);
         else
         {
-            if (state.SelectedIndex != index) item.Owner.SelectRowEffort(item, state.Efforts[index].Value);
+            if (state.SelectedIndex != index) editor.SelectEffort(state.Efforts[index].Value);
             if (destination != State?.SelectedIndex)
                 SetDestination(State?.SelectedIndex ?? -1, animate: true);
             Preview((int)destination);

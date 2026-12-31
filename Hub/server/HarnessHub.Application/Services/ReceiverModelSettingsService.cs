@@ -79,7 +79,8 @@ public sealed class ReceiverModelSettingsService(IDataSessionFactory sessions, I
             var nextCatalog = ResolveCatalog(submittedCatalog, command.NativeDefault, ReadCatalog(observed));
             if (observed is not null && observed.ReceiverInstanceId == currentLease.ReceiverInstanceId
                 && observed.InstallationId == currentLease.InstallationId && observed.AccessTokenId == accessor.Current.TokenId
-                && observed.SupportsRouteOverrides == supportsBranches && observed.CatalogVersion == nextCatalog.Version
+                && observed.SupportsRouteOverrides == supportsBranches && observed.SupportsServiceTiers == supportsServiceTiers
+                && observed.CatalogVersion == nextCatalog.Version
                 && observed.CatalogJson == ReceiverModelSettingsRules.Json(nextCatalog)
                 && (command.Receipt is null || observed.ReceiptJson == ReceiverModelSettingsRules.Json(command.Receipt)))
                 return ReadView(snapshot, currentLease.ConnectorId, observed, observedAt, supportsBranches, supportsServiceTiers);
@@ -106,7 +107,7 @@ public sealed class ReceiverModelSettingsService(IDataSessionFactory sessions, I
         }
         row.Observe(lease.InstallationId, command.ReceiverInstanceId, accessor.Current.TokenId!.Value,
             catalog.Version, ReceiverModelSettingsRules.Json(catalog), now);
-        row.DeclareRouteOverrides(supportsBranches);
+        row.DeclareRouteOverrides(supportsBranches, supportsServiceTiers);
         if (command.Receipt is { } receipt)
         {
             if (receipt.Revision < 0) throw Fail.Validation("The receipt revision must be nonnegative.", "receipt.revision");

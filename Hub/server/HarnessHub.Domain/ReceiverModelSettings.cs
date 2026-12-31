@@ -14,6 +14,9 @@ public sealed class ReceiverModelSettings
     public long Revision { get; private set; }
     public string? DesiredJson { get; private set; }
     public string? ReceiptJson { get; private set; }
+    public bool SupportsServiceTiers { get; private set; }
+    public string? NewConversationServiceTier { get; private set; }
+    public long NewConversationServiceTierRevision { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
 
     /// <summary>receiver-route-model-settings.md §3: the instance that declared supports_route_overrides on its latest sync.</summary>
@@ -21,7 +24,19 @@ public sealed class ReceiverModelSettings
 
     public bool SupportsRouteOverrides => RouteOverridesInstanceId is { } declared && declared == ReceiverInstanceId;
 
-    public void DeclareRouteOverrides(bool supported) => RouteOverridesInstanceId = supported ? ReceiverInstanceId : null;
+    public void DeclareRouteOverrides(bool supported, bool supportsServiceTiers)
+    {
+        RouteOverridesInstanceId = supported ? ReceiverInstanceId : null;
+        SupportsServiceTiers = supported && supportsServiceTiers;
+    }
+
+    // This default is consumed only at conversation creation. Existing intents and receipts stay valid.
+    public void SetNewConversationServiceTier(string? tier, DateTimeOffset now)
+    {
+        NewConversationServiceTierRevision = checked(NewConversationServiceTierRevision + 1);
+        NewConversationServiceTier = tier;
+        UpdatedAt = now;
+    }
 
     public static ReceiverModelSettings Create(Guid connectorId) => new() { ConnectorId = connectorId };
 

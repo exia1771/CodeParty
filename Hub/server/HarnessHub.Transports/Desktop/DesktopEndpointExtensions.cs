@@ -360,6 +360,12 @@ public static class DesktopEndpointExtensions
             arguments[index] = argument.Deserialize(parameter.ParameterType, HarnessJson.Options);
         }
 
+        var supportsNewConversationSpeed = SupportsModelServiceTiers(context) &&
+            context.Request.Headers[DesktopProtocol.NewConversationServiceTierHeader] == DesktopProtocol.Version;
+        if (!supportsNewConversationSpeed && arguments.OfType<RequestReceiverModelSettingsCommand>().Any(command =>
+            command.ExpectedNewConversationServiceTierRevision is not null || command.NewConversationServiceTier is not null))
+            throw new BusinessException(BusinessErrorCodes.UnsupportedCapability, "New conversation speed must be negotiated.");
+
         var supportsDecisionRuleTargets = context.Request.Headers[DesktopProtocol.DecisionRuleTargetsHeader] == DesktopProtocol.Version;
         using var decisionTargetScope = Application.Decisions.DecisionClientCapabilityContext.BeginScope(supportsDecisionRuleTargets);
         object? result;
@@ -473,6 +479,15 @@ public static class DesktopEndpointExtensions
                 {
                     Data = command.Data with { BranchWorkspacePath = null, ConnectorWorkspaces = null }
                 },
+                _ => result
+            };
+        }
+        if (!supportsNewConversationSpeed)
+        {
+            result = result switch
+            {
+                ReceiverModelSettingsView view => WithoutNewConversationSpeed(view),
+                CommandResult<ReceiverModelSettingsView> command => command with { Data = WithoutNewConversationSpeed(command.Data) },
                 _ => result
             };
         }
@@ -591,6 +606,9 @@ public static class DesktopEndpointExtensions
             TargetText = null,
             AgentState = rule.AgentState == "unbound" ? "unknown" : rule.AgentState
         }).ToArray();
+
+    private static ReceiverModelSettingsView WithoutNewConversationSpeed(ReceiverModelSettingsView view) =>
+        view with { NewConversationServiceTier = null, NewConversationServiceTierRevision = null };
 
     private static ReceiverModelSettingsView WithoutServiceTiers(ReceiverModelSettingsView view) => view with
     {

@@ -3,7 +3,14 @@ using HarnessHub.Client.Presentation;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
-/// <summary>Only this route's advertised values, in the same order as the draft picker.</summary>
+/// <summary>The host owns its draft and decides when to submit it.</summary>
+internal interface IModelEffortEditor
+{
+    void SelectEffort(string value);
+    void CycleSpeed();
+}
+
+/// <summary>One model's advertised values, in the same order as the draft picker.</summary>
 public sealed class ModelPickerRowState
 {
     public string ModelName { get; }
@@ -23,13 +30,26 @@ public sealed class ModelPickerRowState
 
     internal ModelPickerRowState(ModelPickerMemberItem item, RouteModelChoice? inherited, IReadOnlyList<RouteEffortChoice> efforts,
         RouteServiceTierChoice? speed, bool canPick)
+        : this(item.ModelName, item.Picker.DraftProvider ?? inherited?.Provider,
+            item.Picker.DraftModelId ?? inherited?.ModelId, item.Member.HarnessName, efforts, speed, canPick)
     {
         var picker = item.Picker;
         target = (picker.MembershipId, picker.BranchId, picker.Settings?.ConnectorId, picker.CatalogConnection);
-        ModelName = item.ModelName;
-        Provider = picker.DraftProvider ?? inherited?.Provider;
-        var id = picker.DraftModelId ?? inherited?.ModelId ?? ModelName;
-        Brand = ResolveBrand(Provider, id, item.Member.HarnessName);
+    }
+
+    internal ModelPickerRowState(Guid connectorId, string modelId, string? provider, string? harness,
+        IReadOnlyList<RouteEffortChoice> efforts, RouteServiceTierChoice? defaultSpeed, bool canPick)
+        : this(modelId, provider, modelId, harness, efforts, defaultSpeed, canPick)
+    {
+        target = (null, null, connectorId, 0);
+    }
+
+    private ModelPickerRowState(string name, string? provider, string? id, string? harness,
+        IReadOnlyList<RouteEffortChoice> efforts, RouteServiceTierChoice? speed, bool canPick)
+    {
+        ModelName = name;
+        Provider = provider;
+        Brand = ResolveBrand(provider, id ?? name, harness);
         Efforts = efforts;
         Speed = speed;
         CanPick = canPick;

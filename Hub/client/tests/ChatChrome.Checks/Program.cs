@@ -743,6 +743,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--friends-popup-only"))
+            {
+                SecondaryWindowsChecks.CheckFriendsDialog(output, popup: true);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--secondary-windows-only"))
             {
                 SecondaryWindowsChecks.Run(output);

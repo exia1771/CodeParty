@@ -14,7 +14,7 @@ public sealed partial class AdminService
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         _ = ReceiverModelSettingsRules.RequireActiveConnector(session, connectorId);
         var row = session.QueryNoTracking<ReceiverModelSettings>().SingleOrDefault(item => item.ConnectorId == connectorId);
-        return ReceiverModelSettingsRules.View(session, connectorId, row, clock.UtcNow);
+        return ReceiverModelSettingsRules.View(session, connectorId, row, clock.UtcNow, desktop: true);
     }
 
     public Task<CommandResult<ReceiverModelSettingsView>> RequestReceiverModelSettingsAsync(Guid connectorId,
@@ -28,11 +28,23 @@ public sealed partial class AdminService
                 if (command.ExpectedRevision < 0 || command.ExpectedRevision != row.Revision || command.ExpectedCatalogVersion != row.CatalogVersion)
                     throw new BusinessException(BusinessErrorCodes.VersionConflict, "The model catalog or settings revision changed; refresh before selecting.");
                 var catalog = ReceiverModelSettingsRules.Read<ReceiverModelCatalog>(row.CatalogJson)!;
-                ReceiverModelSettingsRules.ValidateSelection(catalog, command.Provider, command.ModelId, command.ReasoningEffort);
-                if (row.Revision == long.MaxValue) throw new BusinessException(BusinessErrorCodes.VersionConflict, "The settings revision cannot be advanced.");
-                var desired = new ReceiverModelSelection { Revision = row.Revision + 1, Provider = command.Provider, ModelId = command.ModelId, ReasoningEffort = command.ReasoningEffort };
-                row.Request(desired.Revision, ReceiverModelSettingsRules.Json(desired), context.Now);
-                return Task.FromResult(ReceiverModelSettingsRules.View(context.Session, connectorId, row, context.Now));
+                if (command.ModelId is { } modelId)
+                {
+                    ReceiverModelSettingsRules.ValidateSelection(catalog, command.Provider, modelId, command.ReasoningEffort);
+                    if (row.Revision == long.MaxValue)
+                        throw new BusinessException(BusinessErrorCodes.VersionConflict, "The settings revision cannot be advanced.");
+                    var desired = new ReceiverModelSelection
+                        { Revision = row.Revision + 1, Provider = command.Provider, ModelId = modelId, ReasoningEffort = command.ReasoningEffort };
+                    row.Request(desired.Revision, ReceiverModelSettingsRules.Json(desired), context.Now);
+                }
+                else if (command.ExpectedNewConversationServiceTierRevision is null || command.Provider is not null || command.ReasoningEffort is not null)
+                    throw Fail.Validation("Only a speed-only request can omit the model.", "model_id");
+
+                if (command.ExpectedNewConversationServiceTierRevision is { } speedRevision)
+                    NewConversationModelDefaults.SetSpeed(context.Session, row, catalog, speedRevision, command.NewConversationServiceTier, context.Now);
+                else if (command.NewConversationServiceTier is not null)
+                    throw Fail.Validation("A speed change requires its revision.", "expected_new_conversation_service_tier_revision");
+                return Task.FromResult(ReceiverModelSettingsRules.View(context.Session, connectorId, row, context.Now, desktop: true));
             }, cancellationToken: cancellationToken,
             authorize: context =>
             {
