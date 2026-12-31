@@ -138,6 +138,7 @@ internal static class UsageOverviewChecks
                 && detail.Facts.Select(f => f.Icon).Distinct().Count() == 4
                 && detail.Facts[0].Value == "1,240,000,000" && detail.Facts[3].Value == "98.0%",
                 "Clicking a day must show the exact date metrics and four distinct icons");
+            AssertDayPopupGap(popup, cell);
             if (screenshots is not null)
             {
                 SaveWindow((FrameworkElement)popup.Child, screenshots, "usage-day-popup.png");
@@ -599,6 +600,19 @@ internal static class UsageOverviewChecks
         if (existing is null) dictionaries.Add(palette);
         else dictionaries[dictionaries.IndexOf(existing)] = palette;
         Drain();
+    }
+
+    internal static void AssertDayPopupGap(Popup popup, FrameworkElement cell)
+    {
+        var card = (FrameworkElement)popup.Child;
+        var top = cell.PointToScreen(new Point()).Y;
+        var bottom = cell.PointToScreen(new Point(0, cell.ActualHeight)).Y;
+        var cardTop = card.PointToScreen(new Point()).Y;
+        var cardBottom = card.PointToScreen(new Point(0, card.ActualHeight)).Y;
+        // The popup already has 8 DIP shadow padding around its 5 DIP pointer.
+        var gap = Math.Max(top - cardBottom, cardTop - bottom);
+        Assert(popup.IsOpen && ReferenceEquals(popup.PlacementTarget, cell) && Math.Abs(gap) <= 2,
+            $"Day details should sit next to the clicked button, got a {gap:F1}px gap before shadow padding");
     }
 
     internal static void SaveWindow(FrameworkElement window, string directory, string fileName, Popup? popup = null)

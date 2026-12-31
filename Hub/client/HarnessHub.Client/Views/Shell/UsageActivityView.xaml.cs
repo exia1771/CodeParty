@@ -217,10 +217,6 @@ public partial class UsageActivityView : UserControl
     private void OpenDay(FrameworkElement button, UsageActivityDay day)
     {
         ClosePopup();
-        // Keep all calendar cells available for subsequent Ctrl/Shift clicks.
-        DayPopup.PlacementRectangle = button.Parent == Calendar
-            ? new Rect(0, -button.TranslatePoint(new Point(), Calendar).Y, button.ActualWidth, Calendar.ActualHeight)
-            : Rect.Empty;
         DayPopup.PlacementTarget = button;
         DayPopup.DataContext = day;
         DayPopup.CustomPopupPlacementCallback = PlaceDay;
@@ -237,8 +233,7 @@ public partial class UsageActivityView : UserControl
         var left = button.TranslatePoint(new Point(), window).X * dpi.DpiScaleX;
         var centered = (target.Width - size.Width) / 2;
         var x = Math.Clamp(centered, -left, Math.Max(-left, window.ActualWidth * dpi.DpiScaleX - left - size.Width));
-        var top = DayPopup.PlacementRectangle.IsEmpty ? 0 : DayPopup.PlacementRectangle.Top;
-        var origin = button.PointToScreen(new Point(0, top));
+        var origin = button.PointToScreen(new Point());
         var work = WindowMonitor.FromPoint(origin)?.WorkArea;
         var below = work is { } area && origin.Y - size.Height < area.Top && origin.Y + target.Height + size.Height <= area.Bottom;
         Tip.VerticalAlignment = below ? VerticalAlignment.Top : VerticalAlignment.Bottom;

@@ -145,6 +145,8 @@ internal static partial class UsageDashboardChecks
             var lastBar = bars.Children.OfType<ToggleButton>().Last();
             ((IToggleProvider)new ToggleButtonAutomationPeer(lastTile).GetPattern(PatternInterface.Toggle)!).Toggle();
             WaitFor(() => vm.LedgerDay == lastDay && !vm.LedgerDayLoading, "calendar day selection");
+            Drain();
+            UsageOverviewChecks.AssertDayPopupGap((Popup)activity.FindName("DayPopup"), lastTile);
             Assert(queries.Count == queryCount + 1 && queries[^1].From == UsageDashboardViewModel.UsageDayStart(lastDay, TimeZoneInfo.Local) && queries[^1].To == end
                 && lastBar.IsChecked == true && lastTile.IsChecked == true && vm.IsLast30Days && vm.LedgerRange == range
                 && vm.LedgerTotal is { Tokens: 620_128_500, TurnsText: "111" }
