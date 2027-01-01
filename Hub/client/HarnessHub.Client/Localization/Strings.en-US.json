@@ -4015,7 +4015,7 @@
   "Shell.0201": "Start Direct Chat",
   "Shell.0202": "Open past task chat {0}",
   "Shell.0203": "Select a group or Friend",
-  "Shell.0204": "Fork (new chat referencing this history)",
+  "Shell.0204": "Fork",
   "Shell.0205": "Delete this chat",
   "Settings.0520": "Choose Image",
   "Settings.0521": "PNG / JPEG, up to 10 MB; previewed before saving",

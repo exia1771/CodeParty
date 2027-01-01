@@ -13,7 +13,7 @@
         <Style x:Key="DetailRowButton" TargetType="Button">
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -23,6 +23,9 @@
                             <ContentPresenter Margin="8,0,6,0" VerticalAlignment="Center" />
                         </Grid>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                            </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Fill" Property="Opacity" Value="1" />
                             </Trigger>
@@ -40,7 +43,7 @@
             <Setter Property="Height" Value="26" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -50,6 +53,9 @@
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Grid>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                            </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Fill" Property="Opacity" Value="1" />
                                 <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
@@ -70,25 +76,26 @@
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Grid Background="Transparent">
                             <Border x:Name="SelectedShadow" CornerRadius="9" Background="{DynamicResource Brush.Surface.Card}"
                                     Effect="{DynamicResource Effect.Raised}" Opacity="0" IsHitTestVisible="False" />
-                            <Border x:Name="Fill" CornerRadius="9" Background="{DynamicResource Brush.Hover}"
-                                    BorderBrush="Transparent" BorderThickness="1" Opacity="0" />
+                            <Border x:Name="Fill" CornerRadius="9" Background="{DynamicResource Brush.Hover}" Opacity="0" />
                             <ContentPresenter Margin="10,7,10,7" VerticalAlignment="Center" />
                         </Grid>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                            </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Fill" Property="Opacity" Value="1" />
                             </Trigger>
                             <DataTrigger Binding="{Binding IsViewed}" Value="True">
                                 <Setter TargetName="SelectedShadow" Property="Opacity" Value="1" />
                                 <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-                                <Setter TargetName="Fill" Property="BorderBrush" Value="{DynamicResource Brush.Bubble.OtherBorder}" />
                                 <Setter TargetName="Fill" Property="Opacity" Value="1" />
                             </DataTrigger>
                             <Trigger Property="IsPressed" Value="True">
@@ -109,7 +116,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Grid.ContextMenu>
-                    <ContextMenu Opened="OnRailBranchMenuOpened" />
+                    <ContextMenu Opened="OnRailBranchMenuOpened" FocusVisualStyle="{x:Null}" />
                 </Grid.ContextMenu>
                 <Button x:Name="BranchMain" Grid.Column="0" Grid.ColumnSpan="2" Style="{StaticResource RailBranchButton}" Margin="1,1,1,1"
                         Click="OnRailBranchClick"
@@ -166,6 +173,10 @@
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding HasUnread}" Value="True">
                     <Setter TargetName="BranchTime" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding HasLatestTraceSummary}" Value="False">
+                    <Setter TargetName="BranchActions" Property="VerticalAlignment" Value="Center" />
+                    <Setter TargetName="BranchActions" Property="Margin" Value="0,0,4,0" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding SessionTone}" Value="run">
                     <Setter TargetName="StatusIndicator" Property="Visibility" Value="Visible" />

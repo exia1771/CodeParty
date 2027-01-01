@@ -61,7 +61,7 @@ internal static class RailAvatarChecks
         CheckContextMenus(output);
         CheckRightClickKeepsSelection();
         CheckCloneBlockedFromGroupAndDirectCommands();
-        CheckCreateRailBranchResult();
+        CheckCreateRailBranchResult(output);
         CheckMainWindowRailDivider(output);
     }
 
@@ -86,9 +86,13 @@ internal static class RailAvatarChecks
         var list = (ListBox)rail.FindName("RailList");
         var divider = (System.Windows.Shapes.Rectangle)rail.FindName("RailSearchDivider");
         var bottom = (System.Windows.Shapes.Rectangle)rail.FindName("RailBottomDivider");
-        Assert(divider.IsVisible && divider.ActualWidth == 28 && divider.ActualHeight == 1
+        // MainWindow rounds layout to physical pixels, so 1 DIP can render as 0.8 DIP at 125%.
+        var dpi = VisualTreeHelper.GetDpi(divider);
+        Assert(divider.IsVisible && divider.Width == 28 && divider.Height == 1
+            && Math.Abs(divider.ActualWidth * dpi.DpiScaleX - Math.Round(28 * dpi.DpiScaleX)) < .01
+            && Math.Abs(divider.ActualHeight * dpi.DpiScaleY - Math.Round(dpi.DpiScaleY)) < .01
             && Equals(divider.Fill, bottom.Fill) && Equals(divider.Fill, rail.FindResource("Brush.Border")),
-            "real MainWindow rail is missing the 28x1 Brush.Border divider under search");
+            $"real MainWindow rail divider should be 28x1 DIP, got {divider.RenderSize} at {dpi.DpiScaleY:P0}");
         var dividerBounds = Bounds(divider, rail);
         Assert(dividerBounds.Top >= Bounds(search, rail).Bottom - .5 && dividerBounds.Bottom <= Bounds(list, rail).Top + .5,
             $"real MainWindow rail divider is outside the search-to-list gap: {dividerBounds}");
@@ -105,7 +109,7 @@ internal static class RailAvatarChecks
         fixture.CaptureWindow(output, "rail-divider-main-narrow.png");
     }
 
-    private static void CheckCreateRailBranchResult()
+    private static void CheckCreateRailBranchResult(string? output)
     {
         using var hub = new ConversationBranchChecks.BranchHub();
         var group = new GroupViewModel("合成创建群", "群聊", Palette, [], new Channel())
@@ -126,6 +130,42 @@ internal static class RailAvatarChecks
         WaitFor(() => success.IsCompleted);
         Assert(success.Result && group.Branches!.Branches.Count > 1,
             "a successful branch create did not report success");
+
+        var details = new GroupRailDetails { DataContext = shell };
+        var window = Show(details, 340, 600, "Synthetic branch menu");
+        try
+        {
+            window.Activate();
+            Drain();
+            var row = Descendants<Button>(details).Single(b => b.Name == "BranchMain"
+                && b.DataContext is ConversationBranchItemViewModel item && item.BranchId == hub.B1);
+            var target = (Grid)row.Parent;
+            Assert(row.Focus() && Descendants<Button>(target).All(b => b.FocusVisualStyle is null),
+                "branch actions must accept keyboard focus without outlines");
+            Drain();
+            var fill = (Border)row.Template.FindName("Fill", row);
+            Assert(fill.Opacity == 1 && fill.BorderThickness == new Thickness(0), "expected a borderless keyboard highlight");
+            Save(details, output, "rail-branch-focus.png");
+            var menu = target.ContextMenu!;
+            menu.PlacementTarget = target;
+            menu.IsOpen = true;
+            Drain();
+            var fork = VisibleItem(menu, "分叉");
+            Assert(menu.Items.OfType<MenuItem>().All(item => item.FocusVisualStyle is null) && fork.Focus(),
+                "branch menu should keep keyboard navigation without focus rings");
+            Drain();
+            if (output is not null)
+            {
+                Thread.Sleep(220);
+                Drain();
+                Save(menu, output, "rail-branch-fork.png");
+            }
+            Invoke(fork);
+            WaitFor(() => group.BranchReferences.Any(reference => reference.BranchId == hub.B1));
+            Assert(branches.ViewedBranchId == hub.Created && hub.CreateCalls.Count == 2,
+                "fork should open a new conversation referencing the chosen branch");
+        }
+        finally { window.Close(); }
 
         var before = group.Branches!.Branches.Count;
         hub.Revision++;

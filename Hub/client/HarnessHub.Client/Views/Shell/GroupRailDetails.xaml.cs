@@ -185,7 +185,11 @@ public partial class GroupRailDetails : UserControl
 
     private static MenuItem MenuItemFor(string header, string icon, Action action, bool enabled = true)
     {
-        var menuItem = new MenuItem { Header = header, IsEnabled = enabled, Icon = new Controls.HubIcon { Kind = icon, Width = 14, Height = 14 } };
+        var menuItem = new MenuItem
+        {
+            Header = header, IsEnabled = enabled, FocusVisualStyle = null,
+            Icon = new Controls.HubIcon { Kind = icon, Width = 14, Height = 14 }
+        };
         menuItem.Click += (_, _) => action();
         return menuItem;
     }
