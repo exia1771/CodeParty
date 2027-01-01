@@ -8,8 +8,6 @@ using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Data;
-using HarnessHub.Client.Localization;
-using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Members;
@@ -29,12 +27,10 @@ public partial class ConversationBranchesWindow : PopupSurface
 
     public ConversationBranchesViewModel Model { get; }
     internal PopupCardPlacement Placement { get; }
-    public ICommand RemoveCloneCommand { get; }
 
     private ConversationBranchesWindow(ConversationBranchesViewModel model)
     {
         Model = model;
-        RemoveCloneCommand = new RelayCommand(RemoveClone, row => RemovableClone(row) is not null);
         InitializeComponent();
         DataContext = model;
         rows = new ListCollectionView(model.Branches)
@@ -354,22 +350,20 @@ public partial class ConversationBranchesWindow : PopupSurface
         if (!FormOpen && CloneSource() is { } member) CloneFriendWindow.Open(Owner, Model.Group, member);
     }
 
-    private MemberViewModel? RemovableClone(object? value)
+    private void OnActivityPreviewLoaded(object sender, RoutedEventArgs args)
     {
-        if (!InViewedBranch || value is not BranchMemberStatusViewModel { IsClone: true } row
-            || !Model.PreviewMembers.Contains(row)) return null;
-        var member = Model.FindMember(row.MembershipId);
-        return member is { IsClone: true } && member.ScopeBranchId == Model.ViewedBranchId
-            && Model.Group.CanRemoveMember(member) ? member : null;
-    }
-
-    private async void RemoveClone(object? value)
-    {
-        if (FormOpen || RemovableClone(value) is not { } member) return;
-        await AskDeleteAsync(new ConfirmRequest(Loc.T("Chat.MenuRemoveFromGroup"),
-            Loc.F("Chat.0530", member.Name, Model.Group.Name, Loc.T("Chat.0528")), Loc.T("Chat.0531"),
-            () => RemovableClone(value) == member ? Model.Group.RemoveMemberAsync(member) : Task.FromResult<string?>(Loc.T("Shell.0049")),
-            Loc.T("Chat.0532")));
+        if (sender is not MemberActivityView { Parent: Border preview } view) return;
+        view.UseDetailLayout();
+        // The shared row may retain the last finished operation. Only show work confirmed for this branch.
+        Binding FromPreview(string property, string? converter = null) => new($"DataContext.{property}")
+        {
+            Source = preview,
+            Converter = converter is null ? null : (IValueConverter)FindResource(converter)
+        };
+        view.StepButton.SetBinding(VisibilityProperty, FromPreview(nameof(BranchMemberActivity.HasStep), "VisibleWhen"));
+        view.OverflowStateFallback.SetBinding(VisibilityProperty, FromPreview(nameof(BranchMemberActivity.HasStep), "CollapsedWhen"));
+        view.CurrentSummary.SetBinding(VisibilityProperty, FromPreview(nameof(BranchMemberActivity.HasOperation), "VisibleWhen"));
+        view.MemberStatusBar.SetBinding(DataContextProperty, FromPreview(nameof(BranchMemberActivity.Tools)));
     }
 
     private void CloseMemberMenu()
@@ -386,7 +380,7 @@ public partial class ConversationBranchesWindow : PopupSurface
             && Model.Group.FindCurrentMember(Model.FindMember(row.MembershipId)) is { } member)
         {
             memberMenu = menu;
-            Members.MemberMenu.Build(menu, Model.Group, member, Model.Group.OpenMemberCommand);
+            Members.MemberMenu.Build(menu, Model.Group, member, Model.Group.OpenMemberCommand, allowRemoval: false);
             return;
         }
         menu.Items.Clear();

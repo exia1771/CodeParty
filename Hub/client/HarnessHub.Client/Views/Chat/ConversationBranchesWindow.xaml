@@ -3,6 +3,7 @@
         xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+        xmlns:branches="clr-namespace:HarnessHub.Client.ViewModels.Branches"
         xmlns:chat="clr-namespace:HarnessHub.Client.Views.Chat"
         xmlns:shell="clr-namespace:HarnessHub.Client.Views.Shell"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
@@ -81,12 +82,6 @@
             <Path Width="14" Height="11" Stretch="Uniform" Stroke="{DynamicResource Brush.AccentStrong}"
                   StrokeThickness="1.5" Data="M1,12 Q12,-5 23,12 Q12,29 1,12 Z M15,12 A3,3 0 1 1 9,12 A3,3 0 1 1 15,12 Z" />
         </DataTemplate>
-        <Style x:Key="BranchMetric" TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
-            <Setter Property="Margin" Value="4,0,12,0" />
-            <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-        </Style>
-
         <DataTemplate x:Key="BranchTemplate">
             <Border x:Name="Row" Background="Transparent" CornerRadius="14" MinHeight="65"
                     BorderThickness="1" BorderBrush="Transparent" Margin="0,0,0,4">
@@ -191,6 +186,17 @@
             </DataTemplate.Triggers>
         </DataTemplate>
 
+        <DataTemplate DataType="{x:Type branches:BranchMemberActivity}">
+            <Border x:Name="Preview" Background="Transparent" Margin="0,5,0,0">
+                <chat:MemberActivityView DataContext="{Binding Row}" Loaded="OnActivityPreviewLoaded" IsEnabled="False" IsHitTestVisible="False" />
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding HasOperation}" Value="True">
+                    <Setter TargetName="Preview" Property="ToolTip" Value="{Binding Row.ActivityText}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
         <DataTemplate x:Key="MemberTemplate">
             <Border x:Name="MemberRow" MinHeight="72" BorderBrush="{DynamicResource Brush.BorderHairline}"
                     Background="Transparent" Focusable="True"
@@ -220,13 +226,6 @@
                                              EndColor="{Binding Profile.EndColor}" ImageSource="{Binding Profile.AvatarImage}"
                                              Connection="{Binding Profile.ConnectionDot}" ConnectionText="{Binding Profile.ConnectionText}" />
                         </Grid>
-                        <Button x:Name="RemoveCloneButton" DockPanel.Dock="Right" Style="{StaticResource Friends.Icon}" Margin="6,0,-5,0"
-                                Command="{Binding RemoveCloneCommand, RelativeSource={RelativeSource AncestorType=shell:PopupSurface}}"
-                                CommandParameter="{Binding}" ToolTip="{loc:F Chat.MenuRemoveFromGroupCloneTip, Path=Name}"
-                                AutomationProperties.Name="{loc:F Chat.0520, Path=Name}"
-                                Visibility="{Binding IsEnabled, RelativeSource={RelativeSource Self}, Converter={StaticResource VisibleWhen}}">
-                            <controls:HubIcon Kind="Trash" Width="17" Height="17" />
-                        </Button>
                         <StackPanel VerticalAlignment="Center">
                             <DockPanel x:Name="MemberSummary">
                                 <DockPanel x:Name="StatusPanel" DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Center" HorizontalAlignment="Right"
@@ -236,69 +235,26 @@
                                     <TextBlock x:Name="MemberStatus" Text="{Binding RowStatus}" FontSize="12.5" TextAlignment="Right"
                                                Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap" />
                                 </DockPanel>
-                                <StackPanel VerticalAlignment="Center">
-                                    <DockPanel>
-                                        <TextBlock DockPanel.Dock="Right" Text="{Binding Activity.Row.ElapsedText}" Style="{StaticResource BranchTag}"
-                                                   Visibility="{Binding Activity, Converter={StaticResource VisibleWhen}}" />
-                                        <DockPanel HorizontalAlignment="Left">
-                                            <Border Style="{StaticResource Badge}" DockPanel.Dock="Right" CornerRadius="10"
-                                                    Visibility="{Binding IsClone, Converter={StaticResource VisibleWhen}}">
-                                                <TextBlock Text="{loc:T Usage.0129}" FontWeight="SemiBold" />
-                                            </Border>
-                                            <TextBlock x:Name="FriendName" Text="{Binding Name}" FontSize="15" FontWeight="SemiBold"
-                                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" VerticalAlignment="Center" />
-                                        </DockPanel>
+                                <DockPanel>
+                                    <DockPanel x:Name="Identity" DockPanel.Dock="Top" HorizontalAlignment="Left">
+                                        <Border Style="{StaticResource Badge}" DockPanel.Dock="Right" CornerRadius="10"
+                                                Visibility="{Binding IsClone, Converter={StaticResource VisibleWhen}}">
+                                            <TextBlock Text="{loc:T Usage.0129}" FontWeight="SemiBold" />
+                                        </Border>
+                                        <TextBlock x:Name="FriendName" Text="{Binding Name}" FontSize="15" FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" VerticalAlignment="Center" />
                                     </DockPanel>
-                                    <DockPanel Margin="0,3,0,0" Visibility="{Binding Text, ElementName=ModelText, Converter={StaticResource VisibleWhen}}">
+                                    <DockPanel x:Name="ModelLine" VerticalAlignment="Center" Margin="0,3,0,0"
+                                               Visibility="{Binding Text, ElementName=ModelText, Converter={StaticResource VisibleWhen}}">
                                         <ContentControl Style="{StaticResource ModelBrand}" Width="15" Height="15" Margin="0,0,5,0"
                                                         Visibility="{Binding HarnessName, Converter={StaticResource VisibleWhen}}"
                                                         Content="{Binding HarnessName, Converter={StaticResource FriendBrand}}" />
                                         <TextBlock x:Name="ModelText" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
                                                    Text="{Binding ModelText}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                                     </DockPanel>
-                                </StackPanel>
-                            </DockPanel>
-                            <DockPanel Visibility="{Binding Activity.HasStep, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Margin="0,5,0,0">
-                                <TextBlock Text="{Binding Activity.Row.StepFraction}" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,5,0"
-                                           Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
-                                <TextBlock x:Name="StepName" Text="{Binding Activity.Row.StepText}" ToolTip="{Binding Activity.Row.StepText}"
-                                           FontSize="12.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                            </DockPanel>
-                            <!-- Reuse the current window's activity row and bubble projections without live controls. -->
-                            <StackPanel x:Name="ActivitySummary" DataContext="{Binding Activity}"
-                                        Visibility="{Binding Converter={StaticResource VisibleWhen}}">
-                                <DockPanel Margin="0,6,0,0" Visibility="{Binding HasOperation, Converter={StaticResource VisibleWhen}}">
-                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Row.ActivityElapsedText}" Style="{StaticResource BranchTag}" />
-                                    <controls:HubIcon Kind="{Binding Row.ActivityIcon}" Width="13" Height="13" Margin="0,0,6,0"
-                                                      Foreground="{DynamicResource Brush.Timeline.Background}" />
-                                    <TextBlock x:Name="CurrentOperation" Text="{Binding Row.ActivityText}" ToolTip="{Binding Row.ActivityText}"
-                                               Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" />
                                 </DockPanel>
-                                <WrapPanel x:Name="ActivityMetrics" Margin="0,3,0,0">
-                                    <StackPanel Orientation="Horizontal" ToolTip="{loc:T Chat.List.Tool.command}" Visibility="{Binding Tools.HasCommandToolCount, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                        <controls:HubIcon Kind="Terminal" Width="13" Height="13" Foreground="{DynamicResource Brush.Timeline.Background}" />
-                                        <TextBlock Text="{Binding Tools.CommandToolCount}" Style="{StaticResource BranchMetric}" />
-                                    </StackPanel>
-                                    <StackPanel Orientation="Horizontal" ToolTip="{loc:T Chat.List.Tool.read}" Visibility="{Binding Tools.HasReadToolCount, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                        <controls:HubIcon Kind="File" Width="13" Height="13" Foreground="{DynamicResource Brush.Info}" />
-                                        <TextBlock Text="{Binding Tools.ReadToolCount}" Style="{StaticResource BranchMetric}" />
-                                    </StackPanel>
-                                    <StackPanel Orientation="Horizontal" ToolTip="{loc:T Chat.List.Tool.edit}" Visibility="{Binding Tools.HasEditToolCount, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                        <controls:HubIcon Kind="Edit" Width="13" Height="13" Foreground="{DynamicResource Brush.AccentStrong}" />
-                                        <TextBlock Text="{Binding Tools.EditToolCount}" Style="{StaticResource BranchMetric}" />
-                                    </StackPanel>
-                                    <StackPanel Orientation="Horizontal" Visibility="{Binding Runtime.HasContext, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                        <TextBlock Text="{loc:T Members.Card.ContextShort}" Style="{StaticResource Text.Caption}" />
-                                        <TextBlock Text="{Binding Runtime.ChatContextText}" Style="{StaticResource BranchMetric}" />
-                                    </StackPanel>
-                                    <StackPanel Orientation="Horizontal" Visibility="{Binding Runtime.HasCacheHitBar, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                        <TextBlock Text="{loc:T Members.Card.CacheShort}" Style="{StaticResource Text.Caption}" />
-                                        <TextBlock Text="{Binding Runtime.ChatCacheHitText}" Style="{StaticResource BranchMetric}" />
-                                    </StackPanel>
-                                    <TextBlock Text="{Binding Runtime.PillThroughputValueText}" Style="{StaticResource BranchMetric}"
-                                               Visibility="{Binding Runtime.HasThroughputValue, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                                </WrapPanel>
-                            </StackPanel>
+                            </DockPanel>
+                            <ContentPresenter Content="{Binding Activity}" />
                             <TextBlock Text="{Binding RowDetail}" FontSize="12" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" Margin="0,3,0,0"
                                        Visibility="{Binding RowDetail, Converter={StaticResource VisibleWhen}}" />
                             <TextBlock Text="{Binding Error}" Foreground="{DynamicResource Brush.Danger}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0"
@@ -348,6 +304,8 @@
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Activity, Converter={StaticResource VisibleWhen}}" Value="Visible">
                     <Setter TargetName="StatusPanel" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="Identity" Property="DockPanel.Dock" Value="Left" />
+                    <Setter TargetName="ModelLine" Property="Margin" Value="12,0,0,0" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>

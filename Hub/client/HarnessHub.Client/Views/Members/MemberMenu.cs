@@ -19,7 +19,7 @@ public static class MemberMenu
 {
     public static void Build(ContextMenu menu, GroupViewModel? group, MemberViewModel member, ICommand? openDetail = null,
         Action<bool>? restarted = null, Action? openModelPicker = null, Guid? sourceMessageId = null,
-        bool includeConversationShortcuts = true)
+        bool includeConversationShortcuts = true, bool allowRemoval = true)
     {
         menu.Items.Clear();
         var currentMember = group?.FindCurrentMember(member);
@@ -39,7 +39,7 @@ public static class MemberMenu
 
         AddRestart(menu, group, resolved, failure, notifyRestarted);
 
-        if (group is not null && group.CanRemoveMember(resolved))
+        if (allowRemoval && group is not null && group.CanRemoveMember(resolved))
         {
             menu.Items.Add(new Separator());
             var removeItem = new MenuItem

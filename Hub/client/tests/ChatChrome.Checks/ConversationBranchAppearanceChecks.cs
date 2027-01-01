@@ -24,6 +24,7 @@ internal static partial class ConversationBranchChecks
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         using var hub = new BranchHub();
+        hub.ScopeClone("木木", hub.Agent("阿澈"), hub.B1);
         var group = new GroupViewModel("Synthetic branch surfaces", "Synthetic data", [Colors.CadetBlue, Colors.SteelBlue], [],
             new ProjectMessageChannel(hub.Gateway, hub.ProjectId)) { ProjectId = hub.ProjectId };
         using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
@@ -157,7 +158,7 @@ internal static partial class ConversationBranchChecks
         static bool Shows(ConversationBranchesWindow window, string text) =>
             Descendants<TextBlock>(window).Any(t => t.IsVisible && t.Text == text);
         static int Summaries(ConversationBranchesWindow window) =>
-            Descendants<StackPanel>(window).Count(s => s.Name == "ActivitySummary" && s.IsVisible);
+            Descendants<MemberActivityView>(window.MemberList).Count(view => view.IsVisible);
         void Switch(Guid id)
         {
             Invoke(Descendants<Button>(dialog).Single(b => b.Name == "BranchAction" && b.DataContext == Row(model, id)));
@@ -167,10 +168,12 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => model.ViewedBranchId == id, "branch change");
         }
         WaitFor(() => Summaries(dialog) == 1 && Shows(dialog, "dotnet build") && Shows(dialog, "1/2"), "confirmed B1 activity");
-        Assert(!Descendants<Button>(dialog.MemberList).Any(b => b.IsVisible && b.Name != "RemoveCloneButton") &&
+        Assert(!Descendants<Button>(dialog.MemberList).Any(b => b.IsVisible && b.IsEnabled) &&
             !Shows(dialog, "dotnet test"), "activity leaked another branch or offered state changes");
-        var metrics = Descendants<WrapPanel>(dialog).Single(p => p.Name == "ActivityMetrics" && p.IsVisible);
-        Assert(Descendants<HubIcon>(metrics).Count(i => i.IsVisible) == 3 && Shows(dialog, "98.0%") &&
+        var shared = Descendants<MemberActivityView>(dialog.MemberList).Single(view => view.IsVisible);
+        var metrics = shared.MemberStatusBar.RoundMetrics;
+        Assert(!shared.OverflowName.IsVisible && shared.StepButton.IsVisible && shared.CurrentSummary.IsVisible
+            && shared.MemberStatusBar.ToolsCountButton.IsVisible && Shows(dialog, "98.0%") &&
             Descendants<TextBlock>(metrics).Any(t => t.IsVisible && t.Text.Contains("83.5")), "missing command/read/edit, cache or throughput");
         appearance.Apply(ThemeChoice.Light, materialRequested: false, seeThroughRequested: false);
         Drain();
@@ -216,7 +219,8 @@ internal static partial class ConversationBranchChecks
                 Invoke(Descendants<Button>(dialog).Single(b => b.Name == "BranchAction" && b.DataContext == Row(model, hub.B1)));
                 Drain();
             }
-            Assert(Descendants<WrapPanel>(dialog).Single(p => p.Name == "ActivityMetrics" && p.IsVisible).ActualHeight > 20,
+            var compact = Descendants<MemberActivityView>(dialog.MemberList).Single(view => view.IsVisible);
+            Assert(compact.MemberStatusBar.RoundMetrics.ActualHeight > compact.MemberStatusBar.ToolsCountButton.ActualHeight + 5,
                 "narrow metrics did not wrap");
             Save(dialog, screenshots, "branch-active-narrow.png");
             hub.ReportBranch(hub.B1, ReceiverActivities.Idle, BranchRuntime(100, 1, "1"));
@@ -336,12 +340,17 @@ internal static partial class ConversationBranchChecks
         Assert(!dialog.SearchField.IsVisible && model.ViewedBranchId == hub.B1, "Escape should only close search");
         Assert(Bounds(list).Right < Bounds(memberScroll).Left && list.ActualWidth > dialog.Card.ActualWidth * .30,
             "wide manager lost its navigation pane");
-        var friend = Descendants<Border>(members).First(b => b.Name == "MemberRow");
+        var friend = Descendants<Border>(members).Single(b => b.Name == "MemberRow"
+            && b.DataContext is BranchMemberStatusViewModel { IsClone: true });
+        Assert(!Descendants<Button>(members).Any(button => button.Name == "RemoveCloneButton"
+            || button.Content is HubIcon { Kind: "Trash" }), "branch row exposed a remove action");
         var menu = friend.ContextMenu!;
         menu.PlacementTarget = friend;
         menu.IsOpen = true;
         Drain();
         Assert(menu.IsOpen && menu.Items.Count > 0, "branch member context menu did not resolve its member");
+        Assert(!menu.Items.OfType<MenuItem>().Any(item => Equals(item.Header,
+            HarnessHub.Client.Localization.Loc.T("Chat.MenuRemoveFromGroup"))), "branch menu exposed member removal");
         menu.IsOpen = false;
         var wide = owner.Width;
         var tall = owner.Height;
