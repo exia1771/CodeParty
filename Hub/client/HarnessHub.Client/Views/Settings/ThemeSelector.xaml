@@ -3,38 +3,48 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:settings="clr-namespace:HarnessHub.Client.Views.Settings"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              Width="348" HorizontalAlignment="Left">
     <UserControl.Resources>
         <ControlTemplate x:Key="PreviewChoice" TargetType="RadioButton">
             <Grid Background="Transparent" Margin="5,0">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <Border x:Name="Frame" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}"
-                        CornerRadius="9" Margin="1">
-                    <Image x:Name="Preview" Source="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Stretch="Uniform" MaxHeight="106"
-                           IsHitTestVisible="False" />
+                <Border x:Name="Selected" Grid.RowSpan="2" CornerRadius="11" Opacity="0"
+                        Background="{DynamicResource Brush.AccentSoft}" />
+                <Image x:Name="Preview" Source="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                       Stretch="Uniform" Margin="1,1,1,0" IsHitTestVisible="False" />
+                <Border Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Brush.BorderHairline}"
+                        Padding="9,5" MinHeight="36">
+                    <DockPanel VerticalAlignment="Center">
+                        <controls:HubIcon x:Name="ModeIcon" Kind="Desktop" Width="16" Height="16" Margin="0,0,6,0" />
+                        <Border x:Name="Mark" DockPanel.Dock="Right" Width="16" Height="16" CornerRadius="8" Margin="4,0,0,0"
+                                Background="{DynamicResource Brush.AccentStrong}" Visibility="Hidden">
+                            <controls:HubIcon Kind="Check" Width="13" Height="13" Foreground="{DynamicResource Brush.OnAccent}" />
+                        </Border>
+                        <TextBlock Text="{TemplateBinding Content}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                    </DockPanel>
                 </Border>
-                <Border x:Name="Selected" Grid.Row="1" CornerRadius="7" Opacity="0" Margin="0,5,0,0"
-                        Background="{DynamicResource Brush.Surface.Card}" />
-                <DockPanel Grid.Row="1" HorizontalAlignment="Center" Margin="2,8,2,2">
-                    <Ellipse x:Name="Mark" Width="13" Height="13" StrokeThickness="1" Margin="0,0,6,0"
-                             Stroke="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                    <TextBlock Text="{TemplateBinding Content}" TextWrapping="Wrap" TextAlignment="Center"
-                               VerticalAlignment="Center" />
-                </DockPanel>
+                <!-- 选中描边覆盖缩略图，切换时不参与图像或文字的测量。 -->
+                <Border x:Name="Frame" Grid.RowSpan="2" CornerRadius="11" BorderThickness="1"
+                        BorderBrush="{DynamicResource Brush.Border}" IsHitTestVisible="False" />
             </Grid>
             <ControlTemplate.Triggers>
+                <Trigger Property="Name" Value="LightOption">
+                    <Setter TargetName="ModeIcon" Property="Kind" Value="Sun" />
+                </Trigger>
+                <Trigger Property="Name" Value="DarkOption">
+                    <Setter TargetName="ModeIcon" Property="Kind" Value="Moon" />
+                </Trigger>
                 <Trigger Property="IsMouseOver" Value="True">
                     <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
                 </Trigger>
                 <Trigger Property="IsChecked" Value="True">
                     <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
                     <Setter TargetName="Frame" Property="BorderThickness" Value="2" />
-                    <Setter TargetName="Frame" Property="Margin" Value="0" />
-                    <Setter TargetName="Mark" Property="Stroke" Value="{DynamicResource Brush.AccentStrong}" />
-                    <Setter TargetName="Mark" Property="StrokeThickness" Value="4" />
+                    <Setter TargetName="Mark" Property="Visibility" Value="Visible" />
                     <Setter TargetName="Selected" Property="Opacity" Value="1" />
                     <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
                     <Setter Property="FontWeight" Value="SemiBold" />

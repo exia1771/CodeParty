@@ -7,7 +7,7 @@ namespace HarnessHub.Client.Views.Decisions;
 public partial class DecisionProjectRulesPanel : UserControl
 {
     private readonly Action<Window>? applyTitleBar;
-    private Window? editorWindow;
+    private DecisionRuleSetEditWindow? editorWindow;
     private Window? importWindow;
     private Window owner = null!;
 
@@ -43,18 +43,12 @@ public partial class DecisionProjectRulesPanel : UserControl
 
     private void ShowEditor(DecisionRuleSetEditorViewModel editor)
     {
-        if (editorWindow is not null)
+        if (editorWindow is null)
         {
-            Restore(editorWindow);
-            return;
+            editorWindow = new DecisionRuleSetEditWindow(editor);
+            editorWindow.Closed += (_, _) => editorWindow = null;
         }
-
-        var window = new DecisionRuleSetEditWindow(editor) { Owner = owner, ShowActivated = owner.ShowActivated };
-        window.SourceInitialized += (_, _) => applyTitleBar?.Invoke(window);
-        window.Closed += (_, _) => editorWindow = null;
-        editorWindow = window;
-        window.Show();
-        OwnedWindowFocus.ActivateAndFocus(window, owner);
+        editorWindow.Show(owner);
     }
 
     private void ShowImport(DecisionImportViewModel import)

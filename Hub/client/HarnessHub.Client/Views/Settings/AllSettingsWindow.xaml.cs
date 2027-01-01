@@ -1,18 +1,21 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Decisions;
 using HarnessHub.Client.ViewModels.Settings;
 using HarnessHub.Client.Views.Decisions;
+using HarnessHub.Client.Views.Shell;
+using HarnessHub.Client.Views.Chat;
 
 namespace HarnessHub.Client.Views.Settings;
 
 /// <summary>
 /// The independent "全部设置" window shares the main view model, so a
 /// change here applies at once; Esc closes it (or first clears the navigation search); Ctrl+F focuses the search.
-/// 角色管理、扩展与 Decision API open their edit windows from here.
+/// Editors and confirmations share the settings window and its popup layer.
 /// </summary>
 public partial class AllSettingsWindow : Window
 {
@@ -48,11 +51,7 @@ public partial class AllSettingsWindow : Window
     }
 
     private static WeakReference<Window>? pendingReturnFocus;
-    private readonly Action<Window> applyTitleBar;
     private readonly MainWindowViewModel viewModel;
-    private readonly Dictionary<RoleEditorViewModel, RoleEditWindow> roleWindows = [];
-    private readonly Dictionary<DecisionProviderEditorViewModel, DecisionProviderEditWindow> decisionProviderWindows = [];
-    private readonly Dictionary<DecisionRuleSetEditorViewModel, DecisionRuleSetEditWindow> decisionPresetWindows = [];
 
     internal static void SetPendingReturnFocusWindow(Window? target)
     {
@@ -68,17 +67,24 @@ public partial class AllSettingsWindow : Window
             : null;
     }
 
-    /// <param name="applyTitleBar">Themes a window's title bar (dark or light) once it has a handle.</param>
     public AllSettingsWindow(MainWindowViewModel viewModel, Action<Window> applyTitleBar)
     {
         InitializeComponent();
         AppLocalization.Current.SyncWindowLanguage(this);
-        this.applyTitleBar = applyTitleBar;
         this.viewModel = viewModel;
         DataContext = viewModel;
         SizeChanged += (_, _) => ApplyResponsiveLayout();
+        viewModel.AllSettings.PropertyChanged += OnCategoryChanged;
+        Closed += (_, _) => viewModel.AllSettings.PropertyChanged -= OnCategoryChanged;
         PreviewKeyDown += (_, e) =>
         {
+            if (PopupSurface.Find<PopupSurface>(this) is not null)
+            {
+                // Leave Escape to the foremost dropdown or form. Do not send shortcuts to the page behind it.
+                if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.F or Key.R) e.Handled = true;
+                return;
+            }
+
             // Ctrl+F 聚焦左栏搜索；搜索框有内容时 Esc 先清空搜索，否则关闭窗口。
             if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
             {
@@ -190,11 +196,7 @@ public partial class AllSettingsWindow : Window
                 return;
             }
 
-            if (decisionProviderWindows.Count > 0
-                || decisionPresetWindows.Count > 0
-                || OwnedWindows.OfType<WebsiteAccountEditorWindow>().Any(w => w.IsVisible)
-                || OwnedWindows.OfType<KeyVaultEntryEditorWindow>().Any(w => w.IsVisible))
-                return;
+            if (PopupSurface.Find<PopupSurface>(this) is not null) return;
             if (viewModel.AllSettings.IsDecisionProvidersCategory) _ = viewModel.AllSettings.DecisionProviders?.RefreshAsync();
             else if (viewModel.AllSettings.IsDecisionPresetsCategory) _ = viewModel.AllSettings.DecisionPresets?.RefreshAsync();
             else if (viewModel.AllSettings.IsProxyCategory) _ = viewModel.AllSettings.ServerProxy?.RefreshIfCleanAsync();
@@ -297,6 +299,18 @@ public partial class AllSettingsWindow : Window
     protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
+        if (e.Cancel) return;
+        if (PopupSurface.Find<PopupSurface>(this) is { } popup)
+        {
+            if (popup is BranchForm confirm) confirm.Cancel();
+            else popup.Close();
+            if (PopupSurface.Find<PopupSurface>(this) is not null)
+            {
+                e.Cancel = true;
+                return;
+            }
+        }
+
         if (viewModel.AllSettings.KeyVault is { } keyVault
             && (keyVault.Editor is { IsSaving: true } || keyVault.Websites.AccountEditor is { IsSaving: true }))
         {
@@ -311,99 +325,96 @@ public partial class AllSettingsWindow : Window
         }
     }
 
-    private void ShowDecisionProviderEditor(DecisionProviderEditorViewModel editor)
-    {
-        if (decisionProviderWindows.TryGetValue(editor, out var existing))
-        {
-            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
-            existing.Activate();
-            return;
-        }
+    private void ShowDecisionProviderEditor(DecisionProviderEditorViewModel editor) =>
+        ShowEditor(editor, () => new DecisionProviderEditWindow(editor));
 
-        var window = new DecisionProviderEditWindow(editor) { Owner = this };
-        window.SourceInitialized += (_, _) => applyTitleBar(window);
-        window.Closed += (_, _) =>
-        {
-            decisionProviderWindows.Remove(editor);
-        };
-        decisionProviderWindows[editor] = window;
-        window.Show();
-    }
+    private void ShowDecisionPresetEditor(DecisionRuleSetEditorViewModel editor) =>
+        ShowEditor(editor, () => new DecisionRuleSetEditWindow(editor));
 
-    private void ShowDecisionPresetEditor(DecisionRuleSetEditorViewModel editor)
-    {
-        if (decisionPresetWindows.TryGetValue(editor, out var existing))
-        {
-            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
-            existing.Activate();
-            return;
-        }
+    private void ShowRoleEditor(RoleEditorViewModel editor) =>
+        ShowEditor(editor, () => new RoleEditWindow(editor));
 
-        var window = new DecisionRuleSetEditWindow(editor) { Owner = this };
-        window.SourceInitialized += (_, _) => applyTitleBar(window);
-        window.Closed += (_, _) =>
-        {
-            decisionPresetWindows.Remove(editor);
-        };
-        decisionPresetWindows[editor] = window;
-        window.Show();
-    }
     private void ShowWebsiteAccountEditor()
     {
-        if (!IsLoaded
-            || DataContext is not MainWindowViewModel vm
-            || vm.AllSettings.KeyVault?.Websites is not { } websites) return;
-        if (OwnedWindows.OfType<WebsiteAccountEditorWindow>().FirstOrDefault() is { } existing)
-        {
-            OwnedWindowFocus.ActivateAndFocus(existing, this, existing.FocusDefaultField);
-            return;
-        }
-
-        var window = new WebsiteAccountEditorWindow(websites) { Owner = this };
-        window.SourceInitialized += (_, _) => applyTitleBar(window);
-        window.Show();
-        OwnedWindowFocus.ActivateAndFocus(window, this, window.FocusDefaultField);
+        if (viewModel.AllSettings.KeyVault?.Websites is { } websites)
+            ShowEditor(websites, () => new WebsiteAccountEditorWindow(websites));
     }
 
     private void ShowKeyVaultEntryEditor()
     {
-        if (!IsLoaded
-            || DataContext is not MainWindowViewModel vm
-            || vm.AllSettings.KeyVault is not { } keyVault) return;
-        if (OwnedWindows.OfType<KeyVaultEntryEditorWindow>().FirstOrDefault() is { } existing)
-        {
-            OwnedWindowFocus.ActivateAndFocus(existing, this, existing.FocusDefaultField);
-            return;
-        }
-
-        var window = new KeyVaultEntryEditorWindow(keyVault) { Owner = this };
-        window.SourceInitialized += (_, _) => applyTitleBar(window);
-        window.Show();
-        OwnedWindowFocus.ActivateAndFocus(window, this, window.FocusDefaultField);
+        if (viewModel.AllSettings.KeyVault is { } keyVault)
+            ShowEditor(keyVault, () => new KeyVaultEntryEditorWindow(keyVault));
     }
 
-    /// <summary>One window per role (and one for "新建角色"); asking again brings it to the front.</summary>
-    private void ShowRoleEditor(RoleEditorViewModel editor)
+    private void ShowEditor<T>(object model, Func<T> create) where T : SettingsEditorPopup
     {
-        if (roleWindows.TryGetValue(editor, out var existing))
+        if (!IsLoaded) return;
+        var open = PopupSurface.Find<T>(this);
+        if (open is not null && ReferenceEquals(open.DataContext, model))
         {
-            if (existing.WindowState == WindowState.Minimized)
-            {
-                existing.WindowState = WindowState.Normal;
-            }
-
-            existing.Activate();
+            open.Show(this);
             return;
         }
+        create().Show(this);
+    }
 
-        var window = new RoleEditWindow(editor) { Owner = this };
-        window.SourceInitialized += (_, _) => applyTitleBar(window);
-        window.Closed += (_, _) =>
+    private async void OnDelete(object sender, RoutedEventArgs e)
+    {
+        if (PopupSurface.Find<PopupSurface>(this) is not null || sender is not Button button) return;
+        var settings = viewModel.AllSettings;
+        switch (button.DataContext)
         {
-            roleWindows.Remove(editor);
-        };
-        roleWindows[editor] = window;
-        window.Show();
+            case RoleItem role when settings.Roles.Items.Contains(role):
+                await AskAsync(role.DeleteAccessibleName, Loc.T("Settings.0450"), role.DeleteCommand, role.CancelDeleteCommand,
+                    () => role.IsConfirmingDelete && settings.Roles.Items.Contains(role), role.DeleteAsync, () => role.Error);
+                break;
+            case DecisionProviderItem item when settings.DecisionProviders is { } providers && providers.Items.Contains(item):
+                await AskAsync(Loc.T("Settings.0104"), item.DeleteConfirmationText, item.DeleteCommand, item.CancelDeleteCommand,
+                    () => item.IsConfirmingDelete && providers.Items.Contains(item), () => providers.DeleteAsync(item), () => item.Error);
+                break;
+            case DecisionPresetItem preset when settings.DecisionPresets is { } presets && presets.Items.Contains(preset):
+                await AskAsync(Loc.T("Settings.0104"), preset.DeleteConfirmationText, preset.DeleteCommand, preset.CancelDeleteCommand,
+                    () => preset.IsConfirmingDelete && presets.Items.Contains(preset), () => presets.DeleteAsync(preset), () => preset.Error);
+                break;
+        }
+
+        // The first command only arms the row. Preserve its request key on retry and never
+        // submit a stale confirmation after a catalog refresh or a connection change.
+        async Task AskAsync(string title, string body, ICommand begin, ICommand cancel,
+            Func<bool> pending, Func<Task> submit, Func<string?> error)
+        {
+            if (!begin.CanExecute(null) || pending()) return;
+            begin.Execute(null);
+            if (!pending()) return;
+            try
+            {
+                await BranchForm.AskDeleteAsync(this, new ConfirmRequest(title, body, Loc.T("Settings.0104"), async () =>
+                {
+                    if (!pending() || !begin.CanExecute(null)) return null;
+                    await submit();
+                    return pending() ? error() : null;
+                }));
+            }
+            finally
+            {
+                if (cancel.CanExecute(null)) cancel.Execute(null);
+            }
+        }
+    }
+
+    private void OnCategoryChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(AllSettingsViewModel.Category)) ContentScroll.ScrollToTop();
+    }
+
+    private void ResetTextFonts(object sender, RoutedEventArgs e)
+    {
+        foreach (var font in viewModel.Settings.TextFonts)
+        {
+            font.Family = string.Empty;
+            font.ChineseFamily = string.Empty;
+            font.ResetSize.Execute(null);
+        }
     }
 
     private void ApplyResponsiveLayout()
@@ -411,14 +422,16 @@ public partial class AllSettingsWindow : Window
         var narrow = ActualWidth > 0 && ActualWidth < 680;
         NavColumn.Width = new GridLength(narrow ? 156 : 206);
         NavRail.Padding = narrow ? new Thickness(8, 10, 8, 12) : new Thickness(10, 12, 10, 14);
-        ContentScroll.Padding = narrow ? new Thickness(18, 10, 18, 16) : new Thickness(24, 12, 24, 24);
-        var selectorRowPadding = narrow ? new Thickness(9, 14, 9, 14) : new Thickness(18, 14, 18, 14);
-        AppearanceThemeRow.Padding = selectorRowPadding;
-        AppearanceLanguageRow.Padding = selectorRowPadding;
+        ContentScroll.Padding = narrow ? new Thickness(18, 14, 18, 16) : new Thickness(24, 18, 24, 24);
+        var stacked = ActualWidth < 750;
+        DockPanel.SetDock(LanguageHeading, stacked ? Dock.Top : Dock.Left);
+        LanguageHeading.Margin = stacked ? new Thickness(0, 0, 0, 8) : default;
+        LanguageSelectorGroup.Width = stacked ? double.NaN : 348;
+        LanguageSelectorGroup.HorizontalAlignment = stacked ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
         FontOptions.Tag = ActualWidth < 820;
         PasteLimits.Columns = ActualWidth < 800 ? 1 : 2;
         ServerIdentityCard.Tag = narrow;
-        System.Windows.Controls.DockPanel.SetDock(UpdateSourceSegment, narrow ? System.Windows.Controls.Dock.Bottom : System.Windows.Controls.Dock.Right);
+        DockPanel.SetDock(UpdateSourceSegment, narrow ? Dock.Bottom : Dock.Right);
         UpdateSourceSegment.Width = narrow ? double.NaN : 312;
         UpdateSourceSegment.HorizontalAlignment = narrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
         UpdateSourceSegment.Margin = narrow ? new Thickness(0, 6, 0, 0) : new Thickness(14, 0, 0, 0);

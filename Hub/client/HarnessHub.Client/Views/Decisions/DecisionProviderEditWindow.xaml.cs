@@ -1,28 +1,24 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
 using System.Windows.Navigation;
 using HarnessHub.Client.ViewModels.Decisions;
+using HarnessHub.Client.Views.Settings;
 
 namespace HarnessHub.Client.Views.Decisions;
 
 /// <summary>
-/// Provider create / edit window. Credential boxes are PasswordBoxes: each change is copied into its field's write-only
+/// Provider create / edit popup. Credential boxes are PasswordBoxes: each change is copied into its field's write-only
 /// draft and nothing is bound back; the boxes are emptied when the field asks (清除 / after save / on close).
 /// </summary>
-public partial class DecisionProviderEditWindow : Window
+public partial class DecisionProviderEditWindow : SettingsEditorPopup
 {
-    private readonly DecisionProviderEditorViewModel model;
     private readonly Dictionary<PasswordBox, Action> clearHandlers = [];
 
     public DecisionProviderEditWindow(DecisionProviderEditorViewModel model)
     {
         InitializeComponent();
-        this.model = model;
         DataContext = model;
-        Height = Math.Min(720, SystemParameters.WorkArea.Height - 48);
         Loaded += (_, _) => ProviderNameBox.Focus();
         model.CloseRequested += Close;
         Closing += (_, args) =>
@@ -34,23 +30,7 @@ public partial class DecisionProviderEditWindow : Window
             model.CloseRequested -= Close;
             model.Closed();
         };
-        PreviewKeyDown += (_, args) =>
-        {
-            if (args.Key == Key.Escape && args.OriginalSource is not ComboBox { IsDropDownOpen: true })
-            {
-                args.Handled = true;
-                Close();
-            }
-        };
     }
-
-    protected override void OnClosing(CancelEventArgs e)
-    {
-        base.OnClosing(e);
-        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
-    }
-
-    private void OnCancel(object sender, RoutedEventArgs args) => Close();
 
     private void OnSecretChanged(object sender, RoutedEventArgs args)
     {

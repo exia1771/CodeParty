@@ -1227,8 +1227,8 @@ internal static partial class SecondaryWindowsChecks
                 var identity = Box((StackPanel)view.FindName("MemberNameStatusGroup"));
                 var name = Box((TextBlock)view.FindName("MemberNameText"));
                 var state = Box(status);
-                Assert(Math.Abs(avatar.Width - 56) <= 0.5 && Math.Abs(avatar.Height - 56) <= 0.5,
-                    $"avatar size expected 56x56 ({avatar})");
+                Assert(Math.Abs(avatar.Width - 60) <= 0.5 && Math.Abs(avatar.Height - 60) <= 0.5,
+                    $"avatar size expected 60x60 ({avatar})");
                 Assert(identity.Left >= avatar.Right + 8 && identity.Right <= view.ActualWidth
                     && state.Right <= identity.Right + 0.5 && state.Top >= name.Bottom - 0.5,
                     $"name/status group overlaps avatar or extends outside card (group={identity}, avatar={avatar})");
@@ -1285,6 +1285,8 @@ internal static partial class SecondaryWindowsChecks
             Thread.Sleep(280);
             Drain();
             AssertCaption(window, "全部设置", "SettingsGear");
+            Assert(window.Template.FindName("MinimizeButton", window) is Button { IsVisible: true, IsEnabled: true },
+                "settings needs minimize even when hosted without a taskbar entry");
             Assert(!ContainsExactText((Border)window.FindName("NavRail"), "全部设置"),
                 "AllSettings still repeats its window title in the navigation rail");
             var readingSolid = (Brush)Application.Current.FindResource("Brush.Surface.ReadingSolid");

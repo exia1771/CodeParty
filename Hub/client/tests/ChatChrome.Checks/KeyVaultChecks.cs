@@ -15,6 +15,7 @@ using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.KeyVault;
 using HarnessHub.Client.Views.Preview;
 using HarnessHub.Client.Views.Settings;
+using HarnessHub.Client.Views.Shell;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Commands;
@@ -1308,8 +1309,8 @@ internal static class KeyVaultChecks
             ((IInvokeProvider)new ButtonAutomationPeer(rowEditButton).GetPattern(PatternInterface.Invoke)!).Invoke();
             WaitFor(() => keyVault.Websites.IsAccountEditorOpen && keyVault.Websites.AccountEditor?.DisplayName == "合成网站账号",
                 "clicking row edit icon button opened WebsiteAccountEditorWindow");
-            var rowEditDialog = window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Single();
-            rowEditDialog.Close();
+            var rowEditDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window, "Globe");
+            SettingsHeaderChecks.Invoke(SettingsEditorChecks.ActionButton(rowEditDialog, "CloseButton"));
             WaitFor(() => !keyVault.Websites.IsAccountEditorOpen, "closed row edit dialog");
 
             var addButton = (Button)websiteView.FindName("AddWebsiteAccountButton");
@@ -1317,16 +1318,16 @@ internal static class KeyVaultChecks
             var addPeer = new ButtonAutomationPeer(addButton);
             ((IInvokeProvider)addPeer.GetPattern(PatternInterface.Invoke)).Invoke();
             WaitFor(() => keyVault.Websites.IsAccountEditorOpen, "website account editor");
-            var websiteDialog = window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Single();
+            var websiteDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window, "Globe");
             WaitStable(websiteDialog);
-            Save(websiteDialog, screenshots, "key-vault-website-create.png");
+            Save(window, screenshots, "key-vault-website-create.png");
             var websiteEditor = keyVault.Websites.AccountEditor!;
             websiteEditor.Password = "retained-website-secret";
             keyVault.Websites.NewAccountCommand.Execute(null);
             Drain();
             Assert(ReferenceEquals(websiteEditor, keyVault.Websites.AccountEditor)
                 && websiteEditor.Password == "retained-website-secret"
-                && window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Count() == 1,
+                && ReferenceEquals(PopupSurface.Find<WebsiteAccountEditorWindow>(window), websiteDialog),
                 "a repeated website create replaced the open editor or lost its sensitive draft");
 
             SettingsUsabilityChecks.CheckHint(websiteDialog, "OriginHelp", "KeyVault.Website.Editor.OriginHelp");
@@ -1350,7 +1351,7 @@ internal static class KeyVaultChecks
                 && websiteEditor.CredentialRows[0].Password == "synthetic-password-01"
                 && websiteEditor.CredentialRows[1].Password == "synthetic-password-02",
                 "website multi-credential editor controls did not sync back to view-model");
-            Save(websiteDialog, screenshots, "key-vault-website-editor-multi.png");
+            Save(window, screenshots, "key-vault-website-editor-multi.png");
             WithPalette("Dark", () =>
             {
                 WaitStable(websiteDialog);
@@ -1361,14 +1362,14 @@ internal static class KeyVaultChecks
                     && pwdFrame.Background is SolidColorBrush pwdBrush
                     && Luminance(pwdBrush) < 0.25,
                     "WebsiteAccountEditorWindow inputs did not adapt to Dark theme surface");
-                Save(websiteDialog, screenshots, "key-vault-website-editor-multi-dark.png");
+                Save(window, screenshots, "key-vault-website-editor-multi-dark.png");
             });
 
             navKeyVaultCredentials.IsChecked = true;
             Drain();
             WaitFor(() => keyVault.ShowCredentialsSection && keyVault.Entries.Count == 1,
                 "other credentials section");
-            Assert(keyVault.Websites.AccountEditor is null && !websiteDialog.IsVisible,
+            Assert(keyVault.Websites.AccountEditor is null && !websiteDialog.IsOpen && passwordBoxes.All(box => box.Password.Length == 0),
                 "switching to other credentials did not clear the website account draft or close its dialog");
             WaitStable(panel);
             Assert(!Descendants<WebsiteAccountsView>(panel).Any(view => view.IsVisible)
@@ -1383,25 +1384,26 @@ internal static class KeyVaultChecks
 
             keyVault.NewEntryCommand.Execute(null);
             Assert(keyVault.Editor is not null, "the other credentials editor did not open");
-            var credentialDialog = window.OwnedWindows.OfType<KeyVaultEntryEditorWindow>().Single();
+            var credentialDialog = SettingsEditorChecks.Require<KeyVaultEntryEditorWindow>(window, "Key");
             WaitStable(credentialDialog);
             SettingsUsabilityChecks.CheckHint(credentialDialog, "PurposeHelp", "KeyVault.PurposeLengthHint");
-            Save(credentialDialog, screenshots, "key-vault-token-create.png");
+            Save(window, screenshots, "key-vault-token-create.png");
             var kind = Descendants<ComboBox>(credentialDialog).Single();
             Assert(Math.Abs(kind.ActualHeight - ((TextBox)credentialDialog.FindName("DisplayNameBox")).ActualHeight) <= 1,
                 "credential name and kind must have matching field heights");
             SettingsUsabilityChecks.CheckJoinedPicker(kind, screenshots, "credential-kind-drop.png");
             var credentialEditor = keyVault.Editor!;
-            credentialEditor.Token = "retained-token-secret";
+            var tokenBox = (PasswordBox)credentialDialog.FindName("TokenBox");
+            tokenBox.Password = "retained-token-secret";
             keyVault.NewEntryCommand.Execute(null);
             Drain();
             Assert(ReferenceEquals(credentialEditor, keyVault.Editor)
                 && credentialEditor.Token == "retained-token-secret"
-                && window.OwnedWindows.OfType<KeyVaultEntryEditorWindow>().Count() == 1,
+                && ReferenceEquals(PopupSurface.Find<KeyVaultEntryEditorWindow>(window), credentialDialog),
                 "a repeated credential create replaced the open editor or lost its sensitive draft");
             navKeyVaultWebsite.IsChecked = true;
             Drain();
-            Assert(keyVault.Editor is null && !credentialDialog.IsVisible,
+            Assert(keyVault.Editor is null && !credentialDialog.IsOpen && tokenBox.Password.Length == 0,
                 "switching back to website accounts did not clear the credential draft or close its dialog");
 
             SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: false);
@@ -1421,7 +1423,7 @@ internal static class KeyVaultChecks
                 "website capability restore");
 
             keyVault.Websites.NewAccountCommand.Execute(null);
-            var capabilityDialog = window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Single();
+            var capabilityDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window, "Globe");
             keyVault.Websites.AccountEditor!.Password = "capability-close-secret";
             SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: false);
             settings.OnConnectionChanged();
@@ -1434,7 +1436,7 @@ internal static class KeyVaultChecks
             keyVault.Websites.NewAccountCommand.Execute(null);
             var closingWebsiteEditor = keyVault.Websites.AccountEditor!;
             closingWebsiteEditor.Password = "synthetic-settings-secret-2";
-            var closingWebsiteDialog = window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Single();
+            var closingWebsiteDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window, "Globe");
             closingWebsiteEditor.IsSaving = true;
             closingWebsiteDialog.Close();
             Drain();
@@ -1831,7 +1833,7 @@ internal static class KeyVaultChecks
             // Open WebsiteAccountEditorWindow while KeyVaultDeviceBindings=true and confirm obsolete LoginNotConnected caption stays hidden.
             keyVault.Websites.NewAccountCommand.Execute(null);
             WaitFor(() => keyVault.Websites.IsAccountEditorOpen, "website account editor open");
-            var editorDialog = window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Single();
+            var editorDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window, "Globe");
             WaitStable(editorDialog);
             Assert(!HasVisibleText(editorDialog, "网页登录尚未接通；当前仅管理账号、授权与使用记录，不执行自动登录。"),
                 "WebsiteAccountEditorWindow kept obsolete LoginNotConnected note when KeyVaultDeviceBindings was enabled");
@@ -1847,7 +1849,7 @@ internal static class KeyVaultChecks
                 "KeyVaultDeviceBindings downgrade refresh");
             keyVault.Websites.NewAccountCommand.Execute(null);
             WaitFor(() => keyVault.Websites.IsAccountEditorOpen, "website account editor reopened after downgrade");
-            var downgradedDialog = window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Single();
+            var downgradedDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window, "Globe");
             WaitStable(downgradedDialog);
             Assert(HasVisibleText(downgradedDialog, "网页登录尚未接通；当前仅管理账号、授权与使用记录，不执行自动登录。"),
                 "LoginNotConnected caption did not return inside WebsiteAccountEditorWindow when KeyVaultDeviceBindings became unsupported");

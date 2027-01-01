@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
+using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.KeyVault;
+using HarnessHub.Client.Views.Chat;
 
 namespace HarnessHub.Client.Views.Settings;
 
@@ -28,20 +30,21 @@ public partial class WebsiteAccountsView : UserControl
     {
         model?.ClearSensitiveDraft();
         Detach();
-        model = args.NewValue as KeyVaultWebsiteViewModel;
-        AttachConfirm();
+        if (IsLoaded) AttachConfirm();
     }
 
     private void AttachConfirm()
     {
-        if (model is not null && model.ConfirmDelete is null)
-        {
-            model.ConfirmDelete = request => Shell.ConfirmWindow.AskAsync(Window.GetWindow(this), request);
-        }
+        model = DataContext as KeyVaultWebsiteViewModel;
+        if (model is not null) model.ConfirmDelete ??= AskDeleteAsync;
     }
+
+    private Task<bool> AskDeleteAsync(ConfirmRequest request) =>
+        BranchForm.AskDeleteAsync(Window.GetWindow(this), request);
 
     private void Detach()
     {
+        if (model is not null && model.ConfirmDelete == AskDeleteAsync) model.ConfirmDelete = null;
         model = null;
     }
 }

@@ -8,33 +8,35 @@
         <Style x:Key="Preset" TargetType="Button">
             <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="MinHeight" Value="34" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
             <Setter Property="FocusVisualStyle" Value="{DynamicResource FocusRing}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Fill" Margin="2,1" Padding="8,3" Background="Transparent" CornerRadius="6">
+                        <Border x:Name="Fill" Margin="2,1" Padding="7,6" Background="Transparent" CornerRadius="8"
+                                BorderThickness="1" BorderBrush="Transparent">
                             <Grid>
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                <controls:HubIcon x:Name="SelectedCheck" Kind="Check" Width="12" Height="12"
-                                                  HorizontalAlignment="Right" Visibility="Collapsed"
+                                <ContentPresenter Margin="16,0" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <controls:HubIcon x:Name="SelectedCheck" Kind="Check" Width="16" Height="16"
+                                                  HorizontalAlignment="Right" Visibility="Hidden"
                                                   Foreground="{DynamicResource Brush.AccentStrong}" />
                             </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                            </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Hover}" />
                             </Trigger>
                             <Trigger Property="Tag" Value="True">
                                 <Setter TargetName="SelectedCheck" Property="Visibility" Value="Visible" />
                                 <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                <Setter TargetName="Fill" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
                                 <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
                                 <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Fill" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -43,7 +45,7 @@
         </Style>
     </UserControl.Resources>
     <Grid>
-        <Border x:Name="Frame" MinHeight="34" BorderThickness="1" Background="{DynamicResource Brush.Surface.Card}">
+        <Border x:Name="Frame" MinHeight="38" BorderThickness="1" Background="{DynamicResource Brush.Surface.Card}">
             <Border.Style>
                 <Style TargetType="Border">
                     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
@@ -100,7 +102,7 @@
         </Border>
         <Popup x:Name="SizePopup" PlacementTarget="{Binding ElementName=Frame}" Placement="Bottom" StaysOpen="False"
                AllowsTransparency="True" PopupAnimation="None" Opened="OnOpened">
-            <Border x:Name="PanelBody" Width="{Binding ActualWidth, ElementName=Frame}"
+            <Border x:Name="PanelBody" Width="{Binding ActualWidth, ElementName=Frame}" Cursor="Arrow"
                     Background="{DynamicResource Brush.Surface.Card}" Padding="2" BorderBrush="{DynamicResource Brush.Border}"
                     PreviewKeyDown="OnPanelKeyDown" KeyboardNavigation.DirectionalNavigation="Cycle">
                 <Border.Style>

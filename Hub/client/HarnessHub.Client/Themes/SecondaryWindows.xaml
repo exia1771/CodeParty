@@ -576,6 +576,14 @@
                             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
                             <Setter Property="Cursor" Value="Arrow" />
                         </MultiTrigger>
+                        <!-- 保留字体预览的行高，搜索时换成界面字体也不挤动下一行。 -->
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="controls:ComboBoxFilter.IsFontPicker" Value="True" />
+                                <Condition Property="IsDropDownOpen" Value="True" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="ContentSite" Property="Visibility" Value="Hidden" />
+                        </MultiTrigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.55" />
                         </Trigger>
@@ -593,45 +601,48 @@
         </Style.Triggers>
     </Style>
 
-    <!-- Friend selectors share the native ComboBox keyboard and popup behavior. -->
+    <!-- 好友和设置共用选项模板。保留勾选位置，键盘移动或改选时文字不偏移。 -->
+    <ControlTemplate x:Key="PickerOption" TargetType="ComboBoxItem">
+        <Border x:Name="Row" CornerRadius="8" Margin="2,1" Padding="{TemplateBinding Padding}"
+                Background="{TemplateBinding Background}" BorderThickness="1" BorderBrush="Transparent">
+            <DockPanel>
+                <controls:HubIcon x:Name="SelectedCheck" DockPanel.Dock="Right" Kind="Check" Width="16" Height="16"
+                                  Margin="10,0,0,0" Visibility="Hidden" Foreground="{DynamicResource Brush.AccentStrong}" />
+                <ContentPresenter VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}" />
+            </DockPanel>
+        </Border>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                <Setter TargetName="SelectedCheck" Property="Visibility" Value="Visible" />
+                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+            </Trigger>
+            <Trigger Property="IsHighlighted" Value="True">
+                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
+            </Trigger>
+            <Trigger Property="controls:ComboBoxFilter.IsCandidate" Value="True">
+                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
+            </Trigger>
+            <MultiTrigger>
+                <MultiTrigger.Conditions>
+                    <Condition Property="IsMouseOver" Value="True" />
+                    <Condition Property="IsSelected" Value="False" />
+                    <Condition Property="IsEnabled" Value="True" />
+                </MultiTrigger.Conditions>
+                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Hover}" />
+            </MultiTrigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Cursor" Value="Arrow" />
+                <Setter Property="Opacity" Value=".48" />
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
     <Style x:Key="FriendsComboBoxItem" TargetType="ComboBoxItem" BasedOn="{StaticResource Secondary.ComboBoxItem}">
+        <Setter Property="Background" Value="Transparent" />
         <Setter Property="Padding" Value="10,7" />
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="ComboBoxItem">
-                    <Border Name="Face" CornerRadius="8" Margin="2,1" Padding="{TemplateBinding Padding}"
-                            Background="Transparent" BorderThickness="1" BorderBrush="Transparent">
-                        <DockPanel>
-                            <controls:HubIcon x:Name="SelectedMark" DockPanel.Dock="Right" Kind="Check" Width="16" Height="16"
-                                              Margin="10,0,0,0" Visibility="Hidden" Foreground="{DynamicResource Brush.AccentStrong}" />
-                            <ContentPresenter VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}" />
-                        </DockPanel>
-                    </Border>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsSelected" Value="True">
-                            <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                            <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
-                            <Setter TargetName="SelectedMark" Property="Visibility" Value="Visible" />
-                            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-                            <Setter Property="FontWeight" Value="SemiBold" />
-                        </Trigger>
-                        <Trigger Property="IsHighlighted" Value="True">
-                            <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
-                        </Trigger>
-                        <MultiTrigger>
-                            <MultiTrigger.Conditions>
-                                <Condition Property="IsMouseOver" Value="True" />
-                                <Condition Property="IsSelected" Value="False" />
-                            </MultiTrigger.Conditions>
-                            <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                        </MultiTrigger>
-                        <Trigger Property="IsEnabled" Value="False">
-                            <Setter Property="Opacity" Value=".48" />
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
+        <Setter Property="Template" Value="{StaticResource PickerOption}" />
     </Style>
     <Style x:Key="FriendsComboBox" TargetType="ComboBox" BasedOn="{StaticResource Secondary.ComboBox}">
         <Setter Property="MinHeight" Value="38" />
@@ -651,7 +662,21 @@
         </Setter>
     </Style>
 
-    <Style x:Key="Settings.ComboBox" TargetType="ComboBox" BasedOn="{StaticResource Secondary.ComboBox}">
+    <Style x:Key="Settings.ComboBoxItem" TargetType="ComboBoxItem" BasedOn="{StaticResource Secondary.ComboBoxItem}">
+        <Setter Property="Template" Value="{StaticResource PickerOption}" />
+        <Setter Property="Padding" Value="7,7" />
+        <Style.Triggers>
+            <MultiTrigger>
+                <MultiTrigger.Conditions>
+                    <Condition Property="IsHighlighted" Value="True" />
+                    <Condition Property="IsEnabled" Value="True" />
+                </MultiTrigger.Conditions>
+                <Setter Property="Background" Value="{DynamicResource Brush.Hover}" />
+            </MultiTrigger>
+        </Style.Triggers>
+    </Style>
+    <Style x:Key="Settings.ComboBox" TargetType="ComboBox" BasedOn="{StaticResource FriendsComboBox}">
+        <Setter Property="ItemContainerStyle" Value="{StaticResource Settings.ComboBoxItem}" />
         <Setter Property="controls:PickerDropDown.IsJoined" Value="True" />
         <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
         <Setter Property="FontSize" Value="{DynamicResource Size.MenuBody}" />
@@ -709,6 +734,11 @@
                 <Setter Property="Visibility" Value="Collapsed" />
             </MultiDataTrigger>
         </Style.Triggers>
+    </Style>
+
+    <Style x:Key="Settings.FontOption" TargetType="ComboBoxItem" BasedOn="{StaticResource Searchable.ComboBoxItem}">
+        <Setter Property="Template" Value="{StaticResource PickerOption}" />
+        <Setter Property="Padding" Value="8,6" />
     </Style>
 
     <Style x:Key="Searchable.ComboBox" TargetType="ComboBox" BasedOn="{StaticResource Settings.ComboBox}">

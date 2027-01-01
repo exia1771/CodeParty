@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -6,20 +5,17 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.ViewModels.Decisions;
+using HarnessHub.Client.Views.Settings;
 
 namespace HarnessHub.Client.Views.Decisions;
 
-/// <summary>The rule-set edit window shared by named presets and a group's own rules.</summary>
-public partial class DecisionRuleSetEditWindow : Window
+/// <summary>The rule-set editor shared by named presets and a group's own rules.</summary>
+public partial class DecisionRuleSetEditWindow : SettingsEditorPopup
 {
-    private readonly DecisionRuleSetEditorViewModel model;
-
     public DecisionRuleSetEditWindow(DecisionRuleSetEditorViewModel model)
     {
         InitializeComponent();
-        this.model = model;
         DataContext = model;
-        Height = Math.Min(640, SystemParameters.WorkArea.Height - 48);
         Loaded += (_, _) =>
         {
             if (model.HasName) PresetNameBox.Focus();
@@ -37,30 +33,7 @@ public partial class DecisionRuleSetEditWindow : Window
             model.RowAdded -= OnRowAdded;
             model.Closed();
         };
-        PreviewKeyDown += (_, args) =>
-        {
-            if (args.Key == Key.Escape)
-            {
-                if (FindAncestor<ComboBox>(Keyboard.FocusedElement as DependencyObject) is { IsDropDownOpen: true } combo)
-                {
-                    combo.IsDropDownOpen = false;
-                    args.Handled = true;
-                    return;
-                }
-
-                args.Handled = true;
-                Close();
-            }
-        };
     }
-
-    protected override void OnClosing(CancelEventArgs e)
-    {
-        base.OnClosing(e);
-        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
-    }
-
-    private void OnCancel(object sender, RoutedEventArgs args) => Close();
 
     private void OnTaskResizeDragDelta(object sender, DragDeltaEventArgs args)
     {

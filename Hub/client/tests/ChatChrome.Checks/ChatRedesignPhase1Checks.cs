@@ -3105,7 +3105,15 @@ internal static class ChatRedesignPhase1Checks
     {
         var shell = fixture.Shell;
         var settings = shell.Settings;
-        var body = Descendants<SelectableMessage>(fixture.ChatView).First(item => item.Name == "BodyText" && item.IsVisible);
+        // Font changes remeasure the virtualized timeline. Verify every currently displayed
+        // message rather than retaining a recycled row from before the resize.
+        SelectableMessage[] VisibleBodies()
+        {
+            var rows = Descendants<SelectableMessage>(fixture.ChatView)
+                .Where(item => item.Name == "BodyText" && item.IsVisible).ToArray();
+            Assert(rows.Length > 0, "font changes left the chat without visible messages");
+            return rows;
+        }
         shell.AllSettings.Category = SettingsCategory.Appearance;
         var window = new HarnessHub.Client.Views.Settings.AllSettingsWindow(shell, _ => { })
             { ShowActivated = true, ShowInTaskbar = false };
@@ -3144,7 +3152,7 @@ internal static class ChatRedesignPhase1Checks
             pickers[0].SelectedItem = "Consolas";
             Drain();
             Assert(nav.FontSize == 15 && nav.FontFamily.FamilyMaps[0].Target == ((FontFamily)window.FindResource("Font.Ui")).Source
-                && body.FontSize == 14.5 && settings.TimelineFont.Size == 13, "English font changed another preference");
+                && VisibleBodies().All(body => body.FontSize == 14.5) && settings.TimelineFont.Size == 13, "English font changed another preference");
             chinese[0].SelectedItem = han;
             chinese[1].SelectedItem = han;
             chinese[2].SelectedItem = han;
@@ -3155,14 +3163,15 @@ internal static class ChatRedesignPhase1Checks
             SelectSize(2, 14);
             pickers[2].SelectedItem = "Consolas";
             Drain();
-            CheckMixedFont(body.Document.FontFamily, han, "Arial");
+            var visible = VisibleBodies();
+            foreach (var body in visible) CheckMixedFont(body.Document.FontFamily, han, "Arial");
             CheckMixedFont((FontFamily)window.FindResource("Font.TimelineBody"), han, "Consolas");
-            Assert(body.FontSize == 16 && ReferenceEquals(body.Document.FontFamily, body.FontFamily) && body.LineHeight >= 25
+            Assert(visible.All(body => body.FontSize == 16 && ReferenceEquals(body.Document.FontFamily, body.FontFamily) && body.LineHeight >= 25)
                 && settings.TimelineFont.Size == 14 && nav.FontSize == 15, "font choices were coupled or stale");
             Assert(Equals(code, window.FindResource("Font.Code")), "a font switch replaced the code font");
             Phase1MainWindowFixture.SaveElement(window, output, "fonts-independent.png");
             SelectSize(1, 14.5);
-            Assert(body.FontSize == 14.5 && settings.ChatFont.Size == 14.5 && nav.FontSize == 15
+            Assert(VisibleBodies().All(body => body.FontSize == 14.5) && settings.ChatFont.Size == 14.5 && nav.FontSize == 15
                 && settings.TimelineFont.Size == 14, "restoring the chat default must update only the message body");
             window.Width = 560;
             Drain();
@@ -3174,12 +3183,14 @@ internal static class ChatRedesignPhase1Checks
                     "appearance should not expose the removed reset action");
                 font.ResetSize.Execute(null);
                 Assert(font.Family.Length > 0 && font.ChineseFamily == han, "size reset cleared a font selection");
-                font.ChineseFamily = string.Empty;
-                font.Family = string.Empty;
             }
-            Drain();
-            Assert(body.FontSize == 14.5 && nav.FontSize == 13 && settings.TimelineFont.Size == 13,
-                "the three sizes did not reset independently");
+            settings.MenuFont.Size = 15;
+            settings.ChatFont.Size = 16;
+            settings.TimelineFont.Size = 14;
+            SettingsHeaderChecks.Invoke((Button)window.FindName("ResetFonts"));
+            Assert(VisibleBodies().All(body => body.FontSize == 14.5) && nav.FontSize == 13 && settings.TimelineFont.Size == 13
+                && settings.TextFonts.All(font => font.Family.Length == 0 && font.ChineseFamily.Length == 0),
+                "reset fonts did not restore all sizes and language choices");
         }
         finally { window.Close(); Drain(); }
     }

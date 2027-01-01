@@ -1,13 +1,12 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
 using System.Windows.Media;
 using HarnessHub.Client.ViewModels.KeyVault;
 
 namespace HarnessHub.Client.Views.Settings;
 
-public partial class WebsiteAccountEditorWindow : Window
+public partial class WebsiteAccountEditorWindow : SettingsEditorPopup
 {
     private readonly KeyVaultWebsiteViewModel model;
 
@@ -15,10 +14,10 @@ public partial class WebsiteAccountEditorWindow : Window
     {
         this.model = model;
         InitializeComponent();
-        ShowActivated = true;
         DataContext = model;
         model.PropertyChanged += OnModelChanged;
-        PreviewKeyDown += OnWindowPreviewKeyDown;
+        Loaded += (_, _) => FocusDefaultField();
+        Closing += (_, args) => args.Cancel = model.AccountEditor is { IsSaving: true };
         Closed += OnClosed;
     }
 
@@ -45,48 +44,8 @@ public partial class WebsiteAccountEditorWindow : Window
         }
     }
 
-    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key != Key.Escape) return;
-        for (var current = e.OriginalSource as DependencyObject; current is not null; current = VisualTreeHelper.GetParent(current))
-        {
-            if (current is ComboBox { IsDropDownOpen: true } comboBox)
-            {
-                comboBox.IsDropDownOpen = false;
-                e.Handled = true;
-                return;
-            }
-        }
-
-        if (model.AccountEditor is { IsSaving: true })
-        {
-            e.Handled = true;
-            return;
-        }
-
-        e.Handled = true;
-        if (model.CancelAccountCommand.CanExecute(null))
-            model.CancelAccountCommand.Execute(null);
-        else
-            Close();
-    }
-
-    protected override void OnClosing(CancelEventArgs e)
-    {
-        base.OnClosing(e);
-        if (model.AccountEditor is { IsSaving: true })
-        {
-            e.Cancel = true;
-            return;
-        }
-
-        ClearPasswordBoxes(this);
-        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
-    }
-
     private void OnClosed(object? sender, EventArgs args)
     {
-        PreviewKeyDown -= OnWindowPreviewKeyDown;
         model.PropertyChanged -= OnModelChanged;
         ClearPasswordBoxes(this);
         model.ClearSensitiveDraft();

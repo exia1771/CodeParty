@@ -15,7 +15,7 @@ namespace HarnessHub.Client.ViewModels;
 
 /// <summary>
 /// "全部设置 → 角色管理" (docs/contracts/team-roles.md): the team's roles shown as cards that expand
-/// on their own. Editing and creating happen in a separate window (<see cref="RoleEditorViewModel"/>),
+/// on their own. Editing and creating use an in-window form (<see cref="RoleEditorViewModel"/>),
 /// one per role. Assigning a role copies its prompt onto the friend for future new sessions, so any
 /// role can be edited or deleted directly without blocking on active friends.
 /// </summary>
@@ -49,7 +49,7 @@ public sealed class RoleManagementViewModel : ObservableObject
     public Func<Task>? RolesChanged { get; set; }
 
     /// <summary>
-    /// The view opens a window for this editor, or brings its window to the front when it is already
+    /// The view opens a form for this editor or focuses its existing form when already
     /// open: each role (and "新建角色") has at most one editor at a time.
     /// </summary>
     public event Action<RoleEditorViewModel>? EditorRequested;
@@ -559,7 +559,7 @@ public sealed class RoleItem : ObservableObject
         }
     }
 
-    private async Task DeleteAsync()
+    internal async Task DeleteAsync()
     {
         if (!IsConfirmingDelete)
         {

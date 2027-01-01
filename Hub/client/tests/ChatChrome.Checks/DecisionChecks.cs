@@ -377,7 +377,7 @@ internal static class DecisionChecks
             Until(() => f.PresetReads >= 1 && !f.Main.AllSettings.DecisionPresets!.IsLoading);
 
             f.Main.AllSettings.DecisionPresets!.NewCommand.Execute(null);
-            var editWindow = settingsWindow.OwnedWindows.OfType<DecisionRuleSetEditWindow>().Single();
+            var editWindow = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(settingsWindow, "List");
             var editor = (DecisionRuleSetEditorViewModel)editWindow.DataContext;
             Drain();
             editWindow.UpdateLayout();
@@ -423,7 +423,7 @@ internal static class DecisionChecks
             grip.RaiseEvent(new DragDeltaEventArgs(0, -1000) { RoutedEvent = Thumb.DragDeltaEvent });
             Drain();
             Assert(Math.Abs(firstTask.ActualHeight - 32) <= 1, "dragging up must clamp at one line");
-            Save(editWindow, screenshots, "decision-preset-vertical-empty.png");
+            Save(settingsWindow, screenshots, "decision-preset-vertical-empty.png");
 
             // Fill multiline task + free text + second free text + explicit dropdown pick.
             editor.Name = "自由文本与多行预设";
@@ -431,7 +431,7 @@ internal static class DecisionChecks
             editor.Rows[0].AgentInputText = "外部视觉顾问";
             grip.RaiseEvent(new DragDeltaEventArgs(0, 44) { RoutedEvent = Thumb.DragDeltaEvent });
             Drain();
-            Save(editWindow, screenshots, "decision-preset-vertical-filled.png");
+            Save(settingsWindow, screenshots, "decision-preset-vertical-filled.png");
             editor.AddRowCommand.Execute(null);
             Drain();
             editor.Rows[1].TaskText = "安全审计与依赖检查";
@@ -444,20 +444,32 @@ internal static class DecisionChecks
 
             // Verify stacked fields at default width (Light), narrow MinWidth (Light), and Dark theme.
             AssertRowLayout("light-default");
-            Save(editWindow, screenshots, "decision-preset-multiline-light.png");
+            Save(settingsWindow, screenshots, "decision-preset-multiline-light.png");
 
-            var savedWidth = editWindow.Width;
-            editWindow.Width = editWindow.MinWidth;
+            var savedWidth = settingsWindow.Width;
+            var savedHeight = settingsWindow.Height;
+            settingsWindow.Width = 560;
+            settingsWindow.Height = 480;
             Drain();
             AssertRowLayout("light-narrow");
-            editWindow.Width = savedWidth;
+            SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(settingsWindow, "List");
+            var scroll = (ScrollViewer)editWindow.FindName("RulesScroll");
+            Assert(scroll.ScrollableHeight > 0 && scroll.ViewportHeight > 0, "the rule list should scroll in a 560x480 owner");
+            scroll.ScrollToBottom();
+            Drain();
+            Assert(scroll.VerticalOffset > 0 && SettingsEditorChecks.ActionButton(editWindow, "SaveButton").IsEnabled,
+                "scrolling the rule list must retain the save action");
+            Save(settingsWindow, screenshots, "decision-preset-narrow.png");
+            scroll.ScrollToTop();
+            settingsWindow.Width = savedWidth;
+            settingsWindow.Height = savedHeight;
             Drain();
 
-            var appearance = new AppearanceManager(editWindow);
+            var appearance = new AppearanceManager(settingsWindow);
             appearance.Apply(ThemeChoice.Dark, false, false);
             Drain();
             AssertRowLayout("dark-default");
-            Save(editWindow, screenshots, "decision-preset-multiline-dark.png");
+            Save(settingsWindow, screenshots, "decision-preset-multiline-dark.png");
             appearance.Apply(ThemeChoice.Light, false, false);
             Drain();
 
@@ -485,12 +497,12 @@ internal static class DecisionChecks
             Assert(!textRect.IsEmpty && textRect.Height >= editable.FontSize && caretRect.Height >= editable.FontSize
                 && host.ViewportHeight >= editable.FontSize && textRect.Bottom <= editable.ActualHeight,
                 $"friend input text/caret clipped: text={textRect}, caret={caretRect}, viewport={host.ViewportHeight:F1}");
-            Save(editWindow, screenshots, "decision-preset-focused-typing.png");
+            Save(settingsWindow, screenshots, "decision-preset-focused-typing.png");
             var escapeArgs = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editWindow)!, 0, Key.Escape)
             {
                 RoutedEvent = UIElement.PreviewKeyDownEvent
             };
-            editWindow.RaiseEvent(escapeArgs);
+            editable.RaiseEvent(escapeArgs);
             Drain();
             Assert(!firstFriendBox.IsDropDownOpen && editWindow.IsVisible,
                 "Esc with open suggestion dropdown closed the window instead of collapsing the dropdown");
@@ -529,8 +541,8 @@ internal static class DecisionChecks
 
             var presetItem = f.Main.AllSettings.DecisionPresets.Items.Single();
             presetItem.EditCommand.Execute(null);
-            Until(() => settingsWindow.OwnedWindows.OfType<DecisionRuleSetEditWindow>().Count() == 1);
-            var reopenWin = settingsWindow.OwnedWindows.OfType<DecisionRuleSetEditWindow>().Single();
+            Until(() => PopupSurface.Find<DecisionRuleSetEditWindow>(settingsWindow) is not null);
+            var reopenWin = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(settingsWindow, "List");
             var reopenEditor = (DecisionRuleSetEditorViewModel)reopenWin.DataContext;
             Assert(reopenEditor.Rows.Count == 3
                 && reopenEditor.Rows[0].SelectedAgent is null && reopenEditor.Rows[0].AgentInputText == "外部视觉顾问"
@@ -570,15 +582,16 @@ internal static class DecisionChecks
                     return Task.CompletedTask;
                 },
                 allowFreeTextTarget: false);
-            var legacyWindow = new DecisionRuleSetEditWindow(editor) { ShowInTaskbar = false };
-            legacyWindow.Show();
-            Drain();
+            var legacyOwner = new Window { Width = 720, Height = 620, ShowInTaskbar = false };
+            legacyOwner.Show();
+            new DecisionRuleSetEditWindow(editor).Show(legacyOwner);
+            var legacyWindow = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(legacyOwner, "List");
             var legacyRows = (ItemsControl)legacyWindow.FindName("RuleRows");
             Assert(!Descendants<ComboBox>(legacyRows).Any(), "legacy Hub must not render a dropdown or suggestion popup");
             var legacyInput = Descendants<TextBox>(legacyRows).Single(b => b.Name == "LegacyFriendBox");
             Assert(legacyInput.IsVisible && ((TextBlock)legacyWindow.FindName("CandidateNoteText")).Text.Contains("不支持自由文本"),
                 "legacy Hub must display a text field and the explicit unsupported-service note");
-            Save(legacyWindow, screenshots, "decision-preset-vertical-legacy.png");
+            Save(legacyOwner, screenshots, "decision-preset-vertical-legacy.png");
             editor.Rows[0].TaskText = "未匹配任务";
             editor.Rows[0].AgentInputText = "不存在的人";
             editor.SaveCommand.Execute(null);
@@ -589,7 +602,8 @@ internal static class DecisionChecks
             editor.Rows[0].AgentInputText = "好友甲";
             editor.SaveCommand.Execute(null);
             Drain();
-            Assert(editor.Error is null, $"unique available name on old Hub should resolve locally without target_text: {editor.Error}");
+            Assert(editor.Error is null && !legacyWindow.IsOpen, $"unique available name on old Hub should resolve locally without target_text: {editor.Error}");
+            legacyOwner.Close();
         }
     }
 
@@ -613,15 +627,15 @@ internal static class DecisionChecks
         Invoke((Button)window.FindName("NewDecisionProvider"));
         var picker = (FrameworkElement)window.FindName("DecisionProviderTypePicker");
         Until(() => picker.IsVisible && vm.IsChoosingType);
-        Assert(!window.OwnedWindows.OfType<DecisionProviderEditWindow>().Any(), "New bypassed the provider type picker");
+        Assert(PopupSurface.Find<DecisionProviderEditWindow>(window) is null, "New bypassed the provider type picker");
         var typeList = (ItemsControl)window.FindName("DecisionProviderTypeList");
         Assert(typeList.Items.Count == 2 && vm.ProviderTypes.Count == 2, "provider type picker is not driven by the returned catalog");
         window.UpdateLayout();
         Save(window, screenshots, "settings-provider-type-picker.png");
         var choice = Descendants<Button>(typeList).Single(button => button.CommandParameter is DecisionProviderTypeView type && type.TypeKey == "synthetic_alternate");
         Invoke(choice);
-        Until(() => window.OwnedWindows.OfType<DecisionProviderEditWindow>().Count() == 1);
-        var editorWindow = window.OwnedWindows.OfType<DecisionProviderEditWindow>().Single();
+        Until(() => PopupSurface.Find<DecisionProviderEditWindow>(window) is not null);
+        var editorWindow = SettingsEditorChecks.Require<DecisionProviderEditWindow>(window, "Decision");
         var editor = (DecisionProviderEditorViewModel)editorWindow.DataContext;
         Assert(editor.SelectedType?.TypeKey == "synthetic_alternate" && !vm.IsChoosingType, "chosen provider type was not applied to the editor");
         editor.Name = "合成 Provider";
@@ -631,10 +645,10 @@ internal static class DecisionChecks
         editor.TestCommand.Execute(null);
         Until(() => !editor.IsTesting && editor.TestResult is not null);
         Assert(editor.TestSucceeded && f.TestCalls == 1 && f.Providers.Count == 0, "draft test runs once without saving");
-        SecondaryWindowsChecks.AssertCaption(editorWindow, editor.Title, "Decision");
-        Save(editorWindow, screenshots, "decision-provider-edit.png");
+        Assert(AutomationProperties.GetName(editorWindow) == editor.Title, "provider popup title");
+        Save(window, screenshots, "decision-provider-edit.png");
 
-        editor.SaveCommand.Execute(null);
+        Invoke(SettingsEditorChecks.ActionButton(editorWindow, "SaveButton"));
         Until(() => f.Providers.Count == 1 && !editorWindow.IsVisible);
         Assert(f.Providers[0].TypeKey == "synthetic_alternate", "saving used a different provider type than the actual choice");
         Assert(f.Providers[0].HasSecrets["api_key"], "saved provider records secret presence only");
@@ -666,7 +680,7 @@ internal static class DecisionChecks
         Until(() => f.PresetReads >= 1 && !f.Main.AllSettings.DecisionPresets!.IsLoading);
         Assert(((Border)window.FindName("DecisionPresetsEmpty")).IsVisible, "empty preset card missing");
         Invoke((Button)window.FindName("NewDecisionPreset"));
-        var presetWindow = window.OwnedWindows.OfType<DecisionRuleSetEditWindow>().Single();
+        var presetWindow = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(window, "List");
         var presetEditor = (DecisionRuleSetEditorViewModel)presetWindow.DataContext;
         presetEditor.Name = "默认开发分工";
         presetEditor.Rows[0].TaskText = "前端页面与样式调整";
@@ -674,9 +688,9 @@ internal static class DecisionChecks
         presetEditor.AddRowCommand.Execute(null);
         presetEditor.Rows[1].TaskText = "服务端契约与存储";
         presetEditor.Rows[1].SelectedAgent = presetEditor.Choices.First(c => c.AgentId == f.AgentB);
-        SecondaryWindowsChecks.AssertCaption(presetWindow, presetEditor.Title, "List");
-        Save(presetWindow, screenshots, "decision-preset-edit.png");
-        presetEditor.SaveCommand.Execute(null);
+        Assert(AutomationProperties.GetName(presetWindow) == presetEditor.Title, "preset popup title");
+        Save(window, screenshots, "decision-preset-edit.png");
+        Invoke(SettingsEditorChecks.ActionButton(presetWindow, "SaveButton"));
         Until(() => f.Presets.Count == 1 && !presetWindow.IsVisible);
 
         var presets = f.Main.AllSettings.DecisionPresets!;
@@ -790,8 +804,8 @@ internal static class DecisionChecks
             var match = (DecisionPresetItem)list.Items[0];
             var edit = Descendants<Button>(list).Single(b => b.IsVisible && ReferenceEquals(b.Command, match.EditCommand));
             Invoke(edit);
-            Until(() => window.OwnedWindows.OfType<DecisionRuleSetEditWindow>().Any());
-            var dialog = window.OwnedWindows.OfType<DecisionRuleSetEditWindow>().Single();
+            Until(() => PopupSurface.Find<DecisionRuleSetEditWindow>(window) is not null);
+            var dialog = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(window, "List");
             var editor = (DecisionRuleSetEditorViewModel)dialog.DataContext;
             editor.Name = "界面分工";
             editor.SaveCommand.Execute(null);
@@ -844,10 +858,9 @@ internal static class DecisionChecks
 
         expansion.Collapse();
         Drain();
-        Assert(!mcp.IsVisible && !skill.IsVisible && extensions.IsVisible, "collapsing the group should hide only its children");
+        Assert(!mcp.IsVisible && !skill.IsVisible && extensions.IsVisible, "collapsing a group should hide only its children");
         Search("sKiLl");
-        Assert(expansion.ExpandCollapseState == ExpandCollapseState.Expanded
-            && skill.IsVisible && extensions.IsVisible && !mcp.IsVisible && !appearance.IsVisible
+        Assert(expansion.ExpandCollapseState == ExpandCollapseState.Expanded && skill.IsVisible && extensions.IsVisible && !mcp.IsVisible && !appearance.IsVisible
             && all.Category == SettingsCategory.Appearance, "child search failed or changed the current content page");
         Save(window, screenshots, "settings-search.png");
         Search("扩展");
@@ -889,27 +902,31 @@ internal static class DecisionChecks
             var nav = (ScrollViewer)window.FindName("NavScroll");
             var panel = (FrameworkElement)window.FindName("ContentHost");
             var theme = (TextBlock)window.FindName("ThemeSectionTitle");
-            var api = (IExpandCollapseProvider)new ExpanderAutomationPeer(decision).GetPattern(PatternInterface.ExpandCollapse)!;
-            double[] Measure() => [nav.ActualWidth, appearance.ActualWidth, extensions.ActualWidth, decision.ActualWidth,
+            double[] Measure() => [nav.ActualWidth, appearance.ActualWidth, panel.ActualWidth,
                 panel.TranslatePoint(new Point(), window).X, theme.TranslatePoint(new Point(), window).X];
             var expanded = Measure();
             var title = ((DockPanel)decision.Header).Children.OfType<TextBlock>().Last();
-            Assert(title.ActualHeight <= 24 && title.TranslatePoint(new Point(title.ActualWidth, 0), decision).X <= decision.ActualWidth - 20,
-                $"Decision API label did not fit the {variant} navigation");
+            var header = (ToggleButton)decision.Template.FindName("HeaderSite", decision);
+            var arrow = (FrameworkElement)header.Template.FindName("Chevron", header);
+            Assert(title.ActualHeight <= 24 && title.TranslatePoint(new Point(title.ActualWidth, 0), arrow).X <= 0.5,
+                $"Decision API label did not fit the {variant} navigation ({title.RenderSize}, header {header.RenderSize})");
             var overflow = nav.ScrollableHeight;
             Save(window, screenshots, $"settings-nav-{variant}-open.png");
+            var api = (IExpandCollapseProvider)new ExpanderAutomationPeer(decision).GetPattern(PatternInterface.ExpandCollapse)!;
             foreach (var toggle in new Action[] { expansion.Collapse, api.Collapse, expansion.Expand, api.Expand })
             {
                 toggle();
                 Drain();
-                Assert(Measure().SequenceEqual(expanded), $"group expansion shifted the {variant} navigation or content");
-                if (!extensions.IsExpanded && !decision.IsExpanded)
-                {
-                    Save(window, screenshots, $"settings-nav-{variant}-closed.png");
-                    if (variant == "scrollbar") Assert(overflow > 0 && nav.ScrollableHeight == 0, "navigation must cross scrollbar threshold");
-                    Console.WriteLine($"nav {variant}: rail={expanded[0]} row={expanded[1]} content={expanded[4]} overflow={overflow}->{nav.ScrollableHeight}");
-                }
+                Assert(Measure().SequenceEqual(expanded) && skill.IsVisible == extensions.IsExpanded
+                    && provider.IsVisible == decision.IsExpanded, $"toggling a group shifted the {variant} layout or affected another group");
             }
+            Search("外观");
+            Assert(Measure().SequenceEqual(expanded) && !decision.IsVisible && !extensions.IsVisible,
+                $"filtering the {variant} navigation shifted the content");
+            if (variant == "scrollbar") Assert(overflow > 0 && nav.ScrollableHeight == 0, "navigation must cross scrollbar threshold");
+            Invoke(clear);
+            Assert(Measure().SequenceEqual(expanded) && provider.IsVisible && mcp.IsVisible,
+                $"restoring {variant} groups shifted the content");
         }
 
         var width = window.Width;
@@ -1016,10 +1033,10 @@ internal static class DecisionChecks
         rules.BringIntoView();
         Save(rulesWindow, screenshots, "decision-project-rules.png");
         Invoke((Button)rules.FindName("EditRulesButton"));
-        var editor = rulesWindow.OwnedWindows.OfType<DecisionRuleSetEditWindow>().Single();
-        Assert(editor.IsVisible, "rule editor did not open from group settings");
-        editor.Close();
-        Drain();
+        var editor = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(rulesWindow, "List");
+        Assert(editor.IsVisible && !settings.IsEnabled, "rule editor did not open over group settings");
+        Invoke(SettingsEditorChecks.ActionButton(editor, "CloseButton"));
+        Assert(!editor.IsOpen && settings.IsEnabled, "closing the rule editor did not restore group settings");
 
         // SSE version bump triggers refresh.
         var readsBeforeSse = f.ProjectRulesReads;

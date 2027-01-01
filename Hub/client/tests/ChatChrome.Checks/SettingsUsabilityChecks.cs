@@ -90,6 +90,33 @@ internal static class SettingsUsabilityChecks
             CheckPair(status, (TextBlock)window.FindName("ServerStateText"));
     }
 
+    private static void CheckPagePositions(AllSettingsWindow window, MainWindowViewModel model)
+    {
+        var scroll = (ScrollViewer)window.FindName("ContentScroll");
+        var appearance = (FrameworkElement)window.FindName("AppearancePanel");
+        var inputs = (FrameworkElement)window.FindName("InputPanel");
+        var origin = appearance.TranslatePoint(default, window);
+        var width = appearance.ActualWidth;
+        var reduced = model.Settings.IsReducedMotion;
+        model.Settings.IsReducedMotion = false;
+        try
+        {
+            scroll.ScrollToBottom();
+            Drain();
+            Assert(scroll.VerticalOffset > 0, "appearance must overflow for the scroll regression check");
+            foreach (var panel in new[] { inputs, appearance })
+            {
+                model.AllSettings.Category = panel == inputs ? SettingsCategory.Input : SettingsCategory.Appearance;
+                window.UpdateLayout();
+                Drain();
+                Assert(panel.IsVisible && panel.Opacity == 1 && panel.TranslatePoint(default, window) == origin
+                    && panel.ActualWidth == width && scroll.VerticalOffset == 0,
+                    $"switching to {panel.Name} must neither move nor replay the sheet entrance");
+            }
+        }
+        finally { model.Settings.IsReducedMotion = reduced; }
+    }
+
     private static void CheckInputLayout(AllSettingsWindow window, MainWindowViewModel model, string? screenshots, bool narrow)
     {
         var input = (RadioButton)window.FindName("InputCategory");
@@ -245,6 +272,7 @@ internal static class SettingsUsabilityChecks
         var popup = (Popup)box.Template.FindName("PART_Popup", box);
         Assert(box.IsVisible && box.IsDropDownOpen, $"missing open dropdown for {name}");
         WaitForPanel(popup, name);
+        SettingsControlChecks.CheckPicker(box);
         var panel = (Border)popup.Child;
         var top = panel.PointToScreen(new Point());
         var origin = box.PointToScreen(new Point());
@@ -684,7 +712,8 @@ internal static class SettingsUsabilityChecks
             Assert(current.IsChecked == true && next.IsChecked == false && selected.Margin.Bottom == 2 && over.Margin.Top == 2
                 && Math.Abs(gap - 4) <= 1 / VisualTreeHelper.GetDpi(window).DpiScaleY
                 && over.Background == next.FindResource("Brush.Hover")
-                && ((Border)current.Template.FindName("Marker", current)).IsVisible,
+                && selected.Background == current.FindResource("Brush.AccentSoft")
+                && current.Foreground == current.FindResource("Brush.AccentStrong"),
                 $"selected and hovered rows need distinct fills and a 4 DIP gap, measured {gap:F1}");
             Assert(next.InputHitTest(new Point(8, 1)) != null
                 && current.InputHitTest(new Point(8, current.ActualHeight - 1)) != null,
@@ -692,6 +721,51 @@ internal static class SettingsUsabilityChecks
             SaveElement(window, screenshots, name);
         }
         finally { next.SetValue(hover, previous); }
+    }
+
+    private static void CheckSubtree(AllSettingsWindow window, SettingsNavGroup group, RadioButton first, RadioButton last, string? screenshots)
+    {
+        var guide = (Border)group.Template.FindName("Guide", group);
+        var header = (ToggleButton)group.Template.FindName("HeaderSite", group);
+        var toggle = (IToggleProvider)new ToggleButtonAutomationPeer(header).GetPattern(PatternInterface.Toggle)!;
+        var chevron = (HubIcon)header.Template.FindName("Chevron", header);
+        var rail = (Border)window.FindName("NavRail");
+        var filter = (TextBox)window.FindName("SettingsSearchBox");
+        void CheckBounds(RadioButton top, RadioButton bottom)
+        {
+            var a = (Border)top.Template.FindName("Frame", top);
+            var b = (Border)bottom.Template.FindName("Frame", bottom);
+            Assert(guide.IsVisible && guide.ActualHeight > 0 && !guide.IsHitTestVisible
+                && guide.TranslatePoint(default, a).Y >= 0
+                && guide.TranslatePoint(new Point(0, guide.ActualHeight), b).Y <= b.ActualHeight,
+                "the tree guide must end inside the first and last visible row highlights");
+        }
+
+        first.IsChecked = true;
+        Drain();
+        CheckBounds(first, last);
+        SaveElement(rail, screenshots, "nav-mcp.png");
+        last.IsChecked = true;
+        Drain();
+        CheckBounds(first, last);
+        SaveElement(rail, screenshots, "nav-skill.png");
+        toggle.Toggle();
+        Drain();
+        Assert(!guide.IsVisible && !last.IsVisible && chevron.Kind == "ChevronRight"
+            && ((FrameworkElement)window.FindName("SkillCard")).IsVisible, "collapse must keep the selected page open");
+        SaveElement(rail, screenshots, "nav-collapsed.png");
+        filter.SetCurrentValue(TextBox.TextProperty, "Skill");
+        Drain();
+        Assert(!first.IsVisible && last.IsVisible && !header.IsHitTestVisible, "search must show just the matching child");
+        CheckBounds(last, last);
+        filter.Clear();
+        Drain();
+        Assert(!group.IsExpanded && !guide.IsVisible, "clearing the search did not restore collapsed state");
+        toggle.Toggle();
+        Drain();
+        Assert(guide.IsVisible && last.IsChecked == true && chevron.Kind == "ChevronDown", "reopening lost the selected child");
+        ((RadioButton)window.FindName("FirstCategory")).IsChecked = true;
+        Drain();
     }
 
     private static void CheckAppearanceAndNavigationHierarchy(string? screenshots)
@@ -718,7 +792,7 @@ internal static class SettingsUsabilityChecks
             WaitUntil(() => model.IsAllSettingsOpen, () => "startup did not open server settings");
             var window = Application.Current.Windows.OfType<AllSettingsWindow>()
                 .Single(w => ReferenceEquals(w.DataContext, model));
-            window.ShowInTaskbar = false;
+            Assert(window.ShowInTaskbar && window.Owner is null, "all settings needs an independent taskbar entry");
             window.Width = 920;
             window.Height = 660;
             model.AllSettings.IsAppearance = true;
@@ -726,6 +800,27 @@ internal static class SettingsUsabilityChecks
             {
                 Drain();
                 window.UpdateLayout();
+                Drain();
+
+                var minimize = (Button)window.Template.FindName("MinimizeButton", window);
+                Assert(minimize.IsVisible && minimize.IsEnabled && minimize.ActualWidth > 0
+                    && minimize.Command == SystemCommands.MinimizeWindowCommand, "missing minimize action");
+                SaveElement(window, screenshots, "settings-window-light.png");
+                ((IInvokeProvider)new ButtonAutomationPeer(minimize).GetPattern(PatternInterface.Invoke)!).Invoke();
+                WaitUntil(() => window.WindowState == WindowState.Minimized, () => "caption did not minimize settings");
+                Assert(main.WindowState != WindowState.Minimized, "settings minimize affected the main window");
+                SystemCommands.RestoreWindow(window);
+                WaitUntil(() => window.WindowState == WindowState.Normal, () => "system restore failed");
+                window.ShowInTaskbar = false;
+                Drain();
+                Assert(minimize.IsVisible, "hosted settings lost its minimize action");
+                ((IInvokeProvider)new ButtonAutomationPeer(minimize).GetPattern(PatternInterface.Invoke)!).Invoke();
+                WaitUntil(() => window.WindowState == WindowState.Minimized, () => "hosted settings did not minimize");
+                model.OpenAllSettingsCommand.Execute(null);
+                WaitUntil(() => window.WindowState == WindowState.Normal, () => "settings entry did not restore the existing window");
+                Assert(Application.Current.Windows.OfType<AllSettingsWindow>().Single(w => w.DataContext == model) == window,
+                    "opening settings after minimize created a second instance");
+                model.AllSettings.IsAppearance = true;
                 Drain();
 
                 // 1. Appearance primary titles are visibly larger & bolder than nested font sub-item labels.
@@ -743,20 +838,21 @@ internal static class SettingsUsabilityChecks
                 var areaLabels = Descendants<TextBlock>(fontOptions).Where(t => t.Name == "AreaLabel" && t.IsVisible).ToArray();
                 var cnLabels = Descendants<TextBlock>(fontOptions).Where(t => t.Name == "ChineseFontLabel" && t.IsVisible).ToArray();
                 var enLabels = Descendants<TextBlock>(fontOptions).Where(t => t.Name == "EnglishFontLabel" && t.IsVisible).ToArray();
-                Assert(areaLabels.Length == 3 && cnLabels.Length == 3 && enLabels.Length == 3,
-                    $"expected 3 font area headers and 3 Chinese/English sub-labels (got {areaLabels.Length}/{cnLabels.Length}/{enLabels.Length})");
+                Assert(areaLabels.Length == 3 && cnLabels.Length == 1 && enLabels.Length == 1,
+                    $"expected 3 font area headers and one shared pair of Chinese/English column labels (got {areaLabels.Length}/{cnLabels.Length}/{enLabels.Length})");
                 for (var i = 0; i < 3; i++)
                 {
                     Assert(areaLabels[i].FontSize >= 15.5 && areaLabels[i].FontWeight.ToOpenTypeWeight() >= 600,
                         $"FontCard[{i}] primary title must be >=15.5 SemiBold (got {areaLabels[i].FontSize} {areaLabels[i].FontWeight})");
-                    Assert(cnLabels[i].FontSize <= 13.0 && cnLabels[i].FontWeight == FontWeights.Normal
-                        && enLabels[i].FontSize <= 13.0 && enLabels[i].FontWeight == FontWeights.Normal,
+                    Assert(cnLabels[0].FontSize <= 13.0 && cnLabels[0].FontWeight == FontWeights.Normal
+                        && enLabels[0].FontSize <= 13.0 && enLabels[0].FontWeight == FontWeights.Normal,
                         $"FontCard[{i}] sub-labels should stay <=13 Normal");
-                    Assert(areaLabels[i].FontSize >= cnLabels[i].FontSize + 2.0,
-                        $"FontCard[{i}] size delta between title and sub-item too small ({areaLabels[i].FontSize} vs {cnLabels[i].FontSize})");
+                    Assert(areaLabels[i].FontSize >= cnLabels[0].FontSize + 2.0,
+                        $"FontCard[{i}] size delta between title and sub-item too small ({areaLabels[i].FontSize} vs {cnLabels[0].FontSize})");
                 }
 
-                CheckIconRows(window, 5);
+                CheckIconRows(window, 4);
+                CheckPagePositions(window, model);
                 Save(window, screenshots, "settings-icons-appearance-920.png");
                 ActivateWindow(window, "before size picker");
                 var content = (ScrollViewer)window.FindName("ContentScroll");
@@ -773,11 +869,13 @@ internal static class SettingsUsabilityChecks
                     - sizeField.TranslatePoint(new Point(0, sizeField.ActualHeight), fontRow).Y;
                 Assert(switchGap >= 16, $"composer font switch needs space above the row (got {switchGap:F1} DIP)");
                 CheckSwitchHitTargets(composerToggle);
+                SettingsControlChecks.CheckSwitch(composerToggle);
                 CheckSwitchHitTargets((CheckBox)window.FindName("ReducedMotionToggle"));
                 CheckInputLayout(window, model, screenshots, narrow: false);
                 CheckNavGap(window, screenshots, "settings-light-hover.png");
                 model.Settings.Theme = ThemeChoice.Dark;
                 Drain();
+                SaveElement(window, screenshots, "settings-window-dark.png");
                 CheckNavGap(window, screenshots, "settings-dark-hover.png");
                 var upward = Descendants<ComboBox>(fontOptions).Skip(1).First();
                 var results = (Popup)upward.Template.FindName("PART_Popup", upward);
@@ -797,13 +895,13 @@ internal static class SettingsUsabilityChecks
                 var extGroup = (SettingsNavGroup)window.FindName("ExtensionsSubItems");
                 var extHeader = (DockPanel)extGroup.Header;
                 var extHeaderLabel = extHeader.Children.OfType<TextBlock>().Last();
-                var headerSite = (ToggleButton)extGroup.Template.FindName("HeaderSite", extGroup);
-                var chevron = (TextBlock)headerSite.Template.FindName("Chevron", headerSite);
-                Assert(!extGroup.Focusable && extGroup.FocusVisualStyle is null && headerSite.FocusVisualStyle is null,
-                    "navigation group expansion must not produce a focus border around the header or its children");
+                var header = (ToggleButton)extGroup.Template.FindName("HeaderSite", extGroup);
+                var chevron = (HubIcon)header.Template.FindName("Chevron", header);
                 var rightGap = extGroup.ActualWidth - chevron.TranslatePoint(new Point(chevron.ActualWidth, 0), extGroup).X;
-                Assert(rightGap is >= 8 and <= 12 && Math.Abs(extGroup.ActualWidth - navFirst.ActualWidth) <= 1,
-                    $"group arrow should align with the navigation row's right inset (got {rightGap:F1} DIP)");
+                Assert(!extGroup.Focusable && header.Focusable && header.IsTabStop && header.IsChecked == true
+                    && chevron.Kind == "ChevronDown" && Math.Abs(rightGap - 7) <= 1
+                    && Math.Abs(extGroup.ActualWidth - navFirst.ActualWidth) <= 1,
+                    $"expanded header focusable={header.Focusable} tab={header.IsTabStop} checked={header.IsChecked} arrow={chevron.Kind} gap={rightGap:F1}");
                 var navMcp = (RadioButton)window.FindName("McpCategory");
                 var navSkill = (RadioButton)window.FindName("SkillCategory");
 
@@ -819,12 +917,14 @@ internal static class SettingsUsabilityChecks
                     && Equals(navMcp.Foreground, window.FindResource("Brush.TextMuted")),
                     "NavGroupHeader must use primary Brush.Text while 2nd-level uses Brush.TextMuted");
 
+                CheckSubtree(window, extGroup, navMcp, navSkill, screenshots);
+
                 // Changing MenuFont updates BOTH 1st-level, NavGroupHeader, and 2nd-level proportionally.
                 model.Settings.MenuFont.Size = 15;
                 Drain();
                 Assert(navFirst.FontSize == 15 && extHeaderLabel.FontSize == 15 && navMcp.FontSize == 14,
                     $"MenuFont size did not propagate cleanly (top={navFirst.FontSize}, group={extHeaderLabel.FontSize}, sub={navMcp.FontSize})");
-                CheckIconRows(window, 5);
+                CheckIconRows(window, 4);
                 model.Settings.MenuFont.Size = 13;
                 Drain();
 
@@ -858,6 +958,9 @@ internal static class SettingsUsabilityChecks
                 Drain();
                 CheckInputLayout(window, model, screenshots, narrow: true);
                 CheckNavGap(window, screenshots, "settings-narrow-hover.png");
+                Assert(Descendants<TextBlock>(fontOptions).Count(t => t.Name == "ChineseFontLabel" && t.IsVisible) == 3
+                    && Descendants<TextBlock>(fontOptions).Count(t => t.Name == "EnglishFontLabel" && t.IsVisible) == 3,
+                    "stacked rows need individual labels for both font selectors");
                 var narrowPicker = Descendants<ComboBox>(fontOptions).First();
                 scroll.ScrollToVerticalOffset(190);
                 Drain();
@@ -868,11 +971,11 @@ internal static class SettingsUsabilityChecks
                 scroll.ScrollToTop();
                 Drain();
                 AssertHintsAndTogglesFit(window, hints, toggles, "zh-narrow560");
-                CheckIconRows(window, 5);
+                CheckIconRows(window, 4);
                 Save(window, screenshots, "usability-appearance-zh-narrow560.png");
                 model.Settings.MenuFont.Size = 18;
                 Drain();
-                CheckIconRows(window, 5);
+                CheckIconRows(window, 4);
                 Save(window, screenshots, "settings-icons-appearance-560-large.png");
                 model.Settings.MenuFont.Size = 13;
                 Drain();
@@ -887,7 +990,7 @@ internal static class SettingsUsabilityChecks
                 Assert(hints.All(h => h.IsVisible && !string.IsNullOrWhiteSpace(h.Text) && !CjkRegex.IsMatch(h.Text)),
                     "English appearance hints missing or still contain CJK");
                 AssertHintsAndTogglesFit(window, hints, toggles, "en-narrow560");
-                CheckIconRows(window, 5);
+                CheckIconRows(window, 4);
                 Save(window, screenshots, "usability-appearance-en-narrow560.png");
 
                 window.Width = 920;

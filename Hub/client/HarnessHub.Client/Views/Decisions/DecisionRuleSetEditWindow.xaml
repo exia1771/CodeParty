@@ -1,18 +1,14 @@
 <!-- 命名预设与群聊调度规则共用：每条规则纵向排列，好友输入按服务能力提供建议。
      没有默认按钮：Enter 不保存；Esc 关闭，有未保存修改时先确认。 -->
-<Window x:Class="HarnessHub.Client.Views.Decisions.DecisionRuleSetEditWindow" Style="{StaticResource HubWindow}"
+<settings:SettingsEditorPopup x:Class="HarnessHub.Client.Views.Decisions.DecisionRuleSetEditWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:settings="clr-namespace:HarnessHub.Client.Views.Settings"
         xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
         x:Name="Root"
-        Title="{Binding Title}" Width="680" Height="640" MinWidth="520" MinHeight="420"
-        behaviors:HubWindowChrome.TitleIcon="List"
-        WindowStartupLocation="CenterOwner" behaviors:HubWindowChrome.UseBackdrop="False"
-        FontFamily="{DynamicResource Font.Menu}" Foreground="{DynamicResource Brush.Text}"
-        Background="{DynamicResource Brush.Surface.ReadingSolid}" UseLayoutRounding="True"
-        TextOptions.TextFormattingMode="Ideal" AutomationProperties.Name="{Binding Title}">
-    <Window.Resources>
+        AutomationProperties.Name="{Binding Title}">
+    <settings:SettingsEditorPopup.Resources>
         <Style x:Key="CompactRuleTextBox" TargetType="TextBox" BasedOn="{StaticResource FormTextBox}">
             <Setter Property="Padding" Value="6,2" />
             <Setter Property="MinHeight" Value="32" />
@@ -24,38 +20,31 @@
         </DataTemplate>
         <DataTemplate x:Key="SuggestedFriendInput">
             <ComboBox x:Name="FriendBox" Style="{StaticResource Secondary.EditableComboBox}"
+                      ItemContainerStyle="{StaticResource Settings.ComboBoxItem}"
                       ItemsSource="{Binding Choices}" SelectedItem="{Binding SelectedAgent, Mode=TwoWay}"
                       Text="{Binding AgentInputText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                       DisplayMemberPath="Label" TextSearch.TextPath="Label"
                       GotKeyboardFocus="OnFriendInput" PreviewMouseDown="OnFriendInput" PreviewTextInput="OnFriendInput"
                       AutomationProperties.Name="{loc:T Decision.0163}" />
         </DataTemplate>
-    </Window.Resources>
-    <Border Style="{StaticResource Secondary.CanvasSurface}">
+    </settings:SettingsEditorPopup.Resources>
+    <settings:SettingsEditorCard Icon="List" MaxWidth="680" MaxHeight="660"
+                                 SaveCommand="{Binding SaveCommand}" SaveLabel="{loc:T Decision.0157}"
+                                 IsBusy="{Binding IsBusy}">
         <DockPanel>
-            <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
-                <StackPanel>
-                    <TextBlock x:Name="RulesError" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" Margin="0,0,0,8" TextWrapping="Wrap"
-                               Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
-                    <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,10" Visibility="{Binding ConfirmDiscard, Converter={StaticResource VisibleWhen}}">
-                        <DockPanel>
-                            <Button DockPanel.Dock="Right" Content="{loc:T Decision.0127}" Command="{Binding DiscardCommand}" Style="{StaticResource DangerGhostButton}" AutomationProperties.Name="{loc:T Decision.0155}" />
-                            <Button DockPanel.Dock="Right" Content="{loc:T Decision.0129}" Command="{Binding KeepEditingCommand}" Style="{StaticResource CardSecondaryButton}" Margin="0,0,6,0" />
-                            <TextBlock Text="{loc:T Decision.0130}" VerticalAlignment="Center" TextWrapping="Wrap" />
-                        </DockPanel>
-                    </Border>
+            <StackPanel DockPanel.Dock="Bottom" Margin="24,0">
+                <TextBlock x:Name="RulesError" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" Margin="0,0,0,16" TextWrapping="Wrap"
+                           Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
+                <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,16" Visibility="{Binding ConfirmDiscard, Converter={StaticResource VisibleWhen}}">
                     <DockPanel>
-                        <TextBlock DockPanel.Dock="Left" Text="{Binding CountText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                            <Button Content="{loc:T Common.Cancel}" Click="OnCancel" Style="{StaticResource GhostButton}" Margin="0,0,8,0" AutomationProperties.Name="{loc:T Decision.0156}" />
-                            <Button x:Name="SaveRulesButton" Content="{Binding SaveText}" Command="{Binding SaveCommand}" Style="{StaticResource CardPrimaryButton}" MinWidth="88"
-                                    AutomationProperties.Name="{loc:T Decision.0157}" />
-                        </StackPanel>
+                        <Button DockPanel.Dock="Right" Content="{loc:T Decision.0127}" Command="{Binding DiscardCommand}" Style="{StaticResource DangerGhostButton}" AutomationProperties.Name="{loc:T Decision.0155}" />
+                        <Button DockPanel.Dock="Right" Content="{loc:T Decision.0129}" Command="{Binding KeepEditingCommand}" Style="{StaticResource CardSecondaryButton}" Margin="0,0,6,0" />
+                        <TextBlock Text="{loc:T Decision.0130}" VerticalAlignment="Center" TextWrapping="Wrap" />
                     </DockPanel>
-                </StackPanel>
-            </Border>
+                </Border>
+            </StackPanel>
 
-            <ScrollViewer x:Name="RulesScroll" Style="{StaticResource DialogScrollViewer}" HorizontalScrollBarVisibility="Disabled" Margin="22,14,22,16">
+            <ScrollViewer x:Name="RulesScroll" Style="{StaticResource DialogScrollViewer}" HorizontalScrollBarVisibility="Disabled" Margin="24,18,24,20">
                 <StackPanel IsEnabled="{Binding CanEdit}">
                     <StackPanel Visibility="{Binding HasName, Converter={StaticResource VisibleWhen}}" Margin="0,0,0,14">
                         <TextBlock Text="{loc:T Decision.0158}" Style="{StaticResource Secondary.FieldLabel}" />
@@ -126,15 +115,18 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <Button x:Name="AddRuleButton" Style="{StaticResource CardSecondaryButton}" HorizontalAlignment="Left" Margin="0,4,0,0" Command="{Binding AddRowCommand}"
-                            AutomationProperties.Name="{loc:T Decision.0166}">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
-                            <TextBlock Text="{loc:T Decision.0167}" />
-                        </StackPanel>
-                    </Button>
+                    <DockPanel Margin="0,4,0,0">
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding CountText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                        <Button x:Name="AddRuleButton" Style="{StaticResource CardSecondaryButton}" HorizontalAlignment="Left" Command="{Binding AddRowCommand}"
+                                AutomationProperties.Name="{loc:T Decision.0166}">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
+                                <TextBlock Text="{loc:T Decision.0167}" />
+                            </StackPanel>
+                        </Button>
+                    </DockPanel>
                 </StackPanel>
             </ScrollViewer>
         </DockPanel>
-    </Border>
-</Window>
+    </settings:SettingsEditorCard>
+</settings:SettingsEditorPopup>

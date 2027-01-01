@@ -380,7 +380,8 @@ internal static class UiV9Checks
             var appearanceToggles = Descendants<CheckBox>((FrameworkElement)window.FindName("ContentScroll"))
                 .Where(c => c.IsVisible)
                 .ToArray();
-            Assert(appearanceToggles.Length == 5, $"expected 5 Appearance toggles, got {appearanceToggles.Length}");
+            Assert(appearanceToggles.Length == 6 && appearanceToggles.Count(t => t.Name == "ChatFontComposerToggle") == 1,
+                $"expected the composer switch and five window effect switches, got {appearanceToggles.Length}");
             Assert(appearanceToggles.All(t => t.ToolTip is null),
                 "Appearance toggles still have verbose hover tooltips");
 
@@ -750,10 +751,19 @@ internal static class UiV9Checks
             SettingsHeaderChecks.Check(window, window, screenshots, "roles", "RolesCard", "RolesHeader",
                 "RolesCatalog", ["RolesTopNewButton"]);
             SettingsHeaderChecks.Invoke(rolesTopBtn);
-            var newRoleWindow = window.OwnedWindows.OfType<RoleEditWindow>().Single();
+            var newRoleWindow = SettingsEditorChecks.Require<RoleEditWindow>(window, "Person");
             SettingsUsabilityChecks.CheckHint(newRoleWindow, "RolePromptHelp", "Settings.0477");
-            newRoleWindow.Close();
-            Drain();
+            var roleName = (TextBox)newRoleWindow.FindName("NameBox");
+            roleName.Text = "待确认的草稿";
+            var closeRole = SettingsEditorChecks.ActionButton(newRoleWindow, "CloseButton");
+            SettingsHeaderChecks.Invoke(closeRole);
+            Assert(newRoleWindow.IsOpen && ((Button)newRoleWindow.FindName("KeepEditingButton")).IsVisible,
+                "closing a changed role popup must ask before discarding");
+            SettingsHeaderChecks.Invoke((Button)newRoleWindow.FindName("KeepEditingButton"));
+            Assert(newRoleWindow.IsOpen && roleName.Text == "待确认的草稿", "keeping the role draft lost changes");
+            roleName.Clear();
+            SettingsHeaderChecks.Invoke(closeRole);
+            Assert(!newRoleWindow.IsOpen && window.IsVisible, "role popup close must leave settings open");
 
             // === 3. Left Nav DialogScrollViewer independent scrollbar column (wide & narrow 560 DIP) ===
             var navScroll = (ScrollViewer)window.FindName("NavScroll");

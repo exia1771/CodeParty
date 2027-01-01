@@ -22,6 +22,13 @@ public static class HubWindowChrome
     public static readonly DependencyProperty IsEnabledProperty = DependencyProperty.RegisterAttached(
         "IsEnabled", typeof(bool), typeof(HubWindowChrome), new PropertyMetadata(false, OnIsEnabledChanged));
 
+    // Independent windows can also be restored from their launch command when hosted without a taskbar entry.
+    public static readonly DependencyProperty KeepMinimizeButtonProperty = DependencyProperty.RegisterAttached(
+        "KeepMinimizeButton", typeof(bool), typeof(HubWindowChrome), new PropertyMetadata(false));
+
+    public static bool GetKeepMinimizeButton(DependencyObject target) => (bool)target.GetValue(KeepMinimizeButtonProperty);
+    public static void SetKeepMinimizeButton(DependencyObject target, bool value) => target.SetValue(KeepMinimizeButtonProperty, value);
+
     public static readonly DependencyProperty UseBackdropProperty = DependencyProperty.RegisterAttached(
         "UseBackdrop", typeof(bool), typeof(HubWindowChrome), new PropertyMetadata(true));
 

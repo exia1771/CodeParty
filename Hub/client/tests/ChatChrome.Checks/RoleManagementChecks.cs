@@ -15,6 +15,7 @@ using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Settings;
+using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Shell;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
@@ -28,7 +29,7 @@ using HarnessHub.Contracts.Queries;
 /// 1. Removes "几位好友在用" usage text and in-use delete restrictions even when AgentCount > 0.
 /// 2. Places "删除角色" to the right of "编辑" on the same card header row, aligned across wide (920)
 ///    and narrow (560) widths, zh-CN / en-US, Light / Dark.
-/// 3. Inline delete confirmation works while collapsed, is mutually exclusive across cards, surfaces
+/// 3. Popup delete confirmation works while collapsed, is mutually exclusive across cards, surfaces
 ///    server errors cleanly, deletes roles with AgentCount > 0, and marks open RoleEditWindows gone.
 /// 4. Expanded card shows only the prompt without any bottom delete section or usage warning.
 /// 5. EditFriendDialog keeps a deleted role cleanly displayed as retained without clearing it on name edits.
@@ -40,7 +41,7 @@ internal static class RoleManagementChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckRoleManagementPage(screenshots);
         CheckEditFriendWithDeletedRole();
-        Console.WriteLine("PASS: role management header delete button (right of edit), no usage counts/in-use restriction, exclusive inline delete confirm, narrow/locale/theme layout, and deleted-role EditFriend retention");
+        Console.WriteLine("PASS: role management header delete button (right of edit), no usage counts/in-use restriction, in-window delete confirmation, narrow/locale/theme layout, and deleted-role EditFriend retention");
     }
 
     private static void CheckRoleManagementPage(string? screenshots)
@@ -221,15 +222,19 @@ internal static class RoleManagementChecks
             first.IsExpanded = false;
             Drain();
 
-            first.DeleteCommand.Execute(null);
-            Drain();
-            Assert(first.IsConfirmingDelete && deleteCalls.Count == 0, "first click opens inline confirmation without RPC");
             var firstContainer = (FrameworkElement)catalog.ItemContainerGenerator.ContainerFromIndex(0);
-            var firstConfirm = FindVisualChildren<Border>(firstContainer).Single(b => b.Name == "RoleDeleteConfirm");
             var firstDeleteBtn = FindVisualChildren<Button>(firstContainer).Single(b => b.Name == "RoleDeleteButton");
-            Assert(firstConfirm.IsVisible && !firstDeleteBtn.IsVisible, "confirmation callout appears while collapsed and hides header delete button");
+            SettingsHeaderChecks.Invoke(firstDeleteBtn);
+            var confirm = PopupSurface.Find<BranchForm>(window)!;
+            Assert(first.IsConfirmingDelete && deleteCalls.Count == 0 && confirm is { IsVisible: true }
+                && window.OwnedWindows.Count == 0 && ((TextBlock)confirm.FindName("Heading")).Text.Contains(first.DisplayName, StringComparison.Ordinal),
+                "first click must open a named in-window delete confirmation without an RPC");
             Save(window, screenshots, "role-management-delete-confirm.png");
+            SettingsHeaderChecks.Invoke((Button)confirm.FindName("CancelButton"));
+            WaitUntil(() => !first.IsConfirmingDelete && !confirm.IsOpen);
+            Assert(deleteCalls.Count == 0, "dismissing the popup deleted the role");
 
+            first.DeleteCommand.Execute(null);
             // Clicking delete on second role cancels first role's confirmation.
             second.DeleteCommand.Execute(null);
             Drain();
@@ -249,8 +254,9 @@ internal static class RoleManagementChecks
             // Open edit window for first role, then delete first role (even with AgentCount = 2!).
             first.EditCommand.Execute(null);
             Drain();
-            var editorWindow = window.OwnedWindows.OfType<RoleEditWindow>().Single();
+            var editorWindow = SettingsEditorChecks.Require<RoleEditWindow>(window, "Person");
             var editorVm = (RoleEditorViewModel)editorWindow.DataContext;
+            Save(window, screenshots, "role-editor-popup.png");
 
             first.DeleteCommand.Execute(null);
             Drain();
@@ -352,7 +358,9 @@ internal static class RoleManagementChecks
         if (screenshots is null) return;
         window.UpdateLayout();
         Drain();
-        var root = (FrameworkElement)window.Content;
+        if (PopupSurface.Find<PopupSurface>(window) is { } popup)
+            WaitUntil(() => popup.Opacity == 1 && !popup.HasAnimatedProperties);
+        var root = window;
         var width = Math.Max(1, (int)Math.Ceiling(root.ActualWidth));
         var height = Math.Max(1, (int)Math.Ceiling(root.ActualHeight));
         var rtb = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);

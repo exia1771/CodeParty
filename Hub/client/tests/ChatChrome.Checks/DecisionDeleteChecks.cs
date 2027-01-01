@@ -13,6 +13,8 @@ using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Decisions;
 using HarnessHub.Client.Views.Settings;
+using HarnessHub.Client.Views.Shell;
+using HarnessHub.Client.Views.Chat;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Commands;
@@ -30,7 +32,7 @@ internal static class DecisionDeleteChecks
         CheckLegacyHubProviderDeleteDegradation();
         CheckPresetDeleteFlow(screenshots);
         CheckPresetExpandedTableLayout(screenshots);
-        Console.WriteLine("PASS: Decision Provider & Preset list delete buttons, exclusive inline confirmation, failure feedback, single-active delete, open-editor deleted-ID guard, connection-generation guard, legacy Hub degradation & compact aligned Preset rules table");
+        Console.WriteLine("PASS: Decision Provider & Preset list delete buttons, popup confirmation, failure feedback, single-active delete, open-editor deleted-ID guard, connection-generation guard, legacy Hub degradation & compact aligned Preset rules table");
     }
 
     private static void CheckProviderDeleteFlow(string? screenshots)
@@ -62,19 +64,26 @@ internal static class DecisionDeleteChecks
             var itemB = providers.Items.Single(item => item.ProviderId == f.ProviderB);
             Assert(itemA.IsActive && !itemB.IsActive, "Provider A starts active, Provider B inactive");
 
-            // 1. First click opens inline confirmation (naming exact provider + active warning) without invoking RPC.
-            itemA.DeleteCommand.Execute(null);
-            Drain();
-            Assert(itemA.IsConfirmingDelete && !itemA.ShowsDeleteButton, "Provider A enters inline confirmation and hides trash icon");
+            // Exercise the actual delete button, then verify the two-step row commands separately.
+            SettingsHeaderChecks.Invoke(deleteButtons.Single(b => b.DataContext == itemA));
+            var confirm = PopupSurface.Find<BranchForm>(window)!;
+            Assert(confirm is { IsVisible: true } && ((TextBlock)confirm.FindName("Description")).Text == itemA.DeleteConfirmationText,
+                "active provider warning must appear in the settings popup");
+            WaitUntil(() => confirm.Opacity == 1 && !confirm.HasAnimatedProperties);
+            Assert(itemA.IsConfirmingDelete && !itemA.ShowsDeleteButton, "Provider A enters confirmation and hides trash icon");
             Assert(itemA.DeleteConfirmationText.Contains(itemA.Name, StringComparison.Ordinal), "Provider A confirmation names Provider A");
             Assert(f.ProviderDeletes == 0, "first click must not delete Provider A immediately");
             if (screenshots is not null) Capture(window, Path.Combine(screenshots, "decision-provider-delete-confirm.png"));
+
+            SettingsHeaderChecks.Invoke((Button)confirm.FindName("CancelButton"));
+            WaitUntil(() => !confirm.IsOpen && !itemA.IsConfirmingDelete);
+            itemA.DeleteCommand.Execute(null);
 
             // 2. Clicking delete on Provider B cancels Provider A's confirmation (exclusive confirmation).
             itemB.DeleteCommand.Execute(null);
             Drain();
             Assert(!itemA.IsConfirmingDelete && itemA.ShowsDeleteButton, "Provider A confirmation is cleared when Provider B begins confirming");
-            Assert(itemB.IsConfirmingDelete && !itemB.ShowsDeleteButton, "Provider B enters inline confirmation");
+            Assert(itemB.IsConfirmingDelete && !itemB.ShowsDeleteButton, "Provider B enters confirmation");
             Assert(itemB.DeleteConfirmationText.Contains(itemB.Name, StringComparison.Ordinal), "Provider B confirmation names Provider B");
 
             // Cancel confirmation leaves both intact.
@@ -391,11 +400,18 @@ internal static class DecisionDeleteChecks
             Assert(!presetX.IsConfirmingDelete && presetY.IsConfirmingDelete, "clicking delete on Preset Y clears Preset X confirmation");
             Assert(presetY.DeleteConfirmationText.Contains(presetY.Name, StringComparison.Ordinal), "Preset Y confirmation names Preset Y");
 
-            // 2. Failure feedback keeps both presets intact.
+            // 2. Test retry and success through the popup rather than submitting the command directly.
+            presetY.CancelDeleteCommand.Execute(null);
             var presetBusy = new HarnessHubBusinessException(BusinessErrorCodes.StorageBusy, "模拟预设删除失败");
             f.NextPresetDeleteFailure = presetBusy;
-            presetY.DeleteCommand.Execute(null);
-            WaitUntil(() => !presetY.IsBusy && presetY.Error is not null);
+            SettingsHeaderChecks.Invoke(deleteButtons.Single(b => b.DataContext == presetY));
+            var popup = PopupSurface.Find<BranchForm>(window)!;
+            var submit = (Button)popup.FindName("SubmitButton");
+            var retryKey = presetY.DeleteKey;
+            SettingsHeaderChecks.Invoke(submit);
+            WaitUntil(() => !presetY.IsBusy && presetY.Error is not null && submit.IsEnabled);
+            Assert(popup.IsOpen && ((TextBlock)popup.FindName("Validation")).Text == presetY.Error
+                && presetY.DeleteKey == retryKey, "failure must remain visible in the popup and preserve the request key");
             Assert(f.PresetDeletes == 1, "preset delete RPC attempted once");
             var expectedPresetBusy = UiError.From(presetBusy).Message;
             Assert(presets.Items.Count == 2 && !string.IsNullOrWhiteSpace(presetY.Error) && presetY.Error == expectedPresetBusy,
@@ -404,8 +420,8 @@ internal static class DecisionDeleteChecks
                 "Preset error TextBlock is visible in visual tree");
 
             // 3. Successful deletion removes only Preset Y, keeping Preset X untouched.
-            presetY.DeleteCommand.Execute(null);
-            WaitUntil(() => !presetY.IsBusy && presets.Items.Count == 1);
+            SettingsHeaderChecks.Invoke(submit);
+            WaitUntil(() => !popup.IsOpen && !presetY.IsBusy && presets.Items.Count == 1);
             Assert(f.LastDeletedPresetId == f.PresetY, "only Preset Y was deleted");
             Assert(presets.Items.Single().PresetId == f.PresetX, "Preset X remains untouched");
         }

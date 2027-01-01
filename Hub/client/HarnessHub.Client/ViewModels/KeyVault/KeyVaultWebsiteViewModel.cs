@@ -991,6 +991,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
                 Loc.T("KeyVault.Website.Delete"),
                 async () =>
                 {
+                    if (!IsCurrent(generation, scope)) return Loc.T("KeyVault.Website.DeleteFailed");
                     try
                     {
                         await source.DeleteAccountAsync(account.AccountId, account.Version, CancellationToken.None);

@@ -869,7 +869,7 @@
     <!-- 次级窗口（设置、分支、历史、确认框等）：不用 Windows 经典标题栏，改成与主窗口同款的窗口按钮
          （2026-11-08 用户：“有的窗口还会显示类似 Windows 那种经典窗口，改成和主会话一样的吧”）。
          顶部 40 DIP 可拖动区域同时显示图标、Window.Title 和窗口按钮，不在正文重复窗口标题。
-         不可缩放的窗口只留关闭，不进任务栏的窗口不放最小化。保留 SingleBorderWindow，系统过渡动画照常。 -->
+         不可缩放的窗口只留关闭，不进任务栏的窗口默认不放最小化。保留 SingleBorderWindow，系统过渡动画照常。 -->
     <Style x:Key="HubWindow" TargetType="Window">
         <Setter Property="WindowStyle" Value="SingleBorderWindow" />
         <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
@@ -925,9 +925,13 @@
                             <Setter TargetName="WindowCaptionButtons" Property="Visibility" Value="Collapsed" />
                             <Setter TargetName="NativeCaptionSpace" Property="Visibility" Value="Visible" />
                         </Trigger>
-                        <Trigger Property="ShowInTaskbar" Value="False">
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="ShowInTaskbar" Value="False" />
+                                <Condition Property="behaviors:HubWindowChrome.KeepMinimizeButton" Value="False" />
+                            </MultiTrigger.Conditions>
                             <Setter TargetName="MinimizeButton" Property="Visibility" Value="Collapsed" />
-                        </Trigger>
+                        </MultiTrigger>
                         <Trigger Property="ResizeMode" Value="CanMinimize">
                             <Setter TargetName="MaximizeButton" Property="Visibility" Value="Collapsed" />
                         </Trigger>
@@ -1183,16 +1187,17 @@
                         <Grid x:Name="SwitchPill" Grid.Column="1" Width="40" Height="22" VerticalAlignment="Center" Cursor="Hand">
                             <Border x:Name="Track" CornerRadius="11" Background="{DynamicResource Brush.Meter.Track}"
                                     BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}" />
-                            <Border x:Name="TrackOn" CornerRadius="11" Background="{DynamicResource Brush.AccentStrong}" Opacity="0" />
-                            <Border x:Name="Thumb" Width="16" Height="16" CornerRadius="8" HorizontalAlignment="Left" Margin="3,0,0,0" Background="{DynamicResource Brush.SwitchThumb}" />
+                            <Border x:Name="TrackOn" CornerRadius="11" Background="{DynamicResource Brush.AccentStrong}"
+                                    Opacity="{Binding Progress, ElementName=Thumb}" />
+                            <controls:ToggleSwitchThumb x:Name="Thumb" IsChecked="{TemplateBinding IsChecked}"
+                                                        Width="16" Height="16" CornerRadius="8" HorizontalAlignment="Left"
+                                                        Margin="3,0,0,0" Background="{DynamicResource Brush.SwitchThumb}">
+                                <Border CornerRadius="8" Background="{DynamicResource Brush.OnAccent}"
+                                        Opacity="{Binding Progress, ElementName=Thumb}" />
+                            </controls:ToggleSwitchThumb>
                         </Grid>
                     </Grid>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Thumb" Property="behaviors:Motion.ShiftX" Value="18" />
-                            <Setter TargetName="Thumb" Property="Background" Value="{DynamicResource Brush.OnAccent}" />
-                            <Setter TargetName="TrackOn" Property="Opacity" Value="1" />
-                        </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.45" />
                         </Trigger>
