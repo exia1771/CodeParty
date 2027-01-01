@@ -103,7 +103,58 @@ internal static class BubbleLayoutChecks
             Console.WriteLine($"PASS: grouped bubble layout at 760/420, light/dark/high-contrast; class={firstBubble.CornerRadius}, continuation={secondBubble.CornerRadius}, body={longBody.ActualWidth:0}x{longBody.ActualHeight:0}");
         }
         finally { window.Close(); Drain(); }
+        CheckReferenceWidths(output);
         CheckFriendRowReuse();
+    }
+
+    private static void CheckReferenceWidths(string? output)
+    {
+        var friend = new MemberViewModel("小林", "developer", Colors.Teal, Colors.SteelBlue, Presence.Idle, "", []);
+        var group = new GroupViewModel("气泡引用", "", [Colors.Teal], [friend], new Channel()) { FlatMessageTimeline = true };
+        var now = DateTimeOffset.Now;
+        var longText = string.Concat(Enumerable.Repeat("请核对更新后的会话布局和引用预览。", 8));
+        var root = new MessageItemViewModel(friend, longText, now) { MessageId = Guid.NewGuid() };
+        var mine = new MessageItemViewModel(null, "> 小林：\n> 短引用\n\n提交", now.AddMinutes(1))
+        {
+            MessageId = Guid.NewGuid(), ParentMessageId = root.MessageId, ChatRoot = root,
+            ReplyToMessageId = Guid.NewGuid(), ReplyToText = "回复 小林：" + longText,
+            ContextBranchText = longText,
+            ExtensionReferences = [new("skill", Guid.NewGuid(), 1, "v1", "sample", longText)]
+        };
+        var brief = new MessageItemViewModel(friend, "收到", now.AddMinutes(2)) { ReplyToText = "回复：提交" };
+        group.Append(mine);
+        group.Append(brief);
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = Show(chat, 1200, 800);
+        try
+        {
+            var history = (ChatHistoryHost)chat.FindName("MessageHistory");
+            ChatSwitchCoverChecks.WaitReady(history);
+            var list = history.ActiveList!;
+            foreach (var width in new[] { 1200, 420 })
+            {
+                window.Width = width;
+                Drain();
+                var row = RowFor(list, mine);
+                var host = Descendants<ContentControl>(row).Single(c => c.Name == "MessageReferences");
+                Assert(width == 1200 ? host.ActualWidth > 700 : host.ActualWidth is > 0 and < 420,
+                    $"unexpected reference column at {width}: {host.ActualWidth}");
+                foreach (var name in new[] { "ChatRootLink", "Quote", "SentQuote", "BranchRefs", "ExtensionRefs" })
+                {
+                    var bar = Descendants<FrameworkElement>(host).Single(e => e.Name == name && e.IsVisible);
+                    Assert(Math.Abs(bar.TranslatePoint(new Point(), host).X) <= 1
+                        && Math.Abs(bar.ActualWidth - host.ActualWidth) <= 1,
+                        $"{name} does not fill the bubble at {width}: {bar.ActualWidth} vs {host.ActualWidth}");
+                    if (bar is Button { Content: DockPanel panel })
+                        Assert(panel.ActualWidth >= bar.ActualWidth - 21, $"{name} still caps the preview inside the button");
+                }
+                var small = Descendants<Border>(RowFor(list, brief)).Single(b => b.Name == "Bubble");
+                Assert(small.ActualWidth < 240, "short reply expanded to the full chat column");
+                Save(window, output, $"bubble-references-{width}.png");
+            }
+            Console.WriteLine("PASS: root, reply, quote, branch and extension previews align at 1200/420; short replies stay compact");
+        }
+        finally { window.Close(); Drain(); }
     }
 
     private static void CheckFriendRowReuse()

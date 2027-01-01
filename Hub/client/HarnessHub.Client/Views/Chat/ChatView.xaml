@@ -129,7 +129,7 @@
                         CornerRadius="2" Margin="-16,1,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" />
                 <StackPanel>
                     <Button x:Name="SentQuote" Style="{StaticResource ChatQuoteButton}" Click="OnQuoteJumpClick"
-                            Background="{DynamicResource Brush.InfoSoft}" MaxWidth="560"
+                            Background="{DynamicResource Brush.InfoSoft}"
                             ToolTip="{Binding ToolTipText}" AutomationProperties.Name="{Binding AccessibleName}">
                         <DockPanel>
                             <controls:HubIcon x:Name="QuoteChevron" DockPanel.Dock="Right" Kind="ChevronDown" Width="14" Height="14"
@@ -504,7 +504,7 @@
                         Click="OnChatRootClick" ToolTip="{loc:T Chat.Thread.OpenPopup}"
                         AutomationProperties.Name="{loc:F Chat.0656, Path=ChatRoot.PreviewLine}"
                         Visibility="{Binding ShowsChatRoot, Converter={StaticResource VisibleWhen}}">
-                    <DockPanel MaxWidth="420">
+                    <DockPanel>
                         <controls:HubIcon Kind="Quote" Width="13" Height="13" Margin="0,0,5,0"
                                           Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
                         <TextBlock Text="{loc:T Chat.0563}" Style="{StaticResource ReferenceSummary}" Margin="0,0,5,0"
@@ -519,7 +519,7 @@
                         ToolTip="{loc:T Chat.Thread.JumpToQuoted}"
                         AutomationProperties.Name="{Binding ReplyToText}"
                         Visibility="{Binding ShowsReplyToText, Converter={StaticResource VisibleWhen}}">
-                    <DockPanel MaxWidth="675">
+                    <DockPanel>
                         <controls:HubIcon Kind="Quote" Width="13" Height="13" Margin="0,0,6,0"
                                           Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
                         <TextBlock Text="{Binding ReplyToText}" Style="{StaticResource ReferenceSummary}" />
@@ -536,25 +536,25 @@
                 </ItemsControl>
 
                 <!-- @分支引用 -->
-                <Grid x:Name="BranchRefs" Margin="0,0,0,6" HorizontalAlignment="Left"
+                <Grid x:Name="BranchRefs" Margin="0,0,0,6"
                       Visibility="{Binding ContextBranchText, Converter={StaticResource VisibleWhen}}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <controls:HubIcon Grid.Column="0" Kind="Branch" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
-                    <TextBlock Grid.Column="1" Text="{Binding ContextBranchText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="420" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="{Binding ContextBranchText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
                 </Grid>
 
                 <!-- @扩展引用 -->
-                <Grid x:Name="ExtensionRefs" Margin="0,0,0,6" HorizontalAlignment="Left"
+                <Grid x:Name="ExtensionRefs" Margin="0,0,0,6"
                       Visibility="{Binding ExtensionMentionsText, Converter={StaticResource VisibleWhen}}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <controls:HubIcon Grid.Column="0" Kind="Extensions" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}" />
-                    <TextBlock Grid.Column="1" Text="{Binding ExtensionMentionsText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="420" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="{Binding ExtensionMentionsText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
                 </Grid>
             </StackPanel>
             <DataTemplate.Triggers>

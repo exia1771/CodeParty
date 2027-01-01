@@ -2443,10 +2443,10 @@
         <Setter Property="TextTrimming" Value="CharacterEllipsis" />
     </Style>
 
-    <!-- 平铺回复的引用定位条（对齐 chat-mode.html .quote）：浅灰圆角胶囊，点击跳回并高亮原消息 -->
+    <!-- 主楼、回复与引用共用气泡内容区的宽度，摘要在剩余空间内省略。 -->
     <Style x:Key="ChatQuoteButton" TargetType="Button">
-        <Setter Property="HorizontalAlignment" Value="Left" />
-        <Setter Property="HorizontalContentAlignment" Value="Left" />
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
         <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
