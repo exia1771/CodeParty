@@ -1713,7 +1713,15 @@
                                        Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
                                        ToolTip="{Binding SelectedGroup.HeaderTitle}" />
                         </StackPanel>
-                        <WrapPanel x:Name="HeaderTools" Margin="0,0,0,4" WindowChrome.IsHitTestVisibleInChrome="True">
+                        <Grid WindowChrome.IsHitTestVisibleInChrome="True">
+                        <Button x:Name="CancelNewConversation" Style="{StaticResource IconButton}" Width="34" Height="34" Margin="0,0,0,4"
+                                HorizontalAlignment="Right" Command="{Binding SelectedGroup.CancelReplyCommand}"
+                                IsEnabled="{Binding SelectedGroup.CanCancelFirstMessage}" ToolTip="{loc:T Common.Cancel}"
+                                AutomationProperties.Name="{loc:T Common.Cancel}" AutomationProperties.AcceleratorKey="Esc"
+                                Visibility="{Binding SelectedGroup.IsNewConversation, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                            <controls:HubIcon Kind="Close" Width="18" Height="18" />
+                        </Button>
+                        <WrapPanel x:Name="HeaderTools" Visibility="{Binding SelectedGroup.IsNewConversation, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}" Margin="0,0,0,4" WindowChrome.IsHitTestVisibleInChrome="True">
                             <Button x:Name="MembersAndTasksButton" Style="{StaticResource IconButton}" Width="34" Height="34"
                                     Click="OnMembersAndTasksClick" ToolTip="{loc:T Chat.Header.MembersAndTasks}"
                                     Visibility="{Binding SelectedGroup.Branches.ViewedBranch.IsSideQuestion, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}"
@@ -1737,6 +1745,7 @@
                                 <controls:HubIcon Kind="Globe" Width="16" Height="16" />
                             </Button>
                         </WrapPanel>
+                        </Grid>
                     </chatViews:ChatHeaderPanel>
                 </StackPanel>
             </Border>
@@ -1751,7 +1760,13 @@
             <Border x:Name="ChatAurora" Grid.Row="2" Grid.RowSpan="2" Background="Transparent" IsHitTestVisible="False" />
 
             <!-- 消息区 -->
-            <Grid x:Name="ReadingArea" Grid.Row="2">
+            <StackPanel x:Name="NewConversationHint" Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24"
+                        Visibility="{Binding SelectedGroup.IsNewConversation, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                <controls:HubIcon Kind="Chat" Width="28" Height="28" Foreground="{DynamicResource Brush.AccentStrong}" HorizontalAlignment="Center" />
+                <TextBlock Text="{loc:T Branch.Draft.Hint}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
+                           TextAlignment="Center" Margin="0,10,0,0" />
+            </StackPanel>
+            <Grid x:Name="ReadingArea" Grid.Row="2" Visibility="{Binding SelectedGroup.IsNewConversation, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
@@ -2174,6 +2189,7 @@
                      不再单独占一行；不阻止发送。 -->
                 <!-- 输入区 -->
                 <StackPanel x:Name="ComposerArea">
+                <StackPanel Visibility="{Binding SelectedGroup.IsNewConversation, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}">
                 <Expander Header="{loc:T Chat.0663}" IsExpanded="True" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" MaxWidth="700" HorizontalAlignment="Center" Margin="0,0,0,8"
                           AutomationProperties.Name="{loc:T Chat.0664}"
                           Visibility="{Binding SelectedGroup.ReceiverFailures.HasItems, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
@@ -2259,6 +2275,7 @@
                                Visibility="{Binding SelectedGroup.ModelChangeNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                Foreground="{DynamicResource Brush.Warning}" behaviors:LiveRegion.IsLive="True" />
                 </StackPanel>
+                </StackPanel>
                 <!-- 宽窗输入卡居中，窄窗用满阅读列。回复与引用跟随输入卡内宽。 -->
                 <Grid x:Name="ComposerCardHost" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" MaxWidth="{x:Static views:ShellLayout.ComposerMaxWidth}" HorizontalAlignment="Center">
                     <!-- 输入框是一张浮起的卡片：阴影在同级层，输入文字保持 ClearType -->
@@ -2318,7 +2335,7 @@
                                     <Border Width="3.5" HorizontalAlignment="Left" CornerRadius="8,0,0,8" Background="{DynamicResource Brush.Hero.Accent}" />
                                     <DockPanel Margin="10,4,4,4">
                                         <Button x:Name="CancelQuestionButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="26" Height="26"
-                                                IsEnabled="{Binding SelectedGroup.CanCancelQuestion}" Click="OnComposerActionClick"
+                                                IsEnabled="{Binding SelectedGroup.CanCancelFirstMessage}" Click="OnComposerActionClick"
                                                 Command="{Binding SelectedGroup.CancelReplyCommand}" ToolTip="{loc:T Chat.SideQuestion.Cancel}"
                                                 AutomationProperties.Name="{loc:T Chat.SideQuestion.Cancel}">
                                             <controls:HubIcon Kind="Close" Width="14" Height="14" />
@@ -2333,7 +2350,7 @@
                                         <TextBlock Text="{Binding SelectedGroup.QuestionPreview}" Style="{StaticResource ReferenceSummary}" behaviors:LiveRegion.IsLive="True" />
                                     </DockPanel>
                                 </Grid>
-                                <StackPanel Visibility="{Binding SelectedGroup.IsAsking, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}">
+                                <StackPanel Visibility="{Binding SelectedGroup.IsStartingConversation, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}">
                                 <!-- 正在回复：右键“回复”进入，有回复目标才占位；发出后作为缩进气泡跟在它下面 -->
                                 <Grid x:Name="ComposerReply" Margin="2,2,2,2" behaviors:Motion.RevealOffsetY="6"
                                       Visibility="{Binding SelectedGroup.ReplyPreview, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
@@ -2403,6 +2420,7 @@
                             <!-- @分支引用（2026-11-04）：在“@”列表里选中的会话分支作为小卡片内联在输入框里，发送时作为 context_branch_ids；
                                  Delete / Backspace 或 × 移除。发送被分支冲突退回时，这里说明原因并把内容放回。 -->
                             <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="8,2,0,2"
+                                        IsEnabled="{Binding SelectedGroup.CanEditComposer}"
                                         Visibility="{Binding SelectedGroup.IsAsking, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}">
                                 <!-- @扩展引用 chips（MCP / Skill）：结构化传递 ID+版本，不唤醒好友 -->
                                 <ItemsControl x:Name="ComposerExtensionRefs" Focusable="False" ItemsSource="{Binding SelectedGroup.ExtensionReferences}"
@@ -2554,7 +2572,7 @@
                                              behaviors:ChatInput.SendCommand="{Binding ComposerSendCommand, ElementName=Root}"
                                              behaviors:ChatInput.BlockedSendCommand="{Binding SelectedGroup.ExplainBlockedSendCommand}"
                                              behaviors:ChatInput.EnterSends="{Binding Settings.EnterSends}"
-                                             behaviors:MentionPicker.Members="{Binding SelectedGroup.MentionMembers}"
+                                             behaviors:MentionPicker.Members="{Binding SelectedGroup.ComposerMembers}"
                                              behaviors:MentionPicker.Folder="{Binding SelectedGroup.ResourceFolder}"
                                              behaviors:MentionPicker.RemoteSource="{Binding SelectedGroup.WorkspaceSessions.RemoteResources}"
                                              behaviors:MentionPicker.BranchSource="{Binding SelectedGroup.ComposerBranchSource}"
@@ -2575,6 +2593,9 @@
                                                         <Setter Property="Text" Value="{Binding SelectedGroup.Branches.SendHint}" />
                                                         <Setter Property="FontSize" Value="13" />
                                                     </DataTrigger>
+                                                    <DataTrigger Binding="{Binding SelectedGroup.IsNewConversation}" Value="True">
+                                                        <Setter Property="Text" Value="{Binding SelectedGroup.ComposerHint}" />
+                                                    </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </TextBlock.Style>
@@ -2590,7 +2611,7 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel x:Name="ComposerActions" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                     <StackPanel x:Name="ComposerRightSlot" Orientation="Horizontal" VerticalAlignment="Center" />
-                                    <Grid Visibility="{Binding SelectedGroup.IsAsking, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}">
+                                    <Grid Visibility="{Binding SelectedGroup.IsStartingConversation, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}">
                                     <ToggleButton x:Name="BranchNotifyButton" Style="{StaticResource ComposerBroadcastToggle}" Margin="0,0,8,0" VerticalAlignment="Center"
                                                   Visibility="{Binding SelectedGroup.Branches.ShowsNotifySetting, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                                   IsChecked="{Binding SelectedGroup.Branches.ViewedNotifyUnmentioned, Mode=TwoWay}"
@@ -2626,6 +2647,7 @@
                                     </Border>
                                 </StackPanel>
                                 <StackPanel x:Name="ComposerLeftSlot" Orientation="Horizontal" VerticalAlignment="Center" Margin="0">
+                                    <StackPanel Orientation="Horizontal" Visibility="{Binding SelectedGroup.IsNewConversation, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}">
                                     <Button x:Name="ModelButton" Margin="0,0,6,0" VerticalAlignment="Center" Click="OnModelButtonClick"
                                             Visibility="{Binding SelectedGroup.HasModelPicker, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                             AutomationProperties.Name="{loc:T Chat.0345}"
@@ -2677,6 +2699,7 @@
                                             Visibility="{Binding SelectedGroup.Branches.IsSupported, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                                         <controls:HubIcon Kind="Shield" Width="16" Height="16" />
                                     </Button>
+                                    </StackPanel>
                                     <Button x:Name="AttachFileButton" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="0,0,4,0"
                                             Click="OnAttachFileClick" IsEnabled="{Binding SelectedGroup.CanEditComposer, FallbackValue=False}"
                                             ToolTip="{loc:T Chat.Composer.AttachFile}" AutomationProperties.Name="{loc:T Chat.Composer.AttachFile}">
@@ -2690,6 +2713,9 @@
                                         <Style TargetType="Viewbox">
                                             <Setter Property="Visibility" Value="{Binding HasUsage, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                                             <Style.Triggers>
+                                                <DataTrigger Binding="{Binding DataContext.SelectedGroup.IsNewConversation, ElementName=Root}" Value="True">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
                                                 <DataTrigger Binding="{Binding ActualWidth, ElementName=ComposerToolbar, Converter={StaticResource NarrowComposer}, ConverterParameter=410}" Value="True">
                                                     <Setter Property="Visibility" Value="Collapsed" />
                                                 </DataTrigger>

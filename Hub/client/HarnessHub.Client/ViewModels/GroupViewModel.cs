@@ -58,7 +58,7 @@ public sealed partial class GroupViewModel : ObservableObject
         if (mentionCandidates is not null && mentionCandidates.Select(member => (member.AgentId, member.Name, member.Version))
             .SequenceEqual(values.Select(member => (member.AgentId, member.Name, member.Version)))) return;
         mentionCandidates = values;
-        OnPropertyChanged(nameof(MentionMembers));
+        RefreshMentionScope();
     }
     private MemberViewModel? directPeer;
     private ProjectOverviewViewModel? overview;
@@ -111,7 +111,7 @@ public sealed partial class GroupViewModel : ObservableObject
             Draft = string.IsNullOrEmpty(Draft) ? text : Draft + (Draft.EndsWith('\n') ? string.Empty : "\n") + text;
             ComposerFocusRequested?.Invoke();
         });
-        sendCommand = new LocalCommand(() => Send(), () => CanSend && (question?.CanSend ?? (HasRequiredRecipient && Composer.IsSendable && (!string.IsNullOrWhiteSpace(Draft) || Composer.HasReady || HasPendingQuotes))));
+        sendCommand = new LocalCommand(() => Send(), () => CanSend && (firstMessage?.CanSend ?? (HasRequiredRecipient && Composer.IsSendable && (!string.IsNullOrWhiteSpace(Draft) || Composer.HasReady || HasPendingQuotes))));
         SendCommand = sendCommand;
         ExplainBlockedSendCommand = new LocalCommand(() => ActiveComposer.ExplainBlockedSend(), () => ActiveComposer.HasItems);
         Composer.PropertyChanged += (_, changed) =>
@@ -140,6 +140,7 @@ public sealed partial class GroupViewModel : ObservableObject
         ObserveLanguage<GroupViewModel>(static self =>
         {
             self.OnPropertyChanged(nameof(ComposerHint));
+            self.OnPropertyChanged(nameof(HeaderTitle));
             self.OnPropertyChanged(nameof(LastTimeText));
             self.OnPropertyChanged(nameof(LastPreview));
             self.OnPropertyChanged(nameof(RailTipSummary));
@@ -151,12 +152,12 @@ public sealed partial class GroupViewModel : ObservableObject
         ReplyCommand = new RelayCommand(parameter =>
         {
             if (parameter is not MessageItemViewModel message || ThreadOpener is not null && !message.IsStored) return;
-            if (question is { } active && (active.Sending || active.Locked || active.Text.Length > 0 || active.Attachments.HasItems))
+            if (firstMessage is { } active && (active.Sending || active.Locked || active.Text.Length > 0 || active.Attachments.HasItems))
             {
                 active.Attachments.Notice = Loc.T("Chat.SideQuestion.Pending");
                 return;
             }
-            SetQuestion(null);
+            SetFirstMessage(null);
             ReplyTarget = message;
             ComposerFocusRequested?.Invoke();
         });
@@ -168,8 +169,8 @@ public sealed partial class GroupViewModel : ObservableObject
                 return;
             }
 
-            if (!IsAsking) InsertQuote(message);
-            else if (CanEditComposer) RestoreQuestionText(FormatQuote(message));
+            if (!IsStartingConversation) InsertQuote(message);
+            else if (CanEditComposer) RestoreFirstMessageText(FormatQuote(message));
         });
         ToggleThreadCommand = new RelayCommand(parameter =>
         {
@@ -190,7 +191,7 @@ public sealed partial class GroupViewModel : ObservableObject
             }
         });
         CloseThreadCommand = new RelayCommand(() => Thread = null);
-        CancelReplyCommand = new RelayCommand(() => { if (IsAsking) CancelQuestion(); else ReplyTarget = null; });
+        CancelReplyCommand = new RelayCommand(() => { if (IsStartingConversation) CancelFirstMessage(); else ReplyTarget = null; });
         OpenMemberCommand = new RelayCommand(parameter =>
         {
             if (parameter is MemberViewModel member)
@@ -293,7 +294,7 @@ public sealed partial class GroupViewModel : ObservableObject
     private string? readOnlyReason;
     public bool CanManageConversation => canSend;
     /// <summary>branch-sessions.md §11: every branch can send; the first message starts that branch's sessions.</summary>
-    public bool CanSend => canSend && Branches?.HasNoBranches != true;
+    public bool CanSend => canSend && (IsNewConversation || Branches?.HasNoBranches != true);
     /// <summary>Why the conversation is read-only (archived, no permission…).</summary>
     public string? ReadOnlyReason => readOnlyReason;
 
@@ -565,7 +566,7 @@ public sealed partial class GroupViewModel : ObservableObject
     }
 
     /// <summary>Chat header primary title: viewed branch title once loaded on branch-capable servers, otherwise conversation name.</summary>
-    public string HeaderTitle => Branches is { IsSupported: true, ViewedBranch.Title: { Length: > 0 } branchTitle }
+    public string HeaderTitle => IsNewConversation ? Loc.T("Shell.0120") : Branches is { IsSupported: true, ViewedBranch.Title: { Length: > 0 } branchTitle }
         ? branchTitle
         : Name;
 
@@ -884,7 +885,7 @@ public sealed partial class GroupViewModel : ObservableObject
                 branches?.RefreshQuestionRows();
                 OnPropertyChanged(nameof(MemberSummary));
                 OnPropertyChanged(nameof(DirectFriend));
-                OnPropertyChanged(nameof(MentionMembers));
+                RefreshMentionScope();
                 OnPropertyChanged(nameof(HideTaskAuthors));
                 OnPropertyChanged(nameof(RailTipPeer));
                 OnPropertyChanged(nameof(HasModelPicker));
@@ -1414,7 +1415,7 @@ public sealed partial class GroupViewModel : ObservableObject
             var wasEmpty = string.IsNullOrWhiteSpace(draft);
             if (SetProperty(ref draft, value))
             {
-                if (!IsAsking) OnPropertyChanged(nameof(ComposerText));
+                if (!IsStartingConversation) OnPropertyChanged(nameof(ComposerText));
                 if (activeLocalShortcutNotice is not null && !KeyVaultShortcutText.ContainsCommand(value))
                 {
                     if (string.Equals(Composer.Notice, activeLocalShortcutNotice, StringComparison.Ordinal))
@@ -1739,7 +1740,11 @@ public sealed partial class GroupViewModel : ObservableObject
             ? remove(agentId)
             : Task.FromResult<string?>(Loc.T("Shell.0049"));
 
-    internal void RefreshMentionScope() => OnPropertyChanged(nameof(MentionMembers));
+    internal void RefreshMentionScope()
+    {
+        OnPropertyChanged(nameof(MentionMembers));
+        OnPropertyChanged(nameof(ComposerMembers));
+    }
 
 
     public ICommand CancelReplyCommand { get; }
@@ -1985,7 +1990,8 @@ public sealed partial class GroupViewModel : ObservableObject
     public void SetBranches(ConversationBranchesViewModel? value)
     {
         if (ReferenceEquals(branches, value)) return;
-        SetQuestion(null);
+        newConversation = null;
+        SetFirstMessage(null);
         branches?.Dispose();
         if (branches is not null)
         {
@@ -2038,7 +2044,7 @@ public sealed partial class GroupViewModel : ObservableObject
         }
         if (args.PropertyName == nameof(ConversationBranchesViewModel.ViewedBranchId))
         {
-            if (question is not null && question.Start.SourceBranchId != Branches?.ViewedBranchId) SetQuestion(null);
+            if (firstMessage?.Start is { } start && start.SourceBranchId != Branches?.ViewedBranchId) SetFirstMessage(null);
             ReconcileBranchReferences();
             InvalidateAvailableExtensions(clearItems: false);
             RaiseRailBranches();
@@ -2126,7 +2132,9 @@ public sealed partial class GroupViewModel : ObservableObject
     }
 
     /// <summary>@branch references waiting in the composer, shown as inline chips; sent as context_branch_ids in this order.</summary>
-    public ObservableCollection<BranchReferenceViewModel> BranchReferences { get; } = [];
+    private readonly ObservableCollection<BranchReferenceViewModel> branchReferences = [];
+    public ObservableCollection<BranchReferenceViewModel> BranchReferences =>
+        IsNewConversation ? firstMessage!.Branches : branchReferences;
 
     public bool HasBranchReferences => BranchReferences.Count > 0;
 
@@ -2177,7 +2185,7 @@ public sealed partial class GroupViewModel : ObservableObject
             BranchNotice = Loc.T("Shell.0056");
             return false;
         }
-        if (branchId == known.ViewedBranchId)
+        if (!IsNewConversation && branchId == known.ViewedBranchId)
         {
             BranchNotice = Loc.T("Shell.0057");
             return false;
@@ -2206,7 +2214,7 @@ public sealed partial class GroupViewModel : ObservableObject
         if (Branches is not { } known) return;
         var unavailable = BranchReferences.Where(item => deletedBranchReferences.Contains(item.BranchId)
             || known.IsListLoaded && known.TitleOf(item.BranchId) is null).ToList();
-        var stale = BranchReferences.Where(item => item.BranchId == known.ViewedBranchId || unavailable.Contains(item)).ToList();
+        var stale = BranchReferences.Where(item => (!IsNewConversation && item.BranchId == known.ViewedBranchId) || unavailable.Contains(item)).ToList();
         foreach (var item in stale) BranchReferences.Remove(item);
         if (unavailable.Count > 0) BranchNotice = Loc.T("Shell.0060");
         else if (stale.Count > 0) BranchNotice = Loc.T("Shell.0061");
@@ -2273,17 +2281,19 @@ public sealed partial class GroupViewModel : ObservableObject
             Draft = string.IsNullOrWhiteSpace(Draft) ? bodyToRestore : bodyToRestore + Environment.NewLine + Draft;
         RestorePendingQuotes(message.ComposerQuotes);
         foreach (var reference in message.ContextBranchReferences)
-            if (BranchReferences.All(item => item.BranchId != reference.BranchId) && Branches?.ViewedBranchId != reference.BranchId
+            if (branchReferences.All(item => item.BranchId != reference.BranchId) && Branches?.ViewedBranchId != reference.BranchId
                 && !deletedBranchReferences.Contains(reference.BranchId)
                 && !(Branches is { IsListLoaded: true } known && known.TitleOf(reference.BranchId) is null)
-                && BranchReferences.Count < (Branches?.ContextLimit ?? 0))
-                BranchReferences.Add(reference);
-        foreach (var ext in message.ExtensionReferences) AddExtensionReference(ext);
+                && branchReferences.Count < (Branches?.ContextLimit ?? 0))
+                branchReferences.Add(reference);
+        foreach (var ext in message.ExtensionReferences) AddExtensionReference(ext, extensionReferences);
         if (message.Outgoing.Count > 0) Composer.Restore(message.Outgoing);
     }
 
     /// <summary>Structured @mcp / @skill chips attached to the next message (max 16, never wakes friends).</summary>
-    public ObservableCollection<ExtensionReferenceViewModel> ExtensionReferences { get; } = [];
+    private readonly ObservableCollection<ExtensionReferenceViewModel> extensionReferences = [];
+    public ObservableCollection<ExtensionReferenceViewModel> ExtensionReferences =>
+        IsNewConversation ? firstMessage!.Extensions : extensionReferences;
     public bool HasExtensionReferences => ExtensionReferences.Count > 0;
     public ICommand RemoveExtensionReferenceCommand { get; }
 
@@ -2475,14 +2485,16 @@ public sealed partial class GroupViewModel : ObservableObject
         return SupportsLocalExtensionMentions && extensionsLoaded && appliedExtensionsGeneration > generation;
     }
 
-    public bool AddExtensionReference(ExtensionReferenceViewModel reference)
+    public bool AddExtensionReference(ExtensionReferenceViewModel reference) => AddExtensionReference(reference, ExtensionReferences);
+
+    private bool AddExtensionReference(ExtensionReferenceViewModel reference, ObservableCollection<ExtensionReferenceViewModel> references)
     {
         var existingIndex = -1;
-        for (var i = 0; i < ExtensionReferences.Count; i++)
+        for (var i = 0; i < references.Count; i++)
         {
-            if (ExtensionReferences[i].Kind == reference.Kind
-                && ExtensionReferences[i].Id == reference.Id
-                && (reference.IsBuiltin || string.Equals(ExtensionReferences[i].DefinitionVersion, reference.DefinitionVersion, StringComparison.Ordinal)))
+            if (references[i].Kind == reference.Kind
+                && references[i].Id == reference.Id
+                && (reference.IsBuiltin || string.Equals(references[i].DefinitionVersion, reference.DefinitionVersion, StringComparison.Ordinal)))
             {
                 existingIndex = i;
                 break;
@@ -2490,12 +2502,12 @@ public sealed partial class GroupViewModel : ObservableObject
         }
         if (existingIndex >= 0)
         {
-            ExtensionReferences[existingIndex] = reference;
+            references[existingIndex] = reference;
             UpdateExtensionSelectionNotice();
             return true;
         }
-        if (ExtensionReferences.Count >= 16) return false;
-        ExtensionReferences.Add(reference);
+        if (references.Count >= 16) return false;
+        references.Add(reference);
         UpdateExtensionSelectionNotice();
         return true;
     }
@@ -2529,16 +2541,17 @@ public sealed partial class GroupViewModel : ObservableObject
 
     private void UpdateExtensionSelectionNotice()
     {
+        var tray = IsNewConversation ? ActiveComposer : Composer;
         var warning = EvaluateExtensionSelectionWarning();
         if (warning is not null)
         {
             activeExtensionNotice = warning;
-            Composer.Notice = warning;
+            tray.Notice = warning;
         }
-        else if (activeExtensionNotice is not null && string.Equals(Composer.Notice, activeExtensionNotice, StringComparison.Ordinal))
+        else if (activeExtensionNotice is not null && string.Equals(tray.Notice, activeExtensionNotice, StringComparison.Ordinal))
         {
             activeExtensionNotice = null;
-            Composer.Notice = null;
+            tray.Notice = null;
         }
         else
         {
@@ -2553,7 +2566,7 @@ public sealed partial class GroupViewModel : ObservableObject
 
     private void Send(ComposerMessageSent? onSent = null)
     {
-        if (question is { } pending) { _ = SendQuestionAsync(pending); return; }
+        if (firstMessage is { } pending) { _ = SendFirstMessageAsync(pending); return; }
         if (!CanSend || !HasRequiredRecipient || (string.IsNullOrWhiteSpace(Draft) && !Composer.HasReady && !HasPendingQuotes)) return;
         if (!Composer.IsSendable)
         {
@@ -2749,13 +2762,15 @@ public sealed partial class GroupViewModel : ObservableObject
     internal IReadOnlyList<Guid> ResolveMentions(string text) =>
         SideQuestionRecipientId is { } recipient ? [recipient] : TextMentions(text);
 
-    internal IReadOnlyList<Guid> TextMentions(string text)
+    internal IReadOnlyList<Guid> TextMentions(string text) => TextMentions(text, MentionMembers);
+
+    private static IReadOnlyList<Guid> TextMentions(string text, IReadOnlyList<MemberViewModel> candidates)
     {
         // Same longest-name rule as the highlight, so what is marked is exactly who is notified.
-        var mentioned = MentionText.Find(text, MentionText.NamesOf(MentionMembers), fallback: false)
+        var mentioned = MentionText.Find(text, MentionText.NamesOf(candidates), fallback: false)
             .Select(span => text.Substring(span.Start + 1, span.Length - 1))
             .ToHashSet(StringComparer.Ordinal);
-        return MentionMembers
+        return candidates
             .Where(member => member.AgentId is not null && mentioned.Contains(member.Name))
             .Select(member => member.AgentId!.Value)
             .ToList();

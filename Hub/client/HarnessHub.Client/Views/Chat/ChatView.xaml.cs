@@ -426,7 +426,7 @@ public partial class ChatView : UserControl
         KeyDown += (_, args) =>
         {
             if (args.Key == Key.Escape && (Composer.IsKeyboardFocusWithin || CancelReplyButton.IsKeyboardFocusWithin || CancelQuestionButton.IsKeyboardFocusWithin)
-                && !ChatInput.GetIsComposing(Composer) && ObservedGroup is { } group && (group.IsAsking || group.ReplyTarget is not null))
+                && !ChatInput.GetIsComposing(Composer) && ObservedGroup is { } group && (group.IsStartingConversation || group.ReplyTarget is not null))
             {
                 group.CancelReplyCommand.Execute(null);
                 FocusComposer();
@@ -862,7 +862,7 @@ public partial class ChatView : UserControl
     private void SendFromComposer()
     {
         if (ObservedGroup is not { } group || !group.SendCommand.CanExecute(null)) return;
-        if (group.IsAsking) { group.SendCommand.Execute(null); return; }
+        if (group.IsStartingConversation) { group.SendCommand.Execute(null); return; }
         var sourceId = group.ReplyTarget?.MessageId ?? group.PendingQuotes.LastOrDefault()?.SourceMessageId;
         if (HoldComposerBubble(sourceId))
         {

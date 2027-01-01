@@ -482,6 +482,10 @@ internal static partial class ConversationBranchChecks
         group.SetBranches(branches);
         branches.ApplyProject(hub.B1, hub.Revision);
         WaitFor(() => branches.IsListLoaded, "old Hub readback");
+        group.BeginNewConversation(branches);
+        Assert(group.IsNewConversation && !group.CanEditComposer && !group.SendCommand.CanExecute(null)
+            && group.ActiveComposer.HasNotice, "legacy Hub must not route a first message into an existing branch");
+        group.CancelReplyCommand.Execute(null);
         Assert(branches.ViewedBranchId == hub.B2 && !branches.CanStartSideQuestion && branches.HasSideQuestions
             && branches.SideQuestions.Any(row => row.BranchId == cleared.BranchId)
             && branches.SideQuestions.All(row => row.BranchId != empty.BranchId)

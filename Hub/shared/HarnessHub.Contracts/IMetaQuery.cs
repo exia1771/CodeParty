@@ -222,6 +222,10 @@ public sealed record MetaEntriesView
     [JsonPropertyName("side_question_start")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SideQuestionStart { get; init; }
+    /// <summary>Desktop can create a normal branch atomically with its first message.</summary>
+    [JsonPropertyName("new_branch_start")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NewBranchStart { get; init; }
     /// <summary>session_tasks.set and plan-based task inference are served (session-tasks.md §2).</summary>
     [JsonPropertyName("session_tasks")]
     public bool SessionTasks { get; init; }

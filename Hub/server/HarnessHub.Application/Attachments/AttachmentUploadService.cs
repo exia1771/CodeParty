@@ -54,6 +54,7 @@ public sealed class AttachmentUploadService(
             if (manifest.MembershipId != membership || manifest.Request.MembershipId != request.MembershipId ||
                 manifest.Request.BranchId != request.BranchId || manifest.Request.ExpectedBranchId != request.ExpectedBranchId ||
                 manifest.Request.SideQuestion != request.SideQuestion ||
+                manifest.Request.StartNewBranch != request.StartNewBranch ||
                 manifest.Request.ClientMessageId != request.ClientMessageId || !manifest.Request.Items.SequenceEqual(request.Items))
                 throw Fail.IdempotencyConflict();
             EnsureAvailable(slot, manifest);
@@ -131,6 +132,7 @@ public sealed class AttachmentUploadService(
         if (manifest.Request.ClientMessageId != clientId || manifest.Request.MembershipId != command.MembershipId ||
             manifest.Request.BranchId != command.BranchId || manifest.Request.ExpectedBranchId != command.ExpectedBranchId ||
             manifest.Request.SideQuestion != command.SideQuestion ||
+            manifest.Request.StartNewBranch != command.StartNewBranch ||
             !manifest.Request.Items.Select(item => item.Sha256).SequenceEqual(request.Items.Select(item => item.Sha256), StringComparer.Ordinal))
             throw Fail.IdempotencyConflict();
 
@@ -241,6 +243,12 @@ public sealed class AttachmentUploadService(
     {
         await using var session = await sessions.BeginReadAsync(token);
         var project = LoadProject(session, projectId);
+        if (request.StartNewBranch == true)
+        {
+            ConversationBranches.ValidateNewBranchStart(principal.IsAdmin, request.BranchId, request.ExpectedBranchId, request.SideQuestion);
+            // A draft has no persistent branch until its message commits.
+            return Guid.Empty;
+        }
         if (request.SideQuestion is { } sideQuestion)
         {
             if (!principal.IsAdmin)

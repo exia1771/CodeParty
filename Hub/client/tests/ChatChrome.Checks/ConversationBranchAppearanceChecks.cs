@@ -10,10 +10,13 @@ using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
+using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.Views;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Shell;
+using HarnessHub.Contracts;
 using HarnessHub.Contracts.Branches;
+using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Telemetry;
@@ -25,7 +28,7 @@ internal static partial class ConversationBranchChecks
     public static void CheckSurfaceModes(string? screenshots)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
-        CheckRailDelete(screenshots);
+        CheckRailActions(screenshots);
         using var hub = new BranchHub();
         hub.ScopeClone("木木", hub.Agent("阿澈"), hub.B1);
         var group = new GroupViewModel("Synthetic branch surfaces", "Synthetic data", [Colors.CadetBlue, Colors.SteelBlue], [],
@@ -114,12 +117,26 @@ internal static partial class ConversationBranchChecks
         }
     }
 
-    private static void CheckRailDelete(string? screenshots)
+    private static void CheckRailActions(string? screenshots)
     {
         using var hub = new BranchHub();
-        var directory = System.IO.Directory.CreateTempSubdirectory("branch-delete-");
-        var shell = new MainWindowViewModel(new WindowInfo(), WrapBranchQueries(hub, "会话删除检查", 0),
-            hub.Commands, hub.Admin, hub.Events, new AvatarStore(directory.FullName));
+        var directory = System.IO.Directory.CreateTempSubdirectory("branch-rail-");
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = false;
+        async Task<CommandResult<SendMessageResult>> Send(SendMessageCommand command, CommandOptions options)
+        {
+            if (command.Body == "后台首发")
+            {
+                held = true;
+                await release.Task;
+            }
+            return await hub.Commands.SendMessageAsync(hub.ProjectId, command, options);
+        }
+        var commands = SearchChecksProxy.Make<ICommandService>((method, args) =>
+            method.Name == nameof(ICommandService.SendMessageAsync) ? Send((SendMessageCommand)args![1]!, (CommandOptions)args[2]!)
+                : throw new NotSupportedException(method.Name));
+        var shell = new MainWindowViewModel(new WindowInfo(), WrapBranchQueries(hub, "会话列表检查", 0),
+            commands, hub.Admin, hub.Events, new AvatarStore(directory.FullName));
         var main = new MainWindow(shell) { Width = 1180, Height = 740, ShowInTaskbar = false };
         var present = ConfirmWindow.Present;
         try
@@ -171,6 +188,85 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => !form.IsOpen && !branches.Branches.Contains(candidate), "retry rail delete");
             Assert(hub.DeleteCalls.Count == 1 && branches.Confirm is null, "duplicate delete or stale confirmation host");
             Console.WriteLine("PASS: rail menu and trash share branch confirmation, Escape cancels, failure and retry stay in place");
+
+            var list = rail.BranchItems;
+            var create = rail.CreateBranchButton;
+            var listTookFocus = false;
+            list.GotKeyboardFocus += (_, args) => listTookFocus |= args.NewFocus == list;
+            var group = shell.SelectedGroup!;
+            var chat = main.ChatView;
+            var composer = chat.Composer;
+            var before = list.Items.Count;
+            var original = branches.ViewedBranchId;
+            var originalMessages = hub.Messages[original!.Value].Count;
+            group.Draft = "原会话的草稿";
+            Assert(create.Focus(), "new conversation button did not take focus");
+            Invoke(create);
+            WaitFor(() => group.IsNewConversation && composer.IsKeyboardFocused, "local draft focused");
+            Assert(!chat.ReadingArea.IsVisible && chat.NewConversationHint.IsVisible && composer.Text.Length == 0
+                && !chat.SendButton.IsEnabled && !listTookFocus && list.Items.Count == before, "draft exposed previous chat or empty row");
+            Invoke(create);
+            Drain();
+            Assert(hub.CreateCalls.Count == 0 && hub.Sends.Count == 0 && branches.ViewedBranchId == original,
+                "clicking + twice created an empty conversation");
+            Save(main, screenshots, "rail-new-draft.png");
+            Button Existing() => Descendants<Button>(rail).Single(b => b.Name == "BranchMain"
+                && b.DataContext is ConversationBranchItemViewModel entry && entry.BranchId == original);
+            composer.Text = "继续编辑";
+            Invoke(Existing());
+            WaitFor(() => !group.IsNewConversation && composer.Text == "原会话的草稿", "return to existing draft");
+            group.Draft = "";
+            Invoke(create);
+            WaitFor(() => composer.Text == "继续编辑", "resume unsent new chat");
+            Invoke(chat.CancelNewConversation);
+            WaitFor(() => !group.IsNewConversation && list.Items.Count == before, "dismiss draft");
+            Invoke(create);
+            WaitFor(() => group.IsNewConversation && composer.Text.Length == 0, "new empty draft after cancellation");
+            var attachment = System.IO.Path.Combine(directory.FullName, "first.txt");
+            System.IO.File.WriteAllText(attachment, "Synthetic attachment");
+            group.ActiveComposer.AddFiles([attachment]);
+            WaitFor(() => group.ActiveComposer.HasReady && chat.SendButton.IsEnabled, "attachment-only first message");
+            var source = branches.ReferenceCandidates.Single(entry => entry.BranchId == original);
+            Assert(group.AddBranchReference(source.BranchId, source.Title)
+                && group.AddExtensionReference(ExtensionReferenceViewModel.BuiltinCandidates().First()),
+                "new conversation could not reference the source or an extension");
+            composer.Text = "@小岚 检查第一条消息";
+            hub.NextSendFailure = new HarnessHubBusinessException(BusinessErrorCodes.StorageBusy, "busy");
+            Invoke(chat.SendButton);
+            WaitFor(() => group.ActiveComposer.HasNotice && chat.SendButton.IsEnabled, "first send rejected");
+            Assert(group.IsNewConversation && group.ActiveComposer.HasReady && composer.Text.Contains("第一条")
+                && hub.CreateCalls.Count == 0 && list.Items.Count == before, "rejection leaked a branch or lost draft");
+            Invoke(chat.SendButton);
+            WaitFor(() => !group.IsNewConversation && branches.ViewedBranchId == hub.Created && !group.IsHistoryLoading
+                && list.Items.Count == before + 1 && group.Items.OfType<MessageItemViewModel>().Any(m => m.Body.Contains("第一条")),
+                "first accepted message opens the new conversation");
+            Assert(hub.Sends.Count == 2 && hub.SendKeys[0] == hub.SendKeys[1] && hub.Sends[1] is
+                { StartNewBranch: true, Attachments.Count: 1, Mentions.Count: 1, ExtensionMentions.Count: 1,
+                    ContextBranchIds: [var context] } && context == original && !group.HasExtensionReferences
+                && !group.HasBranchReferences && hub.Messages[original.Value].Count == originalMessages
+                && hub.CreateCalls.Count == 0 && !listTookFocus, "wrong first message identity, attachments or target");
+            Assert(PopupSurface.Find<ConversationBranchesWindow>(main) is null && chat.ReadingArea.IsVisible
+                && !chat.NewConversationHint.IsVisible && composer.Text.Length == 0, "first send should open only the new chat");
+            Save(main, screenshots, "rail-after-create.png");
+            Assert(rail.DetailScroll.MoveFocus(new TraversalRequest(FocusNavigationDirection.First)),
+                "no keyboard target in the conversation list");
+            Drain();
+            Assert(Keyboard.FocusedElement is Button { Name: "BranchMain", FocusVisualStyle: null } && !listTookFocus && !list.Focusable
+                && !list.IsTabStop && list.FocusVisualStyle is null,
+                "keyboard navigation should reach a conversation without outlining its list");
+            Save(main, screenshots, "rail-after-create-keyboard.png");
+            Invoke(create);
+            WaitFor(() => group.IsNewConversation, "start another draft");
+            composer.Text = "后台首发";
+            Invoke(chat.SendButton);
+            WaitFor(() => held && !chat.SendButton.IsEnabled, "first send in flight");
+            Assert(list.Items.Count == before + 1, "pending send published an empty row");
+            Invoke(Existing());
+            WaitFor(() => branches.ViewedBranchId == original && !group.IsNewConversation, "leave while sending");
+            release.SetResult();
+            WaitFor(() => list.Items.Count == before + 2, "background receipt published");
+            Assert(branches.ViewedBranchId == original && hub.Sends.Count == 3, "late receipt stole selection");
+            Console.WriteLine("PASS: draft, cancel, switch, first send, retry, late receipt and keyboard focus");
         }
         finally
         {

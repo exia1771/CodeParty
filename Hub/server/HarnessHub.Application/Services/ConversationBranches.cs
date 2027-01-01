@@ -100,11 +100,26 @@ internal static class ConversationBranches
             ((branch.SideQuestionSourceBranchId == null && branch.SideQuestionSourceMessageId == null) ||
              branch.LastMessageAt != null || branch.MessageCount > 0));
 
-    public static int CountVisibleBranches(IDataSession session, Guid projectId) =>
-        session.Query<ConversationBranch>().Count(branch =>
-            branch.ProjectId == projectId && branch.DeletedAt == null &&
-            ((branch.SideQuestionSourceBranchId == null && branch.SideQuestionSourceMessageId == null) ||
-             branch.LastMessageAt != null || branch.MessageCount > 0));
+    public static int NextOrdinal(IDataSession session, Guid projectId)
+    {
+        if (VisibleBranches(session, projectId).Count() >= ConversationBranchLimits.BranchesPerConversation)
+            throw Fail.Validation($"A conversation may hold at most {ConversationBranchLimits.BranchesPerConversation} branches.", "branches");
+        // Deleted branches retain their ordinals.
+        return (session.Query<ConversationBranch>().Where(row => row.ProjectId == projectId)
+            .Max(row => (int?)row.Ordinal) ?? 0) + 1;
+    }
+
+    public static void ValidateNewBranchStart(bool isAdmin, Guid? branchId, Guid? expectedBranchId, StartSideQuestionInput? sideQuestion)
+    {
+        if (!isAdmin)
+            throw Fail.Forbidden("Only the desktop user can start a new branch.");
+        if (branchId is not null)
+            throw Fail.Validation("Starting a new branch must not specify branch_id.", "branch_id");
+        if (expectedBranchId is not null)
+            throw Fail.Validation("Starting a new branch must not specify expected_branch_id.", "expected_branch_id");
+        if (sideQuestion is not null)
+            throw Fail.Validation("Choose either a new branch or a side question.", "side_question");
+    }
 
     /// <summary>
     /// Validates atomic side-question start metadata (conversation-branches.md §5).
@@ -254,8 +269,8 @@ internal static class ConversationBranches
         return View(branch, activeBranchId, showSourceBranch, showSourceMessage);
     }
 
-    /// <summary>View for a side-question branch freshly committed in the current write transaction (before events flush).</summary>
-    public static ConversationBranchView ViewNewSideQuestion(ConversationBranch branch, Guid activeBranchId) =>
+    /// <summary>View for a branch freshly created in the current write transaction (before events flush).</summary>
+    public static ConversationBranchView ViewNewBranch(ConversationBranch branch, Guid activeBranchId) =>
         View(branch, activeBranchId,
             showSourceBranch: branch.SideQuestionSourceBranchId.HasValue,
             showSourceMessage: branch.SideQuestionSourceMessageId.HasValue);

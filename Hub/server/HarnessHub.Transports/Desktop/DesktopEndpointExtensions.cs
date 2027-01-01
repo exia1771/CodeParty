@@ -310,6 +310,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { ReceiverMemorySettings = false } };
         if (context.Request.Headers[DesktopProtocol.SideQuestionStartHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { SideQuestions = false, SideQuestionStart = false } };
+        if (context.Request.Headers[DesktopProtocol.NewBranchStartHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { NewBranchStart = false } };
         if (!SupportsConversationFeatures(context))
             meta = meta with { Entries = meta.Entries with
             {

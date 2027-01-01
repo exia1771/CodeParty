@@ -128,8 +128,10 @@ internal static class RailAvatarChecks
 
         var success = shell.CreateRailBranchAsync(group);
         WaitFor(() => success.IsCompleted);
-        Assert(success.Result && group.Branches!.Branches.Count > 1,
-            "a successful branch create did not report success");
+        Assert(success.Result && group.IsNewConversation && hub.CreateCalls.Count == 0,
+            "the rail should only open a local draft");
+        group.CancelReplyCommand.Execute(null);
+        Assert(!group.IsNewConversation && hub.Sends.Count == 0, "cancelling created a conversation");
 
         var details = new GroupRailDetails { DataContext = shell };
         var window = Show(details, 340, 600, "Synthetic branch menu");
@@ -162,16 +164,16 @@ internal static class RailAvatarChecks
             }
             Invoke(fork);
             WaitFor(() => group.BranchReferences.Any(reference => reference.BranchId == hub.B1));
-            Assert(branches.ViewedBranchId == hub.Created && hub.CreateCalls.Count == 2,
+            Assert(branches.ViewedBranchId == hub.Created && hub.CreateCalls.Count == 1,
                 "fork should open a new conversation referencing the chosen branch");
         }
         finally { window.Close(); }
 
         var before = group.Branches!.Branches.Count;
         hub.Revision++;
-        var failure = shell.CreateRailBranchAsync(group);
+        var failure = branches.CreateAndViewAsync();
         WaitFor(() => failure.IsCompleted);
-        Assert(!failure.Result && group.Branches!.Branches.Count == before,
+        Assert(failure.Result is null && group.Branches!.Branches.Count == before,
             "a failed branch create reported success");
         shell.Shutdown();
     }

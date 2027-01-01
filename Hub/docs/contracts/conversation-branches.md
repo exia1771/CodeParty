@@ -2,7 +2,7 @@
 
 状态：契约定稿待实施。业务版本1.0的可选扩展，新增能力全部显式协商。DTO：`shared/HarnessHub.Contracts/Branches/ConversationBranchDtos.cs`，并在`ReceiverWorkspaceView/Report`、`MessageView`、`ProjectView`、`SendMessageCommand`、`ParticipationContextView`、`MessageSearchHitView`、`ReceiverWorkView`、`MetaEntriesView/MetaLimits`增量字段。Hub仍不保存原生会话ID、不调用模型。
 
-2026-11-04 用户追加：桌面“新建会话”仅创建空白非活动分支，不切换聊天记录，不请求 Harness 会话切换；手动点击该分支“切换”即进入，不再二次确认（2026-11-04 用户后续明确要求）；异步等待服务端接受并显示接收端实际恢复状态。创建请求新增可选 `create_only=true`，省略/false 保持旧版创建并激活语义；false 序列化省略，旧请求幂等哈希不变。
+桌面侧栏的“+”打开本地草稿，首发时随消息创建普通分支（§5）。原有显式创建接口仍支持 `create_only=true` 创建空白分支，省略或传 false 则创建并激活。
 
 ## 1. 决定
 
@@ -10,7 +10,7 @@
 | --- | --- |
 | CB-1 | 分支是 Project（群、私聊或委托范围）内的聊天时间线。Project 有分支时恰有一个活动分支，删空后没有活动分支。支持多会话的好友可在其他分支保留各自的会话。 |
 | CB-2 | 分支相互独立：新建分支是空白时间线，不复制历史；迁移前全部消息归入首个分支（ordinal=1）。 |
-| CB-3 | 新建/切换只在桌面进行（`IAdminService`），不映射HTTP/MCP。Harness可读分支列表（只读），不可新建、切换或改名。 |
+| CB-3 | 新建、切换和改名仅限桌面管理员。Harness 可读取分支列表，不能通过发送消息创建分支。 |
 | CB-4 | 新建/切换=对每条自动参与路由同时发起一次新的工作区代次（沿用[receiver-workspaces](receiver-workspaces.md)的generation/cutoff/围栏），代次绑定`branch_id`与`session_mode`。新建为`fresh`；切换为`resume`：Receiver重开该路由在目标分支的原生会话，做不到时新开并在回执中如实报告`not_resumed`。 |
 | CB-5 | 有任何活跃路由处于回应/排队/在途/等待用户、活跃Run、或在线路由尚有未回执的代次请求时，整体拒绝（`RESOURCE_BUSY`/`ACTIVE_RUN_EXISTS`），不隐式取消，不部分切换。 |
 | CB-6 | 既有`RequestReceiverSessionAsync`（新开原生会话）**不变成新建分支**：它仍是“仅此成员、仅当前分支”的原生会话重置（工作区更换、扩展应用、审批会话重置、委托目录恢复都依赖它），只是代次绑定当前活动分支、模式`fresh`。界面把会话级“新开会话”入口迁到分支按钮，成员级入口改称“重开此好友的原生会话（当前分支）”，见§5.5。 |
@@ -68,11 +68,15 @@
 
 创建仅模式（`create_only=true`）校验管理员权限、Project、标题、分支 revision、活动 ID 和 200 分支上限。有活动分支时创建非活动分支，发出 `conversation.branch_updated`，保持路由代次与活动分支。列表为空时，手动新建的第一条分支立即成为活动分支。同幂等键重放只返回原结果。
 
+桌面通过 `X-HarnessHub-New-Branch-Start: 1` 协商 `meta.entries.new_branch_start=true`。侧栏“+”只打开本地草稿。首发用 `SendMessageCommand.start_new_branch=true`，不带 `branch_id`、`expected_branch_id`、`side_question`、`parent_message_id`、`task_id` 或 `membership_id`，也不启用 `steer_active_turn`。分阶段上传在登记和提交消息时都带相同的 `start_new_branch`，登记和上传期间不创建分支。已有分支内发送时省略该字段，旧请求的幂等哈希不变。
+
+服务端在同一事务内校验新分支成员范围、检查 200 个分支的上限、创建普通分支、写入消息并向收件人投递。已有活动分支时保留原活动分支和 revision，否则按首次创建流程激活新分支。成功回执包含 `branch_id` 和 `branch`，以原 `client_message_id` 和幂等键重试可获取相同回执。校验或投递失败整笔回滚，不能在其他分支重发。
+
 桌面需携带 `X-HarnessHub-Side-Question-Start: 1` 且服务声明 `meta.entries.side_question_start=true`（同时保留 `meta.entries.side_questions=true`）时发起旁问。桌面在当前输入框内显示旁问对象和来源摘要，原会话的草稿与附件独立保留。只有首条消息收到有效回执后才打开旁问窗口。顶栏按钮和原消息旁问入口可以重新打开同一来源分支的旁问列表。首条消息通过 `ICommandService.SendMessageAsync`（带大附件时通过分阶段上传 `BeginAttachmentUploadRequest.side_question` + `CommitAttachmentUploadAsync`）携带 `side_question`（`source_branch_id`、`source_message_id?`、`recipient_agent_id?`）并在同一写事务内原子完成“新建非活动旁问分支 + 写入首条消息 + 定向投递 + 发出 `conversation.branch_updated`”。不改变 `active_branch_id` 与 `branch_revision`。旧 `CreateConversationBranchAsync` 传入 `side_question_source_*` 时返回 `INVALID_TRANSITION`，不再创建空旁问分支。
 
 - **来源与无消息锚点**：`source_branch_id` 须为本项目未删除分支，否则 `NOT_FOUND`。`source_message_id` 可选：原分支点击时有可见公开消息时传对应消息 ID（历史头像为该消息，顶栏/成员头像为当时最新可见公开消息），消息不存在或已被清空返回 `NOT_FOUND`；原分支当时无可见公开消息时省略（`null`），不挂消息分割线，也不自动附带来源分支上下文。
 - **锁定好友与分支专属好友边界**：群聊须指定未归档成员 `recipient_agent_id`（`mentions` 可省略或同为 `[recipient_agent_id]`）。私聊省略此字段或传 `project.direct_agent_id` 时仍定向原好友。群聊与私聊都可显式指定来源分支的克隆好友，要求 `scope_branch_id == source_branch_id`，跨分支指定克隆返回 `NOT_FOUND`。旁问使用该克隆自己的 Agent、成员和 Connector，单独建立分支会话，首条消息、追问和回复均不会转投原好友。
-- **首条回执与幂等重试**：携带 `side_question` 成功时，`SendMessageResult` 额外返回 `branch_id` 与提交后的权威 `branch`（`ConversationBranchView`）；普通消息及旧端省略这两个字段。使用同一 `client_message_id` / `Idempotency-Key` 重试已提交请求时重放原 `SendMessageResult`，不产生重复旁问或重复消息；任一校验、选端或接收端投递检查失败整笔回滚，不留空旁问。
+- **首条回执与幂等重试**：携带 `side_question` 成功时，`SendMessageResult` 额外返回 `branch_id` 与提交后的权威 `branch`（`ConversationBranchView`）；已有分支内发送消息时省略这两个字段。使用同一 `client_message_id` / `Idempotency-Key` 重试已提交请求时重放原 `SendMessageResult`，不产生重复旁问或重复消息；任一校验、选端或接收端投递检查失败整笔回滚，不留空旁问。
 - **统一身份与可见性**：服务端以 `ConversationBranch.IsSideQuestion`（`side_question_source_branch_id != null || side_question_source_message_id != null`）统一判定旁问分支、投递隔离与自动标题去引用。`GetConversationBranchesAsync` 仅返回未删除且已提交过消息（`last_message_at != null || message_count > 0`）的旁问分支，完整保留旧版非空旁问回读并隐藏历史遗留空旁问。无锚点旁问在来源分支未删除且未被后续清空历史时返回 `side_question_source_branch_id` 与 `side_question_source_message_id=null`；来源分支删除或清空历史越过锚点/首条创建时间后隐藏来源 ID，保留 `is_side_question=true`、`side_question_recipient_agent_id` 与旁问历史。普通分支与旧数据不输出旁问字段。
 
 旁问分支返回 `is_side_question=true`，普通分支省略。群聊旁问和私聊中的克隆旁问只向单一锁定好友投递；追问可省略 `mentions`，服务端补上 `side_question_recipient_agent_id`。多人、改投或未选人返回 `VALIDATION_ERROR`，非选定好友写入返回 `FORBIDDEN`。群聊和私聊旁问在接收端不支持独立分支导致无法投递（`!HasDelivery`）时均整笔回滚并返回 `RESOURCE_BUSY`。未点名通知开关不会扩大旁问收件范围。删除最后一个普通活动分支时不会把旁问分支提升为 `active_branch_id`。

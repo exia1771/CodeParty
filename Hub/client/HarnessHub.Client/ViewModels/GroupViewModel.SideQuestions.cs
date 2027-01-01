@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
@@ -12,23 +13,28 @@ namespace HarnessHub.Client.ViewModels;
 
 public sealed partial class GroupViewModel
 {
-    // The editor is shared, but a side question never enters the public draft store or the source timeline.
-    private QuestionDraft? question;
-
-    public bool IsAsking => question is not null;
-    public bool CanEditComposer => CanSend && question is not { Locked: true };
-    public bool CanCancelQuestion => question is not { Sending: true } || question.Request?.CanCancelAttachmentUpload == true;
-    public string? QuestionName => question?.Recipient.Name;
-    public string? QuestionPreview => question?.Preview;
-    public ComposerAttachmentsViewModel ActiveComposer => question?.Attachments ?? Composer;
+    // The shared editor keeps unsent first messages out of the source timeline and draft store.
+    private FirstMessageDraft? firstMessage;
+    private FirstMessageDraft? newConversation;
+    public bool IsStartingConversation => firstMessage is not null;
+    public bool IsAsking => firstMessage?.Start is not null;
+    public bool IsNewConversation => firstMessage is { Start: null };
+    public IReadOnlyList<MemberViewModel> ComposerMembers => IsNewConversation
+        ? MentionMembers.Where(member => !member.IsClone).ToArray() : MentionMembers;
+    public bool CanEditComposer => CanSend && firstMessage is not { Locked: true }
+        && (!IsNewConversation || newConversation?.Owner.SupportsNewBranchStart == true);
+    public bool CanCancelFirstMessage => firstMessage is not { Sending: true } || firstMessage.Request?.CanCancelAttachmentUpload == true;
+    public string? QuestionName => firstMessage?.Recipient?.Name;
+    public string? QuestionPreview => firstMessage?.Preview;
+    public ComposerAttachmentsViewModel ActiveComposer => firstMessage?.Attachments ?? Composer;
     public GroupViewModel? ComposerBranchSource => IsAsking ? null : this;
     public string ComposerText
     {
-        get => question?.Text ?? Draft;
+        get => firstMessage?.Text ?? Draft;
         set
         {
-            if (question is not { } pending) { Draft = value; return; }
-            if (pending.Locked || pending.Text == value) return;
+            if (firstMessage is not { } pending) { Draft = value; return; }
+            if (!CanEditComposer || pending.Text == value) return;
             pending.Text = value;
             pending.Request = null;
             pending.Attachments.Notice = null;
@@ -36,21 +42,45 @@ public sealed partial class GroupViewModel
         }
     }
 
+    internal void BeginNewConversation(ConversationBranchesViewModel owner)
+    {
+        if (Branches != owner || !owner.CanCreate || owner.IsPinned || IsTaskConversation) return;
+        if (IsAsking)
+        {
+            ActiveComposer.Notice = Loc.T("Chat.SideQuestion.Pending");
+            return;
+        }
+        if (newConversation is null)
+        {
+            newConversation = new FirstMessageDraft(owner, null, null, null, RestoreFirstMessageText);
+            ObserveFirstMessage(newConversation);
+        }
+        SetFirstMessage(newConversation);
+        if (!owner.SupportsNewBranchStart)
+            newConversation.Attachments.Notice = Loc.T("Branch.Draft.UpdateHub");
+    }
+
+    // Leaving the blank page keeps a typed draft available via +, without a persistent list item.
+    internal void LeaveNewConversation()
+    {
+        if (IsNewConversation) SetFirstMessage(null);
+    }
+
     internal void StartSideQuestion(MemberViewModel member, Guid source, Guid? anchor)
     {
         if (Branches is not { CanStartSideQuestion: true } owner || owner.ViewedBranchId != source
             || FindCurrentMember(member) is not { AgentId: { } target } current || !CanSend) return;
-        if (question is not null)
+        if (firstMessage is not null)
         {
-            if (question.Sending || question.Locked) return;
-            if (question.Start.RecipientAgentId == target && (anchor is null || question.Start.SourceMessageId == anchor))
+            if (firstMessage.Start is null || firstMessage.Sending || firstMessage.Locked) return;
+            if (firstMessage.Start.RecipientAgentId == target && (anchor is null || firstMessage.Start.SourceMessageId == anchor))
             {
                 ComposerFocusRequested?.Invoke();
                 return;
             }
-            if (question.Attachments.HasItems || question.Text.Length != 0)
+            if (firstMessage.Attachments.HasItems || firstMessage.Text.Length != 0)
             {
-                question.Attachments.Notice = Loc.T("Chat.SideQuestion.Pending");
+                firstMessage.Attachments.Notice = Loc.T("Chat.SideQuestion.Pending");
                 ComposerFocusRequested?.Invoke();
                 return;
             }
@@ -58,60 +88,98 @@ public sealed partial class GroupViewModel
 
         var id = anchor ?? LatestPublicMessageId();
         var start = new StartSideQuestionInput { SourceBranchId = source, SourceMessageId = id, RecipientAgentId = target };
-        var pending = new QuestionDraft(owner, current, start, id is { } key ? FindTimelineMessage(key)?.PreviewLine : null, RestoreQuestionText);
-        pending.Attachments.ApplyLimit(owner.AttachmentLimit);
+        var pending = new FirstMessageDraft(owner, current, start, id is { } key ? FindTimelineMessage(key)?.PreviewLine : null, RestoreFirstMessageText);
+        ObserveFirstMessage(pending);
+        SetFirstMessage(pending);
+    }
+
+    private void ObserveFirstMessage(FirstMessageDraft pending)
+    {
+        pending.Attachments.ApplyLimit(pending.Owner.AttachmentLimit);
         pending.Attachments.Items.CollectionChanged += (_, _) => pending.Request = null;
+        pending.Branches.CollectionChanged += (_, _) =>
+        {
+            pending.Request = null;
+            if (firstMessage != pending) return;
+            OnPropertyChanged(nameof(HasBranchReferences));
+            RefreshBranchReferenceWarning();
+        };
+        pending.Extensions.CollectionChanged += (_, _) =>
+        {
+            pending.Request = null;
+            if (firstMessage == pending) OnPropertyChanged(nameof(HasExtensionReferences));
+        };
         pending.Attachments.PropertyChanged += (_, args) =>
         {
-            if (pending != question) return;
+            if (pending != firstMessage) return;
             if (args.PropertyName is nameof(Composer.IsSendable) or nameof(Composer.HasReady)) sendCommand?.RaiseCanExecuteChanged();
             if (args.PropertyName == nameof(Composer.SendBlockReason)) OnPropertyChanged(nameof(SendToolTip));
         };
-        SetQuestion(pending);
     }
 
-    private void RestoreQuestionText(string text)
+    private void RestoreFirstMessageText(string text)
     {
-        if (question is null || !CanEditComposer) return;
+        if (firstMessage is null || !CanEditComposer) return;
         ComposerText = string.IsNullOrEmpty(ComposerText) ? text : ComposerText + Environment.NewLine + text;
         OnPropertyChanged(nameof(ComposerText));
         ComposerFocusRequested?.Invoke();
     }
 
-    private void SetQuestion(QuestionDraft? next)
+    private void SetFirstMessage(FirstMessageDraft? next)
     {
-        if (question == next) return;
-        if (question?.Request is { CanCancelAttachmentUpload: true } upload)
+        if (firstMessage == next) return;
+        if (IsAsking && firstMessage?.Request is { CanCancelAttachmentUpload: true } upload)
             upload.CancelAttachmentUploadCommand.Execute(null);
-        question = next;
-        foreach (var name in new[] { nameof(IsAsking), nameof(QuestionName), nameof(QuestionPreview),
+        var wasNew = IsNewConversation;
+        firstMessage = next;
+        if (wasNew != IsNewConversation)
+        {
+            OnPropertyChanged(nameof(BranchReferences));
+            OnPropertyChanged(nameof(HasBranchReferences));
+            OnPropertyChanged(nameof(ExtensionReferences));
+            OnPropertyChanged(nameof(HasExtensionReferences));
+            ReconcileBranchReferences();
+            UpdateExtensionSelectionNotice();
+        }
+        foreach (var name in new[] { nameof(IsStartingConversation), nameof(IsNewConversation),
+            nameof(HeaderTitle), nameof(CanSend), nameof(ComposerMembers), nameof(IsAsking), nameof(QuestionName), nameof(QuestionPreview),
             nameof(ActiveComposer), nameof(ComposerText), nameof(ComposerBranchSource), nameof(SendToolTip), nameof(ComposerHint) })
             OnPropertyChanged(name);
-        RefreshQuestionControls();
+        RefreshFirstMessageControls();
         ComposerFocusRequested?.Invoke();
     }
 
-    private void RefreshQuestionControls()
+    private void RefreshFirstMessageControls()
     {
         OnPropertyChanged(nameof(CanEditComposer));
-        OnPropertyChanged(nameof(CanCancelQuestion));
+        OnPropertyChanged(nameof(CanCancelFirstMessage));
         sendCommand?.RaiseCanExecuteChanged();
     }
 
-    private void CancelQuestion()
+    private void CancelFirstMessage()
     {
-        if (question is not { Sending: true } pending) SetQuestion(null);
+        if (firstMessage is not { Sending: true } pending)
+        {
+            if (IsNewConversation) newConversation = null;
+            SetFirstMessage(null);
+        }
         else if (pending.Request is { CanCancelAttachmentUpload: true } upload)
             upload.CancelAttachmentUploadCommand.Execute(null);
     }
 
-    private async Task SendQuestionAsync(QuestionDraft pending)
+    private async Task SendFirstMessageAsync(FirstMessageDraft pending)
     {
         if (!pending.CanSend || !CanSend) return;
         var tray = pending.Attachments;
         var body = pending.Text.Trim();
         if (KeyVaultShortcutText.ContainsCommand(body)) { tray.Notice = Loc.T("Chat.0808"); return; }
-        if (TextMentions(body).Any(id => id != pending.Start.RecipientAgentId))
+        if (pending.Start is null && pending.Request is null && EvaluateExtensionSelectionWarning() is { } warning)
+        {
+            tray.Notice = warning;
+            return;
+        }
+        var mentions = TextMentions(body, ComposerMembers);
+        if (pending.Start is { } start && mentions.Any(id => id != start.RecipientAgentId))
         {
             tray.Notice = Loc.T("Chat.SideQuestion.OnlyRecipient");
             return;
@@ -119,26 +187,38 @@ public sealed partial class GroupViewModel
         // A lost acknowledgement must replay the exact command, including its attachment snapshot.
         var message = pending.Request ??= new MessageItemViewModel(null, body, DateTimeOffset.Now, SendState.Pending)
         {
+            MentionIds = pending.Start is null ? mentions : [],
+            ContextBranchReferences = pending.Branches.ToArray(),
+            ExtensionReferences = pending.Extensions.ToArray(),
             Outgoing = tray.Items.Select(item => item.ToOutgoing()).ToArray()
         };
         pending.Sending = pending.Locked = true;
         tray.Notice = null;
         void OnUploadChanged(object? sender, PropertyChangedEventArgs args)
         {
-            if (question != pending) return;
+            if (firstMessage != pending) return;
             if (args.PropertyName == nameof(message.StatusText)) tray.Notice = message.StatusText;
-            OnPropertyChanged(nameof(CanCancelQuestion));
+            OnPropertyChanged(nameof(CanCancelFirstMessage));
         }
 
         message.PropertyChanged += OnUploadChanged;
-        RefreshQuestionControls();
+        RefreshFirstMessageControls();
         try
         {
-            var branchId = await pending.Owner.SendSideQuestionAsync(message, pending.Start, pending.Generation);
-            if (question != pending) return;
-            if (branchId is not { } id) { tray.Notice = Loc.T("Chat.SideQuestion.Unconfirmed"); return; }
-            SetQuestion(null);
-            pending.Owner.OpenSentSideQuestion(id);
+            var branchId = pending.Start is { } side
+                ? await pending.Owner.SendSideQuestionAsync(message, side, pending.Generation)
+                : await pending.Owner.SendNewBranchAsync(message, pending.Generation);
+            if (branchId is not { } id)
+            {
+                tray.Notice = Loc.T(pending.Start is null ? "Branch.Draft.Unconfirmed" : "Chat.SideQuestion.Unconfirmed");
+                return;
+            }
+            if (newConversation == pending) newConversation = null;
+            if (firstMessage != pending) return;
+            SetFirstMessage(null);
+            if (pending.Start is not null) pending.Owner.OpenSentSideQuestion(id);
+            else if (pending.Owner.OrdinaryBranches.FirstOrDefault(row => row.BranchId == id) is { } created)
+                pending.Owner.ViewFromRail(created);
         }
         catch (ComposerAttachmentException error)
         {
@@ -168,23 +248,25 @@ public sealed partial class GroupViewModel
         {
             message.PropertyChanged -= OnUploadChanged;
             pending.Sending = false;
-            if (question == pending) RefreshQuestionControls();
+            if (firstMessage == pending) RefreshFirstMessageControls();
         }
     }
 
-    private sealed class QuestionDraft(ConversationBranchesViewModel owner, MemberViewModel recipient,
-        StartSideQuestionInput start, string? preview, Action<string> restore)
+    private sealed class FirstMessageDraft(ConversationBranchesViewModel owner, MemberViewModel? recipient,
+        StartSideQuestionInput? start, string? preview, Action<string> restore)
     {
         internal ConversationBranchesViewModel Owner { get; } = owner;
         internal long Generation { get; } = owner.ConnectionGeneration;
-        internal MemberViewModel Recipient { get; } = recipient;
-        internal StartSideQuestionInput Start { get; } = start;
+        internal MemberViewModel? Recipient { get; } = recipient;
+        internal StartSideQuestionInput? Start { get; } = start;
         internal string? Preview { get; } = preview;
+        internal ObservableCollection<BranchReferenceViewModel> Branches { get; } = [];
+        internal ObservableCollection<ExtensionReferenceViewModel> Extensions { get; } = [];
         internal string Text { get; set; } = "";
         internal ComposerAttachmentsViewModel Attachments { get; } = new(restore);
         internal MessageItemViewModel? Request { get; set; }
         internal bool Locked { get; set; }
         internal bool Sending { get; set; }
-        internal bool CanSend => !Sending && Attachments.IsSendable && (Attachments.HasReady || !string.IsNullOrWhiteSpace(Text));
+        internal bool CanSend => (Start is not null || Owner.SupportsNewBranchStart) && !Sending && Attachments.IsSendable && (Attachments.HasReady || !string.IsNullOrWhiteSpace(Text));
     }
 }

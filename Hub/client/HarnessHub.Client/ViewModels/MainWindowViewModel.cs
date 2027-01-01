@@ -528,6 +528,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             NoteMainChatOpened();
             HideMembersTile();
             Search.SetConversation(value);
+            selectedGroup?.LeaveNewConversation();
             ConversationChanging?.Invoke(value);
             if (!SetProperty(ref selectedGroup, value))
             {

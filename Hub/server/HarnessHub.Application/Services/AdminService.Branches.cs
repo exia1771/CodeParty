@@ -21,11 +21,7 @@ public sealed partial class AdminService
             RequireBranchRevision(project, command.ExpectedBranchRevision, command.ExpectedActiveBranchId);
             if (command.SideQuestionSourceBranchId is not null || command.SideQuestionSourceMessageId is not null)
                 throw Fail.InvalidTransition("创建旁问请直接随首条消息提交，不再创建空旁问分支。");
-            var ordinals = context.Session.Query<ConversationBranch>().Where(branch => branch.ProjectId == projectId)
-                .Select(branch => branch.Ordinal).ToList();
-            if (ConversationBranches.CountVisibleBranches(context.Session, projectId) >= ConversationBranchLimits.BranchesPerConversation)
-                throw Fail.Validation($"A conversation may hold at most {ConversationBranchLimits.BranchesPerConversation} branches.", "branches");
-            var branch = ConversationBranch.Create(Guid.NewGuid(), projectId, (ordinals.Count == 0 ? 0 : ordinals.Max()) + 1,
+            var branch = ConversationBranch.Create(Guid.NewGuid(), projectId, ConversationBranches.NextOrdinal(context.Session, projectId),
                 title, context.Principal.PrincipalId, context.Now);
             if (!command.CreateOnly && project.HasActiveBranch) RequireRoutesCanFollow(context, project, branch);
             context.Session.Add(branch);
@@ -163,7 +159,7 @@ public sealed partial class AdminService
         return true;
     }
 
-    private static void EmitBranchUpdated(CommandContext context, ConversationBranch branch) =>
+    internal static void EmitBranchUpdated(CommandContext context, ConversationBranch branch) =>
         context.Emit("conversation.branch_updated", branch.BranchId, branch.Version, new
         {
             branch_id = branch.BranchId,
@@ -354,9 +350,16 @@ public sealed partial class AdminService
         }
     }
 
-    /// <summary>§5.3: one branch-bound generation per automatic route, then one branch_changed event for the desktop.</summary>
     private static async Task<ConversationBranchesView> ActivateBranchAsync(CommandContext context, Project project,
         ConversationBranch branch, bool created, CancellationToken cancellationToken)
+    {
+        ActivateBranch(context, project, branch, created);
+        await context.Session.SaveChangesAsync(cancellationToken);
+        return ConversationBranches.ListView(context.Session, project, context.Now);
+    }
+
+    /// <summary>§5.3: one branch-bound generation per automatic route, then one branch_changed event for the desktop.</summary>
+    internal static void ActivateBranch(CommandContext context, Project project, ConversationBranch branch, bool created)
     {
         var previous = project.ActiveBranchId;
         var routes = AutomaticRoutes(context, project).Where(route => route.ScopeBranchId is null).ToList();
@@ -390,7 +393,5 @@ public sealed partial class AdminService
             created
         });
         EmitProjectUpdated(context, project);
-        await context.Session.SaveChangesAsync(cancellationToken);
-        return ConversationBranches.ListView(context.Session, project, context.Now);
     }
 }

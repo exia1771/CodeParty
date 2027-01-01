@@ -122,6 +122,9 @@ internal static class TaskConversations
             var source = context.Session.Query<ProjectMember>().SingleOrDefault(member => member.ProjectId == scope.GroupProjectId && member.AgentId == target);
             if (source is null || !ProjectMembership.IsActiveMember(context.Session, scope.GroupProjectId!.Value, target))
                 throw Fail.Validation("The target must still belong to the delegation's group.", "target_agent_id");
+            // A clone in the source group must not be promoted to an unscoped participant by a draft send.
+            if (payload is SendMessageCommand { StartNewBranch: true } && source.ScopeBranchId is not null)
+                throw Fail.NotFound("Member");
             if (context.Session.Query<ProjectMember>().Any(member => member.ProjectId == scope.Id && member.AgentId == target)) continue;
             if (!Supports(context.Session, source, context.Now))
                 throw new BusinessException(BusinessErrorCodes.UnsupportedCapability, "The new participant must have a connected receiver supporting independent task conversations.");

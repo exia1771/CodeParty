@@ -3295,7 +3295,14 @@ internal static partial class ConversationBranchChecks
                 throw failure;
             }
             if (RejectNextSend) { RejectNextSend = false; throw Conflict(); }
-            var branch = command.BranchId ?? Active;
+            if (command.StartNewBranch == true)
+            {
+                Assert(command.BranchId is null && command.ExpectedBranchId is null && command.SideQuestion is null
+                    && command.ParentMessageId is null && command.SteerActiveTurn != true, "draft carried a previous branch target");
+                Created = Guid.NewGuid();
+                AddBranch(Created, nextBranchOrdinal++, command.Body, 1, 0, messages: 0);
+            }
+            var branch = command.StartNewBranch == true ? Created : command.BranchId ?? Active;
             if (command.ExpectedBranchId is { } expected && expected != branch) throw Conflict();
             if (Branches.All(item => item.BranchId != branch)) throw new HarnessHubBusinessException(BusinessErrorCodes.NotFound, "Fixed synthetic missing branch.");
             var index = Branches.FindIndex(item => item.BranchId == branch);
@@ -3325,7 +3332,12 @@ internal static partial class ConversationBranchChecks
                 }
             }
             if (opened) Emit("receiver.session_requested", Guid.NewGuid(), "{}");
-            return new() { RequestId = "fixed", CommandId = Guid.NewGuid(), Data = new SendMessageResult { MessageId = message.MessageId, ThreadId = message.MessageId, CreatedAt = message.CreatedAt } };
+            return new() { RequestId = "fixed", CommandId = Guid.NewGuid(), Data = new SendMessageResult
+            {
+                MessageId = message.MessageId, ThreadId = message.MessageId, CreatedAt = message.CreatedAt,
+                BranchId = command.StartNewBranch == true ? branch : null,
+                Branch = command.StartNewBranch == true ? Branches[index] : null
+            } };
         }
 
         private Task RecordForeground(IReadOnlyList<Guid> branchIds)

@@ -182,6 +182,9 @@ public sealed class ServiceGateway
     public bool SupportsBuiltinExtensionMentions => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { BuiltinExtensionMentions: true };
 
+    public bool SupportsNewBranchStart => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries)?.NewBranchStart == true;
+
     public bool SupportsSideQuestionStart => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries)?.SideQuestionStart == true;
 

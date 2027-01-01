@@ -485,7 +485,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     public int ContextLimit => ConversationBranchLimits.ContextBranchesPerMessage;
 
     /// <summary>Ordinary branches other than the current destination, most recently active first.</summary>
-    public IReadOnlyList<ConversationBranchItemViewModel> ReferenceCandidates => OrdinaryBranches.Where(item => item.BranchId != ViewedBranchId).ToArray();
+    public IReadOnlyList<ConversationBranchItemViewModel> ReferenceCandidates => OrdinaryBranches.Where(item => group.IsNewConversation || item.BranchId != ViewedBranchId).ToArray();
 
     /// <summary>The window is visible: keep the list and the session states fresh while messages arrive.</summary>
     public bool IsWindowOpen
@@ -1128,6 +1128,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     private void View(ConversationBranchItemViewModel target)
     {
         if (!Branches.Contains(target)) return;
+        group.LeaveNewConversation();
         if (IsPinned)
         {
             if (target.BranchId != pinnedBranchId) OpenWindowRequested?.Invoke(target.BranchId);
@@ -1182,6 +1183,32 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             nameof(IsNotifySaving), nameof(NotifyToggleTip) })
             OnPropertyChanged(name);
         CommandManager.InvalidateRequerySuggested();
+    }
+
+    internal bool SupportsNewBranchStart => gateway.SupportsNewBranchStart;
+
+    internal async Task<Guid?> SendNewBranchAsync(MessageItemViewModel message, long generation)
+    {
+        if (lifetime.IsCancellationRequested || gateway.Generation != generation || !CanCreate)
+            throw new ComposerAttachmentException(Loc.T("Branch.0082"));
+        var result = await new ProjectMessageChannel(gateway, projectId).SendCommandAsync(message, startNewBranch: true);
+        if (result is null) throw new ComposerAttachmentException(Loc.T("Shell.0065"));
+        var receipt = result.Data;
+        if (receipt.MessageId == Guid.Empty || receipt.BranchId is not { } id || id == Guid.Empty
+            || receipt.Branch is { } branch && (branch.BranchId != id || branch.ProjectId != projectId
+                || ConversationBranchItemViewModel.IsSide(branch))) return null;
+        if (lifetime.IsCancellationRequested || gateway.Generation != generation) return null;
+        // A simultaneous event may have already published the row. A pre-send read must not remove it.
+        if (refreshing || HasNoBranches || receipt.Branch is null) await RefreshAsync();
+        if (lifetime.IsCancellationRequested || gateway.Generation != generation) return null;
+        if (OrdinaryBranches.All(row => row.BranchId != id))
+        {
+            if (receipt.Branch is not { } committed || deletedBranches.Contains(id)) return null;
+            Branches.Insert(0, new ConversationBranchItemViewModel(committed) { SelectionChanged = RaiseSelection });
+            RefreshSelectable();
+            group.RaiseRailBranches();
+        }
+        return id;
     }
 
     internal int AttachmentLimit => gateway.AttachmentsPerMessageLimit;
@@ -1294,7 +1321,9 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     /// <summary>Rail click on a branch row: show it in this window (a branch window opens its own instead).</summary>
     public void ViewFromRail(ConversationBranchItemViewModel item)
     {
-        if (Branches.FirstOrDefault(row => row.BranchId == item.BranchId) is { } live && CanView(live)) View(live);
+        if (Branches.FirstOrDefault(row => row.BranchId == item.BranchId) is not { } live) return;
+        group.LeaveNewConversation();
+        if (CanView(live)) View(live);
     }
 
     /// <summary>"设为主分支" (BS-3): only friends whose receiver cannot run several branches move; the service gates it as a switch.</summary>

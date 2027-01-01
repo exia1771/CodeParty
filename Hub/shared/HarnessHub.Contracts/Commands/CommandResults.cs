@@ -14,12 +14,12 @@ public sealed record SendMessageResult
     [JsonPropertyName("created_at")]
     public required DateTimeOffset CreatedAt { get; init; }
 
-    /// <summary>Present only when <see cref="SendMessageCommand.SideQuestion"/> atomically created a side-question branch.</summary>
+    /// <summary>Present only when this message atomically created a normal or side-question branch.</summary>
     [JsonPropertyName("branch_id")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? BranchId { get; init; }
 
-    /// <summary>Committed side-question branch view; present only when <see cref="SendMessageCommand.SideQuestion"/> created it.</summary>
+    /// <summary>Committed view of the branch created by this message.</summary>
     [JsonPropertyName("branch")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ConversationBranchView? Branch { get; init; }

@@ -1403,7 +1403,7 @@ public partial class MainWindow : Window
         {
             ChatView.SearchPalette.Close();
         }
-        else if (viewModel.SelectedGroup is { IsAsking: true } asking)
+        else if (viewModel.SelectedGroup is { IsStartingConversation: true } asking)
         {
             if (ChatInput.GetIsComposing(ChatView.Composer)) return;
             Execute(asking.CancelReplyCommand);

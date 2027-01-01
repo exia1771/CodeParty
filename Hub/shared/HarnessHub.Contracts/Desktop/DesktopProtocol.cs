@@ -59,6 +59,7 @@ public static class DesktopProtocol
     public const string NativePrewarmHeader = "X-HarnessHub-Native-Prewarm";
     public const string MemorySettingsHeader = "X-HarnessHub-Memory-Settings";
     public const string SideQuestionStartHeader = "X-HarnessHub-Side-Question-Start";
+    public const string NewBranchStartHeader = "X-HarnessHub-New-Branch-Start";
     public const string UpdatesVersion = "1";
     public const string ModelServiceTiersVersion = "1";
 

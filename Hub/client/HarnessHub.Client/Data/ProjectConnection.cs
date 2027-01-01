@@ -23,14 +23,15 @@ namespace HarnessHub.Client.Data;
 /// <summary>Sends the user's messages through the command service with stable idempotency ids.</summary>
 public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId, Func<Guid?>? shownBranch = null) : IMessageChannel
 {
-    // Atomic first questions also need the committed branch from the receipt.
+    // First messages also need the committed branch from the receipt.
     internal Task<CommandResult<SendMessageResult>?> SendCommandAsync(MessageItemViewModel message,
-        StartSideQuestionInput? sideQuestion = null)
+        StartSideQuestionInput? sideQuestion = null, bool startNewBranch = false)
     {
         // Retries reuse both ids, so a send that actually landed is replayed, never duplicated.
         var clientId = message.ClientMessageId.ToString("N");
         // branch-sessions.md §4.1: the branch the user saw is the target; captured once so a retry sends the same request.
-        if (sideQuestion is null) message.ExpectedBranchId ??= shownBranch?.Invoke();
+        var starting = startNewBranch || sideQuestion is not null;
+        if (!starting) message.ExpectedBranchId ??= shownBranch?.Invoke();
         var contextBranches = message.ContextBranchIds;
         var extensionMentions = message.ExtensionReferences;
         var outgoing = message.Outgoing;
@@ -44,13 +45,17 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
             ContextBranchIds = contextBranches.Count > 0 ? contextBranches : null,
             ExtensionMentions = extensionMentions.Count > 0 ? extensionMentions.Select(e => e.ToInput()).ToArray() : null,
             SideQuestion = sideQuestion,
-            SteerActiveTurn = sideQuestion is null && outgoing.Count == 0 && contextBranches.Count == 0
+            StartNewBranch = startNewBranch ? true : null,
+            SteerActiveTurn = !starting && outgoing.Count == 0 && contextBranches.Count == 0
                 && extensionMentions.Count == 0 && !string.IsNullOrWhiteSpace(message.Body) ? true : null,
-            BranchId = sideQuestion is null ? message.ExpectedBranchId : null
+            BranchId = starting ? null : message.ExpectedBranchId
         };
         var options = new CommandOptions { IdempotencyKey = $"msg-{clientId}" };
         return gateway.MessageSendAsync<CommandResult<SendMessageResult>?>(async (commands, remote, meta) =>
         {
+            // An older Hub could ignore start_new_branch and route to the current conversation.
+            if (startNewBranch && !(meta?.Entries.NewBranchStart ?? gateway.SupportsNewBranchStart))
+                throw new ComposerAttachmentException(Loc.T("Branch.Draft.UpdateHub"));
             var supportsLocalMentions = meta is null
                 ? gateway.SupportsLocalExtensionMentions
                 : meta.Entries is { MessageExtensionMentions: true, ReceiverExtensions: true, ReceiverSharedMcp: false };

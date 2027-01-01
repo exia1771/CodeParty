@@ -132,6 +132,11 @@ public sealed record SendMessageCommand
     [JsonPropertyName("side_question")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public StartSideQuestionInput? SideQuestion { get; init; }
+
+    /// <summary>Desktop-only. Create a normal branch with its first message in the send transaction.</summary>
+    [JsonPropertyName("start_new_branch")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? StartNewBranch { get; init; }
 }
 
 /// <summary>
