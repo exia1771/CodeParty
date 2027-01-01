@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -10,14 +11,15 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.Views.Chat;
+using HarnessHub.Client.Views.Shell;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Telemetry;
 
 internal static partial class ConversationBranchChecks
 {
-    // Use the actual branch window and the production AppearanceManager. Palette-only snapshots
-    // miss the backdrop that HubWindowChrome installs after SourceInitialized.
+    // The in-window card uses the same opaque surface and selection as Friends and Discovery,
+    // including when the outer window uses a translucent backdrop.
     public static void CheckSurfaceModes(string? screenshots)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
@@ -27,7 +29,7 @@ internal static partial class ConversationBranchChecks
         using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
         Pump(connection.StartAsync());
         var chat = new ChatView { DataContext = new ChatFixture(group) };
-        var window = new Window { Content = chat, Width = 900, Height = 680, ShowActivated = false, ShowInTaskbar = false };
+        var window = new Window { Content = chat, Width = 1250, Height = 790, ShowActivated = false, ShowInTaskbar = false };
         var appearance = new AppearanceManager(window);
         window.Show();
         ContextMenu? menu = null;
@@ -46,8 +48,8 @@ internal static partial class ConversationBranchChecks
                 Save(branchWindow, screenshots, $"branch-solid-{theme}.png");
 
                 // 2026-11-10 Exia: the scrollbar sat on top of the rows' rename / delete buttons. It now has its own column.
-                var height = branchWindow.Height;
-                branchWindow.Height = 420;
+                var height = window.Height;
+                window.Height = 420;
                 Drain();
                 var list = (ListBox)branchWindow.FindName("BranchList");
                 var bar = Descendants<ScrollBar>(list).First(item => item.Orientation == Orientation.Vertical);
@@ -56,7 +58,7 @@ internal static partial class ConversationBranchChecks
                         .All(item => item.TranslatePoint(new Point(item.ActualWidth, 0), list).X <= barLeft + .5),
                     "the branch list scrollbar overlaps the rows");
                 Save(branchWindow, screenshots, $"branch-scroll-{theme}.png");
-                branchWindow.Height = height;
+                window.Height = height;
                 Drain();
 
                 menu = chat.BuildBranchMenu(branches);
@@ -72,13 +74,7 @@ internal static partial class ConversationBranchChecks
 
                 appearance.Apply(theme, materialRequested: true, seeThroughRequested: true);
                 Drain();
-                if (appearance.SeeThroughActive)
-                {
-                    Assert(branchWindow.Background is SolidColorBrush { Color.A: 0 }
-                        && row.Background is LinearGradientBrush && row.BorderBrush is LinearGradientBrush,
-                        "branch surfaces did not opt into see-through glass");
-                }
-                else CheckSolid();
+                CheckSolid();
 
                 appearance.Apply(theme, materialRequested: true, seeThroughRequested: false);
                 Drain();
@@ -86,27 +82,26 @@ internal static partial class ConversationBranchChecks
                 Assert(Descendants<Border>(branchWindow).Contains(row), "appearance changes rebuilt the branch row");
                 branchWindow.Close();
 
-                // A window opened after turning see-through off must also start opaque.
                 branchWindow = chat.OpenBranches()!;
                 Drain();
-                Assert(branchWindow.Background is SolidColorBrush { Color.A: 255 }, "a reopened branch window restored a translucent backdrop");
+                Assert(window.IsAncestorOf(branchWindow) && branchWindow.Card.IsVisible, "reopening detached the popup from the chat");
                 branchWindow.Close();
 
                 void CheckSolid()
                 {
-                    Assert(branchWindow.Background is SolidColorBrush { Color.A: 255 }
-                        && branchWindow.Template.FindName("WindowSurface", branchWindow) is Border { Background: SolidColorBrush { Color.A: 255 } },
-                        "branch window still has a translucent backdrop with see-through off");
-                    Assert(row.Background is SolidColorBrush { Color.A: 255 } && row.BorderBrush is SolidColorBrush { Color.A: 255 },
-                        "ordinary branch rows do not have an opaque card and a flat border");
-                    if (row is LiquidBorder liquid)
-                        Assert(new[] { liquid.Sheen, liquid.Lens, liquid.Caustic, liquid.InnerRim }
-                            .All(brush => brush is SolidColorBrush { Color.A: 0 }), "ordinary branch row retains glass highlights");
+                    Assert(Descendants<Border>(branchWindow.Card).Any(border => border.CornerRadius.TopLeft == 22
+                        && border.Background is SolidColorBrush { Color.A: 255 }),
+                        "the card needs an opaque surface over the dimmed conversation");
+                    Assert(row.Background is SolidColorBrush fill &&
+                        fill.Color == ((SolidColorBrush)row.FindResource("Brush.AccentSoft")).Color,
+                        "selected branch did not use the shared selection color");
                 }
             }
+            appearance.Apply(ThemeChoice.Light, materialRequested: false);
+            Drain();
             CheckManagerRows(chat.OpenBranches()!, hub, screenshots);
             CheckManagerActivity(chat.OpenBranches()!, group, hub, appearance, screenshots);
-            Console.WriteLine("PASS: branch rows, keyboard, selection, split and stacked member lists, light/dark surfaces and glass toggles");
+            Console.WriteLine("PASS: branch rows, keyboard, selection, wide and compact member lists, light/dark and backdrop changes");
         }
         finally
         {
@@ -166,10 +161,13 @@ internal static partial class ConversationBranchChecks
         void Switch(Guid id)
         {
             Invoke(Descendants<Button>(dialog).Single(b => b.Name == "BranchAction" && b.DataContext == Row(model, id)));
+            WaitFor(() => model.PreviewBranch?.BranchId == id && dialog.SwitchButton.IsVisible, "branch preview");
+            Assert(model.ViewedBranchId != id, "preview changed the actual conversation");
+            Invoke(dialog.SwitchButton);
             WaitFor(() => model.ViewedBranchId == id, "branch change");
         }
         WaitFor(() => Summaries(dialog) == 1 && Shows(dialog, "dotnet build") && Shows(dialog, "1/2"), "confirmed B1 activity");
-        Assert(!Descendants<Button>((FrameworkElement)dialog.FindName("MembersSection")).Any(b => b.IsVisible) &&
+        Assert(!Descendants<Button>(dialog.MemberList).Any(b => b.IsVisible && b.Name != "RemoveCloneButton") &&
             !Shows(dialog, "dotnet test"), "activity leaked another branch or offered state changes");
         var metrics = Descendants<WrapPanel>(dialog).Single(p => p.Name == "ActivityMetrics" && p.IsVisible);
         Assert(Descendants<HubIcon>(metrics).Count(i => i.IsVisible) == 3 && Shows(dialog, "98.0%") &&
@@ -184,7 +182,9 @@ internal static partial class ConversationBranchChecks
             { ProjectId = hub.ProjectId, PinnedBranchId = hub.B2 };
         using var connection = new ProjectConnection(hub.Gateway, pinned, Dispatcher.CurrentDispatcher, _ => { });
         Pump(connection.StartAsync());
-        var other = ConversationBranchesWindow.Open(pinned.Branches!, pinned.Name, null);
+        var pinnedOwner = new Window { Width = 1020, Height = 740, ShowActivated = false, ShowInTaskbar = false };
+        pinnedOwner.Show();
+        var other = ConversationBranchesWindow.Open(pinned.Branches!, pinned.Name, pinnedOwner);
         try
         {
             Pump(other.Model.RefreshSessionsAsync());
@@ -194,6 +194,9 @@ internal static partial class ConversationBranchChecks
                 second with { NativeProgressAt = start.AddSeconds(1) });
             Pump(other.Model.RefreshSessionsAsync());
             Pump(model.RefreshSessionsAsync());
+            Drain();
+            Assert(dialog.IsVisible && dialog.Owner!.IsAncestorOf(dialog) && other.IsVisible && pinnedOwner.IsAncestorOf(other),
+                "a palette change detached a manager from its host");
             WaitFor(() => Shows(other, "dotnet test") && Shows(dialog, "dotnet build"), "independent branch activities");
             Assert(!Shows(other, "dotnet build") && !Shows(dialog, "dotnet test"), "independent windows mixed work");
             static double Context(ConversationBranchesWindow window) =>
@@ -206,8 +209,13 @@ internal static partial class ConversationBranchChecks
             Assert(Context(dialog) == Context(other) && !Shows(dialog, "98.0%"), "switch left prior session metrics on screen");
             Switch(hub.B1);
             WaitFor(() => Shows(dialog, "dotnet build") && !Shows(dialog, "dotnet test"), "restored B1 activity");
-            dialog.Width = 360;
+            dialog.Owner!.Width = 410;
             Drain();
+            if (dialog.BranchList.IsVisible)
+            {
+                Invoke(Descendants<Button>(dialog).Single(b => b.Name == "BranchAction" && b.DataContext == Row(model, hub.B1)));
+                Drain();
+            }
             Assert(Descendants<WrapPanel>(dialog).Single(p => p.Name == "ActivityMetrics" && p.IsVisible).ActualHeight > 20,
                 "narrow metrics did not wrap");
             Save(dialog, screenshots, "branch-active-narrow.png");
@@ -215,13 +223,14 @@ internal static partial class ConversationBranchChecks
             Pump(model.RefreshSessionsAsync());
             WaitFor(() => Summaries(dialog) == 0 && Shows(other, "dotnet test"), "ended activity isolation");
         }
-        finally { other.Close(); dialog.Close(); }
+        finally { other.Close(); pinnedOwner.Close(); dialog.Close(); }
     }
 
     private static void CheckManagerRows(ConversationBranchesWindow dialog, BranchHub hub, string? screenshots)
     {
         var model = dialog.Model;
-        dialog.Activate();
+        var owner = dialog.Owner!;
+        owner.Activate();
         Drain();
         Button Action(string name, Guid id) => Descendants<Button>(dialog).Single(b => b.Name == name &&
             b.DataContext is ConversationBranchItemViewModel row && row.BranchId == id);
@@ -239,20 +248,94 @@ internal static partial class ConversationBranchChecks
         Assert(Bounds(list).Right < Bounds(memberScroll).Left && Bounds(memberScroll).Top < Bounds(list).Bottom &&
             Descendants<Avatar>(members).Count() == model.Members.Count,
             "default branch manager did not place members beside the branch list");
-        var status = Descendants<TextBlock>(members).First(text => text.Name == "MemberStatus");
-        var initialStatus = status.Text;
+        var viewed = model.ViewedBranchId;
+        TextBlock Status() => Descendants<TextBlock>(members).First(text => text.Name == "MemberStatus");
+        var initialStatus = Status().Text;
+        var previewTitle = Row(model, hub.B2).Title;
+        Invoke(dialog.CreateButton);
+        WaitFor(() => dialog.FormLayer.Content is BranchForm, "new branch form");
+        var createForm = (BranchForm)dialog.FormLayer.Content!;
+        Assert(createForm.TitleEditor.MaxLength == ConversationBranchLimits.TitleMaxLength &&
+            createForm.TitleEditor.Style == dialog.FindResource("Friends.Field"), "create field lost shared style or length limit");
+        Save(dialog, screenshots, "branch-new.png");
+        Invoke(createForm.CancelButton);
+        WaitFor(() => dialog.FormLayer.Content is null, "cancel creation");
+        Assert(hub.CreateCalls.Count == 0 && model.ViewedBranchId == viewed, "cancelled form created a branch");
+        var initialTitle = model.ActiveTitle;
+        var unread = model.OtherUnreadCount;
+        // A closed session should fit its full status in the free space alongside the name.
+        foreach (var name in new[] { "小岚", "阿澈", "老周" })
+        {
+            hub.OpenRow(name, hub.B2, BranchNativeHistories.Resumed, null);
+            hub.CloseRow(name, hub.B2, "hub_restart");
+        }
+        Pump(model.RefreshSessionsAsync());
+        foreach (var member in model.Group.Members)
+            member.UpdateHarness(member.Name switch { "阿澈" => "Antigravity", "老周" => "DeepSeek", _ => "Codex" }, null);
         Invoke(Action("BranchAction", hub.B2));
-        WaitFor(() => model.ViewedBranchId == hub.B2 && heading.Text.Contains(Row(model, hub.B2).Title, StringComparison.Ordinal)
-            && status.Text != initialStatus && status.DataContext is BranchMemberStatusViewModel { Phase: BranchMemberPhase.Closed },
-            "member heading and status on the viewed branch");
+        WaitFor(() => model.PreviewBranch?.BranchId == hub.B2 && heading.Text.Contains(Row(model, hub.B2).Title, StringComparison.Ordinal)
+            && Status().Text != initialStatus && Status().DataContext is BranchMemberStatusViewModel { Phase: BranchMemberPhase.Closed },
+            "the member list was not updated in preview");
+        Assert(model.ViewedBranchId == viewed && model.ActiveTitle == initialTitle && model.OtherUnreadCount == unread
+            && dialog.SwitchButton.IsVisible && !dialog.CloneButton.IsVisible, "preview changed chat identity or exposed a live clone action");
+        Save(dialog, screenshots, "branch-preview.png");
+        var longStatus = Descendants<TextBlock>(members).Single(t => t.Name == "MemberStatus"
+            && t.DataContext is BranchMemberStatusViewModel { Name: "老周" });
+        var hovered = Descendants<Border>(members).Single(row => row.Name == "MemberRow" && row.DataContext == longStatus.DataContext);
+        var highlight = Descendants<Border>(hovered).Single(b => b.Name == "MemberHighlight");
+        var hoverKey = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey",
+            BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        var previousHover = hovered.IsMouseOver;
+        var initialBounds = Bounds(longStatus);
+        try
+        {
+            hovered.SetValue(hoverKey, true);
+            Drain();
+            var fill = Bounds(highlight);
+            var avatar = Bounds(Descendants<Avatar>(hovered).Single());
+            Assert(highlight.Background == highlight.FindResource("Brush.Surface.SelectedRow") && highlight.CornerRadius.TopLeft > 0
+                && fill.Top > Bounds(hovered).Top && fill.Bottom < Bounds(hovered).Bottom && fill.Left < avatar.Left
+                && fill.Right > Bounds(longStatus).Right && !highlight.IsHitTestVisible && Bounds(longStatus) == initialBounds,
+                "hover fill crowds the avatar or status, or changes the row layout");
+            Assert(longStatus.Text == HarnessHub.Client.Localization.Loc.T("Branch.0046") && longStatus.ActualWidth > 140
+                && longStatus.ActualHeight < longStatus.FontSize * 1.8 && longStatus.TextAlignment == TextAlignment.Right,
+                $"long status needlessly wrapped: {longStatus.Text}, {longStatus.RenderSize}");
+            Save(dialog, screenshots, "branch-hover-status.png");
+        }
+        finally { hovered.SetValue(hoverKey, previousHover); }
+
+        Invoke(dialog.RenameButton);
+        WaitFor(() => dialog.FormLayer.Content is BranchForm, "rename preview");
+        var renameForm = (BranchForm)dialog.FormLayer.Content!;
+        Assert(renameForm.ResetButton.IsVisible, "custom title must support restoring an automatic title");
+        Save(dialog, screenshots, "branch-rename.png");
+        renameForm.TitleEditor.Text = "分支资料检查";
+        Invoke(renameForm.SubmitButton);
+        WaitFor(() => dialog.FormLayer.Content is null && Row(model, hub.B2).Title == "分支资料检查", "rename preview without switching");
+        Assert(model.ViewedBranchId == viewed && model.ActiveTitle == initialTitle, "rename switched the actual branch");
+        Invoke(dialog.RenameButton);
+        WaitFor(() => dialog.FormLayer.Content is BranchForm, "restore preview name");
+        renameForm = (BranchForm)dialog.FormLayer.Content!;
+        renameForm.TitleEditor.Text = previewTitle;
+        Invoke(renameForm.SubmitButton);
+        WaitFor(() => dialog.FormLayer.Content is null && Row(model, hub.B2).Title == previewTitle, "restore preview title");
+        Invoke(dialog.SwitchButton);
+        WaitFor(() => model.ViewedBranchId == hub.B2 && !dialog.SwitchButton.IsVisible, "explicit switch");
         Save(dialog, screenshots, "branch-split-viewed.png");
         Invoke(Action("BranchAction", hub.B1));
-        WaitFor(() => model.ViewedBranchId == hub.B1 && heading.Text == Row(model, hub.B1).Title && status.Text == initialStatus,
-            "member list after returning to the first branch");
-        dialog.Width = 1160;
+        WaitFor(() => model.PreviewBranch?.BranchId == hub.B1 && Status().Text == initialStatus, "preview initial branch");
+        Invoke(dialog.SwitchButton);
+        WaitFor(() => model.ViewedBranchId == hub.B1 && heading.Text == Row(model, hub.B1).Title, "return to the first branch");
+        Invoke(dialog.SearchButton);
+        WaitFor(() => dialog.SearchField.IsVisible, "open search");
+        dialog.SearchText.Text = Row(model, hub.B2).Title;
         Drain();
-        Assert(list.ActualWidth < 300 && Bounds(list).Right < Bounds(memberScroll).Left,
-            "wide manager stretched its navigation pane");
+        Assert(list.Items.Contains(Row(model, hub.B2)) && list.Items.Count < model.Branches.Count, "search did not filter the list");
+        Save(dialog, screenshots, "branch-search.png");
+        KeyDown(dialog.SearchText, Key.Escape, Keyboard.PreviewKeyDownEvent);
+        Assert(!dialog.SearchField.IsVisible && model.ViewedBranchId == hub.B1, "Escape should only close search");
+        Assert(Bounds(list).Right < Bounds(memberScroll).Left && list.ActualWidth > dialog.Card.ActualWidth * .30,
+            "wide manager lost its navigation pane");
         var friend = Descendants<Border>(members).First(b => b.Name == "MemberRow");
         var menu = friend.ContextMenu!;
         menu.PlacementTarget = friend;
@@ -260,19 +343,23 @@ internal static partial class ConversationBranchChecks
         Drain();
         Assert(menu.IsOpen && menu.Items.Count > 0, "branch member context menu did not resolve its member");
         menu.IsOpen = false;
-        dialog.Width = dialog.MinWidth;
-        dialog.Height = dialog.MinHeight;
+        var wide = owner.Width;
+        var tall = owner.Height;
+        owner.Width = 410;
+        owner.Height = 428;
         Drain();
-        Assert(Bounds(list).Bottom < Bounds(memberScroll).Top && memberScroll.ViewportHeight > 0
-            && Bounds(memberScroll).Bottom <= dialog.ActualHeight && memberScroll.ScrollableHeight > 0,
-            "narrow member list was not reachable below the branch list");
+        if (list.IsVisible) Invoke(Action("BranchAction", hub.B1));
+        WaitFor(() => !list.IsVisible && memberScroll.IsVisible, "narrow detail page");
+        Assert(memberScroll.ViewportHeight > 0 && Bounds(memberScroll).Bottom <= dialog.ActualHeight && memberScroll.ScrollableHeight > 0,
+            "narrow member list was not reachable");
         memberScroll.ScrollToBottom();
         Drain();
         Assert(memberScroll.VerticalOffset > 0 && Bounds(Descendants<Border>(members).Last(b => b.Name == "MemberRow")).Bottom
             <= Bounds(memberScroll).Bottom + 1, "narrow member list could not scroll to the last friend");
         Save(dialog, screenshots, "branch-minimum-last-member.png");
         memberScroll.ScrollToTop();
-        dialog.Height = 560;
+        Invoke(dialog.BackButton);
+        owner.Height = 592;
         Drain();
         var second = Action("BranchAction", hub.B2);
         var container = Descendants<Border>(dialog).Single(b => b.Name == "Row" && b.DataContext == second.DataContext);
@@ -282,22 +369,31 @@ internal static partial class ConversationBranchChecks
         Assert(second.Focus(), "branch row was not focusable");
         Drain();
         KeyDown(second, Key.Enter, Keyboard.KeyDownEvent);
-        WaitFor(() => model.ViewedBranchId == hub.B2, "Enter on the branch row");
-        var rename = Action("RenameButton", hub.B2);
-        var popOut = Action("WindowButton", hub.B2);
+        WaitFor(() => model.PreviewBranch?.BranchId == hub.B2 && !list.IsVisible, "Enter previews a branch");
+        Assert(model.ViewedBranchId == hub.B1, "Enter on the branch row changed the chat");
+        var compactStatus = Status();
+        var compactName = Descendants<TextBlock>(members).First(t => t.Name == "FriendName");
+        Assert(compactStatus.Text == HarnessHub.Client.Localization.Loc.T("Branch.0046")
+            && Bounds(compactStatus).Top >= Bounds(compactName).Bottom && Bounds(compactStatus).Right <= Bounds(members).Right,
+            "compact status should flow beneath the name without clipping");
+        Save(dialog, screenshots, "branch-compact-status.png");
+        var rename = dialog.RenameButton;
+        var popOut = dialog.WindowButton;
         Assert(!Descendants<Button>(list).Any(b => b.Name is "RenameButton" or "WindowButton" or "DeleteButton")
             && popOut.IsVisible && popOut.Focus() && popOut.CommandParameter == Row(model, hub.B2),
             "actions were left on rows or targeted a different branch");
-        Assert(popOut.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)) &&
-            rename.IsKeyboardFocused, "Tab did not reach rename");
+        Assert(rename.Focus(), "rename is not keyboard reachable");
         Invoke(rename);
-        WaitFor(() => Row(model, hub.B2).IsEditing, "inline rename");
-        Assert(model.ViewedBranchId == hub.B2, "rename also switched the viewed branch");
-        var editor = Descendants<TextBox>(dialog).Single(b => b.Name == "TitleEditor" && b.IsVisible);
-        KeyDown(editor, Key.Escape, Keyboard.PreviewKeyDownEvent);
-        Assert(!Row(model, hub.B2).IsEditing && dialog.IsVisible, "Escape did not cancel rename");
-        Invoke(Action("BranchAction", hub.B1));
-        WaitFor(() => model.ViewedBranchId == hub.B1, "click on the branch row");
+        WaitFor(() => dialog.FormLayer.Content is BranchForm, "rename form");
+        var form = (BranchForm)dialog.FormLayer.Content!;
+        Assert(form.TitleEditor.Text == Row(model, hub.B2).Title && form.SubmitButton.IsDefault
+            && form.SubmitButton.Style == dialog.FindResource("Friends.PrimaryIcon"), "rename form layout or target mismatch");
+        form.TitleEditor.Text = " ";
+        Assert(!form.SubmitButton.IsEnabled, "empty name can be saved");
+        KeyDown(form.TitleEditor, Key.Escape, Keyboard.PreviewKeyDownEvent);
+        Assert(dialog.FormLayer.Content is null && dialog.IsVisible && model.ViewedBranchId == hub.B1, "Escape did not cancel rename");
+        Invoke(dialog.BackButton);
+        Drain();
         Invoke((Button)dialog.FindName("SelectButton"));
         WaitFor(() => model.IsSelecting, "multi-select");
         Assert(!((Button)dialog.FindName("CreateButton")).IsVisible && !Action("BranchAction", hub.B2).IsVisible &&
@@ -305,20 +401,22 @@ internal static partial class ConversationBranchChecks
             "multi-select still offers switching or lost the current-branch fence");
         Invoke((Button)dialog.FindName("SelectAllButton"));
         WaitFor(() => model.SelectedCount == 4, "select all except current");
-        dialog.Width = 900;
+        owner.Width = wide;
+        owner.Height = tall;
         Drain();
         Assert(Bounds(list).Right < Bounds(memberScroll).Left && model.ViewedBranchId == hub.B1 &&
             Descendants<CheckBox>(dialog).Count(box => box.Name == "SelectBox" && box.IsChecked == true) == 4,
             "returning to split view lost selected branches or switched the viewed branch");
-        dialog.Width = dialog.MinWidth;
+        owner.Width = 410;
         Drain();
-        var requested = false;
-        var confirm = model.Confirm;
-        model.Confirm = _ => { requested = true; return Task.FromResult(false); };
-        Invoke((Button)dialog.FindName("DeleteSelectedButton"));
-        WaitFor(() => requested && !model.IsBusy, "batch confirmation");
+        Invoke(dialog.DeleteSelectedButton);
+        WaitFor(() => dialog.FormLayer.Content is BranchForm, "batch confirmation");
+        var deletion = (BranchForm)dialog.FormLayer.Content!;
+        Assert(!deletion.TitleEditor.IsVisible && !deletion.SubmitButton.IsDefault && deletion.Description.IsVisible,
+            "destructive confirmation must retain the affected sessions and must not submit on Enter");
+        Invoke(deletion.CancelButton);
+        WaitFor(() => dialog.FormLayer.Content is null && !model.IsBusy, "cancel batch removal");
         Assert(model.SelectedCount == 4 && hub.DeleteCalls.Count == 0, "cancelling the popup lost selection or deleted rows");
-        model.Confirm = confirm;
         var palette = new ResourceDictionary
         {
             Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Palette.HighContrast.xaml")
@@ -340,14 +438,18 @@ internal static partial class ConversationBranchChecks
         Pump(model.RefreshSessionsAsync());
         Assert(((FrameworkElement)dialog.FindName("UnsupportedBanner")).IsVisible &&
             Descendants<Button>(dialog).Any(control => control.Name == "MakePrimaryButton" && control.IsVisible) &&
-            Descendants<TextBlock>(list).Any(t => t.Text == "主分支" && t.IsVisible),
+            model.Branches.Any(item => item.IsActive),
             "unsupported receivers lost their warning or primary-branch actions");
         Save(dialog, screenshots, "branch-narrow-warning.png");
         hub.Unsupported.Clear();
         Pump(model.RefreshSessionsAsync());
-        Invoke(Action("BranchAction", hub.B1));
         KeyDown(dialog, Key.Escape, Keyboard.PreviewKeyDownEvent);
-        Assert(!dialog.IsVisible, "Escape did not close branch manager");
+        Assert(list.IsVisible && model.ViewedBranchId == hub.B1, "Escape did not return to the compact list");
+        KeyDown(dialog, Key.Escape, Keyboard.PreviewKeyDownEvent);
+        Assert(!dialog.IsOpen, "Escape did not close branch manager");
+        owner.Width = wide;
+        owner.Height = tall;
+        Drain();
     }
 
     /// <summary>See-through branch window preview over a synthetic desktop (RenderTargetBitmap cannot capture DWM acrylic).</summary>
@@ -370,7 +472,7 @@ internal static partial class ConversationBranchChecks
                 appearance.Apply(theme, materialRequested: true, seeThroughRequested: true);
                 var branches = group.Branches!;
                 var branchWindow = chat.OpenBranches()!;
-                branchWindow.Height = 760;
+                window.Height = 820;
                 WaitFor(() => branches.IsListLoaded && branches.Branches.Count == 5, "branch preview rows");
                 Drain();
                 LiquidPreview.Save(branchWindow, directory, $"branches-{theme.ToString().ToLowerInvariant()}.png", theme == ThemeChoice.Dark);

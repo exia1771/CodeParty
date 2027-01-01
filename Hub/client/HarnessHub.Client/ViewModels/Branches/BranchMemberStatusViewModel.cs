@@ -1,6 +1,9 @@
+using System.ComponentModel;
+using System.Globalization;
 using System.Windows.Input;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Overview.Work;
@@ -33,6 +36,7 @@ public enum BranchMemberPhase
 public sealed record BranchMemberInput(MemberView Member, BranchSessionView? Session, bool SessionsKnown, bool UnsupportedHere, string PrimaryTitle, int IdleCloseMinutes)
 {
     public MemberViewModel? Profile { get; init; }
+    public Guid? TargetBranchId { get; init; }
 }
 
 public sealed record BranchMemberActivity(ActivityRowViewModel Row, bool HasStep, bool HasOperation,
@@ -58,6 +62,7 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
         this.input = input;
         this.now = now;
         this.retry = retry;
+        if (Profile is { } profile) PropertyChangedEventManager.AddHandler(profile, OnProfileChanged, string.Empty);
         RetryResumeCommand = new RelayCommand(() => { if (CanRetry) _ = this.retry(this, true); }, () => CanRetry);
         RetryFreshCommand = new RelayCommand(() => { if (CanRetry) _ = this.retry(this, false); }, () => CanRetry);
     }
@@ -69,6 +74,32 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
     public Guid? ConnectorId => Member.ParticipationConnectorId;
     public string Name => Member.Name;
     public MemberViewModel? Profile => input.Profile;
+    public string Initial => Profile?.Initial ?? (string.IsNullOrWhiteSpace(Name) ? "?" : StringInfo.GetNextTextElement(Name));
+    public bool IsClone => !MemberVisibility.IsOrdinary(Member);
+    public string? HarnessName => Member.Quota?.Sources.FirstOrDefault(source => source.ConnectorId == ConnectorId)?.HarnessName
+        ?? Profile?.HarnessName;
+
+    public string? ModelText
+    {
+        get
+        {
+            if (CurrentReceiver?.Runtime?.Model is { } model && (model.DisplayName ?? model.Id) is { Length: > 0 } name)
+                return ModelLabel.Of(model.Provider, name);
+            // A shared profile belongs to the open chat. Never show that route's model on a different branch.
+            if (Profile?.RouteModelSettings is not { } route || route.BranchId != (input.TargetBranchId ?? BranchId)
+                || route.MembershipId != MembershipId || route.ConnectorId != ConnectorId) return null;
+            if (route.Effective is { ModelId.Length: > 0 } configured)
+                return ModelLabel.Of(configured.Provider, configured.ModelId);
+            return route.Effective.Source == RouteModelSources.NativeDefault && route.Catalog?.NativeDefault is { ModelId.Length: > 0 } fallback
+                ? ModelLabel.Of(fallback.Provider, fallback.ModelId) : null;
+        }
+    }
+
+    private void OnProfileChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(MemberViewModel.RouteModelSettings)) OnPropertyChanged(nameof(ModelText));
+        if (args.PropertyName is nameof(MemberViewModel.HarnessName)) OnPropertyChanged(nameof(HarnessName));
+    }
 
     /// <summary>The shown session's identity, used to fence a retry to this branch and request.</summary>
     public long Generation => Workspace?.Generation ?? 0;
@@ -426,6 +457,11 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
         if (input.Session is { } current && value.Session is { } incoming && current.IsBase == incoming.IsBase
             && current.BranchId == incoming.BranchId && incoming.Workspace.Generation < current.Workspace.Generation)
             value = value with { Session = incoming with { Workspace = current.Workspace } };
+        if (Profile != value.Profile)
+        {
+            if (Profile is { } previous) PropertyChangedEventManager.RemoveHandler(previous, OnProfileChanged, string.Empty);
+            if (value.Profile is { } next) PropertyChangedEventManager.AddHandler(next, OnProfileChanged, string.Empty);
+        }
         input = value;
         now = at;
         Raise();
@@ -442,6 +478,10 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(RowDetail));
         OnPropertyChanged(nameof(RowStatus));
+        OnPropertyChanged(nameof(Initial));
+        OnPropertyChanged(nameof(ModelText));
+        OnPropertyChanged(nameof(HarnessName));
+        OnPropertyChanged(nameof(IsClone));
         foreach (var name in new[] { nameof(Name), nameof(Profile), nameof(Generation), nameof(BranchId), nameof(RequestId), nameof(IsOnline), nameof(Phase), nameof(StateText), nameof(DetailText),
             nameof(Tone), nameof(CanRetry), nameof(ShowsRetry), nameof(AccessibleName), nameof(IsCaveat), nameof(IsBase), nameof(IsTracked),
             nameof(RestartBlockedReason) })

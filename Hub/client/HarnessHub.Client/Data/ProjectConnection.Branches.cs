@@ -311,7 +311,7 @@ public sealed partial class ProjectConnection
         group.SetIdleCloseMinutes(snapshot.Project.IdleCloseMinutes);
         branches.ApplyProject(snapshot.Project.ActiveBranchId, snapshot.Project.BranchRevision);
         var effectiveMembers = EffectiveBranchMembers(snapshot.Members, snapshotReadOrder);
-        branches.ApplyMembers(effectiveMembers);
+        branches.ApplyMembers(effectiveMembers, snapshot.Members);
         foreach (var stale in memberModelPickers.Where(entry => !effectiveMembers.Any(member => !member.Archived && member.MembershipId == entry.Key && member.ParticipationConnectorId == entry.Value.Connector)).Select(entry => entry.Key).ToArray())
         {
             memberModelPickers[stale].Picker.Dispose();

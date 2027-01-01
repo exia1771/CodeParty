@@ -91,6 +91,8 @@
                                     Background="{x:Null}" WindowChrome.IsHitTestVisibleInChrome="True" />
         </Grid>
 
+        <Grid x:Name="PopupLayers" WindowChrome.IsHitTestVisibleInChrome="True" />
+
         <!-- 窗口按钮：与主窗口相同，常驻右上角、在浮层之上；伸到这个角的面板标题用 CaptionArea.Inset 让位 -->
         <StackPanel x:Name="CaptionButtons" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top"
                     WindowChrome.IsHitTestVisibleInChrome="True" AutomationProperties.Name="{loc:T Ui.0122}">

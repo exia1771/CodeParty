@@ -1257,6 +1257,7 @@ public partial class MainWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs eventArgs)
     {
+        if (PopupLayers.Children.Count != 0) return;
         if (eventArgs.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
         {
             if (CreateGroupSurface is { } createSearch)

@@ -17,6 +17,7 @@ internal sealed class PopupCardPlacement
     private readonly Canvas host;
     private readonly Grid card;
     private readonly PopupCardLayout layout;
+    private readonly Thumb[] moveHandles;
     private Rect? preferred;
     private Drag? drag;
 
@@ -27,6 +28,7 @@ internal sealed class PopupCardPlacement
         this.host = host;
         this.card = card;
         this.layout = layout;
+        this.moveHandles = moveHandles;
         Pointer = () => Mouse.GetPosition(host);
         foreach (var handle in moveHandles) Connect(handle, 0, 0);
 
@@ -54,6 +56,21 @@ internal sealed class PopupCardPlacement
             if (args.Key == Key.Escape && TryCancel()) args.Handled = true;
         };
         Restore();
+    }
+
+    internal void EnableResetOnDoubleClick()
+    {
+        foreach (var handle in moveHandles)
+        {
+            handle.PreviewMouseLeftButtonDown += (_, args) =>
+            {
+                if (args.ClickCount != 2) return;
+                args.Handled = true;
+                preferred = null;
+                Fit();
+                layout.Save(new PopupBounds(Canvas.GetLeft(card), Canvas.GetTop(card), card.Width, card.Height));
+            };
+        }
     }
 
     private Rect Area

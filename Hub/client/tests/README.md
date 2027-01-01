@@ -32,7 +32,9 @@
 
 `FriendModelSettingsChecks.CheckApplyDisablesImmediately`验证真实按钮提交期间立即禁用、待回执/已应用选择不重复提交、改选/失败可重试；`FriendConversationMenuChecks`打开实际ContextMenu并经UIA调用，验证“选中甲、右键乙”目标隔离、最新资料版本与群聊/无身份/演示隐藏。
 
-克隆好友窗口用 `ChatChrome.Checks -- --clone-window-only` 从成员菜单验证当前分支预填、380 DIP 最小宽度、思考级别选择、刷新与提交。加 `--screenshots <绝对目录>` 可导出浅色、深色、高对比和窄窗合成截图。
+会话分支弹窗用 `ChatChrome.Checks -- --branch-surfaces-only` 验证预览隔离、切换、搜索、改名、多选、主题与窄窗。用 `--branch-manager-only` 检查真实聊天入口、新建、固定分支和聊天记录，用 `--branch-window-lifetime-only` 检查从侧栏打开、返回焦点与独立窗口生命周期。
+
+克隆好友弹窗用 `--clone-window-only` 从分支弹窗和成员菜单进入，验证独立位置与尺寸记忆、来源草稿、角色与模型选择、长提示词内部滚动、350 DIP 窄窗和提交。用 `--clone-only` 追加克隆生命周期与分支隔离检查。加 `--screenshots <绝对目录>` 可导出合成数据截图。
 
 头像详情轮次用 `ChatChrome.Checks -- --member-turn-history-only` 验证真实弹层、分页展开、部分统计、切换好友与分支、清除历史、失败重读和旧服务回退。加 `--screenshots <绝对目录>` 导出合成数据的折叠、展开及中英文弹层截图。`--receiver-cost-only` 另验最近一轮与实时数据的区分和金额格式。
 

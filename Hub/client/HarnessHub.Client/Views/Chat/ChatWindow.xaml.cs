@@ -84,7 +84,7 @@ public partial class ChatWindow : Window
         // 搜索聊天记录 (2026-11-10): Ctrl+F anywhere in this window, side panel included, opens its chat's search palette.
         PreviewKeyDown += (_, args) =>
         {
-            if (args.Key != Key.F || Keyboard.Modifiers != ModifierKeys.Control || viewModel.Search.CanOpen != true) return;
+            if (PopupLayers.Children.Count != 0 || args.Key != Key.F || Keyboard.Modifiers != ModifierKeys.Control || viewModel.Search.CanOpen != true) return;
             Chat.OpenSearchPalette();
             args.Handled = true;
         };
@@ -201,6 +201,7 @@ public partial class ChatWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs eventArgs)
     {
+        if (PopupLayers.Children.Count != 0) return;
         if (eventArgs.Key != Key.Escape || !ViewModel.IsMemberDetailOpen) return;
         ViewModel.DetailMember = null;
         eventArgs.Handled = true;

@@ -1,7 +1,9 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Windows.Input;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts;
@@ -39,6 +41,10 @@ public sealed record CloneModelChoice(string? Provider, string? ModelId, IReadOn
         ? Loc.T("Member.0005")
         : string.IsNullOrWhiteSpace(Provider) ? ModelId! : $"{Provider} / {ModelId}";
 
+    internal string? Harness { get; init; }
+    public string Brand => ModelPickerRowState.ResolveBrand(Provider, ModelId ?? string.Empty, Harness);
+    public string Title => IsNativeDefault ? DisplayLabel : ModelLabel.Of(Provider, ModelLabel.PickerTitle(ModelId!));
+    public string Label => Subtitle;
     public string Subtitle => SourceTag is { Length: > 0 } ? $"{DisplayLabel} · {SourceTag}" : DisplayLabel;
 
     public override string ToString() => Subtitle;
@@ -50,7 +56,7 @@ public sealed record CloneSpeedChoice(string? Value, string Label)
 }
 
 /// <summary>ViewModel for cloning a friend with branch-scoped effective defaults and editable overrides.</summary>
-public sealed class CloneFriendViewModel : ObservableObject
+public sealed class CloneFriendViewModel : ObservableObject, IModelEffortEditor
 {
     private readonly ServiceGateway gateway;
     private readonly Guid projectId;
@@ -60,7 +66,13 @@ public sealed class CloneFriendViewModel : ObservableObject
     private readonly long expectedBranchRevision;
     private readonly Func<FriendCloneResult, Task>? onCreated;
 
+    private sealed record Draft(string Name, string Prompt, string? Role, string? Provider, string? Model, string? Effort, string? Speed);
+    private Draft? defaults;
+    private readonly long generation;
+    private readonly Guid? sourceMembershipId;
+    private long loadSequence;
     private FriendClonePreviewView? preview;
+    internal GroupViewModel? Group { get; set; }
     private bool isLoading = true;
     private bool isCreating;
     private string? error;
@@ -88,6 +100,8 @@ public sealed class CloneFriendViewModel : ObservableObject
         Func<FriendCloneResult, Task>? onCreated = null)
     {
         this.gateway = gateway;
+        generation = gateway.Generation;
+        sourceMembershipId = sourceMember.MembershipId;
         this.projectId = projectId;
         this.teamId = teamId;
         this.sourceMember = sourceMember;
@@ -96,7 +110,9 @@ public sealed class CloneFriendViewModel : ObservableObject
         this.onCreated = onCreated;
         BranchTitle = branchTitle;
 
-        ReloadCommand = new RelayCommand(() => _ = LoadAsync(), () => !IsLoading && !IsCreating);
+        ObserveLanguage();
+        RefreshCommand = new RelayCommand(() => _ = LoadAsync(), () => !IsLoading && !IsCreating && TargetError is null);
+        ResetCommand = new RelayCommand(Reset, () => HasChanges && CanEditSelection);
         CreateCommand = new RelayCommand(() => _ = CreateAsync(), () => CanCreate);
     }
 
@@ -112,8 +128,7 @@ public sealed class CloneFriendViewModel : ObservableObject
         {
             if (SetProperty(ref isLoading, value))
             {
-                OnPropertyChanged(nameof(CanCreate));
-                CommandManager.InvalidateRequerySuggested();
+                UpdateActions();
             }
         }
     }
@@ -125,9 +140,8 @@ public sealed class CloneFriendViewModel : ObservableObject
         {
             if (SetProperty(ref isCreating, value))
             {
-                OnPropertyChanged(nameof(CanCreate));
                 OnPropertyChanged(nameof(CreateButtonText));
-                CommandManager.InvalidateRequerySuggested();
+                UpdateActions();
             }
         }
     }
@@ -136,7 +150,7 @@ public sealed class CloneFriendViewModel : ObservableObject
 
     public string? Error
     {
-        get => error;
+        get => TargetError ?? error;
         private set
         {
             if (SetProperty(ref error, value)) OnPropertyChanged(nameof(HasError));
@@ -150,11 +164,28 @@ public sealed class CloneFriendViewModel : ObservableObject
         get => name;
         set
         {
-            if (SetProperty(ref name, value))
-            {
-                OnPropertyChanged(nameof(CanCreate));
-                CommandManager.InvalidateRequerySuggested();
-            }
+            if (!SetProperty(ref name, value)) return;
+            OnPropertyChanged(nameof(Initial));
+            OnPropertyChanged(nameof(NameError));
+            OnPropertyChanged(nameof(CanCreate));
+            DraftChanged();
+        }
+    }
+
+    public string Initial => Name.Trim() is { Length: > 0 } text
+        ? StringInfo.GetNextTextElement(text).ToUpperInvariant() : "?";
+
+    public string? NameError
+    {
+        get
+        {
+            if (preview is null) return null;
+            var value = Name.Trim();
+            if (value.Length == 0) return Loc.T("Clone.NameRequired");
+            var key = value.Normalize().ToUpperInvariant();
+            return (!preview.NameAvailable && key == preview.DefaultName.Trim().Normalize().ToUpperInvariant())
+                || Group?.Members.Any(member => member.Name.Trim().Normalize().ToUpperInvariant() == key) == true
+                ? Loc.T("Clone.DuplicateName") : null;
         }
     }
 
@@ -163,8 +194,9 @@ public sealed class CloneFriendViewModel : ObservableObject
         get => prompt;
         set
         {
-            if (SetProperty(ref prompt, value))
-                OnPropertyChanged(nameof(EffectivePromptSummary));
+            if (!SetProperty(ref prompt, value)) return;
+            OnPropertyChanged(nameof(EffectivePromptSummary));
+            DraftChanged();
         }
     }
 
@@ -184,9 +216,10 @@ public sealed class CloneFriendViewModel : ObservableObject
         get => selectedRole;
         set
         {
-            if (SetProperty(ref selectedRole, value))
+            if (value is not null && Roles.Contains(value) && SetProperty(ref selectedRole, value))
             {
                 OnPropertyChanged(nameof(RolePromptText));
+                DraftChanged();
                 OnPropertyChanged(nameof(HasRolePrompt));
                 OnPropertyChanged(nameof(EffectivePromptSummary));
             }
@@ -199,7 +232,10 @@ public sealed class CloneFriendViewModel : ObservableObject
     public IReadOnlyList<CloneModelChoice> Models
     {
         get => models;
-        private set => SetProperty(ref models, value);
+        private set
+        {
+            if (SetProperty(ref models, value)) OnPropertyChanged(nameof(HasModels));
+        }
     }
 
     public CloneModelChoice? SelectedModel
@@ -207,7 +243,9 @@ public sealed class CloneFriendViewModel : ObservableObject
         get => selectedModel;
         set
         {
-            if (SetProperty(ref selectedModel, value)) UpdateModelTuningOptions();
+            if (value is null || !Models.Contains(value) || !SetProperty(ref selectedModel, value)) return;
+            UpdateModelTuningOptions();
+            TuningChanged();
         }
     }
 
@@ -225,7 +263,7 @@ public sealed class CloneFriendViewModel : ObservableObject
     public string? SelectedEffort
     {
         get => selectedEffort;
-        set => SetProperty(ref selectedEffort, value);
+        set { if (SetProperty(ref selectedEffort, value)) TuningChanged(); }
     }
 
     public IReadOnlyList<CloneSpeedChoice> SpeedOptions
@@ -242,7 +280,88 @@ public sealed class CloneFriendViewModel : ObservableObject
     public CloneSpeedChoice? SelectedSpeed
     {
         get => selectedSpeed;
-        set => SetProperty(ref selectedSpeed, value);
+        set { if (SetProperty(ref selectedSpeed, value)) TuningChanged(); }
+    }
+
+    public bool HasModels => Models.Count > 0;
+    public bool CanEditSelection => !IsLoading && !IsCreating && preview is not null;
+    public ModelPickerRowState? Row
+    {
+        get
+        {
+            if (SelectedModel?.ModelId is not { } id || (!HasEffortOptions && !HasSpeedOptions)) return null;
+            var efforts = EffortOptions.Select(value => new RouteEffortChoice(value, value == SelectedEffort)).ToArray();
+            var speed = SelectedSpeed?.Value is { } tier
+                ? new RouteServiceTierChoice(tier, ModelSpeedPresentation.Name(tier),
+                    Loc.F("Settings.FriendModelSpeedHint", ModelSpeedPresentation.Name(NextSpeed()?.Value)), true, false)
+                : null;
+            return new ModelPickerRowState(sourceMembershipId.GetValueOrDefault(), id, SelectedModel.Provider,
+                sourceMember.HarnessName, efforts, speed, CanEditSelection) { SpeedAvailable = SpeedOptions.Count > 1 };
+        }
+    }
+
+    private CloneSpeedChoice? NextSpeed() => SpeedOptions.SkipWhile(option => option != SelectedSpeed)
+        .Skip(1).FirstOrDefault() ?? SpeedOptions.FirstOrDefault();
+
+    void IModelEffortEditor.CycleSpeed()
+    {
+        if (CanEditSelection && SpeedOptions.Count > 1) SelectedSpeed = NextSpeed();
+    }
+
+    void IModelEffortEditor.SelectEffort(string value)
+    {
+        if (CanEditSelection && EffortOptions.Contains(value)) SelectedEffort = value;
+    }
+
+    private void TuningChanged()
+    {
+        OnPropertyChanged(nameof(Row));
+        DraftChanged();
+    }
+
+    private void DraftChanged()
+    {
+        OnPropertyChanged(nameof(HasChanges));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private void UpdateActions()
+    {
+        OnPropertyChanged(nameof(CanEditSelection));
+        OnPropertyChanged(nameof(CanCreate));
+        OnPropertyChanged(nameof(Row));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private Draft Capture() => new(Name, Prompt, SelectedRole?.RoleKey, SelectedModel?.Provider, SelectedModel?.ModelId,
+        SelectedEffort, SelectedSpeed?.Value);
+
+    public bool HasChanges => defaults is not null && defaults != Capture();
+
+    private void Reset()
+    {
+        if (CanEditSelection && defaults is not null)
+        {
+            Error = null;
+            Restore(defaults);
+        }
+    }
+
+    private void Restore(Draft draft)
+    {
+        Name = draft.Name;
+        if (PromptOverrideAllowed) Prompt = draft.Prompt;
+        if (Roles.FirstOrDefault(role => role.RoleKey == draft.Role) is { } role) SelectedRole = role;
+        else Error = Loc.T("Chat.0386");
+        if (Models.FirstOrDefault(model => model.Provider == draft.Provider && model.ModelId == draft.Model) is { } model)
+        {
+            SelectedModel = model;
+            if (draft.Effort is not null && EffortOptions.Contains(draft.Effort)) SelectedEffort = draft.Effort;
+            if (SpeedOptions.FirstOrDefault(speed => speed.Value == draft.Speed) is { } speed) SelectedSpeed = speed;
+        }
+        if (SelectedModel?.ModelId != draft.Model || SelectedModel?.Provider != draft.Provider
+            || SelectedEffort != draft.Effort || SelectedSpeed?.Value != draft.Speed)
+            Error = Loc.T("Chat.0386");
     }
 
     public string PermissionsSummary => preview is { Permissions.Count: > 0 }
@@ -265,17 +384,34 @@ public sealed class CloneFriendViewModel : ObservableObject
         }
     }
 
-    public bool CanCreate => !IsLoading && !IsCreating && preview is not null && !string.IsNullOrWhiteSpace(Name);
+    private string? TargetError => gateway.Generation != generation ||
+        Group is { } group && (group.Branches?.ViewedBranchId != branchId || group.Branches.BranchRevision != expectedBranchRevision)
+        ? Loc.T("Member.0023")
+        : Group is { } owner && (!owner.CanCloneMember(sourceMember) || owner.FindCurrentMember(sourceMember)?.MembershipId != sourceMembershipId)
+            ? Loc.T("Member.0024") : null;
+
+    internal void RecheckTarget()
+    {
+        OnPropertyChanged(nameof(Error));
+        OnPropertyChanged(nameof(HasError));
+        OnPropertyChanged(nameof(NameError));
+        UpdateActions();
+    }
+
+    public bool CanCreate => CanEditSelection && TargetError is null && NameError is null;
 
     public FriendCloneResult? CreatedResult { get; private set; }
     public event Action<FriendCloneResult>? Cloned;
 
-    public ICommand ReloadCommand { get; }
+    public ICommand RefreshCommand { get; }
+    public ICommand ResetCommand { get; }
     public ICommand CreateCommand { get; }
 
     public async Task LoadAsync()
     {
-        if (sourceMember.MembershipId is not { } membershipId)
+        if (IsCreating) return;
+        var sequence = ++loadSequence;
+        if (sourceMembershipId is not { } membershipId)
         {
             IsLoading = false;
             Error = Loc.T("Member.0015");
@@ -302,6 +438,13 @@ public sealed class CloneFriendViewModel : ObservableObject
                 loadedPreview = await gateway.QueryAsync((queries, token) => queries.GetFriendClonePreviewAsync(projectId, query, token), CancellationToken.None);
             }
 
+            if (sequence != loadSequence || TargetError is not null) return;
+            if (loadedPreview.SourceAgentId != sourceMember.AgentId)
+            {
+                Error = Loc.T("Member.0024");
+                return;
+            }
+
             TeamRolesResult? rolesResult = null;
             if (teamId is { } tid)
             {
@@ -309,20 +452,42 @@ public sealed class CloneFriendViewModel : ObservableObject
                 catch { /* Fall back to the preview role alone. */ }
             }
 
+            if (sequence != loadSequence || TargetError is not null) return;
             RouteModelSettingsView? modelSettings = null;
             try { modelSettings = await gateway.AdminAsync(admin => admin.GetRouteModelSettingsAsync(projectId, membershipId, branchId)); }
             catch { /* Fall back to the preview model selection. */ }
 
+            if (sequence != loadSequence || TargetError is not null) return;
+            if (modelSettings is not null && (modelSettings.ProjectId != projectId || modelSettings.MembershipId != membershipId
+                || modelSettings.AgentId != loadedPreview.SourceAgentId || modelSettings.BranchId != branchId))
+                modelSettings = null;
+
+            var edits = HasChanges ? Capture() : null;
             preview = loadedPreview;
             ApplyPreview(loadedPreview, rolesResult, modelSettings);
+            defaults = Capture();
+            if (edits is not null) Restore(edits);
+            // Changing the preview also changes these derived fields. Keep the directory,
+            // branch metadata and command bindings intact on model refresh.
+            OnPropertyChanged(nameof(SourceName));
+            OnPropertyChanged(nameof(HeaderSubtitle));
+            OnPropertyChanged(nameof(NameError));
+            OnPropertyChanged(nameof(HasChanges));
+            OnPropertyChanged(nameof(PromptOverrideAllowed));
+            OnPropertyChanged(nameof(PromptHint));
+            OnPropertyChanged(nameof(PermissionsSummary));
+            OnPropertyChanged(nameof(ShowThoughts));
+            OnPropertyChanged(nameof(Warnings));
+            OnPropertyChanged(nameof(WarningsText));
+            OnPropertyChanged(nameof(HasWarnings));
         }
         catch (Exception exception)
         {
-            Error = DescribeCloneError(exception);
+            if (sequence == loadSequence) Error = DescribeCloneError(exception);
         }
         finally
         {
-            IsLoading = false;
+            if (sequence == loadSequence) IsLoading = false;
         }
     }
 
@@ -378,18 +543,16 @@ public sealed class CloneFriendViewModel : ObservableObject
                 modelChoices.Insert(0, new CloneModelChoice(loaded.Model.Provider, currentModelId, efforts, tiers, sourceLabel));
             }
         }
-        if (loaded.Model is null && !modelChoices.Any(item => item.IsNativeDefault))
+        if (loaded.Model?.ModelId is not { Length: > 0 } && !modelChoices.Any(item => item.IsNativeDefault))
         {
             modelChoices.Insert(0, new CloneModelChoice(null, null, [], [], Loc.T("Member.0019")));
         }
 
-        Models = modelChoices;
-        SelectedModel = loaded.Model is { ModelId: { Length: > 0 } targetId }
-            ? modelChoices.FirstOrDefault(item => string.Equals(item.ModelId, targetId, StringComparison.Ordinal)) ?? modelChoices.FirstOrDefault()
-            : modelChoices.FirstOrDefault();
-
+        Models = modelChoices.Select(option => option with { Harness = sourceMember.HarnessName }).ToArray();
+        SelectedEffort = null;
+        SelectedSpeed = null;
+        SelectedModel = Models.FirstOrDefault(model => model.SourceTag is not null) ?? Models.First();
         ApplyInitialTuningFromPreview(loaded.Model);
-        OnPropertyChanged(string.Empty);
     }
 
     private void ApplyInitialTuningFromPreview(RouteModelEffectiveSelection? selection)
@@ -460,7 +623,7 @@ public sealed class CloneFriendViewModel : ObservableObject
 
     private async Task CreateAsync()
     {
-        if (!CanCreate || preview is null || sourceMember.MembershipId is not { } membershipId) return;
+        if (!CanCreate || preview is null || sourceMembershipId is not { } membershipId) return;
 
         var trimmedName = Name.Trim();
         var trimmedPrompt = Prompt.Trim();
@@ -489,7 +652,7 @@ public sealed class CloneFriendViewModel : ObservableObject
             Name = trimmedName,
             // Explicitly send the empty key for 无: omitting role (null) inherits the source role.
             Role = SelectedRole?.RoleKey ?? string.Empty,
-            Prompt = promptValue,
+            Prompt = PromptOverrideAllowed ? promptValue : null,
             Model = modelValue
         };
 

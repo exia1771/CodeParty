@@ -294,7 +294,7 @@ internal static partial class ConversationBranchChecks
 
     // ---- Branches through the real ProjectConnection and ChatView -------------------------------------------
 
-    private static void CheckBranches(string? screenshots)
+    internal static void CheckBranches(string? screenshots)
     {
         var hub = new BranchHub();
         hub.Foreground.Add(hub.B1);
@@ -383,6 +383,32 @@ internal static partial class ConversationBranchChecks
             Assert(branches.SendHint is null && hint.IsVisible && hint.Text == group.ComposerHint
                 && composerArea.IsVisible && group.CanSend, "running branch must show the normal composer placeholder and allow sending");
             Save(window, screenshots, "branch-heading.png");
+
+            // The manager now overlays this same chat. Capture each palette before opening it.
+            if (screenshots is not null)
+            {
+                foreach (var (palette, name) in new[] { ("Dark", "branch-chat-dark.png"), ("HighContrast", "branch-chat-hc.png") })
+                {
+                    var dictionary = new ResourceDictionary { Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{palette}.xaml") };
+                    Application.Current.Resources.MergedDictionaries.Add(dictionary);
+                    // A zero-radius shadow in a BitmapCache fails WPF software capture at fractional DPI.
+                    // Render the same pixels directly without changing the live client's rendering policy.
+                    var layer = chat.ComposerCardHost.Children.OfType<Border>().FirstOrDefault(b => b.CacheMode is BitmapCache);
+                    var cache = layer?.CacheMode;
+                    try
+                    {
+                        if (palette == "HighContrast" && layer is not null) layer.CacheMode = null;
+                        Drain();
+                        Save(window, screenshots, name);
+                    }
+                    finally
+                    {
+                        if (layer is not null) layer.CacheMode = cache;
+                        Application.Current.Resources.MergedDictionaries.Remove(dictionary);
+                        Drain();
+                    }
+                }
+            }
 
             // Window: list sorted by most recent activity (2026-11-06, primary not pinned first), titles, counts, last active, status.
             var branchWindow = chat.OpenBranches() ?? throw new InvalidOperationException("branch window did not open");
@@ -527,7 +553,7 @@ internal static partial class ConversationBranchChecks
             group.Draft = string.Empty;
             Drain();
             Assert(hint.IsVisible && hint.Text == branches.SendHint, "the empty composer did not show the send hint as its placeholder");
-            Save(window, screenshots, "branch-send-hint-placeholder.png");
+            Save(chat, screenshots, "branch-send-hint-placeholder.png");
             group.Draft = keptDraft;
             Drain();
             var zhou = branches.Members.Single(member => member.Name == "老周");
@@ -538,7 +564,7 @@ internal static partial class ConversationBranchChecks
             Drain();
             Assert(((FrameworkElement)branchWindow.FindName("UnsupportedBanner")).IsVisible
                 && Descendants<Button>(branchWindow).Any(item => item.Name == "MakePrimaryButton" && item.IsVisible), "设为主分支 is not offered");
-            Save(window, screenshots, "branch-not-started.png");
+            Save(chat, screenshots, "branch-not-started.png");
             Save(branchWindow, screenshots, "branch-window-unsupported.png");
 
             // Send-to-activate: the send names the branch; the service opens sessions and the rows follow its answers.
@@ -676,7 +702,7 @@ internal static partial class ConversationBranchChecks
                 && branches.OtherUnreadCount == 1 && chat.FindName("BranchUnreadBadge") is null
                 && branches.ButtonName.EndsWith("其他会话有 1 条新消息", StringComparison.Ordinal) && Row(branches, hub.B2).AccessibleName.Contains("1 条新消息", StringComparison.Ordinal),
                 "branch unread state wrong or the removed header badge still exists (foreground branch counted, or list unread/accessible name missing)");
-            Save(window, screenshots, "branch-unread.png");
+            Save(chat, screenshots, "branch-unread.png");
             Save(branchWindow, screenshots, "branch-window-unread.png");
             CheckBranchTitleTruncationAndClearance(screenshots);
 
@@ -712,7 +738,7 @@ internal static partial class ConversationBranchChecks
                 && chat.FindName("BranchUnreadBadge") is null && chat.FindName("BranchTitleRow") is null,
                 "viewing a branch did not clear its mark or the removed header badge/grid still occupies space");
             FlatShellChecks.AssertCompactHeading(chat);
-            Save(window, screenshots, "branch-unread-cleared.png");
+            Save(chat, screenshots, "branch-unread-cleared.png");
             group.Draft = string.Empty;
             var composer = (TextBox)chat.FindName("Composer");
             composer.Focus();
@@ -743,7 +769,7 @@ internal static partial class ConversationBranchChecks
                 "the shown branch became a reference");
             group.RemoveBranchReference(group.BranchReferences.Last());
             Drain();
-            Save(window, screenshots, "branch-composer-chips.png");
+            Save(chat, screenshots, "branch-composer-chips.png");
 
             // Send: branch_id + ordered context_branch_ids; the bubble names the references.
             group.Draft = "请参考这两个分支，固定测试正文。";
@@ -766,7 +792,7 @@ internal static partial class ConversationBranchChecks
                 && !group.Items.OfType<MessageItemViewModel>().Any(message => message.Body == "固定草稿：这条被拒绝了"), "conflict left a bubble or lost the chip");
             Assert(group.BranchNotice!.Contains("没有发出", StringComparison.Ordinal) && group.BranchNotice.Contains("放回输入框", StringComparison.Ordinal), "conflict was not explained");
             Drain();
-            Save(window, screenshots, "branch-send-conflict.png");
+            Save(chat, screenshots, "branch-send-conflict.png");
             group.DismissBranchNoticeCommand.Execute(null);
             group.Draft = string.Empty;
             group.BranchReferences.Clear();
@@ -785,13 +811,19 @@ internal static partial class ConversationBranchChecks
             var beforeSwitchCalls = hub.SwitchCalls.Count;
             group.Draft = "固定未发送草稿";
             Invoke((Button)branchWindow.FindName("CreateButton"));
-            WaitFor(() => !branches.IsBusy && branches.Notice is not null && hub.CreateCalls.Count == 1 && branches.Branches.Any(item => item.BranchId == hub.Created), "create only");
+            WaitFor(() => branchWindow.FormLayer.Content is BranchForm, "create form");
+            var createForm = (BranchForm)branchWindow.FormLayer.Content;
+            Assert(hub.CreateCalls.Count == 0 && createForm.TitleEditor.IsVisible && createForm.TitleEditor.Text == "会话 6",
+                "new branch was submitted before confirming its name");
+            Save(branchWindow, screenshots, "branch-create-form.png");
+            Invoke(createForm.SubmitButton);
+            WaitFor(() => branchWindow.FormLayer.Content is null && !branches.IsBusy && branches.Notice is not null && hub.CreateCalls.Count == 1 && branches.Branches.Any(item => item.BranchId == hub.Created), "create only");
             Assert(hub.CreateCalls[0].CreateOnly && branches.Notice!.StartsWith("已新建「会话 6」", StringComparison.Ordinal)
-                && branches.Notice.Contains("发出第一条消息时启动", StringComparison.Ordinal), "create notice wrong");
+                && hub.CreateCalls[0].Title is null && branches.PreviewBranch?.BranchId == hub.Created, "new branch preview or title wrong");
             Assert(branches.ActiveBranchId == hub.B3 && branches.ViewedBranchId == hub.B2 && group.Draft == "固定未发送草稿" && hub.SwitchCalls.Count == beforeSwitchCalls,
                 "creation changed the view or switched");
             Save(branchWindow, screenshots, "branch-created.png");
-            branches.RequestSwitchCommand.Execute(Row(branches, hub.Created));
+            Invoke(branchWindow.SwitchButton);
             group.Draft = string.Empty;
             WaitFor(() => branches.ViewedBranchId == hub.Created && !group.Items.OfType<MessageItemViewModel>().Any(), "a new branch must start empty");
             WaitFor(() => ((FrameworkElement)chat.FindName("EmptyBranchHint")).IsVisible && group.EmptyBranchText.Contains("会话 6", StringComparison.Ordinal)
@@ -806,6 +838,7 @@ internal static partial class ConversationBranchChecks
                 "branch window lacks 多选 or still shows an inline delete confirmation");
             // 2026-11-10 一期 R10 / C2: the primary branch may be deleted (the service moves the active branch); the shown one never.
             Assert(branches.RequestDeleteCommand.CanExecute(primary) && !branches.RequestDeleteCommand.CanExecute(shown), "shown branch offered deletion or primary refused");
+            var confirm = branches.Confirm;
             var confirms = new List<ConfirmRequest>();
             var approve = false;
             string? submitError = null;
@@ -869,7 +902,7 @@ internal static partial class ConversationBranchChecks
             branches.DeleteSelectedCommand.Execute(null);
             WaitFor(() => confirms.Count == 5 && !branches.IsBusy && !branches.Branches.Contains(b5), "retry the remaining selection");
             Assert(submitError is null && !branches.IsSelecting && branches.SelectedCount == 0, "finishing the selection did not leave multi-select");
-            branches.Confirm = request => HarnessHub.Client.Views.Shell.ConfirmWindow.AskAsync(branchWindow, request);
+            branches.Confirm = confirm;
 
             // Theme / narrow screenshots.
             branches.RequestSwitchCommand.Execute(Row(branches, hub.B3));
@@ -881,12 +914,13 @@ internal static partial class ConversationBranchChecks
                 Application.Current.Resources.MergedDictionaries.Add(dictionary);
                 Drain();
                 Save(branchWindow, screenshots, name);
-                Save(window, screenshots, palette == "Dark" ? "branch-chat-dark.png" : "branch-chat-hc.png");
                 Application.Current.Resources.MergedDictionaries.Remove(dictionary);
                 Drain();
             }
-            branchWindow.Width = 360;
-            branchWindow.Height = 560;
+            window.Width = 410;
+            window.Height = 560;
+            Drain();
+            if (branchWindow.BackButton.IsVisible) Invoke(branchWindow.BackButton);
             Drain();
             Assert(((Button)branchWindow.FindName("CreateButton")).IsVisible, "narrow window lost the create button");
             Save(branchWindow, screenshots, "branch-window-narrow.png");
@@ -897,7 +931,7 @@ internal static partial class ConversationBranchChecks
                 && title.TranslatePoint(new Point(), window).X + title.ActualWidth <= window.ActualWidth
                 && headerTools.TranslatePoint(new Point(), window).X + headerTools.ActualWidth <= window.ActualWidth,
                 "narrow header clipped the branch title or header tools, or retained removed header controls");
-            Save(window, screenshots, "branch-chat-narrow.png");
+            Save(chat, screenshots, "branch-chat-narrow.png");
             branchWindow.Close();
             Assert(reported is null, "service error surfaced during branch checks: " + reported?.Message);
         }
@@ -913,7 +947,7 @@ internal static partial class ConversationBranchChecks
 
     // ---- Branch windows: one branch for the window's whole life --------------------------------------------
 
-    private static void CheckPinned(string? screenshots)
+    internal static void CheckPinned(string? screenshots)
     {
         using var hub = new BranchHub();
         hub.Foreground.Add(hub.B3);
@@ -1764,7 +1798,7 @@ internal static partial class ConversationBranchChecks
             && history.ActiveList is { } list && !Descendants<FriendActivityBubbleView>(list).Any(view => view.IsVisible),
             $"{phase}: empty branch retained a previous activity bubble");
         var members = (ItemsControl)chat.MemberPanel!.FindName("OverflowItems");
-        Assert(members.IsVisible && members.Items.Count == group.Activity.AllRows.Count,
+        Assert(members.IsVisible && members.Items.OfType<ActivityRowViewModel>().Count() == group.Activity.AllRows.Count,
             $"{phase}: the member panel did not display all five friends");
         foreach (var row in group.Activity.AllRows)
         {
@@ -1772,10 +1806,11 @@ internal static partial class ConversationBranchChecks
                 ?? throw new InvalidOperationException($"{phase}: missing member panel row for {row.Name}");
             var avatar = Descendants<Avatar>(container).Single();
             var turn = Descendants<Button>(container).Single(button => button.Name == "OverflowRowTurn");
-            var detail = Descendants<TextBlock>(container).Single(text => text.Name == "OverflowActivityText");
+            var status = row.ListSection == MemberListSection.Abnormal ? "AbnormalStatus" : "IdleStatus";
             Assert(avatar.IsVisible && avatar.Connection == row.AvatarConnection && !turn.IsVisible
                 && row.LiveActivity is null && !Descendants<FriendActivityBubbleView>(container).Any(view => view.IsVisible)
-                && detail.Text == (row.InlineText ?? string.Empty),
+                && Descendants<TextBlock>(container).Any(text => text.Name == status && text.IsVisible && text.Text == row.IdleStatusText)
+                && !Descendants<TextBlock>(container).Any(text => text.Name == "OverflowActivityText" && text.IsVisible),
                 $"{phase}: member panel showed stale activity or connection state for {row.Name}");
         }
     }
@@ -3856,7 +3891,7 @@ internal static partial class ConversationBranchChecks
         Drain();
     }
 
-    private static void Save(Window window, string? folder, string name)
+    private static void Save(FrameworkElement window, string? folder, string name)
     {
         if (folder is null) return;
         window.UpdateLayout();

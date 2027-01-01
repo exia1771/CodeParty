@@ -595,7 +595,10 @@ public partial class ChatView : UserControl
             CanExecuteChangedEventManager.RemoveHandler(previous.SendCommand, OnSendAvailabilityChanged);
             PropertyChangedEventManager.RemoveHandler(previous, OnObservedBranchesChanged, nameof(GroupViewModel.Branches));
             PropertyChangedEventManager.RemoveHandler(previous, OnObservedWorkspaceSessionsChanged, nameof(GroupViewModel.WorkspaceSessions));
-            ConversationBranchesWindow.CloseFor(previous.Branches, Window.GetWindow(this));
+            var owner = Window.GetWindow(this);
+            if (owner is not null && Shell.PopupSurface.Find<Shell.CloneFriendWindow>(owner) is { } clone
+                && clone.DataContext is CloneFriendViewModel draft && draft.Group == previous) clone.Close();
+            ConversationBranchesWindow.CloseFor(previous.Branches, owner);
         }
         if (next is not null)
         {

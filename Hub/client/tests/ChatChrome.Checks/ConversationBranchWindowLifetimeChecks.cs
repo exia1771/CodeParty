@@ -12,6 +12,7 @@ using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.Views;
 using HarnessHub.Client.Views.Chat;
+using HarnessHub.Client.Views.Shell;
 using HarnessHub.Contracts;
 
 internal static partial class ConversationBranchChecks
@@ -71,18 +72,19 @@ internal static partial class ConversationBranchChecks
             var manage = menu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, HarnessHub.Client.Localization.Loc.T("Chat.0707")));
             manage.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             menu.IsOpen = false;
-            WaitFor(() => main.OwnedWindows.OfType<ConversationBranchesWindow>().Any(), "branch manager from rail menu");
-            branches = main.OwnedWindows.OfType<ConversationBranchesWindow>().Single();
-            branches.Activated += (_, _) => messages.Add("branches activated");
-            branches.Deactivated += (_, _) => messages.Add("branches deactivated");
+            WaitFor(() => PopupSurface.Find<ConversationBranchesWindow>(main) is not null, "branch manager from rail menu");
+            branches = PopupSurface.Find<ConversationBranchesWindow>(main)!;
             branches.Closed += (_, _) => messages.Add("branches closed");
             WaitFor(() => branches.Model.Branches.Count == 5, "branch rows");
-            branches.Activate();
-            messages.Add($"branch active={branches.IsActive}; main active={main.IsActive}");
+            Assert(main.IsActive && main.IsAncestorOf(branches), "manager was not hosted by the invoking window");
             var view = Descendants<Button>(branches).First(button => button.Name == "BranchAction"
                 && button.DataContext is ConversationBranchItemViewModel { BranchId: var id } && id == hub.B2);
             Assert(view.Focus(), "branch row did not take keyboard focus");
             Click(view);
+            WaitFor(() => branches.Model.PreviewBranch?.BranchId == hub.B2, "preview second branch");
+            Assert(branches.Model.ViewedBranchId == initial && hub.ForegroundCalls.Last().Single() == initial,
+                "preview changed the foreground chat");
+            Click(branches.SwitchButton);
             WaitFor(() => branches.Model.ViewedBranchId == hub.B2, "view second branch");
             var row = (Button)branches.FindName("WindowButton");
             Assert(row.IsVisible && row.CommandParameter == view.DataContext && row.Focus(), "wrong branch window action");
@@ -91,33 +93,26 @@ internal static partial class ConversationBranchChecks
             pop = Application.Current.Windows.OfType<ChatWindow>().Single();
             WaitFor(() => hub.ForegroundCalls.LastOrDefault()?.Contains(hub.B2) == true, "visible branch pop-out");
             pop.Activate();
-            messages.Add($"pop active={pop.IsActive}; branch active={branches.IsActive}");
+            messages.Add($"pop active={pop.IsActive}; branch active={branches.IsKeyboardFocusWithin}");
             Click((Button)pop.FindName("CloseButton"));
             WaitFor(() => !Application.Current.Windows.OfType<ChatWindow>().Any(), "closed branch pop-out");
-            messages.Add($"after pop: branch active={branches.IsActive}; main active={main.IsActive}");
-            branches.Activate();
+            messages.Add($"after pop: branch active={branches.IsKeyboardFocusWithin}; main active={main.IsActive}");
+            main.Activate();
+            WaitFor(() => main.IsActive, "return to popup host");
             messages.Add("closing branches");
-            Click((Button)branches.Template.FindName("CloseButton", branches));
-            WaitFor(() => !Application.Current.Windows.OfType<ConversationBranchesWindow>().Any(), "closed branch manager");
+            Click(branches.CloseButton);
+            WaitFor(() => PopupSurface.Find<ConversationBranchesWindow>(main) is null, "closed branch manager");
             Drain();
-            messages.Add($"after branch: main active={main.IsActive}");
-            Assert(main.IsVisible && main.WindowState != WindowState.Minimized && !IsIconic(handle),
-                "closing branch pop-out and manager minimized the main window: " + string.Join(", ", messages));
-            Assert(main.IsActive, "closing branch manager did not return focus to the main window: " + string.Join(", ", messages));
-            var closing = messages.LastIndexOf("closing branches");
-            var branchClosed = messages.FindIndex(closing + 1, item => item == "branches closed");
-            var mainActivated = messages.FindIndex(closing + 1, item => item == "main activated");
-            Assert(mainActivated > closing && mainActivated < branchClosed,
-                "main window did not receive activation directly from the still-open branch manager: " + string.Join(", ", messages));
-            Assert(!messages.Skip(closing + 1).Contains("activate-app=0")
-                && messages.Skip(closing + 1).Count(item => item == "main activated") == 1,
-                "closing the branch manager switched to another application or activated the main window twice: " + string.Join(", ", messages));
+            Assert(main.IsVisible && main.WindowState != WindowState.Minimized && !IsIconic(handle) && main.IsActive,
+                "closing the manager changed window state: " + string.Join(", ", messages));
+            Assert(!messages.Skip(messages.LastIndexOf("closing branches")+1).Any(item => item is "main activated" or "main deactivated" or "activate-app=0")
+                && messages.Contains("branches closed"), "closing an in-window dialog switched windows");
             branches = chat.OpenBranches()!;
             CancelEventHandler cancel = (_, args) => args.Cancel = true;
             branches.Closing += cancel;
             branches.Close();
             Drain();
-            Assert(branches.IsVisible && branches.IsActive && !main.IsActive,
+            Assert(branches.IsVisible && branches.IsKeyboardFocusWithin && main.IsActive,
                 "canceling branch window closure moved focus to the owner");
             branches.Closing -= cancel;
             var other = new Window { Width = 120, Height = 80, ShowInTaskbar = false };
@@ -125,7 +120,7 @@ internal static partial class ConversationBranchChecks
             try
             {
                 other.Activate();
-                Assert(other.IsActive && !branches.IsActive, "unrelated window did not take focus for background-close check");
+                Assert(other.IsActive && !branches.IsKeyboardFocusWithin, "unrelated window did not take focus for background-close check");
                 branches.Close();
                 Drain();
                 Assert(other.IsActive && !main.IsActive, "closing an inactive branch manager stole focus from another window");

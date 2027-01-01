@@ -1215,12 +1215,12 @@ internal static partial class ChatWindowEditChecks
                 // Branch management is also shared for a conversation shown in both windows.
                 groupA.Branches!.ApplyProject(Guid.NewGuid(), 1);
                 var branches = mainWindow.ChatView.OpenBranches()!;
-                WaitUntilActive(branches, "branch management from main");
+                WaitUntil(() => branches.IsVisible && branches.Owner == mainWindow);
                 popA.Activate();
                 WaitUntilActive(popA, "pop-out before branch management");
                 mainActivatedCount = 0;
                 Assert(popA.Chat.OpenBranches() == branches && branches.Owner == popA, "branch management kept its first caller");
-                WaitUntilActive(branches, "branch management from pop-out");
+                WaitUntil(() => branches.IsVisible && popA.IsActive && popA.IsAncestorOf(branches));
                 branches.Close();
                 WaitUntilActive(popA, "return from branch management");
                 AssertMainStayedBehind("branch management reuse");

@@ -142,6 +142,8 @@
                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                         WindowChrome.IsHitTestVisibleInChrome="True" />
 
+        <Grid x:Name="PopupLayers" WindowChrome.IsHitTestVisibleInChrome="True" />
+
         <!-- 窗口按钮：没有独立标题栏，但最小化 / 最大化(还原) / 关闭常驻右上角（2026-11-02 用户：“没有安排位置给……三个最常用的按钮”）。
              放在最上层，浮层打开时也能用；最右侧面板的标题用 CaptionArea.Inset 给它让出位置。 -->
         <StackPanel x:Name="CaptionButtons" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top"

@@ -431,8 +431,17 @@ internal static class Program
                 return 0;
             }
             if (args.Contains("--background-only")) { BackgroundTasksChecks.Run(output); Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages)); return 0; }
+            if (args.Contains("--branch-manager-only"))
+            {
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+                ConversationBranchChecks.CheckBranches(output);
+                ConversationBranchChecks.CheckPinned(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--branch-surfaces-only"))
             {
+                ConversationBranchChecks.CheckBranchPreview();
                 ConversationBranchChecks.CheckSurfaceModes(output);
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;

@@ -3,6 +3,9 @@ using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Input;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
@@ -43,6 +46,8 @@ internal static class FriendCloneChecks
     {
         if (windowOnly) SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckCloneRoleSelection();
+        CheckSourceDrafts(screenshots);
+        Console.WriteLine("PASS: clone source drafts, delayed previews, active membership and stale branch guard");
         var hub = new CloneHub();
         var group = new GroupViewModel("合成克隆群", "分支克隆联调测试群", [Colors.CadetBlue, Colors.SteelBlue], [],
             new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
@@ -57,8 +62,8 @@ internal static class FriendCloneChecks
         var window = new Window
         {
             Content = chat,
-            Width = 980,
-            Height = 700,
+            Width = 1240,
+            Height = 760,
             ShowActivated = false,
             ShowInTaskbar = false,
             Title = "Friend clone checks"
@@ -101,10 +106,12 @@ internal static class FriendCloneChecks
             Assert(!readOnlyMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "克隆")),
                 "read-only conversation wrongly offered 克隆 menu entry");
 
-            // Open the actual member-menu entry and verify the owned window.
+            // The actual member menu must open in this conversation, including detached chats.
             pillMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "克隆"))
                 .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            var cloneWindow = window.OwnedWindows.OfType<CloneFriendWindow>().Single();
+            var cloneWindow = PopupSurface.Find<CloneFriendWindow>(window)!;
+            Assert(cloneWindow is { IsOpen: true } && cloneWindow.Owner == window && Window.GetWindow(cloneWindow) == window
+                && window.OwnedWindows.Count == 0, "member menu opened a separate clone window");
             var vm = (CloneFriendViewModel)cloneWindow.DataContext!;
             WaitFor(() => !vm.IsLoading && vm.CanCreate, "clone preview loaded");
 
@@ -124,8 +131,13 @@ internal static class FriendCloneChecks
             Assert(vm.SelectedEffort == "high" && vm.SelectedSpeed?.Value == ModelServiceTiers.Fast,
                 "clone preview did not prefill reasoning effort and service tier");
             CheckCloneFields(cloneWindow, vm, screenshots);
-            WaitFor(() => hub.PreviewCalls.Count == 2 && !vm.IsLoading && vm.SelectedEffort == "high",
-                "model refresh did not restore the preview");
+            WaitFor(() => hub.PreviewCalls.Count == 2 && !vm.IsLoading && vm.SelectedEffort == "low",
+                "model refresh discarded edits");
+            Assert(Equals(cloneWindow.RoleBox.SelectedItem, vm.SelectedRole)
+                && Equals(cloneWindow.ModelSettings.ModelPicker.SelectedItem, vm.SelectedModel),
+                "refresh lost the selected role or model");
+            Invoke(cloneWindow.ResetButton);
+            Assert(vm.SelectedEffort == "high" && !vm.HasChanges, "reset did not restore the source choices");
             vm.SelectedSpeed = vm.SpeedOptions.Single(s => s.Value == ModelServiceTiers.Standard);
             Assert(vm.SelectedSpeed?.Value == ModelServiceTiers.Standard, "selecting Standard speed tier did not stick");
             Assert(vm.Prompt == "先给结构与关键边界，再动手。", "clone preview did not prefill personal prompt");
@@ -143,13 +155,11 @@ internal static class FriendCloneChecks
                 && vm.EffortOptions.SequenceEqual(["low", "medium"]),
                 "switching to a tierless model retained fabricated speed tiers or unsorted efforts");
             Drain();
-            Assert(!((ComboBox)cloneWindow.FindName("SpeedBox")).IsVisible &&
-                ((ListBox)cloneWindow.FindName("EffortPicker")).Items.Cast<string>().SequenceEqual(vm.EffortOptions),
+            Assert(!cloneWindow.ModelSettings.EffortPicker.ModelSpeedButton.IsVisible &&
+                cloneWindow.ModelSettings.EffortPicker.State!.Efforts.Select(option => option.Value).SequenceEqual(vm.EffortOptions),
                 "model switch did not update visible speed and reasoning choices");
             vm.Prompt = "   ";
-            var create = (Button)cloneWindow.FindName("CreateButton");
-            var createPeer = new System.Windows.Automation.Peers.ButtonAutomationPeer(create);
-            ((System.Windows.Automation.Provider.IInvokeProvider)createPeer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)!).Invoke();
+            Invoke(cloneWindow.CreateButton);
             WaitFor(() => !vm.IsCreating && vm.CreatedResult is not null, "clone creation completed");
             Drain();
 
@@ -287,6 +297,208 @@ internal static class FriendCloneChecks
         }
     }
 
+    private static void CheckBranchClonePlacement(Window owner, GroupViewModel group, string? screenshots)
+    {
+        var previous = ShellLayoutStore.Shared;
+        var folder = Directory.CreateTempSubdirectory("branch-popup-");
+        var store = ShellLayoutStore.Shared = new ShellLayoutStore(folder.FullName);
+        var branches = group.Branches!;
+        var viewed = branches.ViewedBranchId;
+        static ShellLayoutStore.PopupBounds Bounds(Grid card) =>
+            new(Canvas.GetLeft(card), Canvas.GetTop(card), card.Width, card.Height);
+        static void Drag(PopupCardPlacement placement, Thumb handle, double dx, double dy)
+        {
+            Point pointer = new(30, 30);
+            placement.Pointer = () => pointer;
+            handle.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+            pointer += new Vector(dx, dy);
+            handle.RaiseEvent(new DragDeltaEventArgs(dx, dy) { RoutedEvent = Thumb.DragDeltaEvent });
+            handle.RaiseEvent(new DragCompletedEventArgs(dx, dy, false) { RoutedEvent = Thumb.DragCompletedEvent });
+            Drain();
+        }
+        static Thumb Corner(Grid card) => card.Children.OfType<ResizeHandles>().Single().Children.OfType<Thumb>()
+            .Single(edge => Equals(edge.Tag, "BottomRight"));
+        try
+        {
+            var manager = ConversationBranchesWindow.Open(branches, group.Name, owner);
+            WaitFor(() => manager.CloneButton.IsVisible && manager.Card.ActualWidth > 0, "clone entry on viewed branch");
+            SaveWindow(owner, screenshots, "branch-member-list.png");
+            var before = Bounds(manager.Card);
+            Drag(manager.Placement, manager.DetailsMove, 18, -10);
+            Drag(manager.Placement, Corner(manager.Card), -32, -24);
+            var branchBounds = Bounds(manager.Card);
+            Assert(branchBounds == before with { Left = before.Left + 18, Top = before.Top - 10, Width = before.Width - 32, Height = before.Height - 24 }
+                && store.Current.BranchManagerPopup == branchBounds && store.Current.CloneFriendPopup is null,
+                "branch move or resize persisted to the wrong preference");
+
+            Invoke(manager.CloneButton);
+            var clone = PopupSurface.Find<CloneFriendWindow>(owner)!;
+            WaitFor(() => clone.DataContext is CloneFriendViewModel { CanCreate: true }, "clone overlay preview");
+            Assert(manager.IsVisible && !manager.IsEnabled && clone.IsVisible && owner.OwnedWindows.Count == 0,
+                "clone did not stack above the branch manager");
+            var original = Bounds(clone.Card);
+            Drag(clone.Placement, clone.DirectoryMove, -27, 12);
+            Drag(clone.Placement, Corner(clone.Card), 44, 18);
+            var cloneBounds = Bounds(clone.Card);
+            Assert(cloneBounds == original with { Left = original.Left - 27, Top = original.Top + 12, Width = original.Width + 44, Height = original.Height + 18 }
+                && store.Current.CloneFriendPopup == cloneBounds && store.Current.BranchManagerPopup == branchBounds,
+                "clone dragged or resized the underlying manager");
+            Escape(clone);
+            Assert(!clone.IsOpen && manager.IsEnabled && branches.ViewedBranchId == viewed, "Escape leaked to the underlying manager");
+            manager.Close();
+            Pump(store.WaitForPendingSavesAsync());
+            ShellLayoutStore.Shared = new ShellLayoutStore(folder.FullName);
+            manager = ConversationBranchesWindow.Open(branches, group.Name, owner);
+            WaitFor(() => manager.CloneButton.IsVisible && manager.Card.ActualWidth > 0, "reopened manager");
+            Assert(Bounds(manager.Card) == branchBounds, "manager bounds were not restored");
+            Invoke(manager.CloneButton);
+            clone = PopupSurface.Find<CloneFriendWindow>(owner)!;
+            WaitFor(() => clone.Card.ActualWidth > 0, "reopened clone");
+            Assert(Bounds(clone.Card) == cloneBounds, "clone bounds were not restored");
+            manager.Close();
+            Assert(!clone.IsOpen && !branches.IsWindowOpen && PopupSurface.Find<PopupSurface>(owner) is null,
+                "closing the manager left a stale child");
+        }
+        finally
+        {
+            ShellLayoutStore.Shared = previous;
+            Pump(store.WaitForPendingSavesAsync());
+            folder.Delete(recursive: true);
+        }
+    }
+
+    private static void CheckSourceDrafts(string? screenshots)
+    {
+        var hub = new CloneHub();
+        var peer = hub.AddFriend("Astra");
+        var uncached = hub.AddFriend("小米");
+        hub.AddFriend("海豚");
+        var group = new GroupViewModel("来源选择检查", "", [Colors.Teal], [], new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
+            { ProjectId = hub.ProjectId, TeamId = hub.TeamId };
+        using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        Pump(connection.StartAsync());
+        WaitFor(() => group.Branches?.ViewedBranchId == hub.BranchA && group.Members.Count == 4, "source choices");
+        var owner = new Window { Width = 1290, Height = 760, ShowActivated = false, ShowInTaskbar = false };
+        owner.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        owner.Show();
+        try
+        {
+            var source = group.Members.Single(member => member.AgentId == hub.SourceAgentId);
+            foreach (var member in group.Members)
+                member.UpdateHarness(member == source ? "Codex" : "DeepSeek", "1.0");
+            CheckBranchClonePlacement(owner, group, screenshots);
+            var dialog = CloneFriendWindow.Open(owner, group, source)!;
+            var first = (CloneFriendViewModel)dialog.DataContext;
+            WaitFor(() => first.CanCreate, "first clone preview");
+            Button Source(Guid id) => Descendants<Button>(dialog.Sources).Single(button =>
+                button.DataContext is MemberViewModel member && member.MembershipId == id);
+            Assert(dialog.Sources.Items.Count == 4, "eligible friends were omitted from clone choices");
+            Assert(dialog.NameBox.IsKeyboardFocused, "clone popup did not focus the name field");
+            SaveWindow(owner, screenshots, "clone-dialog-sources.png");
+            dialog.ShowPrompt.IsChecked = true;
+            Drain();
+            Assert(dialog.PreviewScroll.IsVisible && dialog.EditorScroll.ScrollableHeight < 1,
+                "opening the inherited prompt shifted the full editor");
+            SaveWindow(owner, screenshots, "clone-dialog-expanded.png");
+            CheckFirstSwitch();
+            dialog.ShowPrompt.IsChecked = false;
+
+            void CheckFirstSwitch()
+            {
+                FrameworkElement[] fields = [dialog.NameBox, dialog.RoleBox, dialog.ModelSettings.ContentCard,
+                    dialog.PromptBox, dialog.ShowPrompt, dialog.PreviewScroll];
+                Rect Bounds(FrameworkElement field) => new(field.TranslatePoint(default, dialog.EditorPane), field.RenderSize);
+                var before = fields.Select(Bounds).ToArray();
+                var changes = new List<string>();
+                var updates = 0;
+                void Measure(object? sender, EventArgs args)
+                {
+                    for (var i = 0; i < fields.Length; i++)
+                    {
+                        var rect = Bounds(fields[i]);
+                        if ((!fields[i].IsVisible || (before[i].TopLeft - rect.TopLeft).Length > 1
+                            || (before[i].BottomRight - rect.BottomRight).Length > 1) && changes.Count < 5)
+                            changes.Add($"{fields[i].Name}: {before[i]} -> {rect}");
+                    }
+                }
+                void Changed(object sender, DependencyPropertyChangedEventArgs args) => updates++;
+                var delayed = hub.HoldPreview = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                dialog.EditorPane.LayoutUpdated += Measure;
+                dialog.EditorScroll.DataContextChanged += Changed;
+                try
+                {
+                    var button = Source(uncached.MembershipId);
+                    button.Focus();
+                    Invoke(button);
+                    var requested = (CloneFriendViewModel)dialog.DataContext;
+                    Assert(requested.IsLoading && !dialog.NameBox.IsEnabled && !dialog.CreateButton.IsEnabled
+                        && dialog.EditorScroll.DataContext == first && updates == 0 && dialog.ModelSettings.EffortPicker.IsVisible,
+                        "first switch cleared the previous layout or allowed submission while loading");
+                    SaveWindow(owner, screenshots, "clone-switch-loading.png");
+                    Invoke(Source(hub.SourceMembershipId));
+                    Invoke(button);
+                    Assert(dialog.DataContext == requested && requested.IsLoading && !dialog.EditorScroll.IsEnabled,
+                        "reselecting an in-flight friend did not reuse its pending preview");
+                    delayed.SetResult(true);
+                    WaitFor(() => requested.CanCreate && dialog.EditorScroll.IsEnabled, "first switch ready");
+                    Assert(updates == 1 && changes.Count == 0 && dialog.ShowPrompt.IsChecked == true &&
+                        dialog.EditorScroll.VerticalOffset == 0 && dialog.NameBox.Text == "小米 - 2" &&
+                        dialog.ModelSettings.DataContext == requested && dialog.EditorScroll.DataContext == requested &&
+                        !dialog.NameBox.IsKeyboardFocused && hub.PreviewCalls.Count(call => call.SourceMembershipId == uncached.MembershipId) == 1,
+                        $"first switch moved fields, stole focus or rebound the editor {updates} times: {string.Join(", ", changes)}");
+                    SaveWindow(owner, screenshots, "clone-switch-ready.png");
+                }
+                finally
+                {
+                    delayed.TrySetResult(true);
+                    hub.HoldPreview = null;
+                    dialog.EditorPane.LayoutUpdated -= Measure;
+                    dialog.EditorScroll.DataContextChanged -= Changed;
+                }
+                Invoke(Source(hub.SourceMembershipId));
+            }
+            dialog.NameBox.Text = "小岚 - 草稿";
+            dialog.PromptBox.Text = "来源一";
+            dialog.RoleBox.SetCurrentValue(Selector.SelectedItemProperty, first.Roles.Single(role => role.IsNoRole));
+            var hold = hub.HoldPreview = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Invoke(Source(peer.MembershipId));
+            var second = (CloneFriendViewModel)dialog.DataContext;
+            Assert(second.IsLoading && !second.CanCreate && !dialog.NameBox.IsEnabled, "editable controls leaked between sources");
+            Invoke(Source(hub.SourceMembershipId));
+            hold.SetResult(true);
+            WaitFor(() => !second.IsLoading, "delayed clone preview");
+            Assert(dialog.DataContext == first && dialog.NameBox.Text == "小岚 - 草稿" && dialog.PromptBox.Text == "来源一"
+                && first.SelectedRole!.IsNoRole, "late preview overwrote another source's edits");
+            Invoke(Source(peer.MembershipId));
+            Assert(dialog.DataContext == second && dialog.NameBox.Text == "Astra - 2" && !second.HasChanges && second.CanCreate
+                && !dialog.NameBox.CanUndo && !dialog.PromptBox.CanUndo,
+                "switching back failed to use the delayed preview");
+            dialog.NameBox.Text = "Astra - 草稿";
+            dialog.ModelSettings.ModelPicker.SetCurrentValue(Selector.SelectedItemProperty,
+                second.Models.Single(choice => choice.ModelId == "synthetic-mini"));
+            Invoke(Source(hub.SourceMembershipId));
+            Assert(first.SelectedModel!.ModelId == "synthetic-pro" && first.Name == "小岚 - 草稿" && first.SelectedRole!.IsNoRole,
+                "source switch copied model, role or name between drafts");
+            Invoke(Source(peer.MembershipId));
+            Assert(second.SelectedModel!.ModelId == "synthetic-mini" && second.Name == "Astra - 草稿", "second draft was lost");
+            Invoke(dialog.CreateButton);
+            WaitFor(() => !dialog.IsOpen, "second source created");
+            var command = hub.CreateCalls.Single();
+            Assert(command.SourceMembershipId == peer.MembershipId && command.BranchId == hub.BranchA
+                && command.Name == second.Name && command.Model?.ModelId == "synthetic-mini", "clone submitted another source's draft");
+            dialog = CloneFriendWindow.Open(owner, group, source)!;
+            var stale = (CloneFriendViewModel)dialog.DataContext;
+            WaitFor(() => stale.CanCreate, "clone before branch change");
+            Pump(group.Branches!.RequestSwitchToAsync(hub.BranchB));
+            WaitFor(() => group.Branches.ViewedBranchId == hub.BranchB, "changed clone target");
+            stale.CreateCommand.Execute(null);
+            Assert(!stale.CanCreate && stale.HasError && hub.CreateCalls.Count == 1, "stale branch draft was submitted");
+            Escape(dialog);
+            Assert(!dialog.IsOpen, "Escape failed to dismiss the clone");
+        }
+        finally { owner.Close(); }
+    }
+
     private static void CheckCloneRoleSelection()
     {
         CheckCloneRoleSelectionForSource("architect");
@@ -342,7 +554,7 @@ internal static class FriendCloneChecks
             var roleBox = (ComboBox)cloneWindow.FindName("RoleBox");
             Drain();
             Assert(roleBox.Items.Count == vm.Roles.Count && Equals(roleBox.SelectedItem, vm.SelectedRole)
-                && roleBox.DisplayMemberPath == "DisplayLabel",
+                && TextSearch.GetTextPath(roleBox) == "DisplayLabel",
                 "role dropdown did not bind the clone role choices and selected default");
             if (sourceRole.Length > 0)
             {
@@ -422,26 +634,28 @@ internal static class FriendCloneChecks
         var other = new Window { Width = 320, Height = 240, ShowInTaskbar = false, Title = "Synthetic unrelated window" };
         try
         {
-            WaitFor(() => clone.IsActive, "clone window foreground");
+            WaitFor(() => clone.IsKeyboardFocusWithin && members.IsActive, "clone surface in foreground all-member window");
             CancelEventHandler cancel = (_, args) => args.Cancel = true;
             clone.Closing += cancel;
             try
             {
                 clone.Close();
-                Assert(clone.IsActive && clone.IsVisible, "cancelled closing moved focus away from the clone");
+                Assert(clone.IsKeyboardFocusWithin && clone.IsVisible, "cancelled closing moved focus away from the clone");
             }
             finally
             {
                 clone.Closing -= cancel;
             }
 
-            CloseToOwner(clone, members);
+            clone.Close();
+            Assert(members.IsActive && !clone.IsOpen && !clone.IsKeyboardFocusWithin,
+                "dismissed clone retained focus or deactivated its host");
             CloseToOwner(members, chat);
 
             members = ActivityOverflowWindow.Open(chat, host, group, layout);
             WaitFor(() => members.IsActive, "reopened all-member window foreground");
             clone = CloneFriendWindow.Open(members, group, source)!;
-            WaitFor(() => clone.IsActive, "reopened clone window foreground");
+            WaitFor(() => clone.IsKeyboardFocusWithin && members.IsActive, "reopened clone surface foreground");
             other.Show();
             other.Activate();
             WaitFor(() => other.IsActive, "unrelated foreground window");
@@ -473,7 +687,7 @@ internal static class FriendCloneChecks
             }
         }
 
-        Console.WriteLine("PASS: active clone and all-member windows hand off focus before closing, with cancelled and inactive closes preserving foreground");
+        Console.WriteLine("PASS: clone popup preserves host focus, including canceled and inactive closes");
     }
 
     private static void CheckReasoningOrderAndStandardSpeed()
@@ -667,60 +881,122 @@ internal static class FriendCloneChecks
         }
     }
 
+    private static void Invoke(Button button)
+    {
+        Drain();
+        Assert(button.IsVisible && button.IsEnabled, $"unavailable button {button.Name}");
+        ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+        Drain();
+    }
+
+    private static void Escape(UIElement element)
+    {
+        var args = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(element)!, 0, Key.Escape)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+        element.RaiseEvent(args);
+        Drain();
+        Assert(args.Handled, "Escape escaped the clone popup");
+    }
+
     private static void CheckCloneFields(CloneFriendWindow dialog, CloneFriendViewModel vm, string? screenshots)
     {
-        var effort = (ListBox)dialog.FindName("EffortPicker");
-        var refresh = (Button)dialog.FindName("ReloadButton");
-        var model = (ComboBox)dialog.FindName("ModelBox");
-        var speed = (ComboBox)dialog.FindName("SpeedBox");
-        Assert(((TextBlock)dialog.FindName("SourceNameText")).Text == vm.SourceName &&
-            ((TextBlock)dialog.FindName("BranchScope")).Text.Contains(vm.BranchTitle) &&
-            ((Avatar)dialog.FindName("SourceAvatar")).Initial == vm.SourceMember.Initial,
-            "the clone source card did not reflect the selected friend and branch");
-        Assert(effort.Style == dialog.FindResource("Secondary.SegmentedList") &&
-            effort.Items.Cast<string>().SequenceEqual(vm.EffortOptions) && Equals(effort.SelectedItem, vm.SelectedEffort),
-            "segmented reasoning choices did not preserve preview order and selection");
-        Assert(speed.DisplayMemberPath == "Label" && Equals(speed.SelectedItem, vm.SelectedSpeed) &&
-            TextSearch.GetTextPath(model) == "Subtitle" && Equals(model.SelectedItem, vm.SelectedModel),
-            "clone model or speed selection did not match the preview");
-        Assert(((Button)dialog.FindName("CreateButton")).IsDefault && Descendants<Button>(dialog).Any(b => b.IsCancel),
-            "clone window lost Enter or Escape");
-        var width = dialog.Width;
-        dialog.Width = dialog.MinWidth;
+        var panel = dialog.ModelSettings;
+        var track = panel.EffortPicker;
+        var model = panel.ModelPicker;
+        var refresh = panel.RefreshButton;
+        var marks = track.EffortStepsList.Children.Cast<Button>().ToArray();
+        Assert(dialog.Sources.Items.Cast<MemberViewModel>().Contains(vm.SourceMember)
+            && dialog.SourceAvatar.Initial == vm.SourceMember.Initial && dialog.BranchScope.Text.Contains(vm.BranchTitle),
+            "the clone did not reflect the source friend and branch");
+        Assert(dialog.DirectoryPane.IsVisible && dialog.EditorPane.IsVisible && !dialog.BackButton.IsVisible
+            && !panel.ConnectorPicker.IsVisible && !panel.InheritSpeed.IsVisible, "clone showed unexpected panes or receiver options");
+        Assert(marks.Select(mark => (string)mark.Tag).SequenceEqual(vm.EffortOptions)
+            && track.State!.Efforts[track.State.SelectedIndex].Value == vm.SelectedEffort
+            && track.State.Speed?.Value == vm.SelectedSpeed?.Value && track.Tone is not null, "clone waveform missed branch defaults");
+        Assert(dialog.RoleBox.Style == dialog.FindResource("FriendsComboBox") && model.Style == dialog.FindResource("FriendsComboBox")
+            && Equals(model.SelectedItem, vm.SelectedModel), "clone dropdown styles or selection diverged from the friend profile");
+        Assert(AutomationProperties.GetAcceleratorKey(dialog.CreateButton) == "Ctrl+Enter", "missing clone shortcut");
+        dialog.RoleBox.IsDropDownOpen = true;
         Drain();
-        dialog.UpdateLayout();
-        Assert(Descendants<TextBlock>(model).Any(t => t.IsVisible && t.Text == vm.SelectedModel?.Subtitle &&
-            t.ActualHeight >= t.DesiredSize.Height - 1), "model subtitle was clipped or missing at minimum width");
-        for (var i = 0; i < effort.Items.Count; i++)
+        Escape(dialog.RoleBox);
+        Assert(!dialog.RoleBox.IsDropDownOpen && dialog.IsOpen, "Escape closed the clone behind the role picker");
+        model.IsDropDownOpen = true;
+        Drain();
+        Escape(model);
+        Assert(!model.IsDropDownOpen && dialog.IsOpen, "Escape closed the clone behind the model picker");
+
+        var width = dialog.Card.Width;
+        var height = dialog.Card.Height;
+        dialog.Card.Width = 350;
+        Drain();
+        Assert(dialog.BackButton.IsVisible && !dialog.DirectoryPane.IsVisible && model.IsVisible
+            && track.IsVisible && dialog.BranchTarget.IsVisible, "compact editor lost its controls or branch hint");
+        foreach (var mark in marks)
         {
-            var item = (ListBoxItem)effort.ItemContainerGenerator.ContainerFromIndex(i);
-            var end = item.TranslatePoint(new Point(item.ActualWidth, item.ActualHeight), effort);
-            Assert(item.IsVisible && end.X <= effort.ActualWidth + 1 && end.Y <= effort.ActualHeight + 1,
-                "a reasoning choice was clipped at minimum width");
+            mark.BringIntoView();
+            Drain();
+            var end = mark.TranslatePoint(new Point(mark.ActualWidth, mark.ActualHeight), track);
+            Assert(mark.IsVisible && end.X <= track.ActualWidth + 1 && end.Y <= track.ActualHeight + 1,
+                "a reasoning choice was unreachable at minimum width");
         }
-        SaveWindow(dialog, screenshots, "clone-dialog-narrow.png");
+        SaveWindow(dialog.Owner!, screenshots, "clone-dialog-narrow.png");
         var language = AppLocalization.Current.Choice;
         try
         {
             AppLocalization.Current.Apply(LanguageChoice.EnUs);
             Drain();
-            Assert(((TextBlock)dialog.FindName("BranchScope")).Text == Loc.F("Clone.Scope", vm.BranchTitle) &&
-                System.Windows.Automation.AutomationProperties.GetName(effort) == Loc.T("Chat.0728"),
-                "branch badge or reasoning picker did not follow the active language");
-            SaveWindow(dialog, screenshots, "clone-dialog-narrow-en.png");
+            Assert(dialog.BranchScope.Text == Loc.F("Clone.Scope", vm.BranchTitle)
+                && AutomationProperties.GetName(track) == Loc.T("Settings.0285"),
+                "branch label or waveform did not follow the active language");
+            SaveWindow(dialog.Owner!, screenshots, "clone-dialog-narrow-en.png");
         }
         finally { AppLocalization.Current.Apply(language); }
-        dialog.Width = width;
-        var name = (TextBox)dialog.FindName("NameBox");
-        Assert(System.Windows.Input.FocusManager.GetFocusedElement(dialog) == name, "clone window did not initially focus the name");
-        effort.SelectedItem = "low";
+
+        Invoke(dialog.BackButton);
+        Assert(dialog.DirectoryPane.IsVisible && !dialog.EditorPane.IsVisible && dialog.DirectoryClose.IsVisible,
+            "compact back action did not show source choices");
+        Invoke(Descendants<Button>(dialog.Sources).Single(button => button.DataContext == vm.SourceMember));
+        Assert(dialog.EditorPane.IsVisible && !dialog.DirectoryPane.IsVisible, "compact source selection did not open the editor");
+        dialog.Card.Width = width;
         Drain();
-        Assert(vm.SelectedEffort == "low" && refresh.IsEnabled && refresh.Command == vm.ReloadCommand &&
-            refresh.Content is HubIcon { Kind: "Refresh" } && !string.IsNullOrEmpty(System.Windows.Automation.AutomationProperties.GetName(refresh)),
-            "effort binding or accessible model refresh action is unavailable");
-        var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(refresh);
-        ((System.Windows.Automation.Provider.IInvokeProvider)peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)!).Invoke();
+        dialog.NameBox.Text = "  ";
+        Assert(!vm.CanCreate && vm.NameError == Loc.T("Clone.NameRequired"), "blank clone name was accepted");
+        dialog.NameBox.Text = vm.SourceMember.Name;
+        Assert(!vm.CanCreate && vm.NameError == Loc.T("Clone.DuplicateName"), "duplicate clone name was accepted");
+        Invoke(dialog.ResetButton);
+        Assert(vm.CanCreate && vm.Name == "小岚 - 2", "reset did not restore the source name");
+
+        Invoke(dialog.ExpandPromptButton);
+        dialog.ExpandedPromptBox.Text = "取消修改";
+        Escape(dialog.ExpandedPromptBox);
+        Assert(!dialog.PromptSheet.IsVisible && !vm.HasChanges, "cancelled prompt edit leaked into the draft");
+        Invoke(dialog.ExpandPromptButton);
+        var examples = string.Join("\r\n", Enumerable.Range(1, 100).Select(i =>
+            $"第 {i} 项检查，先确认当前分支和目标好友，再核对角色、模型和个人偏好。记录操作步骤、预期结果和实际结果。"));
+        dialog.ExpandedPromptBox.Text = examples[..3950];
+        Invoke(dialog.ApplyPromptButton);
+        Assert(vm.Prompt.Length == 3950 && dialog.PromptBox.MaxLength == 4000, "expanded prompt did not apply locally");
+        ((IToggleProvider)new ToggleButtonAutomationPeer(dialog.ShowPrompt).GetPattern(PatternInterface.Toggle)!).Toggle();
         Drain();
+        Assert(dialog.PreviewScroll.IsVisible && dialog.PreviewScroll.ScrollableHeight > 0
+            && dialog.EditorScroll.ScrollableHeight < 1, $"long effective prompt scrolled the form ({dialog.EditorScroll.ScrollableHeight})");
+        dialog.PreviewScroll.ScrollToEnd();
+        Drain();
+        Assert(dialog.PreviewScroll.VerticalOffset > 0 && dialog.EditorScroll.VerticalOffset == 0, "effective prompt lacks independent scroll");
+        SaveWindow(dialog.Owner!, screenshots, "clone-dialog-prompt.png");
+        dialog.Card.Height = 336;
+        Drain();
+        Assert(dialog.EditorScroll.ScrollableHeight > 0 && dialog.PreviewScroll.ViewportHeight > 20
+            && dialog.CreateButton.IsVisible, "short host clipped the prompt or the create action");
+        dialog.Card.Height = height;
+        dialog.ShowPrompt.IsChecked = false;
+        Invoke(dialog.ResetButton);
+        Invoke(track.ModelSpeedButton);
+        Assert(vm.SelectedSpeed?.Value == ModelServiceTiers.Standard, "clicking the speed pill did not update clone speed");
+        Invoke(marks.Single(mark => (string)mark.Tag == "low"));
+        Assert(vm.SelectedEffort == "low" && refresh.Command == vm.RefreshCommand && refresh.Content is HubIcon { Kind: "Refresh" }
+            && !string.IsNullOrEmpty(AutomationProperties.GetName(refresh)), "waveform or model refresh action is unavailable");
+        Invoke(refresh);
     }
 
     private static void CaptureCloneThemes(CloneFriendWindow dialog, string? screenshots)
@@ -1098,6 +1374,14 @@ internal static class FriendCloneChecks
         public long LastDeliveredSeq { get; private set; }
         public bool ReserveName2AndForceConflict;
         public TaskCompletionSource<bool>? HoldRuntimeReads;
+        public TaskCompletionSource<bool>? HoldPreview;
+
+        public MemberView AddFriend(string name)
+        {
+            var friend = baseMembers[0] with { AgentId = Guid.NewGuid(), MembershipId = Guid.NewGuid(), Name = name };
+            baseMembers.Add(friend);
+            return friend;
+        }
 
         private long branchRevision = 3;
         private long eventSeq = 10;
@@ -1189,13 +1473,13 @@ internal static class FriendCloneChecks
                 nameof(IQueryService.GetConversationBranchesAsync) => Task.FromResult(BranchesView()),
                 nameof(IQueryService.GetBranchMembersAsync) => QueryBranchMembersAsync((Guid)args![1]!),
                 nameof(IQueryService.GetMembersAsync) => Task.FromResult(new MembersResult { Members = AllMembers }),
-                nameof(IQueryService.GetFriendClonePreviewAsync) => Task.FromResult(BuildPreview((FriendClonePreviewQuery)args![1]!)),
+                nameof(IQueryService.GetFriendClonePreviewAsync) => BuildPreviewAsync((FriendClonePreviewQuery)args![1]!),
                 _ => throw new NotSupportedException(method.Name)
             });
 
             var admin = SearchChecksProxy.Make<IAdminService>((method, args) => method.Name switch
             {
-                nameof(IAdminService.GetFriendClonePreviewAsync) => Task.FromResult(BuildPreview((FriendClonePreviewQuery)args![1]!)),
+                nameof(IAdminService.GetFriendClonePreviewAsync) => BuildPreviewAsync((FriendClonePreviewQuery)args![1]!),
                 nameof(IAdminService.CreateFriendCloneAsync) => Task.FromResult(CreateClone((CreateFriendCloneCommand)args![1]!)),
                 nameof(IAdminService.RequestReceiverSessionAsync) => Task.FromResult(RequestSession((RequestReceiverSessionCommand)args![1]!)),
                 nameof(IAdminService.RemoveProjectMemberAsync) => Task.FromResult(RemoveClone((Guid)args![1]!)),
@@ -1403,9 +1687,12 @@ internal static class FriendCloneChecks
             });
         }
 
-        private FriendClonePreviewView BuildPreview(FriendClonePreviewQuery query)
+        private async Task<FriendClonePreviewView> BuildPreviewAsync(FriendClonePreviewQuery query)
         {
             PreviewCalls.Add(query);
+            if (HoldPreview is { } hold) await hold.Task;
+            var source = AllMembers.Single(member => member.MembershipId == query.SourceMembershipId);
+            var sourceDisplayName = source.Name;
             var existingNames = MembersForBranch(query.BranchId).Select(m => m.Name).ToHashSet(StringComparer.Ordinal);
             if (ReserveName2AndForceConflict) existingNames.Add($"{sourceDisplayName} - 2");
             var nextNum = 2;
@@ -1424,7 +1711,7 @@ internal static class FriendCloneChecks
 
             return new FriendClonePreviewView
             {
-                SourceAgentId = SourceAgentId,
+                SourceAgentId = source.AgentId,
                 SourceName = sourceDisplayName,
                 DefaultName = defaultName,
                 Role = sourceRole,
@@ -1466,6 +1753,7 @@ internal static class FriendCloneChecks
             var membershipId = Guid.NewGuid();
             var cloneName = string.IsNullOrWhiteSpace(command.Name) ? "小岚 - 2" : command.Name.Trim();
             var role = command.Role ?? sourceRole;
+            var sourceId = AllMembers.Single(member => member.MembershipId == command.SourceMembershipId).AgentId;
             var member = new MemberView
             {
                 AgentId = agentId,
@@ -1481,7 +1769,7 @@ internal static class FriendCloneChecks
                 Version = 1,
                 ActiveRunCount = 0,
                 ScopeBranchId = command.BranchId,
-                SourceAgentId = SourceAgentId,
+                SourceAgentId = sourceId,
                 CloneStartState = FriendCloneStartStates.Pending,
                 ShowThoughts = true
             };
@@ -1498,7 +1786,7 @@ internal static class FriendCloneChecks
                     ConnectorId = ConnectorId,
                     Name = cloneName,
                     ScopeBranchId = command.BranchId,
-                    SourceAgentId = SourceAgentId,
+                    SourceAgentId = sourceId,
                     StartState = FriendCloneStartStates.Pending
                 }
             };
@@ -1563,7 +1851,7 @@ internal static class FriendCloneChecks
             ProjectId = ProjectId,
             MembershipId = membershipId,
             BranchId = branchId,
-            AgentId = SourceAgentId,
+            AgentId = AllMembers.Single(member => member.MembershipId == membershipId).AgentId,
             ConnectorId = ConnectorId,
             Supported = true,
             Online = true,
@@ -1732,7 +2020,7 @@ internal static class FriendCloneChecks
         Drain();
     }
 
-    private static void SaveWindow(Window window, string? folder, string name)
+    private static void SaveWindow(FrameworkElement window, string? folder, string name)
     {
         if (folder is null || window.ActualWidth < 1 || window.ActualHeight < 1) return;
         Directory.CreateDirectory(folder);

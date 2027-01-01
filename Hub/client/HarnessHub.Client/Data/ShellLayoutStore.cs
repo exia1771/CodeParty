@@ -36,7 +36,9 @@ public sealed class ShellLayoutStore(string dataDirectory)
         [property: JsonPropertyName("reply_thread_popup_left")] double? ReplyThreadPopupLeft = null,
         [property: JsonPropertyName("reply_thread_popup_top")] double? ReplyThreadPopupTop = null,
         [property: JsonPropertyName("create_group_bounds")] WindowBounds? CreateGroupBounds = null,
-        [property: JsonPropertyName("friends_popup")] PopupBounds? FriendsPopup = null);
+        [property: JsonPropertyName("friends_popup")] PopupBounds? FriendsPopup = null,
+        [property: JsonPropertyName("branch_manager_popup")] PopupBounds? BranchManagerPopup = null,
+        [property: JsonPropertyName("clone_friend_popup")] PopupBounds? CloneFriendPopup = null);
 
     // Coordinates relative to the available area inside the main window, in DIP.
     public sealed record PopupBounds(double Left, double Top, double Width, double Height);

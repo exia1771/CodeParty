@@ -20,6 +20,10 @@ Child window close protection: `ChatChrome.Checks -- --flat-shell-only` includes
 
 `FriendModelSettingsChecks.CheckApplyDisablesImmediately` verifies immediate button disablement during submission, deduplication of pending-receipt or already-applied selections, and retry after changing selection or failure. `FriendConversationMenuChecks` opens the real `ContextMenu` via UIA to verify target isolation ("select A, right-click B"), latest profile revision handling, and hiding in group chats / unbound / demo contexts.
 
+Run `ChatChrome.Checks -- --branch-surfaces-only` for branch preview isolation, explicit switching, search, rename, multi-select, themes and compact layouts. Use `--branch-manager-only` for branch creation, pinned chats and history, and `--branch-window-lifetime-only` for the rail entry point and focus when opening and closing detached windows.
+
+Run `--clone-window-only` for the branch and member-menu entry points, independent saved bounds, per-source drafts, shared role and model controls, long prompt scrolling, 350 DIP layouts and submission. Use `--clone-only` for additional lifecycle and isolation checks. Add `--screenshots <absolute-directory>` for synthetic captures.
+
 Run `ChatChrome.Checks -- --create-popup-only` to check the new conversation popup, compact layout, friend filtering, workspace drafts, outside-root confirmation, movement, resizing and saved bounds. Run `--remote-picker-only` to check live directory completion, keyboard navigation, debounce, stale responses, denied paths and older receivers. Both use synthetic data and support `--screenshots <absolute-directory>`.
 
 Run `ChatChrome.Checks -- --friends-popup-only` to open Friends & Discovery from the main window and check two-pane and compact layouts, inline search, role and model menus, effort gradients, draft handling, save and Esc. Add `--screenshots <absolute-directory>` to capture synthetic light and dark views at different speeds. Use `--friend-receivers-only` for pairing, default receiver changes and speed preferences for new conversations.

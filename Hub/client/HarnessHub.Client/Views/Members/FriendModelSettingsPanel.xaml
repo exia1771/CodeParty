@@ -14,13 +14,13 @@
     </UserControl.Resources>
     <StackPanel>
         <DockPanel Height="30" Margin="0,0,0,6">
-            <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28"
+            <Button x:Name="RefreshButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28"
                     Command="{Binding RefreshCommand}" ToolTip="{loc:T Settings.0289}"
                     AutomationProperties.Name="{loc:T Settings.0290}">
                 <controls:HubIcon Kind="Refresh" Width="16" Height="16" />
             </Button>
-            <Button x:Name="InheritSpeed" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28"
-                    Visibility="{Binding ShowInheritSpeed, Converter={StaticResource VisibleWhen}}"
+            <Button x:Name="InheritSpeed" DataContext="{x:Null}" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28"
+                    Visibility="{Binding ShowInheritSpeed, FallbackValue=Collapsed, Converter={StaticResource VisibleWhen}}"
                     Command="{Binding InheritSpeedCommand}" IsEnabled="{Binding CanEditSelection}" ToolTip="{loc:T Settings.FriendSpeedInherit}"
                     ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="{loc:T Settings.FriendSpeedInherit}">
                 <controls:HubIcon Kind="History" Width="16" Height="16" />
@@ -28,14 +28,14 @@
             <TextBlock DockPanel.Dock="Left" Text="{loc:T Chat.0433}" FontSize="13" FontWeight="SemiBold"
                        Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center"
                        ToolTip="{loc:T Settings.0279}" />
-            <TextBlock x:Name="DeferredHint" Text="{loc:T Settings.ModelDeferred}" FontSize="12"
+            <TextBlock x:Name="DeferredHint" DataContext="{x:Null}" Text="{loc:T Settings.ModelDeferred}" FontSize="12"
                        Foreground="{DynamicResource Brush.Warning}" VerticalAlignment="Center" HorizontalAlignment="Right"
-                       Visibility="{Binding IsDeferred, Converter={StaticResource VisibleWhen}}" Margin="8,0" />
+                       Visibility="{Binding IsDeferred, FallbackValue=Collapsed, Converter={StaticResource VisibleWhen}}" Margin="8,0" />
         </DockPanel>
         <Border x:Name="ContentCard" CornerRadius="14" Padding="16,10,16,13" BorderThickness="1"
                 BorderBrush="{DynamicResource Brush.Border}" Background="{DynamicResource Brush.Surface.Card}">
             <StackPanel>
-                <Grid Visibility="{Binding ShowConnector, Converter={StaticResource VisibleWhen}}" Margin="0,2,0,8">
+                <Grid x:Name="ConnectorArea" DataContext="{x:Null}" Visibility="{Binding ShowConnector, FallbackValue=Collapsed, Converter={StaticResource VisibleWhen}}" Margin="0,2,0,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition />
@@ -46,7 +46,7 @@
                               DisplayMemberPath="DisplayName" MinHeight="34" IsEnabled="{Binding CanChooseConnector}"
                               AutomationProperties.Name="{loc:T Settings.0281}" AutomationProperties.HelpText="{loc:T Settings.0282}" />
                 </Grid>
-                <Grid Visibility="{Binding HasModels, Converter={StaticResource VisibleWhen}}">
+                <Grid SizeChanged="OnHeaderSizeChanged" Visibility="{Binding HasModels, Converter={StaticResource VisibleWhen}}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
@@ -110,9 +110,9 @@
                         <TextBlock Text="{Binding Tone.Note, ElementName=EffortPicker}" Margin="4,0,8,0"
                                    Foreground="{Binding Note.Ink, ElementName=EffortPicker}" VerticalAlignment="Center"
                                    FontSize="12" FontWeight="SemiBold"/>
-                        <TextBlock Text="{Binding Tone.Tempo, ElementName=EffortPicker}" FontStyle="Italic" FontFamily="Georgia"
+                        <TextBlock x:Name="Tempo" Text="{Binding Tone.Tempo, ElementName=EffortPicker}" FontStyle="Italic" FontFamily="Georgia"
                                    FontSize="14" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                        <TextBlock Text="{Binding Tone.Bpm, ElementName=EffortPicker, StringFormat={}{0} BPM}"
+                        <TextBlock x:Name="Bpm" Text="{Binding Tone.Bpm, ElementName=EffortPicker, StringFormat={}{0} BPM}"
                                    FontSize="11" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Grid>
@@ -120,10 +120,10 @@
                                        Visibility="{Binding Row, Converter={StaticResource VisibleWhen}}"
                                        IsEnabled="{Binding CanEditSelection}"
                                        AutomationProperties.Name="{loc:T Settings.0285}" AutomationProperties.HelpText="{loc:T Settings.0286}" />
-                <TextBlock Text="{Binding Hint}" Style="{StaticResource Secondary.Hint}" Margin="0,4"
-                           behaviors:LiveRegion.IsLive="True" Visibility="{Binding Hint, Converter={StaticResource VisibleWhen}}" />
-                <TextBlock Text="{Binding Failure}" Style="{StaticResource Secondary.FieldError}" Margin="0,4"
-                           behaviors:LiveRegion.IsLive="True" Visibility="{Binding Failure, Converter={StaticResource VisibleWhen}}" />
+                <TextBlock x:Name="ReceiverHint" DataContext="{x:Null}" Text="{Binding Hint}" Style="{StaticResource Secondary.Hint}" Margin="0,4"
+                           behaviors:LiveRegion.IsLive="True" Visibility="{Binding Hint, FallbackValue=Collapsed, Converter={StaticResource VisibleWhen}}" />
+                <TextBlock x:Name="ReceiverFailure" DataContext="{x:Null}" Text="{Binding Failure}" Style="{StaticResource Secondary.FieldError}" Margin="0,4"
+                           behaviors:LiveRegion.IsLive="True" Visibility="{Binding Failure, FallbackValue=Collapsed, Converter={StaticResource VisibleWhen}}" />
             </StackPanel>
         </Border>
     </StackPanel>

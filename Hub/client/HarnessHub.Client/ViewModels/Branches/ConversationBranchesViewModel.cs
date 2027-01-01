@@ -43,6 +43,9 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     private readonly DispatcherTimer? clock;
     private Guid? activeBranchId;
     private Guid? viewedBranchId;
+    private ConversationBranchItemViewModel? previewBranch;
+    private long previewSerial;
+    private readonly ObservableCollection<BranchMemberStatusViewModel> previewRows = [];
     private long branchRevision;
     private bool isLoading;
     private bool isBusy;
@@ -87,6 +90,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     private BranchSessionListView? sessions;
     private (string Intent, string Key)? attempt;
     private IReadOnlyList<MemberView> lastMembers = [];
+    private IReadOnlyList<MemberView> branchRoster = [];
 
     public ConversationBranchesViewModel(ServiceGateway gateway, Guid projectId, GroupViewModel group, Guid? pinnedBranchId = null)
     {
@@ -226,6 +230,29 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     public bool IsViewingPrimary => ViewedBranchId is null || ViewedBranchId == activeBranchId;
 
     public ConversationBranchItemViewModel? ViewedBranch => Branches.FirstOrDefault(item => item.BranchId == ViewedBranchId);
+
+    /// <summary>The manager's selection. Only an explicit view request can move the chat or mark a branch read.</summary>
+    public ConversationBranchItemViewModel? PreviewBranch => previewBranch;
+
+    public void Preview(ConversationBranchItemViewModel item)
+    {
+        if (lifetime.IsCancellationRequested || IsSelecting || item.IsSideQuestion || !Branches.Contains(item)
+            || deletedBranches.Contains(item.BranchId) || item == PreviewBranch) return;
+        SetPreviewBranch(item);
+        RebuildPreviewMembers();
+    }
+
+    private void SetPreviewBranch(ConversationBranchItemViewModel? item)
+    {
+        if (item?.IsSideQuestion == true) item = null;
+        if (item == previewBranch) return;
+        previewSerial++;
+        if (previewBranch is { IsEditing: true, IsSaving: false }) previewBranch.EndEdit();
+        previewBranch?.SetPreviewed(false);
+        previewBranch = item;
+        previewBranch?.SetPreviewed(true);
+        OnPropertyChanged(nameof(PreviewBranch));
+    }
 
     public long BranchRevision => branchRevision;
 
@@ -377,7 +404,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         set
         {
             if (!SetProperty(ref isSelecting, value)) return;
-            if (value) ViewedBranch?.EndEdit();
+            if (value) PreviewBranch?.EndEdit();
             else foreach (var item in Branches) item.IsSelected = false;
             RefreshSelectable();
         }
@@ -425,29 +452,34 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     /// <summary>Each auto-participating friend's session in the shown branch.</summary>
     public ObservableCollection<BranchMemberStatusViewModel> Members { get; } = [];
 
-    public bool HasMembers => Members.Count > 0;
+    /// <summary>Reuse the live rows only when the manager is showing this window's actual branch.</summary>
+    public ObservableCollection<BranchMemberStatusViewModel> PreviewMembers =>
+        PreviewBranch is { IsViewed: true } ? Members : previewRows;
+
+    public bool HasMembers => PreviewMembers.Count > 0;
 
     public string BranchCountText => Loc.F("Branch.Manager.Count", OrdinaryBranches.Count());
     public bool CanDeleteViewed => ViewedBranch is { } branch && IsDeletable(branch);
+    public bool CanDeletePreview => PreviewBranch is { } branch && IsDeletable(branch);
     public string ManagerHint => IsPinned || HasNoParticipants ? FollowText : Loc.T("Branch.Manager.Hint");
-    public string? MemberNotice => ViewedSession switch
+    public string? MemberNotice => PreviewBranch?.Session switch
     {
         { OpenCount: 0 } => Loc.T("Branch.Manager.Start"),
         { OpenCount: > 0 } => Loc.F("Branch.Manager.Idle", group.IdleCloseMinutes),
         _ => null
     };
 
-    /// <summary>Overall start state of the shown branch: 运行中 / 启动中（N/M）/ failures listed per friend.</summary>
+    /// <summary>Overall start state in the manager's preview, including pending and failed sessions.</summary>
     public string? ProgressText { get; private set; }
 
     public bool HasProgress => ProgressText is not null;
-    public string? ReadySummary => Members.Any(member => member.Phase == BranchMemberPhase.Unknown)
-        ? null : Loc.F("Branch.0133", Members.Count(member => member.Phase == BranchMemberPhase.Ready));
+    public string? ReadySummary => PreviewMembers.Any(member => member.Phase == BranchMemberPhase.Unknown)
+        ? null : Loc.F("Branch.0133", PreviewMembers.Count(member => member.Phase == BranchMemberPhase.Ready));
 
     /// <summary>"warn" when some friend failed / could not resume, "pending" while any is pending, else "ok".</summary>
     public string ProgressTone { get; private set; } = "ok";
 
-    public string MembersHeading => Loc.F("Branch.0089", ActiveTitle);
+    public string MembersHeading => Loc.F("Branch.0089", PreviewBranch?.Title ?? ActiveTitle);
 
     /// <summary>Most @branch references on one message (meta context_branches_per_message, fixed at 3 in this contract version).</summary>
     public int ContextLimit => ConversationBranchLimits.ContextBranchesPerMessage;
@@ -462,6 +494,9 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         set
         {
             if (!SetProperty(ref windowOpen, value)) return;
+            previewSerial++;
+            SetPreviewBranch(ViewedBranch);
+            RebuildPreviewMembers();
             if (value)
             {
                 // The rail can open this window before a chat has initialized the live projections.
@@ -878,11 +913,20 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         }
     }
 
-    /// <summary>Each auto-participating friend's receiver state, from every snapshot.</summary>
-    public void ApplyMembers(IReadOnlyList<MemberView> members)
+    /// <summary>Use this window's merged roster for chat and the full snapshot for other branches' temporary members.</summary>
+    public void ApplyMembers(IReadOnlyList<MemberView> members, IReadOnlyList<MemberView>? allMembers = null)
     {
-        lastMembers = members;
-        RebuildMembers();
+        var viewed = ViewedBranchId;
+        lastMembers = members.Where(member => MemberVisibility.InBranch(member, viewed)).ToArray();
+        // A branch read may be newer than the snapshot, including removal of a temporary member.
+        // Only supplement it with clones outside the branch that was read.
+        var roster = lastMembers.Concat((allMembers ?? members).Where(member =>
+            member.ScopeBranchId is { } scope && scope != viewed)).ToArray();
+        var changed = !branchRoster.Where(IsEligible).Select(member => (member.MembershipId, member.ScopeBranchId))
+            .SequenceEqual(roster.Where(IsEligible).Select(member => (member.MembershipId, member.ScopeBranchId)));
+        branchRoster = roster;
+        if (changed && sessions is not null) ApplySessions();
+        else RebuildMembers();
         // A snapshot may observe an accepted receiver report before the session list does: the shown state keeps the
         // list's last report (no blank in between) and the out-of-date list is re-read.
         if (SessionReadError is not null || SessionsBehindSnapshot(sessions, members, ViewedBranchId))
@@ -1064,7 +1108,9 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         if (IsPinned) id = pinnedBranchId;
         var previous = ViewedBranchId;
         viewedBranchId = id;
+        if (previous != id) lastMembers = branchRoster.Where(member => MemberVisibility.InBranch(member, id)).ToArray();
         foreach (var item in Branches) item.SetViewed(item.BranchId == id);
+        SetPreviewBranch(ViewedBranch);
         if (!paused && id is { } branchId)
         {
             group.MarkKnownBranchRead(branchId);
@@ -1092,7 +1138,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         foreach (var name in new[] { nameof(ViewedBranchId), nameof(ViewedBranch), nameof(IsViewingPrimary), nameof(ActiveTitle), nameof(PrimaryTitle),
             nameof(ButtonName), nameof(ButtonTip), nameof(ViewedSession), nameof(IsSessionOpen), nameof(SessionStateText), nameof(SessionTone), nameof(HeaderTag),
             nameof(FollowText), nameof(SendHint), nameof(HasSendHint), nameof(MembersHeading), nameof(ReferenceCandidates),
-            nameof(ManagerHint), nameof(MemberNotice), nameof(BranchCountText), nameof(CanDeleteViewed),
+            nameof(ManagerHint), nameof(MemberNotice), nameof(BranchCountText), nameof(CanDeleteViewed), nameof(CanDeletePreview),
             nameof(HasUnsupportedMembers), nameof(UnsupportedNote), nameof(PrimaryBlockedReason), nameof(HasPrimaryBlockedReason),
             nameof(BlockedReason), nameof(HasBlockedReason), nameof(ShowsNotifySetting), nameof(ViewedNotifyUnmentioned), nameof(CanEditNotify),
             nameof(IsNotifySaving), nameof(NotifyToggleTip) })
@@ -1136,18 +1182,41 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         if (!lifetime.IsCancellationRequested) OpenWindowRequested?.Invoke(branchId);
     }
 
-    private async Task CreateAsync()
+    /// <summary>Create a branch in the manager without opening a window or changing the chat.</summary>
+    public async Task<ConversationBranchItemViewModel?> CreateForPreviewAsync(string? title)
     {
-        if (!CanCreate || activeBranchId is not { } active) return;
+        if (!CanCreate || lifetime.IsCancellationRequested) return null;
+        await EnsureListAsync();
+        if (!listLoaded || lifetime.IsCancellationRequested) return null;
+        title = string.IsNullOrWhiteSpace(title) ? null : title.Trim();
+        if (title is not null && (title.Length > ConversationBranchLimits.TitleMaxLength || title.Any(char.IsControl)))
+        {
+            Error = Loc.F("Branch.0147", ConversationBranchLimits.TitleMaxLength);
+            return null;
+        }
+        // A late receipt must not replace a newer selection or reopen a dismissed preview.
+        var serial = previewSerial;
+        var created = await CreateAsync(title, forPreview: true);
+        if (created is not null && serial == previewSerial) Preview(created);
+        return created;
+    }
+
+    private async Task<ConversationBranchItemViewModel?> CreateAsync(string? title = null, bool forPreview = false)
+    {
+        if (!CanCreate || activeBranchId is not { } active || lifetime.IsCancellationRequested) return null;
         var revision = branchRevision;
         var existing = Branches.Select(item => item.BranchId).ToHashSet();
-        var key = KeyFor($"create-only:{active:N}:{revision}");
-        await RunBranchCommandAsync(
+        var key = KeyFor($"create-only:{active:N}:{revision}:{title}");
+        ConversationBranchView? Created(ConversationBranchesView view) => view.Branches
+            .Where(item => !ConversationBranchItemViewModel.IsSide(item) && !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal);
+        var result = await RunBranchCommandAsync(
             () => gateway.AdminAsync(admin => admin.CreateConversationBranchAsync(projectId,
-                new CreateConversationBranchCommand { ExpectedBranchRevision = revision, ExpectedActiveBranchId = active, CreateOnly = true },
+                new CreateConversationBranchCommand { ExpectedBranchRevision = revision, ExpectedActiveBranchId = active, CreateOnly = true, Title = title },
                 new CommandOptions { IdempotencyKey = key })),
-            view => Loc.F("Branch.0101", view.Branches.Where(item => !ConversationBranchItemViewModel.IsSide(item) && !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal)?.Title ?? Loc.T("Branch.0100"))
-                + (active == Guid.Empty ? Loc.T("Branch.0102") : Loc.T("Branch.0103")));
+            view => Loc.F("Branch.0101", Created(view)?.Title ?? Loc.T("Branch.0100"))
+                + (forPreview ? string.Empty : active == Guid.Empty ? Loc.T("Branch.0102") : Loc.T("Branch.0103")));
+        return result is not null && Created(result) is { } created
+            ? OrdinaryBranches.FirstOrDefault(item => item.BranchId == created.BranchId) : null;
     }
 
     /// <summary>
@@ -1176,9 +1245,8 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     /// <summary>Rail “新建分支”: creates an empty branch, shows it here, and returns it (null on failure).</summary>
     public async Task<ConversationBranchItemViewModel?> CreateAndViewAsync()
     {
-        var existing = Branches.Select(item => item.BranchId).ToHashSet();
-        await CreateAsync();
-        if (OrdinaryBranches.Where(item => !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal) is not { } created) return null;
+        var created = await CreateAsync();
+        if (created is null) return null;
         View(created);
         return created;
     }
@@ -1286,6 +1354,11 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     private void NoteDeleted(Guid id)
     {
+        if (PreviewBranch?.BranchId == id)
+        {
+            SetPreviewBranch(ViewedBranchId == id ? null : ViewedBranch);
+            RebuildPreviewMembers();
+        }
         group.ForgetBranchUnread(id);
         if (deletedBranches.Add(id)) BranchDeleted?.Invoke(id);
     }
@@ -1326,6 +1399,16 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         item.BeginEdit();
     }
 
+    public Task RenameForPreviewAsync(ConversationBranchItemViewModel item, string? title)
+    {
+        if (lifetime.IsCancellationRequested || !CanChange || item.IsSaving || item.IsSideQuestion || !Branches.Contains(item))
+        {
+            item.RenameError = BlockedReason ?? Loc.T("Branch.0124");
+            return Task.CompletedTask;
+        }
+        return RenameAsync(item, title);
+    }
+
     private async Task RenameAsync(ConversationBranchItemViewModel item, string? title)
     {
         if (title is not null)
@@ -1342,6 +1425,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         var version = item.Version;
         var key = KeyFor($"rename:{item.BranchId:N}:{version}:{title}");
         item.IsSaving = true;
+        OnPropertyChanged(nameof(CanDeletePreview));
         item.RenameError = null;
         try
         {
@@ -1367,6 +1451,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         finally
         {
             item.IsSaving = false;
+            OnPropertyChanged(nameof(CanDeletePreview));
             CommandManager.InvalidateRequerySuggested();
         }
     }
@@ -1376,7 +1461,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     /// </summary>
     private async Task RetryAsync(BranchMemberStatusViewModel member, bool resume)
     {
-        if (!member.CanRetry || member.BranchId is not { } branchId || branchId != ViewedBranchId) return;
+        if (!Members.Contains(member) || !member.CanRetry || member.BranchId is not { } branchId || branchId != ViewedBranchId) return;
         var generation = member.Generation;
         var requestId = member.RequestId;
         var isBase = member.IsBase;
@@ -1465,6 +1550,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         // A deleted shown branch falls back to the primary branch, if one remains.
         if (!IsPinned && ViewedBranchId is { } shown && Branches.All(item => item.BranchId != shown)) SetViewed(ActiveBranchId);
         foreach (var item in Branches) item.SetViewed(item.BranchId == ViewedBranchId);
+        if (PreviewBranch is not { IsSideQuestion: false } preview || !Branches.Contains(preview)) SetPreviewBranch(ViewedBranch);
         ApplySessions();
         RefreshSelectable();
         foreach (var id in removed) NoteDeleted(id);
@@ -1522,9 +1608,11 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     {
         var now = DateTimeOffset.UtcNow;
         var list = sessions;
-        var active = lastMembers.Where(IsEligible).Select(member => member.MembershipId).ToHashSet();
+        var eligible = branchRoster.Where(IsEligible).ToLookup(member => member.ScopeBranchId, member => member.MembershipId);
+        var shared = eligible[null].ToHashSet();
         foreach (var item in Branches)
         {
+            var active = eligible.Contains(item.BranchId) ? shared.Union(eligible[item.BranchId]).ToHashSet() : shared;
             item.ApplySession(list is null ? null : BranchSessionSummary.From(list, item.BranchId, active, group.IsDirect, now));
         }
         RebuildMembers();
@@ -1536,31 +1624,52 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     private void RebuildMembers()
     {
+        UpdateMemberRows(Members, lastMembers, ViewedBranchId, ViewedBranch is { MessageCount: 0 });
+        RefreshMemberActivities();
+        RebuildPreviewMembers();
+        Changed();
+        RefreshViewProperties();
+    }
+
+    private void RebuildPreviewMembers()
+    {
+        if (PreviewBranch is { IsViewed: false } branch)
+            UpdateMemberRows(previewRows, branchRoster.Where(member => MemberVisibility.InBranch(member, branch.BranchId)),
+                branch.BranchId, branch.MessageCount == 0);
+        else if (previewRows.Count != 0)
+            previewRows.Clear();
+        ComputeProgress();
+        OnPropertyChanged(nameof(PreviewMembers));
+        OnPropertyChanged(nameof(HasMembers));
+        OnPropertyChanged(nameof(MembersHeading));
+        OnPropertyChanged(nameof(MemberNotice));
+        OnPropertyChanged(nameof(CanDeletePreview));
+    }
+
+    private void UpdateMemberRows(ObservableCollection<BranchMemberStatusViewModel> rows, IEnumerable<MemberView> members,
+        Guid? branchId, bool empty)
+    {
         var now = DateTimeOffset.UtcNow;
-        var eligible = lastMembers.Where(IsEligible).ToList();
-        foreach (var stale in Members.Where(row => eligible.All(member => member.MembershipId != row.MembershipId)).ToList()) Members.Remove(stale);
-        var viewed = ViewedBranchId;
+        var eligible = members.Where(IsEligible).ToList();
+        foreach (var stale in rows.Where(row => eligible.All(member => member.MembershipId != row.MembershipId)).ToList()) rows.Remove(stale);
         foreach (var member in eligible)
         {
             var unsupported = sessions?.UnsupportedMembershipIds.Contains(member.MembershipId) == true;
             var own = sessions?.Items.Where(item => item.MembershipId == member.MembershipId).ToList() ?? [];
-            var here = own.FirstOrDefault(item => item.BranchId == viewed);
+            var here = own.FirstOrDefault(item => item.BranchId == branchId);
             // A route without branch sessions only works in its base branch (BS-9); elsewhere it is "不支持".
-            var unsupportedHere = unsupported && viewed is not null && own.FirstOrDefault(item => item.IsBase)?.BranchId is { } baseBranch && baseBranch != viewed;
-            var input = new BranchMemberInput(member, sessions is null ? null : here, sessions is not null, unsupportedHere, PrimaryTitle, group.IdleCloseMinutes)
+            var unsupportedHere = unsupported && branchId is not null && own.FirstOrDefault(item => item.IsBase)?.BranchId is { } baseBranch && baseBranch != branchId;
+            var input = new BranchMemberInput(member, here, sessions is not null, unsupportedHere, PrimaryTitle, group.IdleCloseMinutes)
             {
-                Profile = FindMember(member.MembershipId)
+                TargetBranchId = branchId,
+                Profile = FindMember(member.MembershipId) ?? (rows == previewRows
+                    ? ContractMapping.ToMember(BranchReceiverProjection.Member(member, sessions, branchId, now), []) : null)
             };
-            var row = Members.FirstOrDefault(item => item.MembershipId == member.MembershipId);
-            if (row is null) Members.Add(new BranchMemberStatusViewModel(input, now, RetryAsync));
+            var row = rows.FirstOrDefault(item => item.MembershipId == member.MembershipId);
+            if (row is null) rows.Add(new BranchMemberStatusViewModel(input, now, RetryAsync));
             else row.Update(input, now);
         }
-        foreach (var member in Members) member.SetEmptyBranch(ViewedBranch is { MessageCount: 0 });
-        RefreshMemberActivities();
-        ComputeProgress();
-        OnPropertyChanged(nameof(HasMembers));
-        Changed();
-        RefreshViewProperties();
+        foreach (var member in rows) member.SetEmptyBranch(empty);
     }
 
     /// <summary>Mirrors the service's switch gate (CB-C1 §5.2) for "设为主分支"; the service still decides.</summary>
@@ -1601,7 +1710,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     {
         string? text = null;
         var tone = "ok";
-        var tracked = Members.Where(member => member.IsTracked).ToList();
+        var tracked = PreviewMembers.Where(member => member.IsTracked).ToList();
         if (tracked.Count > 0)
         {
             var ready = tracked.Count(member => member.Phase == BranchMemberPhase.Ready);
@@ -1842,6 +1951,7 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     private string editTitle = string.Empty;
     private string? renameError;
     private bool isViewed;
+    private bool isPreviewed;
     private BranchSessionSummary? session;
     private string? liveTraceSummary;
     private DateTimeOffset? liveTraceSummaryAt;
@@ -1905,6 +2015,8 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     public bool IsActive => view.IsActive;
     public bool IsViewed => isViewed;
     internal void SetViewed(bool value) => SetProperty(ref isViewed, value, nameof(IsViewed));
+    public bool IsPreviewed => isPreviewed;
+    internal void SetPreviewed(bool value) => SetProperty(ref isPreviewed, value, nameof(IsPreviewed));
     public int MessageCount => view.MessageCount;
     public string? WorkspacePath => view.WorkspacePath;
     public bool? WorkspaceFolderLocked => view.WorkspaceFolderLocked;
