@@ -116,94 +116,90 @@
         </Style>
     </UserControl.Resources>
 
-    <Grid>
-        <!-- One open contour joins the input edges without covering the neighbouring filters. -->
-        <Canvas x:Name="OutlineCanvas" RenderTransformOrigin="0.5,0.5">
-            <Path x:Name="Outline" Fill="{DynamicResource Brush.Surface.Card}" Stroke="{DynamicResource Brush.Accent}" />
-        </Canvas>
-        <Border x:Name="CalendarSurface" Padding="15,12,15,14">
-            <StackPanel>
+    <Border x:Name="CalendarSurface" Margin="0,4" Padding="14,12" CornerRadius="12"
+            Background="{DynamicResource Brush.Surface.Card}"
+            BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1">
+        <StackPanel x:Name="CalendarContent">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <UniformGrid x:Name="QuickDateRanges" Rows="1" Margin="-2,0,4,0" />
+                <ToggleButton x:Name="MultipleDays" Grid.Column="1"
+                              Width="32" Height="32" Checked="ToggleMultiple" Unchecked="ToggleMultiple" ToolTip="{loc:T Usage.Range.Multiple}"
+                              ToolTipService.ShowsToolTipOnKeyboardFocus="True" AutomationProperties.Name="{loc:T Usage.Range.Multiple}">
+                    <ToggleButton.Style>
+                        <Style TargetType="ToggleButton" BasedOn="{StaticResource IconButton}">
+                            <Style.Triggers>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                    <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ToggleButton.Style>
+                    <controls:HubIcon Kind="SelectAll" Width="19" Height="19" />
+                </ToggleButton>
+                <settings:SettingsHint Grid.Column="2" ToolTip="{loc:T Usage.Range.Hint}" Margin="4,0,1,0"
+                                       AutomationProperties.Name="{loc:T Usage.Range.Hint}" />
+            </Grid>
+            <Border BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,1" Margin="0,10" Padding="0,7,0,9">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition x:Name="SecondMonthColumn" Width="*" />
                     </Grid.ColumnDefinitions>
-                    <UniformGrid x:Name="QuickDateRanges" Rows="1" Margin="-2,0,4,0" />
-                    <ToggleButton x:Name="MultipleDays" Grid.Column="1"
-                                  Width="32" Height="32" Checked="ToggleMultiple" Unchecked="ToggleMultiple" ToolTip="{loc:T Usage.Range.Multiple}"
-                                  ToolTipService.ShowsToolTipOnKeyboardFocus="True" AutomationProperties.Name="{loc:T Usage.Range.Multiple}">
-                        <ToggleButton.Style>
-                            <Style TargetType="ToggleButton" BasedOn="{StaticResource IconButton}">
-                                <Style.Triggers>
-                                    <Trigger Property="IsChecked" Value="True">
-                                        <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-                                        <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                                    </Trigger>
-                                </Style.Triggers>
-                            </Style>
-                        </ToggleButton.Style>
-                        <controls:HubIcon Kind="SelectAll" Width="19" Height="19" />
-                    </ToggleButton>
-                    <settings:SettingsHint Grid.Column="2" ToolTip="{loc:T Usage.Range.Hint}" Margin="4,0,1,0"
-                                           AutomationProperties.Name="{loc:T Usage.Range.Hint}" />
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="28" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock x:Name="FirstMonthTitle" Style="{StaticResource MonthTitle}" />
+                    <TextBlock x:Name="SecondMonthTitle" Grid.Column="1" Style="{StaticResource MonthTitle}" />
+                    <Button x:Name="PreviousMonth" Style="{StaticResource MonthArrow}" Content="&#xE76B;" ToolTip="{loc:T Usage.Range.PreviousMonth}"
+                            HorizontalAlignment="Left" AutomationProperties.Name="{loc:T Usage.Range.PreviousMonth}" />
+                    <Button x:Name="NextMonth" Grid.ColumnSpan="2" Style="{StaticResource MonthArrow}" Content="&#xE76C;" ToolTip="{loc:T Usage.Range.NextMonth}"
+                            HorizontalAlignment="Right" AutomationProperties.Name="{loc:T Usage.Range.NextMonth}" />
+                    <StackPanel x:Name="FirstMonth" Grid.Row="1">
+                        <UniformGrid x:Name="FirstWeekdays" Columns="7" Height="26" />
+                        <UniformGrid x:Name="FirstDays" Columns="7" Rows="6" MouseLeave="EndPreview"
+                                     UseLayoutRounding="False" SnapsToDevicePixels="True" />
+                    </StackPanel>
+                    <StackPanel x:Name="SecondMonth" Grid.Row="1" Grid.Column="1" Margin="12,0,0,0">
+                        <UniformGrid x:Name="SecondWeekdays" Columns="7" Height="26" />
+                        <UniformGrid x:Name="SecondDays" Columns="7" Rows="6" MouseLeave="EndPreview"
+                                     UseLayoutRounding="False" SnapsToDevicePixels="True" />
+                    </StackPanel>
+                    <Border x:Name="MonthDivider" Grid.RowSpan="2" Grid.Column="1" HorizontalAlignment="Left"
+                            Width="1" Margin="0,2" Background="{DynamicResource Brush.BorderHairline}" />
                 </Grid>
-                <Border BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,1" Margin="0,10" Padding="0,7,0,9">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition x:Name="SecondMonthColumn" Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="28" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <TextBlock x:Name="FirstMonthTitle" Style="{StaticResource MonthTitle}" />
-                        <TextBlock x:Name="SecondMonthTitle" Grid.Column="1" Style="{StaticResource MonthTitle}" />
-                        <Button x:Name="PreviousMonth" Style="{StaticResource MonthArrow}" Content="&#xE76B;" ToolTip="{loc:T Usage.Range.PreviousMonth}"
-                                HorizontalAlignment="Left" AutomationProperties.Name="{loc:T Usage.Range.PreviousMonth}" />
-                        <Button x:Name="NextMonth" Grid.ColumnSpan="2" Style="{StaticResource MonthArrow}" Content="&#xE76C;" ToolTip="{loc:T Usage.Range.NextMonth}"
-                                HorizontalAlignment="Right" AutomationProperties.Name="{loc:T Usage.Range.NextMonth}" />
-                        <StackPanel x:Name="FirstMonth" Grid.Row="1">
-                            <UniformGrid x:Name="FirstWeekdays" Columns="7" Height="26" />
-                            <UniformGrid x:Name="FirstDays" Columns="7" Rows="6" MouseLeave="EndPreview"
-                                         UseLayoutRounding="False" SnapsToDevicePixels="True" />
-                        </StackPanel>
-                        <StackPanel x:Name="SecondMonth" Grid.Row="1" Grid.Column="1" Margin="12,0,0,0">
-                            <UniformGrid x:Name="SecondWeekdays" Columns="7" Height="26" />
-                            <UniformGrid x:Name="SecondDays" Columns="7" Rows="6" MouseLeave="EndPreview"
-                                         UseLayoutRounding="False" SnapsToDevicePixels="True" />
-                        </StackPanel>
-                        <Border x:Name="MonthDivider" Grid.RowSpan="2" Grid.Column="1" HorizontalAlignment="Left"
-                                Width="1" Margin="0,2" Background="{DynamicResource Brush.BorderHairline}" />
-                    </Grid>
-                </Border>
-                <DockPanel Height="32">
-                    <Button x:Name="ApplySelection" Visibility="Hidden" DockPanel.Dock="Right" Style="{StaticResource Friends.PrimaryIcon}" Click="ApplyPicked"
-                            Margin="9,0,0,0" ToolTip="{loc:T Usage.Range.Apply}" AutomationProperties.Name="{loc:T Usage.Range.Apply}">
-                        <controls:HubIcon Kind="Check" Width="19" Height="19"/>
-                    </Button>
-                    <Grid>
-                        <StackPanel x:Name="RangeFields" Orientation="Horizontal">
-                            <TextBox x:Name="CustomFromBox" Style="{StaticResource DateField}" AutomationProperties.Name="{loc:T Usage.0291}"
-                                     ToolTip="{loc:T Usage.0291}" />
-                            <controls:HubIcon Kind="ArrowRight" Width="15" Height="15" Margin="6,0" Foreground="{DynamicResource Brush.TextMuted}" />
-                            <TextBox x:Name="CustomToBox" Style="{StaticResource DateField}" AutomationProperties.Name="{loc:T Usage.0292}"
-                                     ToolTip="{loc:T Usage.0292}" />
-                        </StackPanel>
-                        <DockPanel x:Name="PickedActions" Visibility="Collapsed">
-                            <Button x:Name="ClearSelection" DockPanel.Dock="Right" Style="{StaticResource Friends.Icon}"
-                                    Click="ClearPicked" ToolTip="{loc:T Usage.Range.Clear}" AutomationProperties.Name="{loc:T Usage.Range.Clear}">
-                                <controls:HubIcon Kind="ClearSelection" Width="19" Height="19" />
-                            </Button>
-                            <TextBlock x:Name="PickedDates" VerticalAlignment="Center" FontSize="13" TextTrimming="CharacterEllipsis"
-                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Foreground="{DynamicResource Brush.Text}" />
-                        </DockPanel>
-                    </Grid>
-                </DockPanel>
-                <TextBlock x:Name="RangeError" Visibility="Collapsed" Foreground="{DynamicResource Brush.Danger}"
-                           TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0" />
-            </StackPanel>
-        </Border>
-    </Grid>
+            </Border>
+            <DockPanel Height="32">
+                <Button x:Name="ApplySelection" Visibility="Hidden" DockPanel.Dock="Right" Style="{StaticResource Friends.PrimaryIcon}" Click="ApplyPicked"
+                        Margin="9,0,0,0" ToolTip="{loc:T Usage.Range.Apply}" AutomationProperties.Name="{loc:T Usage.Range.Apply}">
+                    <controls:HubIcon Kind="Check" Width="19" Height="19"/>
+                </Button>
+                <Grid>
+                    <StackPanel x:Name="RangeFields" Orientation="Horizontal">
+                        <TextBox x:Name="CustomFromBox" Style="{StaticResource DateField}" AutomationProperties.Name="{loc:T Usage.0291}"
+                                 ToolTip="{loc:T Usage.0291}" />
+                        <controls:HubIcon Kind="ArrowRight" Width="15" Height="15" Margin="6,0" Foreground="{DynamicResource Brush.TextMuted}" />
+                        <TextBox x:Name="CustomToBox" Style="{StaticResource DateField}" AutomationProperties.Name="{loc:T Usage.0292}"
+                                 ToolTip="{loc:T Usage.0292}" />
+                    </StackPanel>
+                    <DockPanel x:Name="PickedActions" Visibility="Collapsed">
+                        <Button x:Name="ClearSelection" DockPanel.Dock="Right" Style="{StaticResource Friends.Icon}"
+                                Click="ClearPicked" ToolTip="{loc:T Usage.Range.Clear}" AutomationProperties.Name="{loc:T Usage.Range.Clear}">
+                            <controls:HubIcon Kind="ClearSelection" Width="19" Height="19" />
+                        </Button>
+                        <TextBlock x:Name="PickedDates" VerticalAlignment="Center" FontSize="13" TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Foreground="{DynamicResource Brush.Text}" />
+                    </DockPanel>
+                </Grid>
+            </DockPanel>
+            <TextBlock x:Name="RangeError" Visibility="Collapsed" Foreground="{DynamicResource Brush.Danger}"
+                       TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0" />
+        </StackPanel>
+    </Border>
 </UserControl>

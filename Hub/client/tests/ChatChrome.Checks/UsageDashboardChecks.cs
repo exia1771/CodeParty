@@ -1034,6 +1034,14 @@ internal static partial class UsageDashboardChecks
                 Drain();
             }
 
+            void ConfirmDraft(int previousQueries)
+            {
+                Assert(popup.IsOpen && apply.IsVisible && apply.IsEnabled && hub.QueriesCount == previousQueries,
+                    "A manual date draft must wait for confirmation without querying the dashboard");
+                ((IInvokeProvider)new ButtonAutomationPeer(apply).GetPattern(PatternInterface.Invoke)!).Invoke();
+                Drain();
+            }
+
             void KeyOn(UIElement element, Key key)
             {
                 element.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(element)!, 0, key)
@@ -1078,35 +1086,40 @@ internal static partial class UsageDashboardChecks
             }
             Assert(hub.QueriesCount == queriesBeforeSearch, "Moving focus across filters caused a refresh");
             if (screenshots != null) SaveWindow(window, screenshots, "usage-friend-blur.png");
-            Invoke("TimePresetSelector");
+            KeyOn(field, Key.F4);
+            Assert(popup.IsOpen && picker.IsKeyboardFocusWithin, "F4 must focus the standalone calendar");
+            friend.Focus();
+            WaitFor(() => !popup.IsOpen && friend.IsKeyboardFocusWithin, "calendar lost focus to the friend picker");
+            field.Focus();
+            KeyOn(field, Key.Down);
+            Assert(popup.IsOpen && picker.IsKeyboardFocusWithin && hub.QueriesCount == queriesBeforeSearch,
+                "Down must reopen the calendar without refreshing the dashboard");
             var surface = (Border)picker.FindName("CalendarSurface");
             var quickRanges = (UniformGrid)picker.FindName("QuickDateRanges");
             Assert(quickRanges.Children.OfType<Button>().Select(button => button.Content as string)
                     .SequenceEqual(vm.QuickTimePresetOptions.Select(p => p.Label))
                 && quickRanges.Children.OfType<Button>().All(button => (string)button.Content == AutomationProperties.GetName(button)),
                 "Quick ranges should use their original localized text labels");
+            var dateFrame = (Border)field.Template.FindName("Frame", field);
             Assert(Find<Border>("OverviewCard").BorderBrush == window.FindResource("Brush.Border")
-                && field.Template.FindName("Frame", field) is Border { CornerRadius.BottomLeft: 0 },
-                "The usage dashboard must inherit theme borders and join the selector to the open calendar");
+                && dateFrame.CornerRadius == new CornerRadius(8) && dateFrame.BorderThickness == new Thickness(1)
+                && dateFrame.BorderBrush == window.FindResource("Brush.Accent")
+                && field.Template.FindName("FieldDivider", field) == null
+                && surface.CornerRadius == new CornerRadius(12) && surface.BorderThickness == new Thickness(1)
+                && surface.BorderBrush == window.FindResource("Brush.BorderStrong")
+                && surface.Background == window.FindResource("Brush.Surface.Card"),
+                "The active date field and calendar must each have a complete, themed rounded border");
             void CheckFocus()
             {
                 var buttonPoint = field.PointToScreen(new Point(0, field.ActualHeight));
                 var origin = surface.PointToScreen(new Point());
                 var size = surface.RenderSize;
                 var originalWindow = window.PointToScreen(new Point());
-                var contact = picker.PointFromScreen(buttonPoint);
-                var lowerEdge = picker.PointToScreen(new Point(0, picker.ActualHeight)).Y;
+                var lowerEdge = surface.PointToScreen(new Point(0, surface.ActualHeight)).Y;
                 var dpi = VisualTreeHelper.GetDpi(picker).DpiScaleY;
-                var divider = (Border)field.Template.FindName("FieldDivider", field);
-                var pen = new Pen(picker.Outline.Stroke, picker.Outline.StrokeThickness);
-                Assert(Math.Abs(contact.X) <= 1 && Math.Abs(contact.Y) <= 1 && origin.Y >= buttonPoint.Y + 4 * dpi
-                    && Enumerable.Range(1, 18).All(y => picker.Outline.Data.StrokeContains(pen, new Point(pen.Thickness / 2, y)))
+                Assert(Math.Abs(origin.X - buttonPoint.X) <= 1 && Math.Abs(origin.Y - buttonPoint.Y - 4 * dpi) <= 1
                     && Math.Abs(origin.X - Find<Border>("OverviewCard").PointToScreen(default).X) >= 5 * dpi,
-                    $"Date popup has a bent left edge or touches the adjacent controls: {origin} / {buttonPoint}");
-                Assert(divider.IsVisible && divider.Background == field.FindResource("Brush.Border")
-                    && Math.Abs(divider.ActualWidth - field.ActualWidth + 2) <= 1
-                    && Math.Abs(divider.PointToScreen(new Point(0, divider.ActualHeight)).Y - buttonPoint.Y) <= 1,
-                    "The date field needs a thin divider between its two vertical strokes");
+                    $"Date picker must open below its field with a four-DIP gap: {origin} / {buttonPoint}");
                 foreach (var card in new[] { Find<FrameworkElement>("OverviewCard"), Find<FrameworkElement>("QuotaGrid"), Find<FrameworkElement>("LedgerCard") })
                 {
                     if (!card.IsVisible || card.ActualHeight == 0) continue;
@@ -1133,14 +1146,15 @@ internal static partial class UsageDashboardChecks
             // Reproduce the ledger landing directly under the natural bottom of the picker.
             var ledger = Find<Border>("LedgerCard");
             var margin = ledger.Margin;
-            var overlap = ledger.PointFromScreen(surface.PointToScreen(new Point(0, surface.ActualHeight))).Y;
+            var naturalHeight = surface.ActualHeight - picker.CalendarContent.Margin.Bottom;
+            var overlap = ledger.PointFromScreen(surface.PointToScreen(new Point(0, naturalHeight))).Y;
             PopupEscapeChecks.Press(fromField);
             Drain();
             ledger.Margin = new Thickness(0, margin.Top + overlap, 0, 0);
             Drain();
             Invoke("TimePresetSelector");
             CheckFocus();
-            Assert(surface.Margin.Bottom > 0, "The date popup did not avoid an aligned ledger border");
+            Assert(surface.ActualHeight >= naturalHeight + 5, "The date popup did not avoid an aligned ledger border");
             PopupEscapeChecks.Press(fromField);
             Drain();
             ledger.Margin = margin;
@@ -1181,6 +1195,9 @@ internal static partial class UsageDashboardChecks
                 && Equals(Day(today).Tag, "single") && Equals(Day(today.AddDays(-5)).Tag, "single")
                 && apply.IsVisible && picker.PickedDates.Text.Contains(today.ToString("yyyy-MM-dd"), StringComparison.Ordinal),
                 "Multiple days must be staged until the user applies them");
+            KeyOn(Day(today), Key.Enter);
+            Assert(popup.IsOpen && apply.IsKeyboardFocused && hub.QueriesCount == before,
+                "Enter on a multi-date selection must focus confirmation without applying it");
             toggle.Toggle();
             Drain();
             Assert(fromField.IsVisible && !apply.IsVisible && hub.QueriesCount == before,
@@ -1192,15 +1209,31 @@ internal static partial class UsageDashboardChecks
             KeyOn(Day(today.AddDays(-8)), Key.Right);
             Assert(Day(today.AddDays(-7)).IsKeyboardFocused && Equals(Day(today.AddDays(-7)).Tag, "end")
                 && hub.QueriesCount == before, "Keyboard preview committed the draft or missed the next day");
-            PopupEscapeChecks.Press(Day(today.AddDays(-7)));
+            ClickDay(today.AddDays(-2));
+            Assert(popup.IsOpen && apply.IsVisible && vm.IsLast30Days && hub.QueriesCount == before
+                && Equals(Day(today.AddDays(-8)).Tag, "start") && Equals(Day(today.AddDays(-5)).Tag, "middle")
+                && Equals(Day(today.AddDays(-2)).Tag, "end"), "Selecting the second day applied or lost the preview");
+            if (screenshots != null) SaveWindow(window, screenshots, "usage-range-pending.png", field);
+            ClickDay(today.AddDays(-4));
+            ClickDay(today);
+            Assert(popup.IsOpen && apply.IsVisible && hub.QueriesCount == before && Day(today.AddDays(-8)).Tag is null
+                && fromField.Text == today.AddDays(-4).ToString("yyyy-MM-dd") && toField.Text == today.ToString("yyyy-MM-dd"),
+                "Reselecting the interval must replace the draft without applying either range");
+            PopupEscapeChecks.Press(Day(today));
             Drain();
             Assert(!popup.IsOpen && window.IsVisible && Find<Button>("TimePresetSelector").IsKeyboardFocused
                 && vm.IsLast30Days && hub.QueriesCount == before, "Escape must discard the draft and restore focus");
 
             Invoke("TimePresetSelector");
+            Assert(!apply.IsVisible && fromField.Text == start.ToString("yyyy-MM-dd") && toField.Text == today.ToString("yyyy-MM-dd"),
+                "Reopening after Escape should restore the applied dates");
             var monthStart = new DateOnly(today.Year, today.Month, 1);
             ClickDay(monthStart.AddDays(3));
             ClickDay(monthStart.AddDays(-4));
+            Assert(fromField.Text == monthStart.AddDays(-4).ToString("yyyy-MM-dd")
+                && toField.Text == monthStart.AddDays(3).ToString("yyyy-MM-dd") && vm.IsLast30Days,
+                "A reverse range must sort its endpoints before confirmation");
+            ConfirmDraft(before);
             WaitFor(() => !vm.IsLoading && !popup.IsOpen && HasCalendarDays(hub.LastQuery, 8), "reverse cross-month date selection");
             Assert(hub.QueriesCount == before + 1 && hub.LastQuery!.From!.Value.LocalDateTime.Date
                 == monthStart.AddDays(-4).ToDateTime(TimeOnly.MinValue), "A date pair must commit exactly one inclusive query");
@@ -1208,8 +1241,10 @@ internal static partial class UsageDashboardChecks
             Invoke("TimePresetSelector");
             Assert(!apply.IsVisible && Equals(Day(monthStart.AddDays(-4)).Tag, "start") && Equals(Day(monthStart.AddDays(3)).Tag, "end"),
                 "Reopening a cross-month selection must restore both endpoints");
+            before = hub.QueriesCount;
             ClickDay(monthStart);
             ClickDay(monthStart);
+            ConfirmDraft(before);
             WaitFor(() => !vm.IsLoading && !popup.IsOpen && HasCalendarDays(hub.LastQuery, 1), "same-day range");
 
             window.Width = 420;
@@ -1232,47 +1267,57 @@ internal static partial class UsageDashboardChecks
             ((IInvokeProvider)new ButtonAutomationPeer(next).GetPattern(PatternInterface.Invoke)!).Invoke();
             Drain();
             Assert(Equals(Day(monthStart).Tag, "single"), "Month forward must restore the applied interval");
+            before = hub.QueriesCount;
             fromField.Text = "2026-12-10";
             Drain();
             Assert(apply.IsVisible, "manually editing a date must expose confirmation");
+            toField.Focus();
             toField.Text = "2026-12-01";
             KeyOn(toField, Key.Enter);
+            Assert(apply.IsKeyboardFocused && !vm.HasValidationError, "Enter should move to the check mark without applying");
+            ConfirmDraft(before);
             Assert(popup.IsOpen && vm.HasValidationError && HasCalendarDays(hub.LastQuery, 1),
                 "An invalid typed draft must stay open and preserve the applied range");
+            toField.Focus();
             toField.Text = "2026-12-17";
             KeyOn(toField, Key.Enter);
+            Assert(apply.IsKeyboardFocused, "Typed dates must wait for the confirmation button");
+            ConfirmDraft(before);
             WaitFor(() => !vm.IsLoading && !popup.IsOpen && HasCalendarDays(hub.LastQuery, 8), "typed calendar dates");
 
             Invoke("TimePresetSelector");
+            before = hub.QueriesCount;
             KeyOn(toField, Key.Down);
             var endDate = new DateOnly(2026, 12, 17);
             KeyOn(Day(endDate), Key.Right);
             ClickDay(endDate.AddDays(1));
+            ConfirmDraft(before);
             WaitFor(() => !vm.IsLoading && !popup.IsOpen && HasCalendarDays(hub.LastQuery, 9), "change just the end date");
 
             PickPreset(UsageDashboardTimePreset.AllHistory);
             Invoke("TimePresetSelector");
             Assert(fromField.Text.Length == 0 && toField.Text.Length == 0, "All history must not invent a date range");
+            before = hub.QueriesCount;
             fromField.Text = "2026-12-10";
             KeyOn(fromField, Key.Down);
             ClickDay(endDate);
+            ConfirmDraft(before);
             WaitFor(() => !vm.IsLoading && !popup.IsOpen && HasCalendarDays(hub.LastQuery, 8), "type the start and pick the end");
             Invoke("TimePresetSelector");
+            before = hub.QueriesCount;
             ClickDay(endDate);
-            Assert(apply.IsVisible, "single-day draft should be confirmable");
-            ((IInvokeProvider)new ButtonAutomationPeer(apply).GetPattern(PatternInterface.Invoke)!).Invoke();
+            ConfirmDraft(before);
             WaitFor(() => !vm.IsLoading && !popup.IsOpen && HasCalendarDays(hub.LastQuery, 1), "confirm a single clicked day");
 
-            // A field near the bottom of the screen must join from the opposite side.
+            // Above the field the same gap and both independent outlines must remain intact.
             window.Top = SystemParameters.WorkArea.Bottom - 180;
             Drain();
             Invoke("TimePresetSelector");
-            var upperContact = picker.PointFromScreen(field.PointToScreen(new Point()));
-            Assert(PickerDropDown.GetIsAbove(field) && Math.Abs(upperContact.Y - picker.ActualHeight) <= 1
-                && Math.Abs(upperContact.X) <= 1 && surface.Margin.Bottom >= 5
-                && field.Template.FindName("FieldDivider", field) is Border { IsVisible: true, VerticalAlignment: VerticalAlignment.Top }
-                && field.Template.FindName("Frame", field) is Border { CornerRadius.TopRight: 0 },
-                $"Date popup did not join above the field: {upperContact} / {picker.RenderSize}");
+            var upperField = surface.PointFromScreen(field.PointToScreen(new Point()));
+            Assert(PickerDropDown.GetIsAbove(field) && Math.Abs(upperField.Y - surface.ActualHeight - 4) <= 1
+                && Math.Abs(upperField.X) <= 1 && surface.CornerRadius == new CornerRadius(12)
+                && dateFrame.CornerRadius == new CornerRadius(8),
+                $"Calendar must keep its gap above the field: {upperField} / {surface.RenderSize}");
             PopupEscapeChecks.Press(picker);
             Drain();
         }

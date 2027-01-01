@@ -199,7 +199,7 @@ public partial class UsageDashboardWindow : Window
         var narrow = width < 860;
         RequestsViewHost.ApplyResponsiveMode(width < 900, width < 760);
         var inset = width < 750 ? 10 : Math.Clamp(width * .0225, 16, 34);
-        // Inset the whole filter row so the joined calendar clears the cards' left border.
+        // Keep the calendar's left edge clear of the cards behind it.
         DashboardFilters.Margin = new Thickness(inset + 8, 10, inset, 0);
         ScrollContentHost.Margin = new Thickness(inset, 4, inset, 14);
         LedgerMetrics.Columns = width < 805 ? 2 : 4;
@@ -249,7 +249,7 @@ public partial class UsageDashboardWindow : Window
     private void OnDatePopupOpened(object? sender, EventArgs e)
     {
         PickerDropDown.Watch(TimePresetSelector, DatePopup, () => DatePopup.IsOpen = false);
-        DatePicker.Join(TimePresetSelector, OverviewCard, QuotaGrid, LedgerCard);
+        DatePicker.AvoidCardEdges(OverviewCard, QuotaGrid, LedgerCard);
         DatePicker.FocusCurrentDay();
     }
 

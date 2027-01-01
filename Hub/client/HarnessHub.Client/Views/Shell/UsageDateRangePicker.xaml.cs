@@ -4,9 +4,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Media;
 using HarnessHub.Client.Localization;
-using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
 
 namespace HarnessHub.Client.Views.Shell;
@@ -23,92 +21,27 @@ public partial class UsageDateRangePicker : UserControl
     private bool settingFields;
     private (string From, string To) appliedRange;
 
-    private const double FilterGap = 6;
-    private double fieldLeft;
-    private double fieldWidth;
-
-    public UsageDateRangePicker()
-    {
-        InitializeComponent();
-        SizeChanged += (_, _) => DrawOutline();
-    }
+    public UsageDateRangePicker() => InitializeComponent();
 
     public event EventHandler? Dismissed;
 
-    internal void Join(FrameworkElement field, params FrameworkElement[] cards)
+    // Leave the gap at the trigger fixed. Only add space inside the panel when
+    // its bottom border would coincide with a card behind it.
+    internal void AvoidCardEdges(params FrameworkElement[] cards)
     {
-        var above = PickerDropDown.GetIsAbove(field);
-        var origin = PointFromScreen(field.PointToScreen(new Point()));
-        fieldWidth = field.ActualWidth;
-        // A monitor edge can move the popup horizontally. On the normal path the left
-        // stroke runs straight down from the field, without an offset or a curve.
-        fieldLeft = origin.X > 1 && origin.X + fieldWidth <= ActualWidth + 1
-            ? Math.Min(origin.X, ActualWidth - fieldWidth) : 0;
-
-        // Pick the clearance once, on opening. Focus and individual day hovers
-        // must not change the measured size or the placement of the popup.
-        var edge = above ? 0 : ActualHeight;
         var borders = cards.Where(card => card.IsVisible && card.ActualHeight > 0)
             .SelectMany(card => new[] { card.PointToScreen(new Point()), card.PointToScreen(new Point(0, card.ActualHeight)) })
-            .Select(point => PointFromScreen(point).Y).ToArray();
+            .Select(point => CalendarSurface.PointFromScreen(point).Y).ToArray();
         var extra = new[] { 0, 6, 10, 14, 18 }.FirstOrDefault(
-            step => borders.All(y => Math.Abs(y - (edge + (above ? -step : step))) >= 6), 18);
-        CalendarSurface.Margin = above ? new Thickness(0, extra, 0, FilterGap) : new Thickness(0, FilterGap, 0, extra);
-        OutlineCanvas.RenderTransform = above ? new ScaleTransform(1, -1) : Transform.Identity;
-        DrawOutline();
-    }
-
-    private void DrawOutline()
-    {
-        if (fieldWidth == 0 || ActualHeight < 40) return;
-        var scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
-        Outline.StrokeThickness = Math.Max(1, Math.Round(scale)) / scale;
-        var half = Outline.StrokeThickness / 2;
-        var left = fieldLeft + half;
-        var right = fieldLeft + fieldWidth - half;
-        var top = FilterGap + half;
-        var bottom = ActualHeight - half;
-        var outer = ActualWidth - half;
-        const double radius = 12;
-        var outline = new StreamGeometry();
-        using (var path = outline.Open())
-        {
-            // Fill across the field opening but leave it unstroked. Both end caps
-            // meet the input's vertical strokes, including at fractional DPI.
-            path.BeginFigure(new Point(right, 0), true, false);
-            if (outer > right)
-            {
-                var innerArc = Math.Min(top, (outer - right) / 2);
-                var outerArc = Math.Min(radius, outer - right - innerArc);
-                path.QuadraticBezierTo(new Point(right, top), new Point(right + innerArc, top), true, false);
-                path.LineTo(new Point(outer - outerArc, top), true, false);
-                path.QuadraticBezierTo(new Point(outer, top), new Point(outer, top + outerArc), true, false);
-            }
-            path.LineTo(new Point(outer, bottom - radius), true, false);
-            path.QuadraticBezierTo(new Point(outer, bottom), new Point(outer - radius, bottom), true, false);
-            path.LineTo(new Point(half + radius, bottom), true, false);
-            path.QuadraticBezierTo(new Point(half, bottom), new Point(half, bottom - radius), true, false);
-            if (fieldLeft > 0)
-            {
-                var innerArc = Math.Min(top, fieldLeft / 2);
-                var outerArc = Math.Min(radius, fieldLeft - innerArc);
-                path.LineTo(new Point(half, top + outerArc), true, false);
-                path.QuadraticBezierTo(new Point(half, top), new Point(half + outerArc, top), true, false);
-                path.LineTo(new Point(left - innerArc, top), true, false);
-                path.QuadraticBezierTo(new Point(left, top), new Point(left, 0), true, false);
-            }
-            else path.LineTo(new Point(half, 0), true, false);
-        }
-        outline.Freeze();
-        Outline.Data = outline;
+            step => borders.All(y => Math.Abs(y - (CalendarSurface.ActualHeight + step)) >= 6), 18);
+        CalendarContent.Margin = new Thickness(0, 0, 0, extra);
     }
 
     internal void Prepare(bool compact)
     {
         this.compact = compact;
-        fieldWidth = 0;
-        CalendarSurface.Margin = new Thickness(0, FilterGap, 0, 0);
-        Width = compact ? 380 : 552;
+        CalendarContent.Margin = default;
+        Width = compact ? 380 : 558;
         SecondMonthColumn.Width = compact ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         SecondMonth.Visibility = SecondMonthTitle.Visibility = MonthDivider.Visibility =
             compact ? Visibility.Collapsed : Visibility.Visible;
@@ -300,10 +233,7 @@ public partial class UsageDateRangePicker : UserControl
         SetFields(FormatDate(start), FormatDate(end));
         anchor = null;
         ShowSelection();
-        Commit();
     }
-
-    private void ApplyPicked(object sender, RoutedEventArgs e) => Commit();
 
     private void ClearPicked(object sender, RoutedEventArgs e)
     {
@@ -316,16 +246,11 @@ public partial class UsageDateRangePicker : UserControl
         ? !picked.Dates.SequenceEqual(Model.DaySelection.Dates)
         : (CustomFromBox.Text, CustomToBox.Text) != appliedRange;
 
-    private void Commit()
+    private void ApplyPicked(object sender, RoutedEventArgs e)
     {
-        // A single click followed by the check mark applies just that day.
-        // A second date still finishes and applies the interval immediately.
+        if (!HasDraft) return;
+        // Only the check mark commits a manual draft. A lone start date means one day.
         var end = anchor.HasValue && CustomToBox.Text.Length == 0 ? CustomFromBox.Text : CustomToBox.Text;
-        if (!HasDraft && picked is not null)
-        {
-            Dismissed?.Invoke(this, EventArgs.Empty);
-            return;
-        }
         if (picked is not null ? Model.TryApplyPickedDays(picked)
             : Model.TryApplyCustomRange(CustomFromBox.Text, end))
             Dismissed?.Invoke(this, EventArgs.Empty);
@@ -421,6 +346,12 @@ public partial class UsageDateRangePicker : UserControl
             e.Handled = true;
             Dismissed?.Invoke(this, EventArgs.Empty);
         }
+        else if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None &&
+                 (e.OriginalSource is TextBox || picked is not null && e.OriginalSource is Button { DataContext: DateOnly }))
+        {
+            e.Handled = true;
+            if (ApplySelection.IsVisible) ApplySelection.Focus();
+        }
         else if (e.OriginalSource is TextBox box)
         {
             if (e.Key == Key.Down)
@@ -431,20 +362,9 @@ public partial class UsageDateRangePicker : UserControl
                 NavigateTo(ParseDate(box.Text) ?? anchor ?? focusDate);
                 e.Handled = true;
             }
-            else if (e.Key == Key.Enter)
-            {
-                Commit();
-                e.Handled = true;
-            }
         }
         else if (e.OriginalSource is Button { DataContext: DateOnly date })
         {
-            if (picked is not null && e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
-            {
-                Commit();
-                e.Handled = true;
-                return;
-            }
             var step = e.Key switch
             {
                 Key.Left => -1,

@@ -296,16 +296,13 @@
                             AutomationProperties.HelpText="{Binding Text, ElementName=DateLabel}" PreviewKeyDown="OnDateKey">
                         <Button.Template>
                             <ControlTemplate TargetType="Button">
-                                <Grid>
-                                    <Border x:Name="Frame" CornerRadius="8" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}"
-                                            Background="{DynamicResource Brush.Surface.Card}">
-                                        <DockPanel Margin="9,0">
-                                            <controls:HubIcon Kind="Calendar" Width="16" Height="16" Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,0,8,0" />
-                                            <ContentPresenter VerticalAlignment="Center" />
-                                        </DockPanel>
-                                    </Border>
-                                    <Border x:Name="FieldDivider" Style="{StaticResource Picker.FieldDivider}" />
-                                </Grid>
+                                <Border x:Name="Frame" CornerRadius="8" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}"
+                                        Background="{DynamicResource Brush.Surface.Card}">
+                                    <DockPanel Margin="9,0">
+                                        <controls:HubIcon Kind="Calendar" Width="16" Height="16" Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,0,8,0" />
+                                        <ContentPresenter VerticalAlignment="Center" />
+                                    </DockPanel>
+                                </Border>
                                 <ControlTemplate.Triggers>
                                     <Trigger Property="IsMouseOver" Value="True">
                                         <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
@@ -315,13 +312,8 @@
                                     </Trigger>
                                     <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
                                         <Setter Property="IsHitTestVisible" Value="False" />
-                                        <Setter TargetName="FieldDivider" Property="Visibility" Value="Visible" />
                                         <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                                        <Setter TargetName="Frame" Property="CornerRadius" Value="8,8,0,0" />
                                     </DataTrigger>
-                                    <Trigger Property="controls:PickerDropDown.IsAbove" Value="True">
-                                        <Setter TargetName="Frame" Property="CornerRadius" Value="0,0,8,8" />
-                                    </Trigger>
                                 </ControlTemplate.Triggers>
                             </ControlTemplate>
                         </Button.Template>
