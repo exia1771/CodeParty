@@ -24,7 +24,7 @@ export function retainedAccessToken(token, recordedUrl, nextUrl) {
   return accessToken(token);
 }
 
-export function validateConnectionUpdate(config, section, expectedVersion, value) {
+export function validateConnectionUpdate(config, section, expectedVersion, value, { hasMatchingReceiverCredential = false } = {}) {
   const current = connectionSettings(config, section);
   if (!current || current.version !== expectedVersion) {
     throw new Error(msg('连接设置已有变化，请重新载入后保存。', 'Connection settings have changed; reload before saving.'));
@@ -44,6 +44,7 @@ export function validateConnectionUpdate(config, section, expectedVersion, value
   if (executable && (executable.length > 4096 || /[\u0000-\u001f\u007f]/.test(executable))) {
     throw new Error(msg('Harness 程序位置无效。', 'Invalid Harness program path.'));
   }
-  const token = changedHub || value.token ? accessToken(value.token) : null;
+  const tokenRequired = changedHub && !hasMatchingReceiverCredential;
+  const token = tokenRequired || value.token ? accessToken(value.token) : null;
   return { hubUrl, executable, token, changedHub };
 }

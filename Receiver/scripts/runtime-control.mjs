@@ -889,8 +889,13 @@ export async function inspectTargetStatus(shared, instance, { supervisor = null,
     active = 'failed';
   }
 
-  const tokenMap = await readEnvFile(instance.tokenFile);
-  const credMap = await readEnvFile(shared.credentialFile);
+  const hubUrl = config?.hub?.base_url ?? null;
+  const token = await readScopedEnvValue(instance.tokenFile, config?.hub?.token_env || TOKEN_ENV_NAME, hubUrl, {
+    requireScopeOnMismatch: false,
+  }).catch(() => null);
+  const credential = await readScopedEnvValue(shared.credentialFile, config?.hub?.credential_env || CREDENTIAL_ENV_NAME, hubUrl, {
+    requireScopeOnMismatch: false,
+  }).catch(() => null);
   const proxyMap = await readEnvFile(instance.proxyFile);
   const secretsMap = await readEnvFile(instance.secretsFile);
   const declaredSecrets = config ? await declaredSecretsFor(instance, config).catch(() => []) : [];
@@ -929,13 +934,13 @@ export async function inspectTargetStatus(shared, instance, { supervisor = null,
     dataDir: instance.dataDir,
     restartRequired,
     restartReason: restartRequired ? restart.reason : null,
-    hubUrl: config?.hub?.base_url ?? null,
+    hubUrl,
     executable: section.executable ?? null,
     home: section.home ?? null,
     workspace: section.workspace ?? null,
-    tokenSaved: Boolean(tokenMap[TOKEN_ENV_NAME]),
-    credentialSaved: Boolean(credMap[CREDENTIAL_ENV_NAME]),
-    authMode: tokenMap[TOKEN_ENV_NAME] ? 'token' : credMap[CREDENTIAL_ENV_NAME] ? 'discovery' : 'none',
+    tokenSaved: Boolean(token?.value),
+    credentialSaved: Boolean(credential?.value),
+    authMode: token?.validScope ? 'token' : credential?.validScope ? 'discovery' : 'none',
     secretsPresent: Object.fromEntries(Object.keys(secretsMap).filter(k => secretsMap[k]).map(k => [k, true])),
     proxy: redactProxyEntries(proxyMap),
     customEnv,
@@ -1193,8 +1198,9 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       const restarted = [];
       const targets = await discoverTargets(shared);
       for (const item of targets) {
-        const tokenMap = await readEnvFile(item.tokenFile);
-        if (tokenMap[TOKEN_ENV_NAME]) continue;
+        const config = await readJsonSafe(item.configFile, null);
+        const token = await readScopedEnvValue(item.tokenFile, config?.hub?.token_env || TOKEN_ENV_NAME, config?.hub?.base_url).catch(() => null);
+        if (token?.value) continue;
         await markRestartRequired(item, 'credential');
         if (!noRestart) {
           const st = await inspectTargetStatus(shared, item, { supervisor, env, lang });
@@ -1377,21 +1383,21 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       if (expectedVersion !== current.version) {
         throw runtimeFault('SETTINGS_CONFLICT', msg('配置已被外部更新，请重新载入后再保存。', 'Configuration changed externally; reload before saving.', lang), 409);
       }
-      const tokenVar = config.hub?.token_env || TOKEN_ENV_NAME;
-      const tokenScoped = await readScopedEnvValue(instance.tokenFile, tokenVar, null, { requireScopeOnMismatch: false });
-      const credScoped = await readScopedEnvValue(shared.credentialFile, config.hub?.credential_env || CREDENTIAL_ENV_NAME, null, { requireScopeOnMismatch: false });
-
       const nextHubUrl = input.hubUrl ? validateHubUrl(input.hubUrl, lang) : current.hubUrl;
-      const hubChanged = normalizeHubUrl(nextHubUrl) !== normalizeHubUrl(current.hubUrl);
-      const retained = retainedAccessToken(tokenScoped.value, tokenScoped.managedHubUrl ?? current.hubUrl, nextHubUrl);
+      const destination = normalizeHubUrl(nextHubUrl);
+      const hubChanged = destination !== normalizeHubUrl(current.hubUrl);
       const nextToken = input.token ? validateTokenValue(input.token, lang) : null;
-
-      if (hubChanged && !nextToken && !(credScoped.value && (!credScoped.managedHubUrl || credScoped.managedHubUrl === normalizeHubUrl(nextHubUrl)))) {
-        throw runtimeFault('TOKEN_REQUIRED', msg(
-          '更换 Hub 地址时必须同时提供新 Token（或已绑定目标 Hub 的接收端凭据）。',
-          'Changing Hub URL requires a matching access token (or a receiver credential scoped to that Hub).',
-          lang,
-        ), 400);
+      let hasMatchingReceiverCredential = false;
+      if (hubChanged && !nextToken) {
+        const credential = await readScopedEnvValue(shared.credentialFile, config.hub?.credential_env || CREDENTIAL_ENV_NAME, destination);
+        hasMatchingReceiverCredential = Boolean(credential.value && credential.managedHubUrl === destination);
+        if (!hasMatchingReceiverCredential) {
+          throw runtimeFault('TOKEN_REQUIRED', msg(
+            '更换 Hub 地址时必须同时提供新 Token（或已绑定目标 Hub 的接收端凭据）。',
+            'Changing Hub URL requires a matching access token (or a receiver credential scoped to that Hub).',
+            lang,
+          ), 400);
+        }
       }
 
       const nextExec = input.executable !== undefined
@@ -1404,7 +1410,19 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       validateConnectionUpdate(config, section, expectedVersion, {
         hubUrl: nextHubUrl,
         executable: nextExec,
-      });
+        token: nextToken,
+      }, { hasMatchingReceiverCredential });
+
+      const tokenVar = config.hub?.token_env || TOKEN_ENV_NAME;
+      if (!nextToken) {
+        const saved = await readScopedEnvValue(instance.tokenFile, tokenVar, current.hubUrl);
+        const retained = hubChanged ? saved.value
+          : retainedAccessToken(saved.value, saved.managedHubUrl ?? current.hubUrl, nextHubUrl);
+        if (retained && !saved.managedHubUrl) {
+          // Bind legacy tokens to the current Hub before the new address can take effect.
+          await writeEnvFile(instance.tokenFile, scopedValue(tokenVar, retained, current.hubUrl), 0o600);
+        }
+      }
 
       const nextConfig = structuredClone(config);
       nextConfig.hub = { ...(nextConfig.hub ?? {}), base_url: nextHubUrl };
@@ -1417,8 +1435,6 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
 
       if (nextToken) {
         await writeEnvFile(instance.tokenFile, scopedValue(tokenVar, nextToken, nextHubUrl), 0o600);
-      } else if (retained && (!tokenScoped.managedHubUrl || normalizeHubUrl(tokenScoped.managedHubUrl) !== normalizeHubUrl(nextHubUrl))) {
-        await writeEnvFile(instance.tokenFile, scopedValue(tokenVar, retained, nextHubUrl), 0o600);
       }
       return { ok: true, target: instance.target, hubChanged, hubUrl: nextHubUrl, executable: nextExec };
     },

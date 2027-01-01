@@ -258,6 +258,89 @@ test('per-instance credential, custom env, proxy, and secrets stay strictly isol
   assert.equal(builtB.env.INSTANCE_ONLY_SECRET, undefined);
 });
 
+test('changing the Hub through the runtime requires and saves the replacement token', async t => {
+  const root = await makeTempRoot(t);
+  const shared = resolveSharedPaths(process.env, { root });
+  const target = 'codex-app-server@move';
+  const originalHub = 'https://old-hub.invalid';
+  const newHub = 'https://new-hub.invalid';
+  const originalToken = 'hhc.11111111111141118111111111111111.synthetic-original';
+  const newToken = 'hhc.22222222222242228222222222222222.synthetic-new';
+  const executable = path.join(root, 'codex-bin.mjs');
+  await writeFile(executable, syntheticHarnessSource('codex-app-server'));
+  const cli = ['--root', root, '--lang', 'en', target];
+  const installed = await runCli([...cli, 'install', '--accept-experimental', '--hub-url', originalHub, '--bin', executable], {
+    input: `${originalToken}\n`,
+  });
+  assert.equal(installed.code, 0, installed.output);
+
+  const current = JSON.parse((await runCli([...cli, 'connection', 'show'])).stdout);
+  const set = [...cli, 'connection', 'set', current.version];
+  const rejected = await runCli(set, { input: JSON.stringify({ hubUrl: newHub }) });
+  assert.notEqual(rejected.code, 0);
+  assert.match(rejected.stderr, /requires a matching access token/i);
+
+  const changed = await runCli(set, { input: JSON.stringify({ hubUrl: newHub, token: newToken }) });
+  assert.equal(changed.code, 0, changed.output);
+  const instance = targetInstance(shared, target);
+  const config = JSON.parse(await readFile(instance.configFile, 'utf8'));
+  const runtime = await buildInstanceEnvironment(shared, instance, config, {});
+  assert.equal(config.hub.base_url, newHub);
+  assert.equal(runtime.env.HARNESSHUB_TOKEN, newToken);
+  assert.equal(runtime.env.HARNESSHUB_MANAGED_HUB_URL, newHub);
+});
+
+test('changing the Hub through the runtime can use a Receiver credential scoped to the destination', async t => {
+  const root = await makeTempRoot(t);
+  const shared = resolveSharedPaths(process.env, { root });
+  const target = 'codex-app-server@move-discovery';
+  const originalHub = 'https://old-hub.invalid';
+  const newHub = 'https://new-hub.invalid';
+  const originalToken = 'hhc.11111111111141118111111111111111.synthetic-original';
+  const credential = `hhr_${'B'.repeat(43)}`;
+  const executable = path.join(root, 'codex-bin.mjs');
+  await writeFile(executable, syntheticHarnessSource('codex-app-server'));
+  const cli = ['--root', root, '--lang', 'en'];
+  const installed = await runCli([...cli, target, 'install', '--accept-experimental', '--hub-url', originalHub, '--bin', executable], {
+    input: `${originalToken}\n`,
+  });
+  assert.equal(installed.code, 0, installed.output);
+
+  const instance = targetInstance(shared, target);
+  // Older installs can have a token file without a recorded Hub address.
+  await writeFile(instance.tokenFile, `HARNESSHUB_TOKEN=${originalToken}\n`);
+  const current = JSON.parse((await runCli([...cli, target, 'connection', 'show'])).stdout);
+  const set = [...cli, target, 'connection', 'set', current.version];
+  const input = JSON.stringify({ hubUrl: newHub });
+
+  const oldCredential = await runCli([...cli, 'credential', 'set', '--hub-url', originalHub], { input: `${credential}\n` });
+  assert.equal(oldCredential.code, 0, oldCredential.output);
+  const rejected = await runCli(set, { input });
+  assert.notEqual(rejected.code, 0);
+  assert.match(rejected.stderr, /requires a matching access token/i);
+
+  const newCredential = await runCli([...cli, 'credential', 'set', '--hub-url', newHub], { input: `${credential}\n` });
+  assert.equal(newCredential.code, 0, newCredential.output);
+  const changed = await runCli(set, { input });
+  assert.equal(changed.code, 0, changed.output);
+
+  const config = JSON.parse(await readFile(instance.configFile, 'utf8'));
+  const runtime = await buildInstanceEnvironment(shared, instance, config, {});
+  assert.equal(config.hub.base_url, newHub);
+  assert.equal(runtime.env.HARNESSHUB_TOKEN, undefined);
+  assert.equal(runtime.env.HARNESSHUB_RECEIVER_CREDENTIAL, credential);
+  assert.equal(runtime.env.HARNESSHUB_MANAGED_HUB_URL, newHub);
+  assert.equal(await readFile(instance.tokenFile, 'utf8'),
+    `HARNESSHUB_TOKEN=${originalToken}\nHARNESSHUB_MANAGED_HUB_URL=${originalHub}\n`);
+
+  const status = JSON.parse((await runCli([...cli, target, 'status', '--json'])).stdout);
+  assert.equal(status.tokenSaved, true);
+  assert.equal(status.authMode, 'discovery');
+  const updated = JSON.parse((await runCli([...cli, target, 'connection', 'show'])).stdout);
+  const savedAgain = await runCli([...cli, target, 'connection', 'set', updated.version], { input });
+  assert.equal(savedAgain.code, 0, savedAgain.output);
+});
+
 test('native model import builds its own key environment without a Hub token or the host key', async t => {
   const root = await makeTempRoot(t);
   const shared = resolveSharedPaths(process.env, { root });
