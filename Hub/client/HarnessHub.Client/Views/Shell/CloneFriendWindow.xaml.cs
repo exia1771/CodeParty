@@ -26,6 +26,7 @@ public partial class CloneFriendWindow : PopupSurface
     private bool showDirectory;
 
     internal PopupCardPlacement Placement { get; }
+    private readonly PopupPaneSplit paneSplit;
 
     private CloneFriendWindow(GroupViewModel group, CloneFriendViewModel model)
     {
@@ -33,6 +34,8 @@ public partial class CloneFriendWindow : PopupSurface
         branches = group.Branches!;
         branch = branches.ViewedBranchId;
         InitializeComponent();
+        paneSplit = new PopupPaneSplit(Panes, "clone_friend", .372, 262, 438);
+        EditorPane.SizeChanged += (_, _) => UpdateEditorSpacing();
         ModelSettings.RefreshButton.SetBinding(ToolTipProperty, new Binding("[Member.0583]") { Source = AppLocalization.Current });
         ModelSettings.RefreshButton.SetBinding(AutomationProperties.NameProperty, new Binding("[Member.0584]") { Source = AppLocalization.Current });
         var layout = new PopupCardLayout(new Size(350, 336),
@@ -168,23 +171,28 @@ public partial class CloneFriendWindow : PopupSurface
         Panes.Clip = new RectangleGeometry(new Rect(args.NewSize), 22, 22);
         narrow = width < 758;
         if (!narrow) showDirectory = false;
-        var margin = width < 485 ? 14 : width < 925 ? 17 : 26;
-        Actions.Margin = new Thickness(narrow ? 10 : margin, 0, width < 925 ? 13 : 20, 0);
+        UpdatePanes();
+        UpdateEditorSpacing();
+        if (IsKeyboardFocusWithin && Keyboard.FocusedElement is UIElement { IsVisible: false }) FocusEditor();
+    }
+
+    private void UpdateEditorSpacing()
+    {
+        var width = EditorPane.ActualWidth;
+        var slim = narrow || width < 580;
+        var margin = width < 485 ? 14 : slim ? 17 : 26;
+        Actions.Margin = new Thickness(narrow ? 10 : margin, 0, slim ? 13 : 20, 0);
         EditorScroll.Padding = new Thickness(margin, narrow ? 14 : 23, margin, 12);
         SourceAvatar.Visibility = width < 358 ? Visibility.Collapsed : Visibility.Visible;
-        SourceAvatar.Size = width < 485 ? 47 : width < 925 ? 54 : 66;
-        FieldGap.Width = new GridLength(width < 485 ? 9 : width < 925 ? 11 : 17);
+        SourceAvatar.Size = width < 485 ? 47 : slim ? 54 : 66;
+        FieldGap.Width = new GridLength(width < 485 ? 9 : slim ? 11 : 17);
         SourceAvatar.Margin = new Thickness(0, 0, FieldGap.Width.Value, 0);
-        UpdatePanes();
-        if (IsKeyboardFocusWithin && Keyboard.FocusedElement is UIElement { IsVisible: false }) FocusEditor();
     }
 
     private void UpdatePanes()
     {
-        DirectoryColumn.Width = new GridLength(!narrow || showDirectory ? 372 : 0, GridUnitType.Star);
-        EditorColumn.Width = new GridLength(showDirectory ? 0 : 628, GridUnitType.Star);
+        paneSplit.Apply(!narrow || showDirectory, !showDirectory);
         DirectoryPane.Visibility = !narrow || showDirectory ? Visibility.Visible : Visibility.Collapsed;
-        Divider.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
         DirectoryClose.Visibility = BackButton.Visibility = BranchTarget.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
         EditorPane.Visibility = showDirectory ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -240,7 +248,7 @@ public partial class CloneFriendWindow : PopupSurface
         ExpandedPromptBox.Text = Current.Prompt;
         ExpandedPromptBox.IsUndoEnabled = true;
         ExpandedPromptBox.Select(PromptBox.SelectionStart, PromptBox.SelectionLength);
-        DirectoryPane.IsEnabled = EditorPane.IsEnabled = false;
+        paneSplit.IsEnabled = DirectoryPane.IsEnabled = EditorPane.IsEnabled = false;
         PromptSheet.Visibility = Visibility.Visible;
         ExpandedPromptBox.Focus();
     }
@@ -252,7 +260,7 @@ public partial class CloneFriendWindow : PopupSurface
     {
         if (apply && Current.PromptOverrideAllowed) Current.Prompt = ExpandedPromptBox.Text;
         PromptSheet.Visibility = Visibility.Collapsed;
-        DirectoryPane.IsEnabled = EditorPane.IsEnabled = true;
+        paneSplit.IsEnabled = DirectoryPane.IsEnabled = EditorPane.IsEnabled = true;
         PromptBox.Focus();
         if (apply) PromptBox.Select(ExpandedPromptBox.SelectionStart, ExpandedPromptBox.SelectionLength);
     }
@@ -262,7 +270,7 @@ public partial class CloneFriendWindow : PopupSurface
         if (args.Key == Key.Escape)
         {
             args.Handled = true;
-            if (args.IsRepeat || Placement.TryCancel() || ModelSettings.TryHandleEscape()) return;
+            if (args.IsRepeat || paneSplit.TryCancel() || Placement.TryCancel() || ModelSettings.TryHandleEscape()) return;
             if (RoleBox.IsDropDownOpen) RoleBox.IsDropDownOpen = false;
             else if (PromptSheet.IsVisible) ClosePrompt(apply: false);
             else Close();

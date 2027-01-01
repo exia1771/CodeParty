@@ -261,7 +261,7 @@
                     </Button>
                     <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="4,0,0,0"
                             Command="{Binding OpenGroupSettingsCommand}" CommandParameter="{Binding SelectedRailEntry.Group}"
-                            ToolTip="{loc:T Shell.0122}" AutomationProperties.Name="{loc:T Shell.0122}"
+                            ToolTip="{loc:T Group.ManagementTitle}" AutomationProperties.Name="{loc:T Group.ManagementTitle}"
                             Visibility="{Binding SelectedRailEntry.IsGroup, Converter={StaticResource VisibleWhen}}">
                         <controls:HubIcon Kind="Edit" Width="15" Height="15" />
                     </Button>

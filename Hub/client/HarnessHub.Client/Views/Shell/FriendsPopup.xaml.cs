@@ -17,6 +17,7 @@ public partial class FriendsPopup : UserControl
     private readonly MainWindow owner;
     private readonly MainWindowViewModel shell;
     internal PopupCardPlacement Placement { get; }
+    private readonly PopupPaneSplit paneSplit;
     private bool narrow;
     private bool showDetails;
     private bool refreshing;
@@ -32,6 +33,7 @@ public partial class FriendsPopup : UserControl
         this.owner = owner;
         shell = viewModel;
         InitializeComponent();
+        paneSplit = new PopupPaneSplit(Panes, "friends", .372, 292, 460);
         Motion.AttachDialog(PairingLayer, PairingDialog);
         Motion.AttachDialog(Discard, DiscardDialog);
         DirectoryView.EditRequested += Select;
@@ -139,11 +141,9 @@ public partial class FriendsPopup : UserControl
         var split = HasDirectory && !narrow && !owner.HasDetachedFriendEditor;
         var list = HasDirectory && (owner.HasDetachedFriendEditor || !narrow || !showDetails);
         var edit = split || !list;
-        DirectoryColumn.Width = list ? new GridLength(372, GridUnitType.Star) : new GridLength(0);
-        EditorColumn.Width = edit ? new GridLength(628, GridUnitType.Star) : new GridLength(0);
+        paneSplit.Apply(list, edit);
         DirectoryPane.Visibility = list ? Visibility.Visible : Visibility.Collapsed;
         EditorPane.Visibility = edit ? Visibility.Visible : Visibility.Collapsed;
-        Divider.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
         DirectoryClose.Visibility = split ? Visibility.Collapsed : Visibility.Visible;
         Editor.ShowBackButton = HasDirectory && narrow;
 
@@ -272,7 +272,7 @@ public partial class FriendsPopup : UserControl
 
     internal void Escape()
     {
-        if (Placement.TryCancel()) return;
+        if (paneSplit.TryCancel() || Placement.TryCancel()) return;
         if (PairingLayer.IsVisible) ClosePairing();
         else if (AddPopup.IsVisible) AddPopup.Dismiss();
         else if (Discard.IsVisible) OnKeep(this, EventArgs.Empty);

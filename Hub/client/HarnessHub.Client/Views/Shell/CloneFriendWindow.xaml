@@ -151,7 +151,6 @@
                         </StackPanel>
                     </ScrollViewer>
                 </DockPanel>
-                <Border x:Name="Divider" Width="1" HorizontalAlignment="Right" Background="{DynamicResource Brush.Border}" />
                 <DockPanel x:Name="EditorPane" Grid.Column="1" Background="{DynamicResource Brush.Surface.Card}">
                     <Border DockPanel.Dock="Top" Style="{StaticResource Friends.Header}" Padding="0">
                         <Grid>

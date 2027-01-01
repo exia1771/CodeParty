@@ -144,18 +144,21 @@ internal static partial class ChatWindowEditChecks
         owner.Activate();
         source.Focus();
         InvokeButton(source);
-        WaitUntil(() => main.FindOpenDialogWindow("invite") is not null);
-        var dialog = main.FindOpenDialogWindow("invite")!;
+        WaitUntil(() => main.InviteSurface is not null);
+        var dialog = main.InviteSurface!;
         var model = (MainWindowViewModel)main.DataContext;
         Assert(dialog.Owner == owner && model.InviteTargetName == target.Name, "invite must use the invoking window and group");
-        var view = Child<InviteDialog>(dialog);
+        var view = dialog;
+        if (view.ChooseButton.IsVisible) { InvokeButton(view.ChooseButton); Drain(); }
         Assert(((System.Windows.Documents.Run)view.FindName("InviteTarget")).Text == target.Name,
             "invite heading names a different conversation");
         var choice = Child<CheckBox>(view);
         ((IToggleProvider)new CheckBoxAutomationPeer(choice).GetPattern(PatternInterface.Toggle)).Toggle();
         Drain();
         Assert(model.InviteFriends.SelectedIds.Count == 1, "invite selection did not update");
-        FlatShellChecks.Save(dialog, output, name + "-invite.png");
+        if (view.DoneChoosing.IsVisible) { InvokeButton(view.DoneChoosing); Drain(); }
+        PopupMotionChecks.WaitForRest(view, view.Card);
+        FlatShellChecks.Save(owner, output, name + "-invite.png");
         InvokeButton((Button)view.FindName("CancelButton"));
         WaitUntil(() => !model.IsInviteOpen && !dialog.IsVisible);
         Assert(owner.IsVisible && owner.WindowState != WindowState.Minimized && owner.IsActive, "cancel did not return to source");
@@ -271,9 +274,9 @@ internal static partial class ChatWindowEditChecks
                     WaitUntil(() => panel.IsVisible);
                     Assert(layout.GetTileRect(role) == expected, "reopening lost placement");
                     OpenSettingsFromRail(main, a);
-                    WaitUntil(() => main.FindOpenDialogWindow("group-settings") is not null);
-                    var mainEditor = main.FindOpenDialogWindow("group-settings")!;
-                    VerifyInvite(main, mainEditor, (Button)Child<GroupSettingsDialog>(mainEditor).FindName("InviteButton"), a, output, "main-editor");
+                    WaitUntil(() => main.GroupManagementSurface is not null);
+                    var mainEditor = main.GroupManagementSurface!;
+                    VerifyInvite(main, main, mainEditor.InviteButton.IsVisible ? mainEditor.InviteButton : mainEditor.CompactInviteButton, a, output, "main-editor");
                     mainEditor.Close();
                     Drain();
                     model.PopOutCommand.Execute(b);
@@ -295,11 +298,11 @@ internal static partial class ChatWindowEditChecks
                     FlatShellChecks.Save(pop, output, "pop-members.png");
                     VerifyInvite(main, pop, (Button)narrowPanel.FindName("InviteButton"), b, output, "pop");
                     pop.ViewModel.OpenGroupSettingsCommand.Execute(null);
-                    WaitUntil(() => main.FindOpenDialogWindow("group-settings") is not null);
-                    var editor = main.FindOpenDialogWindow("group-settings")!;
-                    var settings = Child<GroupSettingsDialog>(editor);
-                    FlatShellChecks.Save(editor, output, "pop-edit.png");
-                    VerifyInvite(main, editor, (Button)settings.FindName("InviteButton"), b, output, "pop-editor");
+                    WaitUntil(() => main.GroupManagementSurface is not null);
+                    var editor = main.GroupManagementSurface!;
+                    PopupMotionChecks.WaitForRest(editor, editor.Card);
+                    FlatShellChecks.Save(pop, output, "pop-edit.png");
+                    VerifyInvite(main, pop, editor.InviteButton.IsVisible ? editor.InviteButton : editor.CompactInviteButton, b, output, "pop-editor");
                     editor.Close();
                     Drain();
                     Assert(main.WindowState == WindowState.Minimized && model.SelectedGroup == a, "invite activated main or switched group");
@@ -342,21 +345,27 @@ internal static partial class ChatWindowEditChecks
                 Assert(chatWindow.WindowState != WindowState.Minimized && chatWindow.IsVisible, "ChatWindow stays visible while MainWindow is minimized");
 
                 chatWindow.ViewModel.OpenGroupSettingsCommand.Execute(null);
-                WaitUntil(() => mainWindow.FindOpenDialogWindow("group-settings") is not null);
+                WaitUntil(() => mainWindow.GroupManagementSurface is not null);
                 Drain();
 
-                var dialog = mainWindow.FindOpenDialogWindow("group-settings")!;
+                var dialog = mainWindow.GroupManagementSurface!;
                 Assert(activateRequests == 0, $"pop-out settings must not raise ActivateRequested (got {activateRequests})");
                 Assert(mainWindow.WindowState == WindowState.Minimized, "MainWindow must stay minimized when editing from pop-out ChatWindow");
                 Assert(ReferenceEquals(vm.SelectedGroup, groupA), "MainWindow SelectedGroup must not be hijacked");
                 Assert(chatWindow.IsVisible && chatWindow.WindowState != WindowState.Minimized, "pop-out ChatWindow must stay visible and un-minimized");
                 Assert(ReferenceEquals(dialog.Owner, chatWindow), "GroupSettings dialog must be owned by the invoking pop-out ChatWindow");
-                Assert(dialog.ShowInTaskbar, "GroupSettings dialog must remain non-modal (ShowInTaskbar=true)");
+                Assert(Window.GetWindow(dialog) == chatWindow, "group management escaped the invoking chat");
                 Assert(ReferenceEquals(vm.GroupSettings.Group, groupB), "GroupSettings must load the pop-out ChatWindow's group");
+
+                vm.GroupSettings.Name = "分离窗口草稿";
+                mainWindow.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(mainWindow)!,
+                    Environment.TickCount, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+                Drain();
+                Assert(dialog.IsOpen && vm.GroupSettings.Name == "分离窗口草稿", "Esc in main discarded a different window's draft");
 
                 // Closing GroupSettings dialog cleans up without waking MainWindow or minimizing ChatWindow.
                 dialog.Close();
-                WaitUntil(() => mainWindow.FindOpenDialogWindow("group-settings") is null && !vm.IsGroupSettingsOpen);
+                WaitUntil(() => mainWindow.GroupManagementSurface is null && !vm.IsGroupSettingsOpen);
                 Drain();
                 Assert(chatWindow.IsVisible && chatWindow.WindowState != WindowState.Minimized, "pop-out ChatWindow stays visible after closing GroupSettings");
                 Assert(mainWindow.WindowState == WindowState.Minimized, "MainWindow stays minimized after closing GroupSettings owned by ChatWindow");
@@ -414,10 +423,10 @@ internal static partial class ChatWindowEditChecks
 
                 var settings = branchWindow.ViewModel.OpenGroupSettingsCommand;
                 settings.Execute(null);
-                WaitUntil(() => mainWindow.FindOpenDialogWindow("group-settings") is not null);
+                WaitUntil(() => mainWindow.GroupManagementSurface is not null);
                 Drain();
 
-                var dialog = mainWindow.FindOpenDialogWindow("group-settings")!;
+                var dialog = mainWindow.GroupManagementSurface!;
                 Assert(activateRequests == 0, $"branch settings must not raise ActivateRequested (got {activateRequests})");
                 Assert(ReferenceEquals(vm.SelectedGroup, groupA), "MainWindow SelectedGroup must stay on groupA");
                 Assert(branchWindow.IsVisible && branchWindow.WindowState != WindowState.Minimized, "branch ChatWindow must not be minimized");
@@ -426,28 +435,29 @@ internal static partial class ChatWindowEditChecks
 
                 settings.Execute(null);
                 Drain();
-                Assert(ReferenceEquals(mainWindow.FindOpenDialogWindow("group-settings"), dialog), "reopening settings reuses the open dialog");
+                Assert(ReferenceEquals(mainWindow.GroupManagementSurface, dialog), "reopening settings reuses the open dialog");
                 Assert(ReferenceEquals(dialog.Owner, branchWindow) && activateRequests == 0, "reopening settings keeps branchWindow Owner");
 
                 dialog.Close();
-                WaitUntil(() => mainWindow.FindOpenDialogWindow("group-settings") is null && !vm.IsGroupSettingsOpen);
+                WaitUntil(() => mainWindow.GroupManagementSurface is null && !vm.IsGroupSettingsOpen);
                 Drain();
 
                 // Opening GroupSettings from MainWindow afterward still uses MainWindow as Owner.
                 OpenSettingsFromRail(mainWindow, groupA);
-                WaitUntil(() => mainWindow.FindOpenDialogWindow("group-settings") is not null);
+                WaitUntil(() => mainWindow.GroupManagementSurface is not null);
                 Drain();
-                var mainDialog = mainWindow.FindOpenDialogWindow("group-settings")!;
+                var mainDialog = mainWindow.GroupManagementSurface!;
                 Assert(ReferenceEquals(mainDialog.Owner, mainWindow), "GroupSettings opened from MainWindow must still be owned by MainWindow");
                 Assert(ReferenceEquals(vm.GroupSettings.Group, groupA), "GroupSettings opened from MainWindow loads groupA");
 
                 settings.Execute(null);
                 Drain();
-                Assert(ReferenceEquals(mainDialog.Owner, branchWindow), "re-invoking from branchWindow re-parents open non-modal dialog to branchWindow");
-                Assert(branchWindow.IsVisible && branchWindow.WindowState != WindowState.Minimized, "branchWindow stays visible after re-parent");
+                Assert(ReferenceEquals(mainDialog.Owner, mainWindow) && ReferenceEquals(vm.GroupSettings.Group, groupA),
+                    "another window moved the popup or discarded its target");
+                Assert(branchWindow.IsVisible && branchWindow.WindowState != WindowState.Minimized, "branchWindow stays visible after re-invoking");
 
                 mainDialog.Close();
-                WaitUntil(() => mainWindow.FindOpenDialogWindow("group-settings") is null);
+                WaitUntil(() => mainWindow.GroupManagementSurface is null);
                 branchWindow.Close();
                 Drain();
             }

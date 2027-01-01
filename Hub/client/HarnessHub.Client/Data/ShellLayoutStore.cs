@@ -39,7 +39,11 @@ public sealed class ShellLayoutStore(string dataDirectory)
         [property: JsonPropertyName("friends_popup")] PopupBounds? FriendsPopup = null,
         [property: JsonPropertyName("branch_manager_popup")] PopupBounds? BranchManagerPopup = null,
         [property: JsonPropertyName("clone_friend_popup")] PopupBounds? CloneFriendPopup = null,
-        [property: JsonPropertyName("member_detail_popup")] PopupBounds? MemberDetailPopup = null);
+        [property: JsonPropertyName("member_detail_popup")] PopupBounds? MemberDetailPopup = null,
+        [property: JsonPropertyName("group_management_popup")] PopupBounds? GroupManagementPopup = null,
+        [property: JsonPropertyName("invite_friends_popup")] PopupBounds? InviteFriendsPopup = null,
+        [property: JsonPropertyName("invite_empty_popup")] PopupBounds? InviteEmptyPopup = null,
+        [property: JsonPropertyName("popup_pane_fractions")] IReadOnlyDictionary<string, double>? PopupPaneFractions = null);
 
     // Coordinates relative to the available area inside the main window, in DIP.
     public sealed record PopupBounds(double Left, double Top, double Width, double Height);
@@ -85,6 +89,17 @@ public sealed class ShellLayoutStore(string dataDirectory)
 
     public WindowBounds? ActivityWindow(Guid agentId) =>
         Current.ActivityWindows?.GetValueOrDefault(agentId.ToString("N"));
+
+    internal double? PopupPaneFraction(string key) =>
+        Current.PopupPaneFractions?.GetValueOrDefault(key) is > 0 and < 1 and var fraction ? fraction : null;
+
+    internal Task SavePopupPaneFractionAsync(string key, double? fraction) => UpdateAsync(preferences =>
+    {
+        var fractions = new Dictionary<string, double>(preferences.PopupPaneFractions ?? new Dictionary<string, double>());
+        if (fraction is > 0 and < 1) fractions[key] = fraction.Value;
+        else fractions.Remove(key);
+        return preferences with { PopupPaneFractions = fractions };
+    });
 
     internal Task SaveWindowSizeAsync(string key, double width, double height) => UpdateAsync(preferences =>
     {

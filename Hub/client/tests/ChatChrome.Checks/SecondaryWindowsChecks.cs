@@ -31,7 +31,7 @@ using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Telemetry;
 
-internal static class SecondaryWindowsChecks
+internal static partial class SecondaryWindowsChecks
 {
     public static void Run(string? screenshots)
     {
@@ -132,7 +132,7 @@ internal static class SecondaryWindowsChecks
         finally { handle.SetValue(hover, previous); }
     }
 
-    internal static void CheckCreateGroupDialog(string? screenshots)
+    private static (List<MemberViewModel> Friends, List<ConnectorView> Connectors) FriendChoices()
     {
         var friends = new List<MemberViewModel>();
         var connectors = new List<ConnectorView>();
@@ -156,10 +156,7 @@ internal static class SecondaryWindowsChecks
         Add("Astra", "Codex", "0.172.0", "#8069A4", "Studio-PC", "/home/demo/workspace");
         Add("小海螺", "MiniMax", "0.8.2", "#B58049", "Dev-Box", "/srv/projects");
         Add("Nova", "Antigravity", "1.5.18", "#5975AD", "Studio-PC", "/home/demo/web");
-        var codex = friends[0];
-        var gemini = friends[1];
         var codexConnector = connectors[0];
-        var geminiConnector = connectors[1];
         connectors.Add(codexConnector with
         {
             ConnectorId = Guid.NewGuid(), ReceiverPathKind = "windows", ReceiverDefaultWorkspace = @"D:\Projects",
@@ -167,6 +164,16 @@ internal static class SecondaryWindowsChecks
         });
         connectors.Add(codexConnector with { ConnectorId = Guid.NewGuid(), DisplayName = "Dev-Box" });
 
+        return (friends, connectors);
+    }
+
+    internal static void CheckCreateGroupDialog(string? screenshots)
+    {
+        var (friends, connectors) = FriendChoices();
+        var codex = friends[0];
+        var gemini = friends[1];
+        var codexConnector = connectors[0];
+        var geminiConnector = connectors[1];
         var shell = CreateShell(connectors, friends.ToArray());
         var host = new MainWindow(shell) { ShowActivated = false, ShowInTaskbar = false, Width = 1270, Height = 806 };
         host.Show();
@@ -1393,17 +1400,13 @@ internal static class SecondaryWindowsChecks
         // 2. GroupSettingsDialog
         shell.OpenGroupSettingsCommand.Execute(null);
         var groupView = new GroupSettingsDialog();
-        var groupHost = new DialogHostWindow(null, "编辑群信息", groupView, shell, 480, 600, 400, 420)
-        {
-            ShowActivated = false,
-            ShowInTaskbar = false
-        };
+        var groupHost = new Window { Width = 1040, Height = 720, Content = new Grid(), ShowActivated = false, ShowInTaskbar = false };
         groupHost.Show();
+        groupView.Open(groupHost, shell);
         try
         {
             Drain();
-            AssertCaption(groupHost, "编辑群信息", "Edit");
-            Assert(!ContainsExactText(groupView, "编辑群信息"), "GroupSettings repeats its title inside the form");
+            Assert(groupView.IsOpen && ContainsExactText(groupView, "群管理"), "group management title missing");
             Assert(((TextBox)groupView.FindName("NameBox")).IsVisible && ((ComboBox)groupView.FindName("IdleClosePicker")).IsVisible,
                 "GroupSettingsDialog NameBox or IdleClosePicker not visible");
             Save(groupHost, screenshots, "group-settings-light.png");
@@ -1411,7 +1414,7 @@ internal static class SecondaryWindowsChecks
         finally
         {
             shell.CloseGroupSettingsCommand.Execute(null);
-            groupHost.ForceClose();
+            groupHost.Close();
             Drain();
         }
 
@@ -1629,7 +1632,7 @@ internal static class SecondaryWindowsChecks
 
     private static MainWindowViewModel CreateShell(params MemberViewModel[] friends) => CreateShell([], friends);
 
-    private static MainWindowViewModel CreateShell(IReadOnlyList<ConnectorView> connectors, params MemberViewModel[] friends)
+    private static MainWindowViewModel CreateShell(IReadOnlyList<ConnectorView> connectors, MemberViewModel[] friends, string? dataDir = null)
     {
         var team = new TeamView { TeamId = Guid.NewGuid(), Name = "Demo", CreatedAt = DateTimeOffset.UtcNow };
         var admin = ContextMenuServiceProxy.Make<IAdminService>((method, _) => method.Name switch
@@ -1657,7 +1660,7 @@ internal static class SecondaryWindowsChecks
             ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
             admin,
             ContextMenuServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
-            new AvatarStore(Path.GetTempPath()));
+            new AvatarStore(dataDir ?? Path.GetTempPath()));
         if (friends.Length > 0)
         {
             typeof(MainWindowViewModel).GetField("teamFriends", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(shell, friends);

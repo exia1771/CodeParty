@@ -85,7 +85,7 @@ internal sealed class PopupCardPlacement
         }
     }
 
-    private void Restore()
+    internal void Restore()
     {
         var saved = layout.Load();
         preferred = saved is { Width: > 0, Height: > 0 } && double.IsFinite(saved.Left) && double.IsFinite(saved.Top)

@@ -169,25 +169,27 @@ public static class MemberMenu
         AutomationProperties.SetHelpText(item, reason ?? string.Empty);
         item.Click += (_, _) =>
         {
-            if (branches != group.Branches || branches.ViewedBranchId != source || !branches.CanStartSideQuestion) return;
-            if (target is null || group.FindCurrentMember(target) is not { } current) return;
             var chat = ResolveChatView(menu.PlacementTarget);
             var hostWindow = chat is null ? null : Window.GetWindow(chat);
-            if (hostWindow is MainWindow { DataContext: MainWindowViewModel main } && !group.IsBranchView && !chat!.IsObserving(group))
-                main.OpenConversation(group);
-            if (hostWindow is not null && chat?.IsObserving(group) == true)
+            void Start()
             {
-                Chat.ConversationBranchesWindow.CloseFor(branches, hostWindow);
-                if (menu.PlacementTarget is DependencyObject anchor && Window.GetWindow(anchor) is Shell.GroupDetailWindow details)
-                    details.Close();
+                if (branches != group.Branches || branches.ViewedBranchId != source || !branches.CanStartSideQuestion) return;
+                if (target is null || group.FindCurrentMember(target) is not { } current) return;
+                if (hostWindow is MainWindow { DataContext: MainWindowViewModel main } && !group.IsBranchView && !chat!.IsObserving(group))
+                    main.OpenConversation(group);
+                if (hostWindow is not null && chat?.IsObserving(group) == true)
+                    Chat.ConversationBranchesWindow.CloseFor(branches, hostWindow);
+                group.StartSideQuestion(current, source, sourceMessageId);
+                if (chat?.IsObserving(group) == true)
+                {
+                    if (chat.DataContext is IChatHost host) host.HideMembersTile();
+                    hostWindow?.Activate();
+                    chat.FocusComposer();
+                }
             }
-            group.StartSideQuestion(current, source, sourceMessageId);
-            if (chat?.IsObserving(group) == true)
-            {
-                if (chat.DataContext is IChatHost host) host.HideMembersTile();
-                hostWindow?.Activate();
-                chat.FocusComposer();
-            }
+
+            if (ManagementFor(menu.PlacementTarget) is { } settings) settings.RequestClose(Start);
+            else Start();
         };
         menu.Items.Add(item);
     }
@@ -239,9 +241,19 @@ public static class MemberMenu
             || ReferenceEquals(item.Member, current));
     }
 
+    private static Shell.GroupSettingsDialog? ManagementFor(DependencyObject? target) =>
+        target is not null && Window.GetWindow(target) is { } owner
+        && Shell.PopupSurface.Find<Shell.GroupSettingsDialog>(owner) is { } settings && settings.IsAncestorOf(target)
+            ? settings : null;
+
     internal static Func<bool>? CaptureHostScope(DependencyObject? target, GroupViewModel group)
     {
         if (target is null) return null;
+        if (ManagementFor(target) is { DataContext: MainWindowViewModel main } settings)
+        {
+            var key = main.GroupSettings.Key;
+            return () => settings.IsOpen && main.GroupSettings.Key == key && main.GroupSettings.Conversation == group;
+        }
         for (var current = target; current is not null;
              current = VisualTreeHelper.GetParent(current) ?? LogicalTreeHelper.GetParent(current))
         {

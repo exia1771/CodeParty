@@ -606,7 +606,7 @@ public sealed class InviteFriendsViewModel : FormViewModel
                 continue;
             }
 
-            var choice = new FriendChoice(friend);
+            var choice = new FriendChoice(friend) { RememberWorkspaces = true };
             choice.SetConnectors(available, localDeviceFingerprint, supportsAbsoluteDirectoryBrowse);
             if (!string.IsNullOrWhiteSpace(defaultLocalFolder))
             {

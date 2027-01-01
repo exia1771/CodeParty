@@ -7,7 +7,7 @@ using HarnessHub.Contracts.Branches;
 namespace HarnessHub.Client.ViewModels;
 
 /// <summary>
-/// Hover metadata for <see cref="GroupViewModel"/>: retains lazy member lists for <c>GroupDetailWindow</c>
+/// Hover metadata for <see cref="GroupViewModel"/>: retains lazy member lists for the group management popup
 /// (<see cref="DetailMembers"/> / <see cref="RailTipSummary"/>) and supplies the rail avatar hover card's
 /// recent-branches quick switcher (<see cref="RailTipBranches"/>, at most 5 sorted by last activity).
 /// </summary>
@@ -24,6 +24,7 @@ public sealed partial class GroupViewModel
 
     private IReadOnlyList<MemberViewModel>? railTipRead;
     private DateTimeOffset? railTipReadAt;
+    private int railTipReadVersion;
     private bool railTipLoading;
     private bool railTipFailed;
 
@@ -42,7 +43,7 @@ public sealed partial class GroupViewModel
     /// <summary>Busy friends first, at most <see cref="RailTipLimit"/>.</summary>
     public IReadOnlyList<MemberViewModel> RailTipMembers => RailTipSource.OrderBy(member => member.Presence).Take(RailTipLimit).ToArray();
 
-    /// <summary>Every friend in the group, busy first, for the group detail window (2026-11-07).</summary>
+    /// <summary>Every friend in the group, busy first, for group management.</summary>
     public IReadOnlyList<MemberViewModel> DetailMembers => RailTipSource.OrderBy(member => member.Presence).ToArray();
 
     public string? RailTipMoreText => RailTipSource.Count > RailTipLimit ? Loc.F("Shell.0025", RailTipSource.Count - RailTipLimit) : null;
@@ -72,14 +73,18 @@ public sealed partial class GroupViewModel
     internal bool NeedsRailTipRead(DateTimeOffset now) =>
         !IsDirect && Members.Count == 0 && !railTipLoading && (railTipReadAt is not { } at || now - at >= RailTipFreshFor);
 
-    internal void BeginRailTipRead()
+    internal int BeginRailTipRead()
     {
+        var version = ++railTipReadVersion;
         railTipLoading = true;
         RaiseRailTip();
+        return version;
     }
 
-    internal void CompleteRailTipRead(IReadOnlyList<MemberViewModel>? read, DateTimeOffset now)
+    internal void CompleteRailTipRead(IReadOnlyList<MemberViewModel>? read, DateTimeOffset now, int? version = null)
     {
+        if (version is { } expected && expected != railTipReadVersion) return;
+        railTipReadVersion++;
         railTipLoading = false;
         railTipFailed = read is null;
         if (read is not null)

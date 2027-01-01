@@ -2077,23 +2077,20 @@ internal static class FriendReceiversChecks
             shell.Groups.Add(other);
             shell.OpenGroupSettingsCommand.Execute(group);
             Drain();
-            var editHost = mainWindow.OwnedWindows.OfType<DialogHostWindow>().Single(w => w.Title == "编辑群信息");
-            Assert(editHost.IsVisible && editHost.ShowInTaskbar && !ComponentDispatcher.IsThreadModal,
-                "group editor is not a minimizable independent form");
+            var editHost = mainWindow.GroupManagementSurface!;
+            Assert(editHost.IsVisible && editHost.Owner == mainWindow && !ComponentDispatcher.IsThreadModal,
+                "group management escaped its owner");
             var editKey = shell.GroupSettings.Key;
             shell.GroupSettings.Name = "仍是原群草稿";
             shell.SelectedGroup = other;
-            editHost.WindowState = WindowState.Minimized;
             shell.OpenGroupSettingsCommand.Execute(other);
             Drain();
             Assert(ReferenceEquals(shell.GroupSettings.Group, group) && shell.GroupSettings.Name == "仍是原群草稿"
-                && shell.GroupSettings.Key == editKey && editHost.WindowState == WindowState.Normal,
-                "switching chats or reopening a minimized editor retargeted/reset its draft");
-            var editView = FindVisualChild<GroupSettingsDialog>(editHost)!;
-            var deleteButton = FindVisualChild<Button>(editView, button => Equals(button.Content, "删除群聊"));
-            Assert(deleteButton is not null && ReferenceEquals(deleteButton.CommandParameter, group),
+                && shell.GroupSettings.Key == editKey && editHost == mainWindow.GroupManagementSurface,
+                "switching chats or reopening the editor retargeted/reset its draft");
+            Assert(ReferenceEquals(editHost.DeleteButton.CommandParameter, group),
                 "group editor Delete command must target its pinned group, not the selected chat");
-            SendEscape(editHost);
+            editHost.Close();
             Drain();
 
             // Discovery is now a main-window surface and reopening it preserves the credential draft.
@@ -2152,6 +2149,9 @@ internal static class FriendReceiversChecks
             Drain();
 
             // DeleteConfirm opens modally (ShowDialog) and closes cleanly via Close() (title-bar X path) without re-entrant Close().
+            shell.OpenGroupSettingsCommand.Execute(group);
+            Drain();
+            shell.GroupSettings.Name = "取消删除后保留";
             Exception? deleteCheckError = null;
             var deleteModalVerified = false;
             mainWindow.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
@@ -2183,6 +2183,8 @@ internal static class FriendReceiversChecks
 
             Assert(deleteModalVerified && !shell.IsDeleteConfirmOpen && !ComponentDispatcher.IsThreadModal,
                 "DeleteConfirm modal dialog did not verify or exit cleanly after Close()");
+            Assert(mainWindow.GroupManagementSurface is { IsOpen: true } && shell.GroupSettings.Name == "取消删除后保留",
+                "canceling delete lost the group management draft");
         }
         finally
         {

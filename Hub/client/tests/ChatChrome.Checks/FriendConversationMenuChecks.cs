@@ -61,15 +61,15 @@ internal static class FriendConversationMenuChecks
         {
             WithMenu(rail, groupEntry, menu =>
             {
-                Assert(VisibleItemOrNull(menu, "编辑群信息") is { IsEnabled: true }, "group entry lost 编辑群信息");
+                Assert(VisibleItemOrNull(menu, "群管理") is { IsEnabled: true }, "group entry lost 群管理");
                 Assert(VisibleItemOrNull(menu, "删除群聊") is { IsEnabled: true }, "group entry lost 删除群聊");
                 Assert(VisibleItemOrNull(menu, "编辑好友资料") is null, "group entry offered friend editing");
-                Assert(VisibleItemOrNull(menu, "查看详情") is { IsEnabled: true }, "group entry lost 查看详情");
+                Assert(VisibleItemOrNull(menu, "查看详情") is null, "group entry still duplicates 群管理");
             });
 
             WithMenu(rail, friendEntry, menu =>
             {
-                Assert(VisibleItemOrNull(menu, "编辑群信息") is null, "friend entry offered group editing");
+                Assert(VisibleItemOrNull(menu, "群管理") is null, "friend entry offered group editing");
                 Assert(VisibleItemOrNull(menu, "编辑好友资料") is null, "friend entry offered global editing");
                 Assert(VisibleItemOrNull(menu, "删除好友") is null, "rail menu offered global deletion");
                 Assert(VisibleItemOrNull(menu, "置顶会话") is { IsEnabled: true }, "friend entry lost 置顶会话");

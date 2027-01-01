@@ -466,10 +466,10 @@ internal static class RailAvatarChecks
             Assert(groupName.FontSize >= 12 && groupName.FontSize <= 13, $"avatar name font is {groupName.FontSize}, expected 12–13");
             Assert(groupItem.ActualHeight >= 80, $"avatar row is {groupItem.ActualHeight} high, expected a readable two-line row");
             var newBranch = Descendants<Button>(details).Single(button => button.IsVisible && AutomationProperties.GetName(button) == "新建会话");
-            var editGroup = Descendants<Button>(details).Single(button => AutomationProperties.GetName(button) == "编辑群信息");
+            var editGroup = Descendants<Button>(details).Single(button => AutomationProperties.GetName(button) == "群管理");
             Assert(newBranch.IsVisible, "the details title lost 新建会话");
             Assert(Bounds(newBranch, details).Left >= Bounds(editGroup, details).Right - 1,
-                "新建会话 is not to the right of 编辑群信息");
+                "新建会话 is not to the right of 群管理");
             Assert(Descendants<TextBlock>(details).All(text => text.Text != "查看资料"), "the obsolete 查看资料 row is still present");
             Save(host, output, "rail-avatars.png");
             foreach (var palette in new[] { "Dark", "HighContrast" })
@@ -1374,18 +1374,17 @@ internal static class RailAvatarChecks
         ((ObservableCollection<GroupViewModel>)shell.Groups).Add(closed);
         Prepare(shell, closed);
         WaitFor(() => closed.RailTipMembers.Count > 0);
-        Assert(calls == 1 && closed.RailTipSummary == "2 位好友", "lazy member read did not populate GroupDetailWindow metadata");
+        Assert(calls == 1 && closed.RailTipSummary == "2 位好友", "lazy member read did not populate GroupManagement metadata");
         Prepare(shell, closed);
         Drain();
         Assert(calls == 1, "a fresh lazy member read re-read too soon");
-        var detailWindow = new GroupDetailWindow(closed, shell, owner: null) { ShowInTaskbar = false, ShowActivated = false };
-        detailWindow.Show();
+        var (detailWindow, management) = OpenManagement(shell, closed);
         try
         {
             Drain();
-            var detailTexts = Visible(detailWindow);
+            var detailTexts = Visible(management);
             Assert(detailTexts.Contains("固定读到的甲") && !detailTexts.Contains("固定临时克隆") && closed.DetailMembers.Count == 2,
-                "GroupDetailWindow leaked temporary clone or lost lazy members");
+                "GroupManagement leaked temporary clone or lost lazy members");
             Save(detailWindow, output, "group-detail-lazy-members.png");
         }
         finally { detailWindow.Close(); shell.Shutdown(); Drain(); }
@@ -1435,23 +1434,18 @@ internal static class RailAvatarChecks
 
         WithMenu(rail, groupEntry, menu =>
         {
-            var detail = VisibleItem(menu, "查看详情");
-            GroupViewModel? requested = null;
-            shell.GroupDetailRequested += group => requested = group;
-            Assert(detail.IsEnabled, "group entry lost 查看详情");
-            Invoke(detail);
-            Assert(ReferenceEquals(requested, other) && ReferenceEquals(shell.SelectedGroup, shown), "group 查看详情 opened the wrong group or switched the chat");
-            var edit = VisibleItem(menu, "编辑群信息");
+            Assert(VisibleItemOrNull(menu, "查看详情") is null, "group entry duplicates the management popup");
+            var edit = VisibleItem(menu, "群管理");
             Invoke(edit);
             Assert(shell.IsGroupSettingsOpen && shell.GroupSettings.Name == "固定右键群" && ReferenceEquals(shell.SelectedGroup, shown),
-                "编辑群信息 edited the shown group or switched the chat");
+                "群管理 edited the shown group or switched the chat");
             Assert(VisibleItemOrNull(menu, "编辑好友资料") is null, "a group entry offered 编辑好友资料");
         });
         shell.CloseGroupSettingsCommand.Execute(null);
 
         WithMenu(rail, friendEntry, menu =>
         {
-            Assert(VisibleItemOrNull(menu, "编辑群信息") is null, "a friend entry offered 编辑群信息");
+            Assert(VisibleItemOrNull(menu, "群管理") is null, "a friend entry offered 群管理");
             Assert(VisibleItemOrNull(menu, "编辑好友资料") is null && VisibleItemOrNull(menu, "删除好友") is null,
                 "friend menu offered global profile management");
             var hide = VisibleItem(menu, "隐藏会话（保留历史）");
@@ -1462,7 +1456,7 @@ internal static class RailAvatarChecks
         });
         shell.CloseMemberCommand.Execute(null);
         CheckDetailHeader(shell, friend, output);
-        CheckGroupDetailWindow(shell, other, output);
+        CheckGroupManagement(shell, other, output);
     }
 
     /// <summary>The rail opens the read-only friend profile without switching the chat.</summary>
@@ -1538,20 +1532,29 @@ internal static class RailAvatarChecks
         finally { window.Close(); Drain(); }
     }
 
-    private static void CheckGroupDetailWindow(MainWindowViewModel shell, GroupViewModel unopened, string? output)
+    private static (Window, GroupSettingsDialog) OpenManagement(MainWindowViewModel shell, GroupViewModel group)
+    {
+        shell.OpenGroupSettingsCommand.Execute(group);
+        var owner = new Window { Width = 1080, Height = 720, ShowInTaskbar = false, ShowActivated = false, Content = new Grid() };
+        owner.Show();
+        var popup = new GroupSettingsDialog();
+        popup.Open(owner, shell);
+        return (owner, popup);
+    }
+
+    private static void CheckGroupManagement(MainWindowViewModel shell, GroupViewModel unopened, string? output)
     {
         var friends = Enumerable.Range(1, 10).Select(index => Member($"固定群友{index:00}", index == 3 ? Presence.Working : Presence.Idle, index == 3 ? "正在写测试" : "")).ToArray();
         var group = new GroupViewModel("固定详情群", "群聊", Palette, friends, new Channel()) { ProjectId = Guid.NewGuid(), TeamId = Guid.NewGuid() };
-        var window = new GroupDetailWindow(group, shell, null) { ShowActivated = false };
-        window.Show();
+        var (window, management) = OpenManagement(shell, group);
         try
         {
             Drain();
-            var texts = Visible(window);
+            var texts = Visible(management);
             var names = texts.Where(text => text.StartsWith("固定群友", StringComparison.Ordinal)).ToArray();
-            Assert(texts.Contains("固定详情群") && texts.Contains("群聊 · 10 位好友 · 1 位在忙") && names.Length == 10,
+            Assert(management.NameBox.Text == "固定详情群" && management.MemberCount.Text == "10" && names.Length == 10,
                 "group detail window lost its name, count or friend list");
-            Save((FrameworkElement)window.Content, output, "group-detail-window.png");
+            Save(window, output, "group-management.png");
         }
         finally { window.Close(); Drain(); }
     }

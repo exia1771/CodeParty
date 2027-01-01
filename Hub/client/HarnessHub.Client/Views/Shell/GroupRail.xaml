@@ -212,7 +212,7 @@
         </Style>
 
         <ContextMenu x:Key="RailEntryMenu" x:Shared="False">
-            <MenuItem Header="{loc:T Shell.0122}"
+            <MenuItem Header="{loc:T Group.ManagementTitle}"
                       Command="{Binding PlacementTarget.Tag.OpenGroupSettingsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                       CommandParameter="{Binding PlacementTarget.DataContext.Group, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
                 <MenuItem.Style>
@@ -276,21 +276,7 @@
                     </Style>
                 </MenuItem.Style>
             </MenuItem>
-            <Separator Visibility="{Binding PlacementTarget.DataContext.Conversation, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource VisibleWhen}}" />
-            <MenuItem Header="{loc:T Member.0564}"
-                      Command="{Binding PlacementTarget.Tag.OpenGroupDetailCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                      CommandParameter="{Binding PlacementTarget.DataContext.Group, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
-                <MenuItem.Style>
-                    <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
-                        <Setter Property="Visibility" Value="Collapsed" />
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding PlacementTarget.DataContext.IsGroup, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Value="True">
-                                <Setter Property="Visibility" Value="Visible" />
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </MenuItem.Style>
-            </MenuItem>
+            <Separator Visibility="{Binding PlacementTarget.DataContext.HasDirectConversation, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource VisibleWhen}}" />
             <MenuItem Header="{loc:T Member.0564}"
                       Command="{Binding PlacementTarget.Tag.OpenContextDetailCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                       CommandParameter="{Binding PlacementTarget.DataContext.Friend, RelativeSource={RelativeSource AncestorType=ContextMenu}}">

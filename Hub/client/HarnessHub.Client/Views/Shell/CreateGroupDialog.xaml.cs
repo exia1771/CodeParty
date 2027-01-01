@@ -30,6 +30,7 @@ public partial class CreateGroupDialog : UserControl
         new Thickness(10, 36, 10, 10));
 
     private readonly PopupCardPlacement placement;
+    private readonly PopupPaneSplit paneSplit;
     private CreateGroupViewModel? observedForm;
     private bool compact;
     private bool choosing;
@@ -38,6 +39,8 @@ public partial class CreateGroupDialog : UserControl
     public CreateGroupDialog()
     {
         InitializeComponent();
+        paneSplit = new PopupPaneSplit(Panes, "create_group", .35, 224, 396);
+        FormPane.SizeChanged += (_, _) => UpdateFormSpacing();
         Motion.AttachDialog(ConfirmPanel, ConfirmDialog);
         ((CollectionViewSource)Resources["Selected"]).LiveFilteringProperties.Add(nameof(FriendChoice.IsSelected));
         placement = new PopupCardPlacement(this, Workspace, Card, CardLayout, LeftMove, RightMove);
@@ -81,8 +84,7 @@ public partial class CreateGroupDialog : UserControl
     {
         var list = !compact || choosing;
         var details = !compact || !choosing;
-        RosterColumn.Width = list ? new GridLength(35, GridUnitType.Star) : new GridLength(0);
-        FormColumn.Width = details ? new GridLength(65, GridUnitType.Star) : new GridLength(0);
+        paneSplit.Apply(list, details);
         RosterPane.Visibility = list ? Visibility.Visible : Visibility.Collapsed;
         FormPane.Visibility = details ? Visibility.Visible : Visibility.Collapsed;
         if (IsLoaded && Keyboard.FocusedElement is UIElement { IsVisible: false } target && IsAncestorOf(target))
@@ -90,15 +92,20 @@ public partial class CreateGroupDialog : UserControl
         Details.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         CompactGlyph.Visibility = CompactTitle.Visibility = ChooseButton.Visibility = DoneChoosing.Visibility =
             compact ? Visibility.Visible : Visibility.Collapsed;
-        var pad = Panes.ActualWidth < 830 ? 16 : 26;
-        HeadingBar.Margin = new Thickness(pad, 0, pad - 5, 0);
-        Body.Margin = new Thickness(pad, compact ? 14 : 22, pad, 20);
+        UpdateFormSpacing();
         Grid.SetColumnSpan(NameField, compact ? 2 : 1);
         Grid.SetColumnSpan(FolderField, compact ? 2 : 1);
         Grid.SetColumn(FolderField, compact ? 0 : 1);
         Grid.SetRow(FolderField, compact ? 1 : 0);
         NameField.Margin = compact ? default : new Thickness(0, 0, 8, 0);
         FolderField.Margin = compact ? new Thickness(0, 12, 0, 0) : new Thickness(8, 0, 0, 0);
+    }
+
+    private void UpdateFormSpacing()
+    {
+        var pad = compact || FormPane.ActualWidth < 540 ? 16 : 26;
+        HeadingBar.Margin = new Thickness(pad, 0, pad - 5, 0);
+        Body.Margin = new Thickness(pad, compact ? 14 : 22, pad, 20);
     }
 
     public void FocusFirst()
@@ -112,7 +119,7 @@ public partial class CreateGroupDialog : UserControl
 
     internal void Escape()
     {
-        if (placement.TryCancel()) return;
+        if (paneSplit.TryCancel() || placement.TryCancel()) return;
         if (Form is not { IsBusy: false } form) return;
         if (form.HasPendingOutsideRootConfirmation) form.ClearOutsideRootConfirmation();
         else if (SearchFrame.IsVisible) EndSearch();
@@ -226,29 +233,7 @@ public partial class CreateGroupDialog : UserControl
         foreach (var row in rows) row.IsSelected = select;
     }
 
-    private void OnChoose(object sender, RoutedEventArgs e)
-    {
-        if (sender is not CheckBox { DataContext: FriendChoice { IsSelected: true } row }) return;
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
-        {
-            if (WorkspaceList.ItemContainerGenerator.ContainerFromItem(row) is FrameworkElement current && current.IsVisible)
-                current.BringIntoView();
-        });
-    }
-
     private void OnResetFolder(object sender, RoutedEventArgs e) => DefaultFolderBox.Clear();
-
-    private void OnResetWorkspace(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { DataContext: FriendChoice row }) row.ResetWorkspace();
-    }
-
-    private void OnDeviceLabelLoaded(object sender, RoutedEventArgs e)
-    {
-        // The flyout includes the connector ID to disambiguate two installations on one host.
-        if (sender is TextBlock label)
-            label.Visibility = ItemsControl.ContainerFromElement(null, label) is ComboBoxItem ? Visibility.Visible : Visibility.Collapsed;
-    }
 
     private void OnBrowseFolder(object sender, RoutedEventArgs eventArgs)
     {
@@ -266,47 +251,6 @@ public partial class CreateGroupDialog : UserControl
         if (dialog.ShowDialog(Window.GetWindow(this)) == true)
         {
             form.Folder = dialog.FolderName;
-        }
-    }
-
-    private void OnBrowseMemberWorkspace(object sender, RoutedEventArgs eventArgs)
-    {
-        if (sender is not FrameworkElement { DataContext: FriendChoice { CanBrowseWorkspace: true, SelectedConnector: { } connector } choice })
-        {
-            return;
-        }
-
-        if (connector.IsLocalWindows)
-        {
-            var dialog = new OpenFolderDialog { Title = Loc.F("Shell.0173", choice.Friend.Name), Multiselect = false };
-            if (!string.IsNullOrWhiteSpace(choice.WorkspacePath) && Directory.Exists(choice.WorkspacePath))
-            {
-                dialog.InitialDirectory = choice.WorkspacePath;
-            }
-            else if (!string.IsNullOrWhiteSpace(connector.DefaultWorkspace) && Directory.Exists(connector.DefaultWorkspace))
-            {
-                dialog.InitialDirectory = connector.DefaultWorkspace;
-            }
-
-            if (dialog.ShowDialog(Window.GetWindow(this)) == true)
-            {
-                choice.WorkspacePath = dialog.FolderName;
-            }
-
-            return;
-        }
-
-        if (DataContext is not MainWindowViewModel main)
-        {
-            return;
-        }
-
-        var picker = main.CreateRemoteDirectoryPicker(connector, choice.WorkspacePath);
-        var window = new RemoteDirectoryPickerWindow(Window.GetWindow(this), picker);
-        if (window.ShowDialog() == true && !string.IsNullOrWhiteSpace(window.SelectedPath)
-            && choice.SelectedConnector == connector && main.CreateGroup.Choices.Contains(choice))
-        {
-            choice.ApplyRemotePickedWorkspace(connector.ConnectorId, window.SelectedPath);
         }
     }
 }

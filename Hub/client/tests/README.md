@@ -18,9 +18,9 @@
 
 使用 `--live-activity-perf --wheel --frame-trace` 将采样延长到 20 秒。测试结束后输出每帧的性能计数器时间戳、累计 GC 暂停时间（100 纳秒为单位）、UI 线程累计分配字节数、虚拟行清理次数、布局次数、最长调度操作的耗时与优先级、最长调度间隔和调度耗时总和。时间戳和调度耗时按 `frequency` 换算成秒。`batch` 依次记录更新开始、成员更新完成、工具更新完成的时间戳。`reverse_dip` 记录向上滚动时累计的反向位移。加 `--quiet` 时，成员和工具只在预热阶段更新一次。`--snapshot-refresh-only` 单独验证当前轮次优先、历史详情分批复查、重同步和历史游标。
 
-使用 `ChatChrome.Checks -- --shell-render-perf` 在主窗口的 37 个会话之间往返滚动侧栏，`--friends` 在好友页滚动侧栏，`--details` 在群详情窗口滚动成员列表。测试通过合成服务每 200 毫秒同时更新 12 个成员的状态、上下文和账号配额，沿用实际的 ProjectConnection 刷新路径。预热 8 批后采集 75 批，`--short` 改为 20 批。对比 `moving_fps`、`dip`、`over25`、`over33` 和 `input_p95_ms`。帧率按滚动位置变化的 WPF 渲染回调计，输入耗时从请求刷新到输入优先级回调执行，均不代表显示器扫描时间。加 `--details --verify` 检查稳定列表、排序和移除，单独运行 `--work-updates-only` 验证工作计划复用和隐藏计划时的文件磁贴。
+使用 `ChatChrome.Checks -- --shell-render-perf` 在主窗口的 37 个会话之间往返滚动侧栏，`--friends` 在好友页滚动侧栏，`--details` 在群管理弹窗滚动成员列表。测试通过合成服务每 200 毫秒同时更新 12 个成员的状态、上下文和账号配额，沿用实际的 ProjectConnection 刷新路径。预热 8 批后采集 75 批，`--short` 改为 20 批。对比 `moving_fps`、`dip`、`over25`、`over33` 和 `input_p95_ms`。帧率按滚动位置变化的 WPF 渲染回调计，输入耗时从请求刷新到输入优先级回调执行，均不代表显示器扫描时间。加 `--details --verify` 检查稳定列表、排序和移除，单独运行 `--work-updates-only` 验证工作计划复用和隐藏计划时的文件磁贴。
 
-会话顶栏与群设置检查使用 `ChatChrome.Checks`。运行 `--chat-window-edit-only` 验证从会话列表右键打开群设置、独立窗口的成员列表和对话框焦点。运行 `--side-question-only` 验证主输入框旁问、原草稿隔离、确认后开窗、超时重试、克隆定向、顶栏和气泡入口、双栏切换与窄窗。用 `--staged-attachment-send-only` 检查旁问附件取消与提交重放。
+会话顶栏与群管理检查使用 `ChatChrome.Checks`。运行 `--chat-window-edit-only` 验证从会话列表打开群管理，以及主窗口和独立聊天窗的成员列表加号、邀请目标与焦点恢复。运行 `--side-question-only` 验证主输入框旁问、原草稿隔离、确认后开窗、超时重试、克隆定向、顶栏和气泡入口、双栏切换与窄窗。用 `--staged-attachment-send-only` 检查旁问附件取消与提交重放。
 
 成员菜单用 `--friend-menu-only` 核对查看成员活动的开关与定位、编辑入口收敛，以及只有好友与发现能发起全局删除。用 `--member-sessions-only` 检查重开原生会话与仅支持恢复的兼容路径。用 `--friend-receivers-only` 验证编辑好友里的当前会话接收端、目录选择、锁定只读和跨会话隔离。
 
@@ -41,6 +41,8 @@
 在 Windows 运行 `ChatChrome.Checks -- --member-detail-only`，验证「全部成员」与消息头像共用详情弹窗、拖动与缩放后跨入口恢复位置和大小、活动区复用、任务和工具浮层及 Esc 焦点。加 `--screenshots <绝对目录>` 可导出合成数据的弹窗和任务列表。
 
 头像详情轮次用 `ChatChrome.Checks -- --member-turn-history-only` 验证真实弹层、分页展开、部分统计、切换好友与分支、清除历史、失败重读和旧服务回退。加 `--screenshots <绝对目录>` 导出合成数据的折叠、展开及中英文弹层截图。`--receiver-cost-only` 另验最近一轮与实时数据的区分和金额格式。
+
+群管理和邀请使用 `ChatChrome.Checks -- --group-management-only` 检查成员搜索、接收端筛选、根外确认、空列表刷新、草稿保留和分栏记忆。群管理、邀请、新建会话、好友与发现、会话分支、克隆好友共用 `PopupPaneSplit`，分别保存左栏比例。拖动分隔线或聚焦后按左右方向键调整，按 Esc 取消拖动，双击恢复默认比例。缩成单栏不改写偏好。
 
 新建会话使用 `ChatChrome.Checks -- --create-popup-only` 从主窗打开，检查双栏与窄窗、好友筛选、工作区草稿、根外确认、拖动和八向拉伸、位置尺寸恢复。该用例也会模拟耗时的首次布局，验证弹窗从首帧开始淡入、只缩放卡片、快速关闭后重播，以及中途开启减少动态效果时立即归位。用 `--remote-picker-only` 检查路径补全、键盘导航、输入防抖、过期结果、拒绝访问及旧接收端兼容。两组均使用合成数据，可加 `--screenshots <绝对目录>` 导出截图。
 

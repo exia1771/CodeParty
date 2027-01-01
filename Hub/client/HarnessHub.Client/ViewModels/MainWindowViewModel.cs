@@ -423,23 +423,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                 OnPropertyChanged(nameof(IsGroupSettingsOpen));
                 return;
             }
-            if (!GroupSettings.IsBusy && (parameter as GroupViewModel ?? SelectedGroup) is { } target)
+            if (!GroupSettings.IsBusy && !GroupSettings.IsImporting && (parameter as GroupViewModel ?? SelectedGroup) is { IsDirect: false } target)
             {
-                groupSettingsScope = CaptureDialogScope(target.BranchViewSource ?? target);
+                var listed = target.BranchViewSource ?? target;
+                groupSettingsScope = CaptureDialogScope(listed);
+                PrepareRailTip(listed);
                 GroupSettings.Load(target);
                 IsGroupSettingsOpen = true;
             }
-        }, parameter => (parameter as GroupViewModel ?? SelectedGroup) is { ProjectId: not null, IsDirect: false });
-        // Rail context menu "查看详情" on a group (2026-11-07 user: “群的右键查看详情还是加上吧，显示群名称，加入的好友啥的”):
-        // the shell opens a small window for that group; the chat stays where it is.
-        OpenGroupDetailCommand = new RelayCommand(parameter =>
-        {
-            if (parameter is GroupViewModel { IsDirect: false } group)
-            {
-                PrepareRailTip(group);
-                GroupDetailRequested?.Invoke(group);
-            }
-        }, parameter => parameter is GroupViewModel { IsDirect: false });
+        }, parameter => (parameter as GroupViewModel ?? SelectedGroup) is { IsDirect: false }
+            && (IsGroupSettingsOpen || !GroupSettings.IsBusy && !GroupSettings.IsImporting));
         // Rail context menu "查看详情": the friend of a direct conversation, or a friend row, without selecting it.
         OpenContextDetailCommand = new RelayCommand(
             parameter =>
@@ -1114,11 +1107,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         {
             if (value) inviteScope ??= CaptureDialogScope(SelectedGroup);
             else EndDialogScope(ref inviteScope);
-            if (SetProperty(ref isInviteOpen, value)) OnPropertyChanged(nameof(InviteTargetName));
+            if (SetProperty(ref isInviteOpen, value))
+            {
+                OnPropertyChanged(nameof(InviteTargetGroup));
+                OnPropertyChanged(nameof(InviteTargetName));
+            }
         }
     }
 
-    public string? InviteTargetName => inviteScope?.Group?.Name;
+    public GroupViewModel? InviteTargetGroup => inviteScope?.Group;
+    public string? InviteTargetName => InviteTargetGroup?.Name;
 
     public ICommand OpenInviteCommand { get; }
 
@@ -1155,7 +1153,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
     public GroupSettingsViewModel GroupSettings { get; }
 
-    /// <summary>"群设置": rename the group, change its folder or default branch.</summary>
+    /// <summary>Manage the pinned group and its members without changing the active conversation.</summary>
     public bool IsGroupSettingsOpen
     {
         get => isGroupSettingsOpen;
@@ -1170,11 +1168,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     public ICommand OpenGroupSettingsCommand { get; }
 
     public ICommand OpenContextDetailCommand { get; }
-
-    public ICommand OpenGroupDetailCommand { get; }
-
-    /// <summary>A group's detail window should open (handled by the main window, one window per group).</summary>
-    public event Action<GroupViewModel>? GroupDetailRequested;
 
     public ICommand CloseGroupSettingsCommand { get; }
 
@@ -1801,12 +1794,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             return;
         }
 
-        group.BeginRailTipRead();
         _ = ReadRailTipAsync(group, projectId);
     }
 
     private async Task ReadRailTipAsync(GroupViewModel group, Guid projectId)
     {
+        var version = group.BeginRailTipRead();
         IReadOnlyList<MemberViewModel>? read = null;
         try
         {
@@ -1819,7 +1812,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             // The card says the read failed; the next hover tries again.
         }
 
-        group.CompleteRailTipRead(read, DateTimeOffset.UtcNow);
+        group.CompleteRailTipRead(read, DateTimeOffset.UtcNow, version);
     }
 
     /// <summary>
@@ -1834,7 +1827,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     /// A friend's name or picture changed, or members were invited. Groups that are not open get no event for
     /// that, so their default avatars are recomposed from one fresh read of their friends (2026-11-08).
     /// </summary>
-    private async Task RefreshGroupAvatarsAsync()
+    private async Task RefreshGroupAvatarsAsync(GroupViewModel? invitedGroup = null)
     {
         var generation = gateway.Generation;
         foreach (var group in serviceGroups.ToArray())
@@ -1849,8 +1842,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             {
                 var result = await gateway.QueryAsync((queries, token) => queries.GetMembersAsync(projectId, token), CancellationToken.None);
                 if (generation != gateway.Generation) return;
-                var members = result.Members.Where(member => !member.Archived && MemberVisibility.IsOrdinary(member))
-                    .Select(member => teamFriends.FirstOrDefault(friend => friend.AgentId == member.AgentId)
+                var ordinary = result.Members.Where(member => !member.Archived && MemberVisibility.IsOrdinary(member)).ToArray();
+                // An unopened chat has no live roster. Refresh its management pane without reloading the draft.
+                if (ReferenceEquals(group, invitedGroup) && group.Members.Count == 0)
+                    group.CompleteRailTipRead(ordinary.Select(member => ContractMapping.ToMember(member, [], avatars)).ToArray(), DateTimeOffset.UtcNow);
+                var members = ordinary.Select(member => teamFriends.FirstOrDefault(friend => friend.AgentId == member.AgentId)
                         ?? ContractMapping.ToMember(member, [], avatars))
                     .ToArray();
                 group.SetAvatarMembers(members);
@@ -2285,11 +2281,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             return;
         }
 
-        if (IsGroupSettingsOpen && ReferenceEquals(GroupSettings.Group, group))
-        {
-            if (!CloseGroupSettingsCommand.CanExecute(null)) return;
-            IsGroupSettingsOpen = false;
-        }
+        // Keep the draft through cancellation or a failed delete. RemoveConversation closes it on success.
+        if (IsGroupSettingsOpen && ReferenceEquals(GroupSettings.Group, group)
+            && !CloseGroupSettingsCommand.CanExecute(null)) return;
 
         DeleteConfirm.Start(
             group,
@@ -2527,7 +2521,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             IsInviteOpen = true;
     }
 
-    private async Task RefreshInviteAsync()
+    internal async Task RefreshInviteAsync()
     {
         if (IsInviteOpen && !InviteFriends.IsBusy && inviteScope is { } scope)
             await LoadInviteChoicesAsync(scope, preserveSelection: true);
@@ -2541,10 +2535,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             RequireDialogScope(scope);
             if (scope.Group is not { } group || scope.TeamId is not { } teamId) return;
             var connectors = await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(teamId));
-            var friends = await GetDialogFriendsAsync(scope, teamId, connectors.Connectors);
+            var friends = await GetDialogFriendsAsync(scope, teamId, connectors.Connectors, forceRefresh: preserveSelection);
             if (!IsDialogScopeCurrent(scope) || key != InviteFriends.Key || preserveSelection && (!IsInviteOpen || !allowWhileBusy && InviteFriends.IsBusy))
                 return;
-            var inGroup = group.AvatarMembers.Select(member => member.AgentId).ToHashSet();
+            var inGroup = group.AvatarMembers.Concat(group.DetailMembers).Select(member => member.AgentId).ToHashSet();
             InviteFriends.Offer(friends.Where(friend => !inGroup.Contains(friend.AgentId)), connectors.Connectors,
                 group.Repository, preserveSelection: preserveSelection,
                 supportsAbsoluteDirectoryBrowse: gateway.SupportsAbsoluteDirectoryBrowse);
@@ -2602,7 +2596,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             }
 
             if (scope.Generation != gateway.Generation) return DialogScopeChanged;
-            await RefreshGroupAvatarsAsync();
+            await RefreshGroupAvatarsAsync(group.BranchViewSource ?? group);
             return null;
         }
         catch (Exception exception)

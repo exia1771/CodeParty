@@ -1003,11 +1003,10 @@ internal static class DecisionChecks
         var popOutVm = new ChatWindowViewModel(f.Main, group);
         popOutVm.OpenGroupSettingsCommand.Execute(null);
         var settings = new GroupSettingsDialog();
-        var rulesWindow = new DialogHostWindow(null, "编辑群信息", settings, f.Main, 540, 790, 400, 420)
-        {
-            ShowActivated = false, ShowInTaskbar = false
-        };
+        var rulesWindow = new Window { Width = 1050, Height = 790, Content = new Grid(),
+            ShowActivated = false, ShowInTaskbar = false };
         rulesWindow.Show();
+        settings.Open(rulesWindow, f.Main);
         Drain();
         var host = (ContentControl)settings.FindName("RulesHost");
         var rules = (DecisionProjectRulesPanel)host.Content;

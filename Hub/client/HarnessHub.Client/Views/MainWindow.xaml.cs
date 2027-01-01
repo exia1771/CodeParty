@@ -35,12 +35,13 @@ public partial class MainWindow : Window
     private bool askingToClose;
     private bool closingRelatedWindows;
     private readonly Dictionary<GroupViewModel, ChatWindow> chatWindows = [];
-    private readonly Dictionary<GroupViewModel, Shell.GroupDetailWindow> groupDetailWindows = [];
+    internal Shell.GroupSettingsDialog? GroupManagementSurface { get; private set; }
+    internal Shell.InviteDialog? InviteSurface { get; private set; }
+    private Window? inviteOwner;
+    private bool inviteFromGroup;
     private readonly Dictionary<string, Shell.DialogHostWindow> dialogWindows = [];
     private readonly Dictionary<string, string> dialogTitleKeys = new(StringComparer.Ordinal)
     {
-        ["invite"] = "Shell.0121",
-        ["group-settings"] = "Shell.0122",
         ["access"] = "Shell.0123",
         ["delete-confirm"] = "Settings.0104",
         ["edit-friend"] = "Shell.0124",
@@ -128,17 +129,11 @@ public partial class MainWindow : Window
         GotKeyboardFocus += OnGotKeyboardFocus;
         viewModel.PropertyChanged += OnViewModelChanged;
         viewModel.PopOutRequested += ShowChatWindow;
-        viewModel.GroupDetailRequested += ShowGroupDetail;
         viewModel.ConversationRemoved += group =>
         {
             if (chatWindows.TryGetValue(group, out var window))
             {
                 window.Close();
-            }
-
-            if (groupDetailWindows.TryGetValue(group, out var detail))
-            {
-                detail.Close();
             }
         };
         viewModel.ActivateRequested += BringToFront;
@@ -258,22 +253,6 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>One detail window per group (rail context menu "查看详情"); asking again brings it to the front.</summary>
-    private void ShowGroupDetail(GroupViewModel group)
-    {
-        if (groupDetailWindows.TryGetValue(group, out var open))
-        {
-            if (open.WindowState == WindowState.Minimized) open.WindowState = WindowState.Normal;
-            open.Activate();
-            return;
-        }
-
-        var window = new Shell.GroupDetailWindow(group, viewModel, this);
-        window.Closed += (_, _) => groupDetailWindows.Remove(group);
-        groupDetailWindows[group] = window;
-        window.Show();
-    }
-
     private void ShowChatWindow(GroupViewModel group)
     {
         viewModel.NotePopOutOpened(group);
@@ -321,7 +300,7 @@ public partial class MainWindow : Window
         // The rail can open quick settings while the chat retains keyboard focus.
         window.PreviewKeyDown += (_, args) =>
         {
-            if (args.Key != Key.Escape || !viewModel.IsSettingsOpen) return;
+            if (args.Key != Key.Escape || !viewModel.IsSettingsOpen || Shell.PopupSurface.Find<Shell.PopupSurface>(window) is not null) return;
             viewModel.IsSettingsOpen = false;
             args.Handled = true;
         };
@@ -340,6 +319,7 @@ public partial class MainWindow : Window
             {
                 preferredDialogOwners.Remove("edit-friend");
             }
+            if (inviteOwner == window) CancelPendingInvite();
             chatWindows.Remove(window.ViewModel.SelectedGroup);
             viewModel.DetachPopOut(window.ViewModel);
             if (!closingRelatedWindows && !isClosed) viewModel.SaveChatWindows();
@@ -572,28 +552,10 @@ public partial class MainWindow : Window
                 SyncCreateGroup();
                 break;
             case nameof(MainWindowViewModel.IsInviteOpen):
-                SyncDialogWindow("invite", () => viewModel.IsInviteOpen, Loc.T("Shell.0121"),
-                    () =>
-                    {
-                        var view = new Shell.InviteDialog();
-                        return (view, (Action)view.FocusFirst);
-                    },
-                    560, 560, 440, 380,
-                    modal: false,
-                    canClose: () => viewModel.CloseInviteCommand.CanExecute(null),
-                    onUserClose: () => Execute(viewModel.CloseInviteCommand));
+                SyncInvite();
                 break;
             case nameof(MainWindowViewModel.IsGroupSettingsOpen):
-                SyncDialogWindow("group-settings", () => viewModel.IsGroupSettingsOpen, Loc.T("Shell.0122"),
-                    () =>
-                    {
-                        var view = new Shell.GroupSettingsDialog { ApplyTitleBar = appearance.ApplyTitleBar };
-                        return (view, (Action)view.FocusFirst);
-                    },
-                    540, 720, 400, 420,
-                    modal: false,
-                    canClose: () => viewModel.CloseGroupSettingsCommand.CanExecute(null),
-                    onUserClose: () => Execute(viewModel.CloseGroupSettingsCommand));
+                SyncGroupManagement();
                 break;
             case nameof(MainWindowViewModel.IsAccessOpen):
                 SyncDialogWindow("access", () => viewModel.IsAccessOpen, Loc.T("Shell.0123"),
@@ -698,14 +660,90 @@ public partial class MainWindow : Window
         });
     }
 
+    private void SyncGroupManagement()
+    {
+        preferredDialogOwners.Remove("group-settings", out var requestedOwner);
+        if (!viewModel.IsGroupSettingsOpen)
+        {
+            GroupManagementSurface?.Close();
+            return;
+        }
+
+        // A second request belongs to the existing draft, even from another chat.
+        if (GroupManagementSurface is { } current)
+        {
+            ActivatePopup(current, current.FocusFirst);
+            return;
+        }
+
+        var owner = requestedOwner ?? this;
+        var popup = new Shell.GroupSettingsDialog { ApplyTitleBar = appearance.ApplyTitleBar };
+        GroupManagementSurface = popup;
+        popup.Closed += (_, _) =>
+        {
+            if (GroupManagementSurface != popup) return;
+            GroupManagementSurface = null;
+            if (inviteFromGroup && inviteOwner == owner) CancelPendingInvite();
+            if (viewModel.IsGroupSettingsOpen) viewModel.IsGroupSettingsOpen = false;
+        };
+        popup.Open(owner, viewModel);
+    }
+
+    private static void ActivatePopup(Shell.PopupSurface surface, Action focus)
+    {
+        if (surface.Owner is not { } window) return;
+        if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+        window.Activate();
+        if (surface.IsEnabled) focus();
+    }
+
+    // The request precedes the async team/receiver read. Do not display the result in a
+    // different chat if the original window or the parent group form closes meanwhile.
     private void OnInviteRequested(IChatHost? host)
     {
-        preferredDialogOwners["invite"] = host switch
+        if (InviteSurface is not null) return;
+        inviteFromGroup = host is null && GroupManagementSurface is not null;
+        inviteOwner = host switch
         {
             ChatWindowViewModel chat when chatWindows.TryGetValue(chat.SelectedGroup, out var popOut) => popOut,
-            null when dialogWindows.TryGetValue("group-settings", out var editor) => editor,
+            null when inviteFromGroup => GroupManagementSurface!.Owner,
             _ => this
         };
+    }
+
+    private void CancelPendingInvite()
+    {
+        inviteOwner = null;
+        inviteFromGroup = false;
+        viewModel.IsInviteOpen = false;
+    }
+
+    private void SyncInvite()
+    {
+        if (!viewModel.IsInviteOpen)
+        {
+            inviteOwner = null;
+            inviteFromGroup = false;
+            InviteSurface?.Close();
+            return;
+        }
+        if (InviteSurface is { } current)
+        {
+            ActivatePopup(current, current.FocusFirst);
+            return;
+        }
+        var owner = inviteOwner ?? this;
+        inviteOwner = null;
+        inviteFromGroup = false;
+        var popup = new Shell.InviteDialog();
+        InviteSurface = popup;
+        popup.Closed += (_, _) =>
+        {
+            if (InviteSurface != popup) return;
+            InviteSurface = null;
+            if (viewModel.IsInviteOpen) viewModel.IsInviteOpen = false;
+        };
+        popup.Open(owner, viewModel);
     }
 
     private void SyncDialogWindow(
@@ -755,8 +793,7 @@ public partial class MainWindow : Window
         }
 
         if (!pendingDialogs.Add(key)) return;
-        // Present after the caller's property-change and any window hand-off have completed
-        // (in particular, closing a group detail before opening its editor).
+        // Present after the caller's property-change and any window hand-off have completed.
         Dispatcher.BeginInvoke(DispatcherPriority.Normal, () =>
         {
             pendingDialogs.Remove(key);
@@ -820,7 +857,6 @@ public partial class MainWindow : Window
             {
                 dialogWindows.Remove(key);
                 // Closing an owner also closes its owned windows, bypassing their Closing event.
-                if (key == "invite" && viewModel.IsInviteOpen) viewModel.IsInviteOpen = false;
                 if (key == "edit-friend" && viewModel.IsEditFriendOpen) viewModel.CloseEditFriendWithHost();
             }
         };
@@ -1237,7 +1273,7 @@ public partial class MainWindow : Window
     private void OpenSearchPalette()
     {
         if (viewModel.IsDeleteConfirmOpen || viewModel.IsEditFriendOpen || viewModel.IsAccessOpen || viewModel.IsCreateGroupOpen
-            || viewModel.IsInviteOpen || viewModel.IsGroupSettingsOpen || viewModel.IsFriendsOpen)
+            || PopupLayers.Children.Count > 0 || viewModel.IsFriendsOpen)
         {
             return;
         }
@@ -1342,14 +1378,6 @@ public partial class MainWindow : Window
         else if (viewModel.IsAccessOpen)
         {
             Execute(viewModel.CloseAccessCommand);
-        }
-        else if (viewModel.IsInviteOpen)
-        {
-            Execute(viewModel.CloseInviteCommand);
-        }
-        else if (viewModel.IsGroupSettingsOpen)
-        {
-            Execute(viewModel.CloseGroupSettingsCommand);
         }
         else if (viewModel.IsFriendsOpen)
         {

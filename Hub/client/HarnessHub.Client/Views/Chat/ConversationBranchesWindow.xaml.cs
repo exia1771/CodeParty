@@ -27,11 +27,15 @@ public partial class ConversationBranchesWindow : PopupSurface
 
     public ConversationBranchesViewModel Model { get; }
     internal PopupCardPlacement Placement { get; }
+    private readonly PopupPaneSplit paneSplit;
 
     private ConversationBranchesWindow(ConversationBranchesViewModel model)
     {
         Model = model;
         InitializeComponent();
+        paneSplit = new PopupPaneSplit(Panes, "branch_manager", .372, 264, 440);
+        BranchCard.SizeChanged += (_, _) => UpdatePaneSpacing();
+        DetailsPane.SizeChanged += (_, _) => UpdatePaneSpacing();
         DataContext = model;
         rows = new ListCollectionView(model.Branches)
         {
@@ -113,16 +117,25 @@ public partial class ConversationBranchesWindow : PopupSurface
         var width = args.NewSize.Width;
         Panes.Clip = new RectangleGeometry(new Rect(args.NewSize), 22, 22);
         compact = width < 758;
-        var slim = width < 925;
-        var tiny = width < 485;
+        ArrangePanes();
+        UpdatePaneSpacing();
+        if (Keyboard.FocusedElement is UIElement { IsVisible: false })
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, FocusFirst);
+    }
+
+    private void UpdatePaneSpacing()
+    {
+        var slimList = compact || BranchCard.ActualWidth < 344;
+        var slim = compact || DetailsPane.ActualWidth < 580;
+        var tiny = (compact ? Panes.ActualWidth : DetailsPane.ActualWidth) < 485;
         var pad = tiny ? 14 : slim ? 17 : 26;
         BranchHeader.Height = DetailsHeader.Height = new GridLength(tiny ? 57 : slim ? 60 : 66);
-        BranchHeaderContent.Margin = new Thickness(pad, 0, slim ? 13 : 20, 0);
+        BranchHeaderContent.Margin = new Thickness(tiny ? 14 : slimList ? 17 : 26, 0, slimList ? 13 : 20, 0);
         DetailsHeaderContent.Margin = new Thickness(compact ? 10 : pad, 0, tiny ? 9 : slim ? 13 : 20, 0);
         Details.Margin = new Thickness(pad, tiny ? 16 : 22, pad, 24);
-        Toolbar.Margin = slim ? new Thickness(18, 7, 12, 4) : new Thickness(24, 7, 19, 4);
-        BranchList.Margin = slim ? new Thickness(9, 1, 9, 12) : new Thickness(14, 1, 14, 12);
-        ConversationName.Visibility = slim ? Visibility.Collapsed : Visibility.Visible;
+        Toolbar.Margin = slimList ? new Thickness(18, 7, 12, 4) : new Thickness(24, 7, 19, 4);
+        BranchList.Margin = slimList ? new Thickness(9, 1, 9, 12) : new Thickness(14, 1, 14, 12);
+        ConversationName.Visibility = slimList ? Visibility.Collapsed : Visibility.Visible;
         PreviewTag.Visibility = slim ? Visibility.Collapsed : Visibility.Visible;
         ViewedTag.Visibility = SwitchIcon.Visibility = tiny ? Visibility.Collapsed : Visibility.Visible;
         SwitchButton.Padding = tiny ? new Thickness(7, 4, 7, 4) : new Thickness(11, 5, 11, 5);
@@ -131,20 +144,15 @@ public partial class ConversationBranchesWindow : PopupSurface
         SwitchButton.Margin = tiny ? new Thickness(0) : new Thickness(8, 0, 0, 0);
         ActionDivider.Margin = slim ? new Thickness(4, 0, 4, 0) : new Thickness(12, 0, 10, 0);
         BranchTitle.FontSize = tiny ? 15 : 17;
-        ArrangePanes();
-        if (Keyboard.FocusedElement is UIElement { IsVisible: false })
-            Dispatcher.BeginInvoke(DispatcherPriority.Input, FocusFirst);
     }
 
     private void ArrangePanes()
     {
         var list = !compact || !showDetails;
         var details = !compact || showDetails;
-        BranchColumn.Width = list ? new GridLength(372, GridUnitType.Star) : new GridLength(0);
-        DetailsColumn.Width = details ? new GridLength(628, GridUnitType.Star) : new GridLength(0);
+        paneSplit.Apply(list, details);
         BranchCard.Visibility = list ? Visibility.Visible : Visibility.Collapsed;
         DetailsPane.Visibility = details ? Visibility.Visible : Visibility.Collapsed;
-        Divider.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         BackButton.Visibility = DirectoryClose.Visibility = ListFeedback.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -281,7 +289,7 @@ public partial class ConversationBranchesWindow : PopupSurface
         if (args.Key == Key.Escape)
         {
             args.Handled = true;
-            if (Placement.TryCancel() || DismissForm()) return;
+            if (args.IsRepeat || paneSplit.TryCancel() || Placement.TryCancel() || DismissForm()) return;
             if (Model.IsSelecting) { if (!Model.IsBusy) Model.IsSelecting = false; return; }
             if (compact && showDetails) { ShowList(); return; }
             if (!EndSearch()) Close();

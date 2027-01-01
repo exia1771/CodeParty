@@ -3500,16 +3500,15 @@ internal static class ChatRedesignPhase1Checks
         fixture.Shell.GroupSettings.Load(group);
         fixture.Shell.IsGroupSettingsOpen = true;
         Drain();
-        var settingsWindow = window.FindOpenDialogWindow("group-settings")!;
-        var settings = ((ContentPresenter)settingsWindow.FindName("ContentHost")).Content as HarnessHub.Client.Views.Shell.GroupSettingsDialog;
+        var settings = window.GroupManagementSurface!;
         var pathBox = (TextBox)settings!.FindName("FolderReadOnlyPath");
         var lockText = (TextBlock)settings.FindName("FolderLockReasonText");
         Assert(pathBox.Text == @"D:\Workspace\CodePartyDemo" && !string.IsNullOrWhiteSpace(lockText.Text)
             && group.IsFolderLocked && lockText.Text == group.ViewedFolderLockReason,
             $"group folder path/lock mismatch: path='{pathBox.Text}', lock='{lockText.Text}', expected='{group.ViewedFolderLockReason}'");
         Assert(!((Button)settings.FindName("FolderChangeButton")).IsVisible, "locked workspace still allows changes");
-        Phase1MainWindowFixture.SaveElement(settingsWindow, output, "group-folder-locked.png");
-        settingsWindow.Close();
+        Phase1MainWindowFixture.SaveElement(window, output, "group-folder-locked.png");
+        settings.Close();
         Drain();
 
         // 8. Chat quote click + LocateInChatButton (stays in Chat and jumps to corresponding message) + List tab switch on the SAME MainWindow!

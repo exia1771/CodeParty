@@ -458,7 +458,6 @@
                             <TextBlock Text="{Binding Notice}" Foreground="{DynamicResource Brush.AccentStrong}" Style="{StaticResource Text.Caption}"
                                        Visibility="{Binding Notice, Converter={StaticResource VisibleWhen}}" TextWrapping="Wrap" />
                         </StackPanel>
-                        <Border x:Name="Divider" Grid.RowSpan="4" Width="1" HorizontalAlignment="Right" Background="{DynamicResource Brush.Border}" />
                     </Grid>
                     <Grid Grid.Column="1" x:Name="DetailsPane">
                         <Grid.RowDefinitions>

@@ -36,7 +36,6 @@
                             </Grid>
                         </Border>
                         <shell:FriendsDialog Grid.Row="1" x:Name="DirectoryView" AutomationProperties.Name="{loc:T Shell.0125}" />
-                        <Border x:Name="Divider" Grid.RowSpan="2" Width="1" HorizontalAlignment="Right" Background="{DynamicResource Brush.Border}" />
                     </Grid>
                     <Grid Grid.Column="1" x:Name="EditorPane">
                         <Grid x:Name="EmptyEditor">

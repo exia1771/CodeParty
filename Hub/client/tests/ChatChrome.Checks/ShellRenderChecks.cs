@@ -117,9 +117,8 @@ internal static partial class ConversationBranchChecks
             window.Show();
             await Task.Delay(600);
             model.IsFriendsSection = args.Contains("--friends");
-            var detail = args.Contains("--details") ? new GroupDetailWindow(group, model, window)
-                { ShowInTaskbar = false, Height = 390 } : null;
-            detail?.Show();
+            if (args.Contains("--details")) model.OpenGroupSettingsCommand.Execute(group);
+            var detail = window.GroupManagementSurface;
             var rail = (FrameworkElement)window.FindName("Rail");
             var list = (ListBox)rail.FindName("RailList");
             var viewer = Program.Descendants<ScrollViewer>(list).First();
