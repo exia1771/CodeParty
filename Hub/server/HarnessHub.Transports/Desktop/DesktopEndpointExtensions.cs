@@ -106,6 +106,10 @@ public static class DesktopEndpointExtensions
     private static bool SupportsReceiverDisplayMetadata(HttpContext context) =>
         context.Request.Headers[DesktopProtocol.ReceiverDisplayMetadataHeader] == DesktopProtocol.Version;
 
+    private static bool SupportsKeyVaultUsernames(HttpContext context) =>
+        context.Request.Headers[DesktopProtocol.KeyVaultHeader] == DesktopProtocol.Version &&
+        context.Request.Headers[DesktopProtocol.KeyVaultUsernamesHeader] == DesktopProtocol.Version;
+
     private static bool SupportsKeyVaultWebsiteAccounts(HttpContext context) =>
         context.Request.Headers[DesktopProtocol.KeyVaultWebsiteAccountsHeader] == DesktopProtocol.Version;
 
@@ -272,6 +276,9 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { ReceiverDisplayMetadata = false } };
         if (context.Request.Headers[DesktopProtocol.KeyVaultHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { KeyVault = false } };
+        // Keep this opt-in exclusive to the authenticated desktop channel.
+        if (meta.Entries.KeyVault && SupportsKeyVaultUsernames(context))
+            meta = meta with { Entries = meta.Entries with { KeyVaultUsernames = true } };
         if (!SupportsKeyVaultWebsiteAccounts(context))
             meta = meta with { Entries = meta.Entries with { KeyVaultWebsiteAccounts = false } };
         if (!SupportsKeyVaultDeviceBindings(context))
@@ -342,6 +349,9 @@ public static class DesktopEndpointExtensions
         // Only canonical names from the validated contract enter diagnostics; raw route values and
         // the caller-supplied method string never do.
         context.RequestServices.GetRequiredService<RequestDiagnostics>().SetOperation(service, method.Name);
+        if (contract == typeof(IAdminService) && method.Name == nameof(IAdminService.GetKeyVaultUsernamesAsync) &&
+            !SupportsKeyVaultUsernames(context))
+            throw new BusinessException(BusinessErrorCodes.UnsupportedCapability, "Key Vault usernames must be negotiated.");
         var parameters = method.GetParameters();
         if (parameters.Count(p => p.ParameterType != typeof(CancellationToken)) != call.Arguments.Count)
             throw Fail.Validation("The desktop argument count is invalid.");
@@ -371,7 +381,9 @@ public static class DesktopEndpointExtensions
             throw new BusinessException(BusinessErrorCodes.UnsupportedCapability, "New conversation speed must be negotiated.");
 
         var supportsDecisionRuleTargets = context.Request.Headers[DesktopProtocol.DecisionRuleTargetsHeader] == DesktopProtocol.Version;
-        using var decisionTargetScope = Application.Decisions.DecisionClientCapabilityContext.BeginScope(supportsDecisionRuleTargets);
+        var supportsDecisionRuleMultiTargets = context.Request.Headers[DesktopProtocol.DecisionRuleMultiTargetsHeader] == DesktopProtocol.Version;
+        using var decisionTargetScope = Application.Decisions.DecisionClientCapabilityContext.BeginScope(
+            supportsDecisionRuleTargets, supportsDecisionRuleMultiTargets);
         object? result;
         if (contract == typeof(IAdminService) && method.Name == nameof(IAdminService.SetForegroundBranchesAsync))
         {
@@ -550,9 +562,9 @@ public static class DesktopEndpointExtensions
                 _ => result
             };
         }
-        if (!supportsDecisionRuleTargets)
+        if (!supportsDecisionRuleTargets || !supportsDecisionRuleMultiTargets)
         {
-            result = WithoutDecisionRuleTargets(result);
+            result = ProjectDecisionRuleTargets(result, supportsDecisionRuleTargets, supportsDecisionRuleMultiTargets);
         }
         if (context.Request.Headers[DesktopProtocol.BrowserPreviewStreamHeader] != DesktopProtocol.Version)
         {
@@ -599,26 +611,29 @@ public static class DesktopEndpointExtensions
         }
     };
 
-    private static object? WithoutDecisionRuleTargets(object? result) => result switch
+    private static object? ProjectDecisionRuleTargets(object? result, bool supportsText, bool supportsMultiple)
     {
-        DecisionPresetView view => view with { Rules = WithoutDecisionRuleTargets(view.Rules) },
-        DecisionProjectRulesView view => view with { Rules = WithoutDecisionRuleTargets(view.Rules) },
-        DecisionPresetImportResult import => import with { Rules = import.Rules with { Rules = WithoutDecisionRuleTargets(import.Rules.Rules) } },
-        CommandResult<DecisionPresetView> command => command with { Data = command.Data with { Rules = WithoutDecisionRuleTargets(command.Data.Rules) } },
-        CommandResult<DecisionProjectRulesView> command => command with { Data = command.Data with { Rules = WithoutDecisionRuleTargets(command.Data.Rules) } },
-        CommandResult<DecisionPresetImportResult> command => command with
+        DecisionRuleView[] Rules(IReadOnlyList<DecisionRuleView> rules) => rules.Select(rule => rule with
         {
-            Data = command.Data with { Rules = command.Data.Rules with { Rules = WithoutDecisionRuleTargets(command.Data.Rules.Rules) } }
-        },
-        _ => result
-    };
-
-    private static DecisionRuleView[] WithoutDecisionRuleTargets(IReadOnlyList<DecisionRuleView> rules) =>
-        rules.Select(rule => rule with
-        {
-            TargetText = null,
-            AgentState = rule.AgentState == "unbound" ? "unknown" : rule.AgentState
+            TargetText = supportsText ? rule.TargetText : null,
+            AgentState = !supportsText && rule.AgentState == "unbound" ? "unknown" : rule.AgentState,
+            AdditionalAgents = supportsMultiple ? rule.AdditionalAgents : null
         }).ToArray();
+
+        DecisionPresetView Preset(DecisionPresetView view) => view with { Rules = Rules(view.Rules) };
+        DecisionProjectRulesView Project(DecisionProjectRulesView view) => view with { Rules = Rules(view.Rules) };
+        DecisionPresetImportResult Import(DecisionPresetImportResult import) => import with { Rules = Project(import.Rules) };
+        return result switch
+        {
+            DecisionPresetView view => Preset(view),
+            DecisionProjectRulesView view => Project(view),
+            DecisionPresetImportResult import => Import(import),
+            CommandResult<DecisionPresetView> command => command with { Data = Preset(command.Data) },
+            CommandResult<DecisionProjectRulesView> command => command with { Data = Project(command.Data) },
+            CommandResult<DecisionPresetImportResult> command => command with { Data = Import(command.Data) },
+            _ => result
+        };
+    }
 
     private static ReceiverModelSettingsView WithoutNewConversationSpeed(ReceiverModelSettingsView view) =>
         view with { NewConversationServiceTier = null, NewConversationServiceTierRevision = null };

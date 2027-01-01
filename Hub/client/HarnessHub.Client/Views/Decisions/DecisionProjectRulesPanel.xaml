@@ -31,7 +31,7 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Text="{Binding TaskText}" Style="{StaticResource Text.Body}" TextWrapping="Wrap" Margin="0,0,12,0" />
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
-                                    <TextBlock Text="{Binding AgentName}" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
+                                    <TextBlock Text="{Binding AgentName}" ToolTip="{Binding AgentName}" TextWrapping="Wrap" MaxWidth="180" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
                                     <TextBlock Text="{Binding StateGlyph}" FontSize="12" Margin="8,2,4,0">
                                         <TextBlock.Style>
                                             <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">

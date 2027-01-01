@@ -11,16 +11,28 @@ public sealed class DecisionRuleRow(DecisionRuleView view)
 {
     public DecisionRuleView View => view;
     public string TaskText => view.TaskText;
-    public string AgentName => DecisionText.AgentName(view);
-    public bool IsAvailable => DecisionText.IsAvailable(view.AgentState);
-    public string StateText => DecisionText.StateLabel(view.AgentState);
-    public string StateGlyph => DecisionText.StateGlyph(view.AgentState);
+    public string AgentName => view.AdditionalAgents is not { Count: > 0 }
+        ? DecisionText.AgentName(view)
+        : string.Join(Loc.T("Decision.Multi.Separator"), DecisionText.Targets(view).Select(agent =>
+        {
+            var name = agent.AgentDisplayName ?? Loc.T("Decision.0090");
+            return DecisionText.IsAvailable(agent.AgentState) ? name : $"{name} ({DecisionText.StateLabel(agent.AgentState)})";
+        }));
+    public bool IsAvailable => DecisionText.AllAvailable(view);
+    public string StateText => view.AdditionalAgents is { Count: > 0 } && !IsAvailable
+        ? DecisionText.Targets(view).Any(a => DecisionText.IsAvailable(a.AgentState))
+            ? Loc.T("Decision.Multi.Partial") : Loc.T("Decision.0089")
+        : DecisionText.StateLabel(view.AgentState);
+    public string StateGlyph => DecisionText.StateGlyph(IsAvailable ? "available" : "unknown");
     public string AccessibleName => Loc.F("Decision.0067", TaskText, AgentName, StateText);
 }
 
 /// <summary>A friend suggestion in the rule editor; unavailable bound friends already used by a row stay listed, marked.</summary>
 public sealed record DecisionAgentChoice(Guid AgentId, string Label, bool IsAvailable, string? MatchName = null)
 {
+    public string Initial => System.Globalization.StringInfo.GetNextTextElement(Label);
+    public System.Windows.Media.Color StartColor => Data.ContractMapping.MemberPalette(AgentId)[0];
+    public System.Windows.Media.Color EndColor => Data.ContractMapping.MemberPalette(AgentId)[1];
     public override string ToString() => Label;
 }
 
@@ -49,39 +61,39 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
         IReadOnlyList<DecisionAgentOption> candidates,
         string candidateNote,
         Submit submit,
-        bool allowFreeTextTarget = true)
+        bool allowFreeTextTarget = true,
+        bool allowMultiple = false)
     {
         Title = title;
         this.hasName = hasName;
         this.allowFreeTextTarget = allowFreeTextTarget;
+        AllowMultiple = allowMultiple;
         name = initialName ?? string.Empty;
         this.submit = submit;
         CandidateNote = allowFreeTextTarget ? candidateNote : Loc.T("Decision.0173");
-        var choices = candidates
-            .Select(option => new DecisionAgentChoice(
-                option.AgentId,
-                option.IsTemporary ? Loc.F("Decision.0068", option.DisplayName) : option.DisplayName,
-                true,
-                option.DisplayName))
-            .ToList();
-        foreach (var rule in rules.Where(rule => rule.AgentId != Guid.Empty && choices.All(choice => choice.AgentId != rule.AgentId)))
+        var ambiguous = candidates.GroupBy(c => c.DisplayName.Trim(), StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var choices = candidates.Select(option =>
         {
-            // Keep the row's current bound friend selectable so editing other rows never silently rebinds it.
-            choices.Add(new DecisionAgentChoice(rule.AgentId, $"{DecisionText.AgentName(rule)}（{DecisionText.StateLabel(rule.AgentState)}）", false));
+            var label = option.IsTemporary ? Loc.F("Decision.0068", option.DisplayName) : option.DisplayName;
+            if (ambiguous.Contains(option.DisplayName.Trim())) label += $" · {option.AgentId.ToString("N")[..6]}";
+            return new DecisionAgentChoice(option.AgentId, label, true, option.DisplayName);
+        }).ToList();
+        var byId = choices.ToDictionary(choice => choice.AgentId);
+        foreach (var agent in rules.SelectMany(DecisionText.Targets))
+        {
+            if (byId.ContainsKey(agent.AgentId)) continue;
+            var name = agent.AgentDisplayName ?? Loc.T("Decision.0090");
+            var choice = new DecisionAgentChoice(agent.AgentId, $"{name} ({DecisionText.StateLabel(agent.AgentState)})", false);
+            choices.Add(choice);
+            byId.Add(agent.AgentId, choice);
         }
 
         Choices = choices;
         foreach (var rule in rules)
         {
-            if (rule.AgentId == Guid.Empty)
-            {
-                Rows.Add(new DecisionRuleEditRow(this, rule.Id, rule.TaskText, null, rule.TargetText ?? rule.AgentDisplayName ?? string.Empty));
-            }
-            else
-            {
-                var matched = choices.FirstOrDefault(choice => choice.AgentId == rule.AgentId);
-                Rows.Add(new DecisionRuleEditRow(this, rule.Id, rule.TaskText, matched, matched?.Label ?? DecisionText.AgentName(rule)));
-            }
+            var targets = DecisionText.Targets(rule).Select(a => byId[a.AgentId]).ToArray();
+            Rows.Add(new DecisionRuleEditRow(this, rule.Id, rule.TaskText, targets, rule.TargetText ?? rule.AgentDisplayName));
         }
 
         AddRowCommand = new RelayCommand(AddRow, () => !busy && Rows.Count < DecisionContract.MaxRules);
@@ -95,6 +107,7 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
     public string Title { get; }
     public bool HasName => hasName;
     public bool AllowFreeTextTarget => allowFreeTextTarget;
+    public bool AllowMultiple { get; }
     public string CandidateNote { get; }
     public IReadOnlyList<DecisionAgentChoice> Choices { get; }
     public bool HasNoCandidates => Choices.All(choice => !choice.IsAvailable);
@@ -158,7 +171,7 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
 
     private void AddRow()
     {
-        var row = new DecisionRuleEditRow(this, Guid.Empty, string.Empty, null, string.Empty);
+        var row = new DecisionRuleEditRow(this, Guid.Empty, string.Empty, [], null);
         Rows.Add(row);
         Changed();
         RowAdded?.Invoke(row);
@@ -213,7 +226,12 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
 
             if (row.SelectedAgent is { } agent)
             {
-                drafts.Add(new DecisionRuleDraft { Id = row.Id, TaskText = task, AgentId = agent.AgentId });
+                drafts.Add(new DecisionRuleDraft
+                {
+                    Id = row.Id, TaskText = task, AgentId = agent.AgentId,
+                    AdditionalAgentIds = row.SelectedAgents.Count > 1
+                        ? row.SelectedAgents.Skip(1).Select(a => a.AgentId).ToArray() : null
+                });
                 continue;
             }
 
@@ -302,65 +320,61 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
     private static string NewKey() => "decision-rules-save-" + Guid.NewGuid().ToString("N");
 }
 
-/// <summary>One editable rule: multiline task description and an editable friend field with candidate suggestions.</summary>
+/// <summary>One task binds to distinct friends by ID, or to one legacy text hint.</summary>
 public sealed class DecisionRuleEditRow : ObservableObject
 {
     private readonly DecisionRuleSetEditorViewModel owner;
+    private readonly List<DecisionAgentChoice> selected;
+    private readonly HashSet<Guid> retained;
     private string taskText;
-    private DecisionAgentChoice? selectedAgent;
     private string agentInputText;
-    private bool suppressTextSync;
 
-    public DecisionRuleEditRow(DecisionRuleSetEditorViewModel owner, Guid id, string taskText, DecisionAgentChoice? agent, string? initialInputText = null)
+    internal DecisionRuleEditRow(DecisionRuleSetEditorViewModel owner, Guid id, string taskText,
+        DecisionAgentChoice[] targets, string? initialInputText)
     {
         this.owner = owner;
         Id = id;
         this.taskText = taskText;
-        selectedAgent = agent;
-        agentInputText = initialInputText ?? agent?.Label ?? string.Empty;
+        selected = [.. targets];
+        retained = targets.Where(a => !a.IsAvailable).Select(a => a.AgentId).ToHashSet();
+        agentInputText = SelectedAgent?.Label ?? initialInputText ?? string.Empty;
         RemoveCommand = new RelayCommand(() => owner.Remove(this), () => owner.CanEdit);
     }
 
     public Guid Id { get; }
     public bool SupportsSuggestions => owner.AllowFreeTextTarget;
+    public bool AllowMultiple => owner.AllowMultiple;
     public IReadOnlyList<DecisionAgentChoice> Choices => owner.Choices;
+    public IEnumerable<DecisionAgentChoice> Options => Choices.Where(c => c.IsAvailable || retained.Contains(c.AgentId));
+    public IReadOnlyList<DecisionAgentChoice> SelectedAgents => selected;
+    public IEnumerable<DecisionAgentChoice> Chips => IsUnboundFreeText
+        ? [new DecisionAgentChoice(Guid.Empty, agentInputText, false)]
+        : selected.Take(3);
+    public string MoreText => selected.Count > 3 ? $"+{selected.Count - 3}" : string.Empty;
+    public string SelectionText => selected.Count > 0
+        ? string.Join(Loc.T("Decision.Multi.Separator"), selected.Select(a => a.Label)) : agentInputText;
     public ICommand RemoveCommand { get; }
-
     public string TaskText
     {
         get => taskText;
         set
         {
-            if (SetProperty(ref taskText, value ?? string.Empty))
-            {
-                OnPropertyChanged(nameof(RemoveName));
-                owner.RowChanged();
-            }
+            if (!SetProperty(ref taskText, value ?? string.Empty)) return;
+            OnPropertyChanged(nameof(RemoveName));
+            owner.RowChanged();
         }
     }
 
+    // Older desktops bind a single agent and a text field. The first ID stays in that wire slot.
     public DecisionAgentChoice? SelectedAgent
     {
-        get => selectedAgent;
+        get => selected.FirstOrDefault();
         set
         {
-            if (!SetProperty(ref selectedAgent, value)) return;
-            if (value is not null && !string.Equals(agentInputText, value.Label, StringComparison.Ordinal))
-            {
-                suppressTextSync = true;
-                try
-                {
-                    agentInputText = value.Label;
-                    OnPropertyChanged(nameof(AgentInputText));
-                }
-                finally
-                {
-                    suppressTextSync = false;
-                }
-            }
-
-            NotifyHintChanged();
-            owner.RowChanged();
+            if (SelectedAgent == value) return;
+            selected.Clear();
+            if (value is not null) selected.Add(value);
+            SelectionChanged(value?.Label ?? agentInputText);
         }
     }
 
@@ -369,41 +383,49 @@ public sealed class DecisionRuleEditRow : ObservableObject
         get => agentInputText;
         set
         {
-            if (suppressTextSync) return;
             var next = value ?? string.Empty;
-            if (!SetProperty(ref agentInputText, next)) return;
-            if (selectedAgent is not null && !string.Equals(next, selectedAgent.Label, StringComparison.Ordinal))
-            {
-                selectedAgent = null;
-                OnPropertyChanged(nameof(SelectedAgent));
-            }
-
-            NotifyHintChanged();
-            owner.RowChanged();
+            if (agentInputText == next) return;
+            selected.Clear();
+            SelectionChanged(next);
         }
     }
 
-    /// <summary>The kept bound friend can no longer be routed to; the row stays but is marked (text, not colour only).</summary>
-    public bool IsUnavailable => selectedAgent is { IsAvailable: false };
+    internal void SetSelected(DecisionAgentChoice agent, bool include)
+    {
+        if (!AllowMultiple || !owner.CanEdit) return;
+        if (include)
+        {
+            if (selected.Any(a => a.AgentId == agent.AgentId) || !Options.Contains(agent)) return;
+            selected.Add(agent);
+        }
+        else if (selected.RemoveAll(a => a.AgentId == agent.AgentId) == 0) return;
+        SelectionChanged(SelectedAgent?.Label ?? string.Empty);
+    }
 
-    /// <summary>Free-text target not explicitly bound to a dropdown candidate.</summary>
-    public bool IsUnboundFreeText => selectedAgent is null && !string.IsNullOrWhiteSpace(agentInputText);
-
+    public bool IsUnavailable => selected.Any(agent => !agent.IsAvailable);
+    public bool IsUnboundFreeText => selected.Count == 0 && !string.IsNullOrWhiteSpace(agentInputText);
     public bool ShowsRowHint => IsUnavailable || (owner.AllowFreeTextTarget && IsUnboundFreeText);
-
     public string RowHintText => IsUnavailable
-        ? Loc.T("Decision.0165")
+        ? Loc.T(selected.Count > 1 ? "Decision.Multi.Unavailable" : "Decision.0165")
         : IsUnboundFreeText
             ? (owner.AllowFreeTextTarget ? Loc.T("Decision.0172") : Loc.T("Decision.0173"))
             : string.Empty;
-
     public string RemoveName => string.IsNullOrWhiteSpace(taskText) ? Loc.T("Decision.0077") : Loc.F("Decision.0078", taskText);
 
-    private void NotifyHintChanged()
+    private void SelectionChanged(string input)
     {
+        var textChanged = agentInputText != input;
+        agentInputText = input;
+        OnPropertyChanged(nameof(SelectedAgent));
+        OnPropertyChanged(nameof(SelectedAgents));
+        OnPropertyChanged(nameof(Chips));
+        OnPropertyChanged(nameof(MoreText));
+        OnPropertyChanged(nameof(SelectionText));
+        if (textChanged) OnPropertyChanged(nameof(AgentInputText));
         OnPropertyChanged(nameof(IsUnavailable));
         OnPropertyChanged(nameof(IsUnboundFreeText));
         OnPropertyChanged(nameof(ShowsRowHint));
         OnPropertyChanged(nameof(RowHintText));
+        owner.RowChanged();
     }
 }

@@ -39,7 +39,9 @@ public static class DesktopProtocol
     public const string UpdatesHeader = "X-HarnessHub-Updates";
     public const string ReceiverDisplayMetadataHeader = "X-HarnessHub-Receiver-Display-Metadata";
     public const string DecisionRuleTargetsHeader = "X-HarnessHub-Decision-Rule-Targets";
+    public const string DecisionRuleMultiTargetsHeader = "X-HarnessHub-Decision-Rule-Multi-Targets";
     public const string KeyVaultHeader = "X-HarnessHub-Key-Vault";
+    public const string KeyVaultUsernamesHeader = "X-HarnessHub-Key-Vault-Usernames";
     public const string KeyVaultWebsiteAccountsHeader = "X-HarnessHub-Key-Vault-Website-Accounts";
     public const string KeyVaultDeviceBindingsHeader = "X-HarnessHub-Key-Vault-Device-Bindings";
     public const string FriendDefaultConnectorHeader = "X-HarnessHub-Friend-Default-Connector";

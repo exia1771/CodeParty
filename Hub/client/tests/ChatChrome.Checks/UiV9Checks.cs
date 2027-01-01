@@ -751,7 +751,8 @@ internal static class UiV9Checks
             SettingsHeaderChecks.Check(window, window, screenshots, "roles", "RolesCard", "RolesHeader",
                 "RolesCatalog", ["RolesTopNewButton"]);
             SettingsHeaderChecks.Invoke(rolesTopBtn);
-            var newRoleWindow = SettingsEditorChecks.Require<RoleEditWindow>(window, "Person");
+            var newRoleWindow = SettingsEditorChecks.Require<RoleEditWindow>(window);
+            SettingsUsabilityChecks.CheckHint(newRoleWindow, "RoleNameHelp", "Settings.0472");
             SettingsUsabilityChecks.CheckHint(newRoleWindow, "RolePromptHelp", "Settings.0477");
             var roleName = (TextBox)newRoleWindow.FindName("NameBox");
             roleName.Text = "待确认的草稿";

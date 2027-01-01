@@ -27,13 +27,15 @@ public sealed record KeyVaultWebsiteAccount(
 {
     public bool IsHttpOnly => WebsiteOriginPolicy.IsHttpOrigin(SiteOrigin);
     public bool IsStoreOnlyOrigin => IsHttpOnly || !WebsiteOriginPolicy.TryNormalizeAuthorizedBrowserOrigin(SiteOrigin, out _);
-    public bool HasUsernameHint => !string.IsNullOrWhiteSpace(UsernameHint);
+    public string? Username { get; init; }
+    public string? DisplayUsername => Username ?? UsernameHint;
+    public override string ToString() => $"KeyVaultWebsiteAccount {AccountId}";
     public bool ShowNonActiveStatusBadge => !string.Equals(Status, KeyVaultStatuses.Active, StringComparison.Ordinal);
     public bool IsPendingApproval => string.Equals(Status, KeyVaultStatuses.PendingApproval, StringComparison.Ordinal);
     public bool CanRevoke => !string.Equals(Status, KeyVaultStatuses.Revoked, StringComparison.Ordinal);
-    public string DisplayNameWithHint => string.IsNullOrWhiteSpace(UsernameHint)
+    public string DisplayNameWithHint => string.IsNullOrWhiteSpace(DisplayUsername)
         ? Label
-        : $"{Label} · {UsernameHint}";
+        : $"{Label} · {DisplayUsername}";
     public string StatusLabel => Loc.T("KeyVault.Status." + Status);
     public string SecretLabel => HasPassword
         ? Loc.T("KeyVault.Website.PasswordStored")
@@ -47,7 +49,7 @@ public sealed record KeyVaultWebsiteAccount(
     public string RevokeTooltip => Loc.F("KeyVault.Website.RowRevokeTooltip", Label, ActionTargetDetail);
     public string DeleteTooltip => Loc.F("KeyVault.Website.RowDeleteTooltip", Label, ActionTargetDetail);
 
-    private string ActionTargetDetail => string.IsNullOrWhiteSpace(UsernameHint) ? SiteOrigin : UsernameHint;
+    private string ActionTargetDetail => string.IsNullOrWhiteSpace(DisplayUsername) ? SiteOrigin : DisplayUsername;
 }
 
 public sealed record KeyVaultWebsiteGroup(
@@ -86,6 +88,7 @@ public sealed record KeyVaultWebsiteAccountDraft(
 public interface IKeyVaultWebsiteSource
 {
     bool IsSupported { get; }
+    bool SupportsUsernames => false;
     bool SupportsDeviceBindings { get; }
     long Generation { get; }
     object ScopeIdentity { get; }
@@ -139,13 +142,14 @@ public sealed class KeyVaultWebsiteCredentialRow : ObservableObject
         ExistingDescription = existing?.Description;
         ExistingPurposes = existing?.Purposes ?? [KeyVaultWebsitePurposes.BrowserLogin];
         UsernameHint = existing?.UsernameHint;
+        DisplayUsername = existing?.DisplayUsername;
         HasStoredPassword = existing?.HasPassword ?? false;
         Status = existing?.Status ?? KeyVaultStatuses.Active;
         this.displayIndex = displayIndex;
         this.toggleRemove = toggleRemove;
         this.canEdit = canEdit;
         ToggleRemoveCommand = new RelayCommand(() => this.toggleRemove(this), () => CanRemove && this.canEdit());
-        ObserveLanguage(nameof(RowHeader), nameof(ToggleRemoveLabel), nameof(ExistingCredentialSummary));
+        ObserveLanguage(nameof(RowHeader), nameof(ToggleRemoveLabel));
     }
 
     public Guid? EntryId { get; }
@@ -154,6 +158,7 @@ public sealed class KeyVaultWebsiteCredentialRow : ObservableObject
     internal string? ExistingDescription { get; }
     internal IReadOnlyList<string> ExistingPurposes { get; }
     public string? UsernameHint { get; }
+    public string? DisplayUsername { get; }
     public bool HasStoredPassword { get; }
     public string Status { get; }
 
@@ -182,8 +187,13 @@ public sealed class KeyVaultWebsiteCredentialRow : ObservableObject
     public string Password
     {
         get => password;
-        internal set => SetProperty(ref password, value);
+        internal set
+        {
+            if (SetProperty(ref password, value)) OnPropertyChanged(nameof(HasPasswordDraft));
+        }
     }
+
+    public bool HasPasswordDraft => password.Length > 0;
 
     public bool MarkedForDelete
     {
@@ -210,17 +220,6 @@ public sealed class KeyVaultWebsiteCredentialRow : ObservableObject
     public string ToggleRemoveLabel => MarkedForDelete
         ? Loc.T("KeyVault.Website.Editor.UndoRemoveCredential")
         : Loc.T("KeyVault.Website.Editor.RemoveCredential");
-
-    public string ExistingCredentialSummary
-    {
-        get
-        {
-            if (!IsExisting) return string.Empty;
-            var hint = string.IsNullOrWhiteSpace(UsernameHint) ? "—" : UsernameHint;
-            var pwd = HasStoredPassword ? Loc.T("KeyVault.Website.Editor.PasswordKeepHint") : Loc.T("KeyVault.Website.PasswordMissing");
-            return $"{hint} · {pwd}";
-        }
-    }
 
     public ICommand ToggleRemoveCommand { get; }
 
@@ -256,6 +255,35 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
         {
             if (!SetProperty(ref siteOrigin, value)) return;
             OnPropertyChanged(nameof(IsHttpOrigin));
+            OnPropertyChanged(nameof(SiteProtocol));
+            OnPropertyChanged(nameof(SiteHost));
+        }
+    }
+
+    // Keep a single origin for validation and saving. The prefix also accepts complete
+    // pasted HTTP(S) origins without treating their protocol as part of the host.
+    public IReadOnlyList<string> Protocols { get; } = ["https://", "http://"];
+    public string SiteProtocol
+    {
+        get => IsHttpOrigin ? "http://" : "https://";
+        set
+        {
+            if (Protocols.Contains(value) && value != SiteProtocol) SiteOrigin = value + SiteHost;
+        }
+    }
+
+    public string SiteHost
+    {
+        get
+        {
+            var text = SiteOrigin.TrimStart();
+            return text.StartsWith(SiteProtocol, StringComparison.OrdinalIgnoreCase) ? text[SiteProtocol.Length..] : text;
+        }
+        set
+        {
+            var text = value.TrimStart();
+            SiteOrigin = WebsiteOriginPolicy.IsHttpOrigin(text) || WebsiteOriginPolicy.IsHttpsOrigin(text)
+                ? text : SiteProtocol + text;
         }
     }
 
@@ -285,6 +313,7 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
 
     public ObservableCollection<KeyVaultWebsiteCredentialRow> CredentialRows { get; } = [];
     public ICommand AddCredentialRowCommand { get; }
+    public int ActiveRowCount => CredentialRows.Count(row => !row.MarkedForDelete);
 
     public bool IsHttpOrigin => WebsiteOriginPolicy.IsHttpOrigin(SiteOrigin);
     public string? Error { get => error; set => SetProperty(ref error, value); }
@@ -340,7 +369,7 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
     {
         if (IsSaving) return;
         Error = null;
-        var activeCount = CredentialRows.Count(item => !item.MarkedForDelete);
+        var activeCount = ActiveRowCount;
         if (row.IsNew)
         {
             if (activeCount <= 1)
@@ -368,7 +397,8 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
 
     private void RefreshRowStates()
     {
-        var activeCount = CredentialRows.Count(row => !row.MarkedForDelete);
+        OnPropertyChanged(nameof(ActiveRowCount));
+        var activeCount = ActiveRowCount;
         for (var i = 0; i < CredentialRows.Count; i++)
         {
             var row = CredentialRows[i];
@@ -570,8 +600,10 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     private long currentGeneration;
     private object? currentScope;
     private bool currentSupported;
+    private bool currentUsernamesSupported;
     private bool currentDeviceBindingsSupported;
     private long capabilityEpoch;
+    private CancellationTokenSource? catalogRead;
 
     public event Action? EditorRequested;
 
@@ -581,6 +613,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         currentGeneration = source?.Generation ?? 0;
         currentScope = source?.ScopeIdentity;
         currentSupported = source?.IsSupported == true;
+        currentUsernamesSupported = source?.SupportsUsernames == true;
         currentDeviceBindingsSupported = source?.SupportsDeviceBindings == true;
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
         NewAccountCommand = new RelayCommand(StartNewAccount, () => IsSupported && !busy && AccountEditor is null);
@@ -706,7 +739,26 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
 
     public bool IsAccountEditorOpen => AccountEditor is not null;
 
-    internal void MarkClosed() => opened = false;
+    internal void MarkClosed()
+    {
+        opened = false;
+        capabilityEpoch++;
+        catalogRead?.Cancel();
+        IsBusy = false;
+        ClearSensitiveDraft();
+        // Keep the masked catalog and selection for reopening, never the optional full names.
+        var selectedId = SelectedAccount?.AccountId;
+        for (var i = 0; i < Groups.Count; i++)
+        {
+            var group = Groups[i];
+            if (!group.Accounts.Any(account => account.Username is not null)) continue;
+            var masked = group with { Accounts = group.Accounts.Select(a => a with { Username = null }).ToArray() };
+            Groups[i] = masked;
+            if (SelectedGroup != group) continue;
+            SelectedGroup = masked;
+            SelectedAccount = masked.Accounts.FirstOrDefault(a => a.AccountId == selectedId);
+        }
+    }
 
     public async Task OpenAsync()
     {
@@ -723,13 +775,17 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             return;
         }
 
+        catalogRead?.Cancel();
+        using var read = new CancellationTokenSource();
+        catalogRead = read;
         var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
+        bool IsLatest() => !read.IsCancellationRequested && IsCurrent(generation, scope);
         IsBusy = true;
         try
         {
-            var groups = await source.GetAsync(CancellationToken.None);
-            if (!IsCurrent(generation, scope)) return;
+            var groups = await source.GetAsync(read.Token);
+            if (!IsLatest()) return;
             var focusOrigin = pendingFocusSiteOrigin;
             var focusLabel = pendingFocusAccountLabel;
             pendingFocusSiteOrigin = null;
@@ -766,11 +822,12 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         }
         catch (Exception)
         {
-            if (IsCurrent(generation, scope)) StatusText = Loc.T("KeyVault.Website.LoadFailed");
+            if (IsLatest()) StatusText = Loc.T("KeyVault.Website.LoadFailed");
         }
         finally
         {
-            if (IsCurrent(generation, scope)) IsBusy = false;
+            if (catalogRead == read) catalogRead = null;
+            if (IsLatest()) IsBusy = false;
             CommandManager.InvalidateRequerySuggested();
         }
     }
@@ -780,7 +837,9 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         var nextGeneration = source?.Generation ?? 0;
         var nextScope = source?.ScopeIdentity;
         var supported = IsSupported;
-        var supportChanged = supported != currentSupported;
+        var usernamesSupported = source?.SupportsUsernames == true;
+        var supportChanged = supported != currentSupported || usernamesSupported != currentUsernamesSupported;
+        currentUsernamesSupported = usernamesSupported;
         var deviceSupported = SupportsDeviceBindings;
         var deviceSupportChanged = deviceSupported != currentDeviceBindingsSupported;
         currentSupported = supported;
@@ -799,6 +858,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             return;
         }
 
+        catalogRead?.Cancel();
         currentGeneration = nextGeneration;
         currentScope = nextScope;
         pendingFocusSiteOrigin = null;
@@ -982,9 +1042,9 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
 
         if (ConfirmDelete is { } confirm)
         {
-            var body = string.IsNullOrWhiteSpace(account.UsernameHint)
+            var body = string.IsNullOrWhiteSpace(account.DisplayUsername)
                 ? Loc.F("KeyVault.Website.DeleteConfirmBody", account.Label, account.SiteOrigin)
-                : Loc.F("KeyVault.Website.DeleteConfirmBodyWithUser", account.Label, account.UsernameHint, account.SiteOrigin);
+                : Loc.F("KeyVault.Website.DeleteConfirmBodyWithUser", account.Label, account.DisplayUsername, account.SiteOrigin);
             var confirmed = await confirm(new ConfirmRequest(
                 Loc.T("KeyVault.Website.DeleteConfirmTitle"),
                 body,

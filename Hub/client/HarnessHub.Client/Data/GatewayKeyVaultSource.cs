@@ -5,21 +5,25 @@ using HarnessHub.Contracts.Queries;
 
 namespace HarnessHub.Client.Data;
 
-/// <summary>Maps the shared Key Vault contract into the settings view seam; secrets remain write-only.</summary>
+/// <summary>Maps the shared Key Vault contract into the settings view seam; passwords, tokens and API keys remain write-only.</summary>
 internal sealed class GatewayKeyVaultSource(ServiceGateway gateway, Func<Task<Guid?>> resolveTeam) : IKeyVaultSource
 {
     public object ScopeIdentity => gateway;
     public long Generation => gateway.Generation;
+    public bool SupportsUsernames => gateway.SupportsKeyVaultUsernames;
     public bool IsSupported => gateway.SupportsKeyVault;
 
     public async Task<KeyVaultSnapshot> GetAsync(CancellationToken cancellationToken)
     {
+        var generation = gateway.Generation;
         var catalogTask = gateway.AdminAsync(admin => admin.GetKeyVaultCatalogAsync(cancellationToken));
         var usageTask = gateway.AdminAsync(admin => admin.GetKeyVaultUsageHistoryAsync(new KeyVaultAuditQuery(), cancellationToken));
         var auditTask = gateway.AdminAsync(admin => admin.GetKeyVaultAuditLogsAsync(new KeyVaultAuditQuery(), cancellationToken));
         await Task.WhenAll(catalogTask, usageTask, auditTask);
 
         var catalog = await catalogTask;
+        var usernames = await KeyVaultGatewayMapper.LoadUsernamesAsync(gateway, generation, catalog.Entries,
+            KeyVaultEntryCategories.General, cancellationToken);
         var usage = await usageTask;
         var audit = await auditTask;
         IReadOnlyList<KeyVaultFriendItem> friends;
@@ -46,7 +50,7 @@ internal sealed class GatewayKeyVaultSource(ServiceGateway gateway, Func<Task<Gu
                 consumer.DisplayName,
                 consumer.SupportedKinds)).ToArray(),
             friends,
-            visibleEntries.Select(MapEntry).ToArray(),
+            visibleEntries.Select(entry => MapEntry(entry, usernames.GetValueOrDefault(entry.EntryId))).ToArray(),
             catalog.ActiveSessions.Select(KeyVaultGatewayMapper.MapUsage).ToArray(),
             usage.Items.Select(KeyVaultGatewayMapper.MapUsage).ToArray(),
             audit.Items.Select(KeyVaultGatewayMapper.MapAudit).ToArray(),
@@ -171,7 +175,7 @@ internal sealed class GatewayKeyVaultSource(ServiceGateway gateway, Func<Task<Gu
         Value = value
     };
 
-    private static KeyVaultEntryItem MapEntry(KeyVaultEntryView entry) => new(
+    private static KeyVaultEntryItem MapEntry(KeyVaultEntryView entry, string? username) => new(
         entry.EntryId,
         entry.Version,
         entry.SecretVersion,
@@ -193,5 +197,6 @@ internal sealed class GatewayKeyVaultSource(ServiceGateway gateway, Func<Task<Gu
         entry.Grants.Select(KeyVaultGatewayMapper.MapGrant).ToArray(),
         entry.UpdatedAt,
         entry.RotatedAt,
-        entry.RevokedAt);
+        entry.RevokedAt,
+        entry.UsernameHint) { Username = username };
 }

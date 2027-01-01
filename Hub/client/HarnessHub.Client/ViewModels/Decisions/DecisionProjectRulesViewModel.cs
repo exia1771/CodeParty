@@ -148,13 +148,14 @@ public sealed class DecisionProjectRulesViewModel : ObservableObject
         var version = current.Version;
         var branch = current.BranchId;
         var allowFreeText = gateway.SupportsDecisionRuleTargets;
+        var multi = gateway.SupportsDecisionRuleMultiTargets;
         editor = new DecisionRuleSetEditorViewModel(
             Loc.F("Decision.0033", GroupName),
             hasName: false,
             null,
             current.Rules,
             current.Candidates,
-            allowFreeText ? Loc.T("Decision.0175") : Loc.T("Decision.0034"),
+            multi ? Loc.T("Decision.Multi.GroupHelp") : allowFreeText ? Loc.T("Decision.0175") : Loc.T("Decision.0034"),
             async (_, rules, key) =>
             {
                 var command = new SaveDecisionProjectRulesCommand { BranchId = branch, ExpectedVersion = version, Rules = rules };
@@ -162,7 +163,7 @@ public sealed class DecisionProjectRulesViewModel : ObservableObject
                 Apply(result.Data, allowSameVersion: true);
                 Notice = Loc.T("Decision.0035");
             },
-            allowFreeTextTarget: allowFreeText);
+            allowFreeTextTarget: allowFreeText, allowMultiple: multi);
         editor.WindowClosed += () => editor = null;
         EditorRequested?.Invoke(editor);
     }
@@ -357,15 +358,19 @@ public sealed class DecisionImportViewModel : ObservableObject
             if (owner != previewEpoch) return;
             preview = value;
             var availableInBranch = branchCandidates?.Invoke()?.Select(option => option.AgentId).ToHashSet();
+            string ProjectState(Guid id, string state) =>
+                DecisionText.IsAvailable(state) && availableInBranch is not null && !availableInBranch.Contains(id)
+                    ? isInGroup?.Invoke(id) == true ? "not_in_branch" : "not_in_project"
+                    : state;
             foreach (var rule in value.Rules)
             {
-                var projected = rule;
-                if (DecisionText.IsAvailable(rule.AgentState) && availableInBranch is not null && !availableInBranch.Contains(rule.AgentId))
+                var projected = rule with
                 {
-                    projected = rule with { AgentState = isInGroup?.Invoke(rule.AgentId) == true ? "not_in_branch" : "not_in_project" };
-                }
-
-                if (!DecisionText.IsAvailable(projected.AgentState)) previewUnavailableCount++;
+                    AgentState = ProjectState(rule.AgentId, rule.AgentState),
+                    AdditionalAgents = rule.AdditionalAgents?.Select(agent =>
+                        agent with { AgentState = ProjectState(agent.AgentId, agent.AgentState) }).ToArray()
+                };
+                if (!DecisionText.AllAvailable(projected)) previewUnavailableCount++;
                 PreviewRules.Add(new DecisionRuleRow(projected));
             }
 

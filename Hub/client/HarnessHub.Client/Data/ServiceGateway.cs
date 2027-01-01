@@ -122,6 +122,8 @@ public sealed class ServiceGateway
     /// <summary>Tenant Key Vault metadata, grants and audit ledger advertised in Hub meta.</summary>
     public bool SupportsKeyVault => (connection?.Meta?.Entries ?? fixedEntries) is { KeyVault: true };
 
+    public bool SupportsKeyVaultUsernames => (connection?.Meta?.Entries ?? fixedEntries) is { KeyVault: true, KeyVaultUsernames: true };
+
     /// <summary>Website-account grouping and origin-bound grants advertised in Hub meta.</summary>
     public bool SupportsKeyVaultWebsiteAccounts => (connection?.Meta?.Entries ?? fixedEntries) is { KeyVaultWebsiteAccounts: true };
 
@@ -153,6 +155,9 @@ public sealed class ServiceGateway
     /// <summary>Free-text Decision rule targets (<c>target_text</c> / <c>unbound</c>) advertised in Hub meta.</summary>
     public bool SupportsDecisionRuleTargets =>
         (connection?.Meta?.UiCapabilities ?? fixedUiCapabilities)?.Contains(Contracts.Decisions.DecisionContract.RuleTargetsCapability, StringComparer.Ordinal) == true;
+
+    public bool SupportsDecisionRuleMultiTargets =>
+        (connection?.Meta?.UiCapabilities ?? fixedUiCapabilities)?.Contains(Contracts.Decisions.DecisionContract.RuleMultiTargetsCapability, StringComparer.Ordinal) == true;
 
     /// <summary>Deleting configured Decision providers (<c>DeleteDecisionProviderAsync</c>) advertised in Hub meta.</summary>
     public bool SupportsDecisionProviderDelete =>

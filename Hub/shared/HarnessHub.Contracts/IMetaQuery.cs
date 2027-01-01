@@ -422,6 +422,11 @@ public sealed record MetaEntriesView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool KeyVault { get; init; }
 
+    /// <summary>Desktop administrators can request saved usernames separately from Key Vault metadata.</summary>
+    [JsonPropertyName("key_vault_usernames")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool KeyVaultUsernames { get; init; }
+
     /// <summary>Domain-categorized, HTTPS-origin-bound website account management in Key Vault. Opt-in via <c>X-HarnessHub-Key-Vault-Website-Accounts: 1</c>.</summary>
     [JsonPropertyName("key_vault_website_accounts")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

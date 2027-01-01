@@ -66,9 +66,9 @@
                                                         <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                             <TextBlock Text="{Binding Label}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold"
                                                                        Margin="0,0,8,0" VerticalAlignment="Center" />
-                                                            <TextBlock Text="{Binding UsernameHint}" Style="{StaticResource Text.Caption}"
+                                                            <TextBlock Text="{Binding DisplayUsername}" ToolTip="{Binding DisplayUsername}" TextTrimming="CharacterEllipsis" Style="{StaticResource Text.Caption}"
                                                                        Margin="0,0,8,0" VerticalAlignment="Center"
-                                                                       Visibility="{Binding HasUsernameHint, Converter={StaticResource VisibleWhen}}" />
+                                                                       Visibility="{Binding DisplayUsername, Converter={StaticResource VisibleWhen}}" />
                                                             <Border Style="{StaticResource Secondary.Badge}" Padding="6,1" VerticalAlignment="Center"
                                                                     Visibility="{Binding ShowNonActiveStatusBadge, Converter={StaticResource VisibleWhen}}">
                                                                 <TextBlock Text="{Binding StatusLabel}" Style="{StaticResource Text.Caption}" />

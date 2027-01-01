@@ -234,10 +234,15 @@ public sealed class KeyVaultTests : IAsyncLifetime
         Assert.Equal("••••••••", upCreated.SecretHint);
         Assert.Equal(["portal_login"], upCreated.AllowedPurposes);
 
-        // Neither serialized RPC DTOs nor DB metadata tables nor logs/diagnostics contain real username or password!
+        // Only the dedicated username query may return the saved username.
         var serializedView = JsonSerializer.Serialize(upCreated, HarnessJson.Options);
         Assert.DoesNotContain(SyntheticUsername, serializedView, StringComparison.Ordinal);
         Assert.DoesNotContain(SyntheticPassword, serializedView, StringComparison.Ordinal);
+        var username = Assert.Single(await admin.GetKeyVaultUsernamesAsync(KeyVaultEntryCategories.General));
+        Assert.Equal(upCreated.EntryId, username.EntryId);
+        Assert.Equal(upCreated.SecretVersion, username.SecretVersion);
+        Assert.Equal(SyntheticUsername, username.Username);
+        Assert.DoesNotContain(SyntheticUsername, username.ToString(), StringComparison.Ordinal);
 
         await using (var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None))
         {
@@ -277,6 +282,8 @@ public sealed class KeyVaultTests : IAsyncLifetime
         }, fixture.Options())).Data;
         Assert.Equal(2, rotated.SecretVersion);
         Assert.NotNull(rotated.RotatedAt);
+        Assert.Equal(username with { SecretVersion = rotated.SecretVersion },
+            Assert.Single(await admin.GetKeyVaultUsernamesAsync(KeyVaultEntryCategories.General)));
         var protector = new KeyVaultSecretProtector(KeyVaultKeyPath);
         await using (var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None))
         {
@@ -295,6 +302,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
         }, fixture.Options())).Data;
         Assert.True(deleted.Ok);
         Assert.Empty((await admin.GetKeyVaultCatalogAsync()).Entries);
+        Assert.Empty(await admin.GetKeyVaultUsernamesAsync(KeyVaultEntryCategories.General));
 
         await using (var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None))
         {
@@ -302,6 +310,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
         }
 
         var audit = await admin.GetKeyVaultAuditLogsAsync(new KeyVaultAuditQuery { EntryId = upCreated.EntryId });
+        Assert.DoesNotContain(SyntheticUsername, JsonSerializer.Serialize(audit, HarnessJson.Options), StringComparison.Ordinal);
         Assert.Contains(audit.Items, a => a.Action == KeyVaultAuditActions.EntryDeleted);
         var rotateAudit = Assert.Single(audit.Items, a => a.Action == KeyVaultAuditActions.EntryRotated);
         Assert.DoesNotContain("SECRET_SHOULD_SCRUB_ABC", rotateAudit.SanitizedNote ?? string.Empty, StringComparison.Ordinal);
@@ -386,7 +395,76 @@ public sealed class KeyVaultTests : IAsyncLifetime
         Assert.DoesNotContain(SyntheticPassword, string.Join("\n", fixture.Logs.Lines), StringComparison.Ordinal);
         Assert.DoesNotContain(SyntheticRotatedPassword, string.Join("\n", fixture.Logs.Lines), StringComparison.Ordinal);
         Assert.DoesNotContain(SyntheticUsername, string.Join("\n", fixture.Logs.Lines), StringComparison.Ordinal);
+        Assert.DoesNotContain(SyntheticUsername, JsonSerializer.Serialize(fixture.Diagnostics.Records), StringComparison.Ordinal);
         Assert.DoesNotContain(SyntheticPassword, JsonSerializer.Serialize(fixture.Diagnostics.Records), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Admin_username_query_only_decrypts_current_usernames_and_skips_unreadable_rows()
+    {
+        async Task<KeyVaultEntryView> CreateAccountAsync(string name) =>
+            (await Admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+            {
+                DisplayName = name,
+                Kind = KeyVaultCredentialKinds.UsernamePassword,
+                AllowedPurposes = ["ci"],
+                Credentials = new()
+                {
+                    Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername },
+                    Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+                }
+            }, fixture.Options())).Data;
+
+        var account = await CreateAccountAsync("Build account");
+        var broken = await CreateAccountAsync("Unreadable account");
+        var stale = await CreateAccountAsync("Stale account");
+        await Admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+        {
+            DisplayName = "API Key",
+            Kind = KeyVaultCredentialKinds.ApiKey,
+            AllowedPurposes = ["ci"],
+            Credentials = new() { ApiKey = new() { Action = KeyVaultSecretActions.Replace, Value = "synthetic-api-key-123" } }
+        }, fixture.Options());
+
+        await using (var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
+        {
+            var rows = write.Query<KeyVaultSecretField>().Where(f => f.FieldKey == "username").ToDictionary(f => f.EntryId);
+            rows[broken.EntryId].UpdateCiphertext(broken.SecretVersion, "v1.invalid", fixture.Clock.UtcNow);
+            rows[stale.EntryId].UpdateCiphertext(stale.SecretVersion + 1, "v1.invalid", fixture.Clock.UtcNow);
+            await write.SaveChangesAsync(CancellationToken.None);
+            await write.CommitAsync(CancellationToken.None);
+        }
+
+        var protector = new UsernameReadTracker(fixture.GetService<IKeyVaultSecretProtector>());
+        var vault = ActivatorUtilities.CreateInstance<KeyVaultService>(fixture.App.Services, protector);
+        var admin = ActivatorUtilities.CreateInstance<AdminService>(fixture.App.Services, vault);
+        var catalog = await admin.GetKeyVaultCatalogAsync();
+        Assert.DoesNotContain(SyntheticUsername, JsonSerializer.Serialize(catalog, HarnessJson.Options), StringComparison.Ordinal);
+        var invalid = await Assert.ThrowsAsync<BusinessException>(() => admin.GetKeyVaultUsernamesAsync("all"));
+        Assert.Equal(BusinessErrorCodes.ValidationError, invalid.Code);
+        Assert.Empty(await admin.GetKeyVaultUsernamesAsync(KeyVaultEntryCategories.WebsiteAccount));
+        Assert.Empty(protector.Reads);
+        var username = Assert.Single(await admin.GetKeyVaultUsernamesAsync(KeyVaultEntryCategories.General));
+        Assert.Equal(account.EntryId, username.EntryId);
+        Assert.Equal(SyntheticUsername, username.Username);
+        Assert.Equal(2, protector.Reads.Count);
+        Assert.Contains((account.EntryId, "username"), protector.Reads);
+        Assert.Contains((broken.EntryId, "username"), protector.Reads);
+        Assert.Equal(broken.SecretHealth, (await admin.GetKeyVaultEntryAsync(broken.EntryId)).SecretHealth);
+    }
+
+    private sealed class UsernameReadTracker(IKeyVaultSecretProtector inner) : IKeyVaultSecretProtector
+    {
+        public List<(Guid EntryId, string FieldKey)> Reads { get; } = [];
+
+        public string Protect(Guid entryId, int secretVersion, string fieldKey, string plaintext) =>
+            throw new InvalidOperationException("A username query must not write credentials.");
+
+        public string Unprotect(Guid entryId, int secretVersion, string fieldKey, string ciphertext)
+        {
+            Reads.Add((entryId, fieldKey));
+            return inner.Unprotect(entryId, secretVersion, fieldKey, ciphertext);
+        }
     }
 
     [Fact]
@@ -1240,6 +1318,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
 
         var probe = await optedRemote.ProbeAsync();
         Assert.True(probe.Meta.Entries.KeyVault);
+        Assert.True(probe.Meta.Entries.KeyVaultUsernames);
         Assert.True(probe.Meta.Entries.KeyVaultWebsiteAccounts);
         Assert.True(probe.Meta.Entries.KeyVaultDeviceBindings);
 
@@ -1272,6 +1351,15 @@ public sealed class KeyVaultTests : IAsyncLifetime
             AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin]
         }, fixture.Options());
 
+        var username = Assert.Single(await admin.GetKeyVaultUsernamesAsync(KeyVaultEntryCategories.WebsiteAccount));
+        Assert.Equal(siteEntry.EntryId, username.EntryId);
+        Assert.Equal(siteEntry.SecretVersion, username.SecretVersion);
+        Assert.Equal(SyntheticUsername, username.Username);
+        Assert.Empty(await admin.GetKeyVaultUsernamesAsync(KeyVaultEntryCategories.General));
+        var catalog = JsonSerializer.Serialize(await admin.GetKeyVaultCatalogAsync(), HarnessJson.Options);
+        Assert.DoesNotContain(SyntheticUsername, catalog, StringComparison.Ordinal);
+        Assert.DoesNotContain(SyntheticPassword, catalog, StringComparison.Ordinal);
+
         // Legacy desktop client without X-HarnessHub-Key-Vault-Website-Accounts must not receive new wire keys.
         using var legacyDesktop = fixture.App.GetTestClient();
         legacyDesktop.DefaultRequestHeaders.Authorization =
@@ -1284,7 +1372,19 @@ public sealed class KeyVaultTests : IAsyncLifetime
         {
             var entries = doc.RootElement.GetProperty("meta").GetProperty("entries");
             Assert.True(entries.GetProperty("key_vault").GetBoolean());
+            Assert.False(entries.TryGetProperty("key_vault_usernames", out _));
             Assert.False(entries.TryGetProperty("key_vault_website_accounts", out _));
+        }
+
+        var usernameCall = new DesktopCall
+        {
+            Method = DesktopProtocol.MethodKey(typeof(IAdminService).GetMethod(nameof(IAdminService.GetKeyVaultUsernamesAsync))!),
+            Arguments = [JsonSerializer.SerializeToElement(KeyVaultEntryCategories.WebsiteAccount)]
+        };
+        using (var missingOptIn = await legacyDesktop.PostAsJsonAsync(DesktopProtocol.Path + "/rpc/admin", usernameCall, HarnessJson.Options))
+        {
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, missingOptIn.StatusCode);
+            Assert.Contains(BusinessErrorCodes.UnsupportedCapability, await missingOptIn.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         }
 
         using var rpcResp = await legacyDesktop.PostAsJsonAsync(DesktopProtocol.Path + "/rpc/admin",
@@ -1340,9 +1440,11 @@ public sealed class KeyVaultTests : IAsyncLifetime
         using var optedConnector = fixture.CreateClient(world.Developer.Token);
         optedConnector.DefaultRequestHeaders.Add(DesktopProtocol.KeyVaultHeader, DesktopProtocol.Version);
         optedConnector.DefaultRequestHeaders.Add(DesktopProtocol.KeyVaultWebsiteAccountsHeader, DesktopProtocol.Version);
+        optedConnector.DefaultRequestHeaders.Add(DesktopProtocol.KeyVaultUsernamesHeader, DesktopProtocol.Version);
         using (var metaDoc = JsonDocument.Parse(await optedConnector.GetStringAsync("/api/v1/meta")))
         {
             Assert.True(metaDoc.RootElement.GetProperty("data").GetProperty("entries").GetProperty("key_vault_website_accounts").GetBoolean());
+            Assert.False(metaDoc.RootElement.GetProperty("data").GetProperty("entries").TryGetProperty("key_vault_usernames", out _));
         }
         using (var listDoc = JsonDocument.Parse(await optedConnector.GetStringAsync(
             $"/api/v1/key-vault/entries?project_id={world.Project.ProjectId}&branch_id={world.Project.ActiveBranchId}")))
@@ -1352,6 +1454,17 @@ public sealed class KeyVaultTests : IAsyncLifetime
             Assert.Equal("https://example.com", data.GetProperty("entries")[0].GetProperty("site_origin").GetString());
             // Friend endpoints never expose masked username_hint or raw usernames.
             Assert.True(data.GetProperty("entries")[0].GetProperty("username_hint").ValueKind == JsonValueKind.Null);
+            Assert.DoesNotContain(SyntheticUsername, data.GetRawText(), StringComparison.Ordinal);
+            Assert.DoesNotContain(SyntheticPassword, data.GetRawText(), StringComparison.Ordinal);
+        }
+        optedConnector.DefaultRequestHeaders.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
+        using (var denied = await optedConnector.PostAsJsonAsync(DesktopProtocol.Path + "/rpc/admin", usernameCall, HarnessJson.Options))
+            Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        var principal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(world.Developer.Token, CancellationToken.None);
+        using (fixture.GetService<IPrincipalAccessor>().Push(principal))
+        {
+            var forbidden = await Assert.ThrowsAsync<BusinessException>(() => Admin.GetKeyVaultUsernamesAsync(KeyVaultEntryCategories.WebsiteAccount));
+            Assert.Equal(BusinessErrorCodes.Forbidden, forbidden.Code);
         }
         using var secretProbe = await optedConnector.GetAsync($"/api/v1/key-vault/entries/{siteEntry.EntryId}/secret");
         Assert.Equal(HttpStatusCode.NotFound, secretProbe.StatusCode);

@@ -302,6 +302,7 @@ public interface IAdminService
 
     // Tenant-scoped Key Vault administration. Defaults preserve source compatibility with older clients/test doubles.
     Task<KeyVaultCatalogView> GetKeyVaultCatalogAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
+    Task<IReadOnlyList<KeyVaultUsernameView>> GetKeyVaultUsernamesAsync(string category, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault usernames are unavailable.");
     Task<KeyVaultEntryView> GetKeyVaultEntryAsync(Guid entryId, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
     Task<CommandResult<KeyVaultEntryView>> CreateKeyVaultEntryAsync(CreateKeyVaultEntryCommand command, CommandOptions options, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
     Task<CommandResult<KeyVaultEntryView>> UpdateKeyVaultEntryAsync(Guid entryId, UpdateKeyVaultEntryCommand command, CommandOptions options, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");

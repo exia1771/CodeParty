@@ -10,9 +10,14 @@
   - Key Vault 主密钥默认位于租户数据目录同级 `harnesshub-key-vault-keys/<数据目录名>.key`（或 `--key-vault-secret-key-file` / `HARNESSHUB_KEY_VAULT_SECRET_KEY_FILE`），禁止落入租户数据目录内，也禁止与 Decision 密钥路径（`harnesshub-decision-keys`）重合；多租户网关 `TenantWorkers` 剥离该环境变量，避免跨租户共享。
   - 采用与 Decision 相同等级的私钥文件权限校验（Windows Protected ACL / Unix `0700`/`0600`）与 AES-256-GCM 认证加密，但使用独立 AAD 域标签 `harnesshub.key-vault.secret.v1\n{entryId:N}\n{secretVersion}\n{fieldKey}`；凭据轮换递增 `secret_version` 并清除旧密文，防止跨行替换、字段调包与版本回滚。
   - Key Vault 绝不读取、引用或暴露 Decision Provider 配置与密钥，也不保存系统连接令牌或代替 Receiver 环境变量。
-- **当前消费能力声明（诚实基线）**：
-  - 首期完整支持 `token`、`api_key`、`username_password` 三种类型的只写管理、加密存储、授权范围、轮换/撤销与审计追踪；其中 `username_password` 将真实 `username` 与 `password` 一并放入加密信封，元数据通过可选非敏感 `account_label` 区分账号。
-  - Key Vault 消费仅允许通过服务端明确注册且已验证的受信任业务消费者（`IKeyVaultConsumer`）在 Hub 进程内解密并执行，**不提供**通用出站 HTTP 代理或 Receiver 通用明文拉取接口；当前内置消费者清单为空，各条目与目录按真实能力返回 `consumable = false`（`consumption_status = "no_registered_consumer"`），绝不以模拟成功充数。
+- **凭据存储与使用**
+  - `token`、`api_key`、`username_password` 均支持加密存储、授权、轮换、撤销与审计。用户名和密码分别按字段加密，元数据通过可选的非敏感 `account_label` 区分账号。
+  - 只有服务端注册的受信任业务消费者（`IKeyVaultConsumer`）可以执行凭据消费，包括下文的网站登录。服务端不提供通用出站 HTTP 代理或 Receiver 通用明文拉取接口。
+- **桌面管理员查看用户名**
+  - 已通过桌面鉴权的客户端同时发送 `X-HarnessHub-Key-Vault: 1` 和 `X-HarnessHub-Key-Vault-Usernames: 1` 时，`/desktop/v1/connection` 与桌面 `GetMeta()` 返回 `entries.key_vault_usernames = true`。旧桌面与连接器 `/api/v1/meta` 均不收到该字段。客户端连接旧服务时沿用掩码提示。
+  - 打开普通凭据或网站账号列表时，桌面按需调用 `IAdminService.GetKeyVaultUsernamesAsync(category)`（`POST /desktop/v1/rpc/admin`）。分类必填，只接受 `general` 或 `website_account`。未协商时报 `UNSUPPORTED_CAPABILITY`，连接器令牌不能访问桌面 RPC。
+  - 服务端校验管理员身份，只读取本租户指定分类中未删除的 `username_password` 条目，仅解密当前版本的 `username`。响应为 `{entry_id, secret_version, username}` 对象数组，使用 `Cache-Control: no-store`。缺失、版本不符或无法解密的用户名会跳过，查询不改变条目状态。
+  - 桌面按 `entry_id` 和 `secret_version` 匹配后显示完整用户名，未匹配时回退到原提示。切换分类或关闭全部设置时，桌面取消当前读取并清除完整用户名。用户名不写入日志、审计、诊断或本地缓存。好友、连接器与 MCP 均无此查询能力。密码、Token 和 API Key 始终不回显。
 
 ## 2. 身份归属、授权与生命周期
 
@@ -23,7 +28,7 @@
     2. 创建归属自身的条目（`POST /api/v1/key-vault/entries`，写后即加密，初始状态强制为 `pending_approval`，响应不含明文秘密且不自动生成任何使用授权）；
     3. 维护自己创建的未删除/未撤销条目元数据（`PATCH /api/v1/key-vault/entries/{entryId}`，仅可改显示名、账号区分标签、说明与建议用途，不得自批、修改秘密或管理授权）；
     4. 撤回自己创建且仍处于 `pending_approval` 的条目（`POST /api/v1/key-vault/entries/{entryId}/revoke`）。
-- **只写与掩码**：无论桌面端还是好友端，列表与详情均只返回存在性标记（`has_secret`、`has_username`、`has_password`）与固定掩码提示（`secret_hint`），打开列表不触发任何秘密解密；写修改沿用三态 `keep | replace | clear`。
+- **目录与掩码**：桌面和好友的常规目录、详情及写操作响应均不包含凭据明文。目录与详情查询不触发解密，保留存在性标记（`has_secret`、`has_username`、`has_password`）与掩码提示（`secret_hint`，桌面还可获得 `username_hint`）。凭据修改沿用三态 `keep | replace | clear`。
 - **授权范围（`KeyVaultGrant`）**：必须显式绑定团队级 `agent_id`、`scope_kind`（`any_authorized_session` | `project` | `branch`）、可选 `project_id`/`branch_id`、非空 `allowed_purposes` 白名单、可选 `consumer_key` 与可选 `expires_at`。好友读取元数据（`GET /api/v1/key-vault/entries` / `{entryId}`）与消费校验统一执行严格的会话/连接器绑定校验与作用域过滤：
   - 连接器必须归属当前活跃好友，且至少拥有一个当前未归档、有活跃分支、且成员路由仍指向该连接器（或尚未绑定专用参与连接器）的有效打开会话；成员切换至其他连接器或分支会话关闭后，原连接器立即被拒绝（包括未传 `project_id`/`branch_id` 的请求）。
   - 仅返回并放行与当前会话 `(project_id, effective_branch_id)` 作用域匹配的授权与待审归属条目（`project` 授权不暴露于未传项目或其它项目会话；`branch` 授权与带有来源作用域的 `pending_approval` 条目仅在其目标项目与分支会话中可见；仅在严格匹配当前会话时返回对应授权明细）。
@@ -39,7 +44,7 @@
 
 ## 4. 网站账号（Browser Use 专用分类与明确 HTTPS 起源绑定）
 
-为桌面「全部设置 → Key Vault → 网站账号」提供类似浏览器密码管理器的域名归类、多专用账号管理、只写加密存储、显式网站授权范围与审计追踪；兼容既有 `general` 条目且不新增秘密读取或无人值守登录入口。
+桌面「全部设置 → Key Vault → 网站账号」支持按域名管理多个账号、查看已保存的用户名、配置网站授权范围与查看审计记录。管理员查看用户名不会触发登录，也不会授予好友使用权限。
 
 - **能力协商与向后兼容**：
   - 请求头 `X-HarnessHub-Key-Vault-Website-Accounts: 1`（`DesktopProtocol.KeyVaultWebsiteAccountsHeader`），与 `X-HarnessHub-Key-Vault: 1` 协同工作。

@@ -303,6 +303,8 @@ public sealed class AllSettingsViewModel : ObservableObject
             var previous = category;
             if (SetProperty(ref category, value))
             {
+                if (previous is SettingsCategory.KeyVaultCredentials or SettingsCategory.KeyVaultWebsite)
+                    KeyVault?.MarkClosed();
                 OnPropertyChanged(nameof(IsProfileCategory));
                 OnPropertyChanged(nameof(IsAppearance));
                 OnPropertyChanged(nameof(IsInput));
@@ -483,13 +485,7 @@ public sealed class AllSettingsViewModel : ObservableObject
 
     private void Select(bool value, SettingsCategory target)
     {
-        if (value)
-        {
-            if (Category != target
-                && Category is SettingsCategory.KeyVaultWebsite or SettingsCategory.KeyVaultCredentials)
-                KeyVault?.ClearSensitiveDraft();
-            Category = target;
-        }
+        if (value) Category = target;
     }
 }
 

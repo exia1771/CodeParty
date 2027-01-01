@@ -234,6 +234,122 @@ public sealed class DecisionServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Multi_target_rules_round_trip_and_route_each_available_friend_once()
+    {
+        var world = await fixture.CreateWorldAsync();
+        var team = world.Team.TeamId;
+        var project = world.Project.ProjectId;
+        var branch = world.Project.ActiveBranchId!.Value;
+        var developer = world.Developer.Agent.AgentId;
+        var reviewer = world.Reviewer!.Agent;
+        var outside = (await Admin.CreateAgentAsync(team, new CreateAgentCommand
+        {
+            Name = "Outside group", Role = "developer", Responsibilities = ""
+        }, fixture.Options())).Data;
+        using var http = fixture.App.GetTestClient();
+        await using var remote = new RemoteServiceFactory(new DesktopConnectionOptions
+        {
+            ServerUrl = "http://localhost", AccessToken = ServerTestFixture.DesktopToken
+        }, http);
+        Assert.Contains(DecisionContract.RuleMultiTargetsCapability, (await remote.ProbeAsync()).Meta.UiCapabilities);
+        var admin = remote.Create<IAdminService>();
+        var shared = Rule("API", developer) with { AdditionalAgentIds = [reviewer.AgentId, outside.AgentId] };
+        var review = Rule("review", reviewer.AgentId) with { AdditionalAgentIds = [] };
+        Assert.False(JsonSerializer.SerializeToElement(review, HarnessJson.Options).TryGetProperty("additional_agent_ids", out _));
+        var preset = (await admin.SaveDecisionPresetAsync(team, new()
+        {
+            Name = "Shared", ExpectedVersion = 0, Rules = [shared, review]
+        }, fixture.Options())).Data;
+        var stored = await admin.GetDecisionPresetAsync(team, preset.PresetId);
+        Assert.Equal(preset.Rules[0].Id, stored.Rules[0].Id);
+        Assert.Equal(developer, stored.Rules[0].AgentId);
+        Assert.Collection(stored.Rules[0].AdditionalAgents!,
+            item => Assert.Equal(new DecisionRuleAgentView(reviewer.AgentId, reviewer.Name, "available"), item),
+            item => Assert.Equal(new DecisionRuleAgentView(outside.AgentId, outside.Name, "available"), item));
+        Assert.False(JsonSerializer.SerializeToElement(stored.Rules[1], HarnessJson.Options).TryGetProperty("additional_agents", out _));
+
+        var imported = (await admin.ImportDecisionPresetAsync(project, new()
+        {
+            BranchId = branch, ExpectedVersion = 0, PresetId = preset.PresetId, ExpectedPresetVersion = preset.Version
+        }, fixture.Options())).Data;
+        Assert.Equal(2, imported.ImportedCount);
+        var row = imported.Rules.Rules[0];
+        Assert.NotEqual(stored.Rules[0].Id, row.Id);
+        Assert.Equal("not_in_project", row.AdditionalAgents![1].AgentState);
+        await ActivateAsync();
+        var principal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(world.Lead.Token, CancellationToken.None);
+        var service = fixture.GetService<DecisionService>();
+        var accessor = fixture.GetService<IPrincipalAccessor>();
+        using (accessor.Push(principal))
+        {
+            var route = await service.RouteAsync(project, branch, new() { TaskText = "API" });
+            Assert.Equal("matched", route.Status);
+            Assert.Equal<Guid?>(route.Candidates[0].AgentId, route.RecommendedAgentId);
+            Assert.Equal(2, route.Candidates.Count);
+            Assert.Equal("API", Assert.Single(route.Candidates.Single(c => c.AgentId == developer).RuleTexts));
+            Assert.Equal(new[] { "API", "review" }, route.Candidates.Single(c => c.AgentId == reviewer.AgentId).RuleTexts);
+            Assert.Equal(3, provider.LastRequest!.Questions.Single().Options.Count);
+        }
+
+        // An unavailable additional friend can move to the first position on the same row.
+        await Admin.RemoveProjectMemberAsync(project, developer, fixture.Options());
+        var edit = new SaveDecisionProjectRulesCommand
+        {
+            BranchId = branch, ExpectedVersion = imported.Rules.Version,
+            Rules = [Rule("edited", outside.AgentId) with { Id = row.Id, AdditionalAgentIds = [developer, reviewer.AgentId] }]
+        };
+        var saved = (await admin.SaveDecisionProjectRulesAsync(project, edit, fixture.Options())).Data;
+        var current = Assert.Single((await admin.GetDecisionProjectRulesAsync(project, branch)).Rules);
+        Assert.Equal(row.Id, current.Id);
+        Assert.Equal("not_in_project", current.AgentState);
+        Assert.Equal("not_in_project", current.AdditionalAgents![0].AgentState);
+        using (accessor.Push(principal))
+        {
+            var route = await service.RouteAsync(project, branch, new() { TaskText = "edited" });
+            Assert.Equal<Guid?>(reviewer.AgentId, route.RecommendedAgentId);
+            Assert.Equal("edited", Assert.Single(Assert.Single(route.Candidates).RuleTexts));
+        }
+        var invalid = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            admin.SaveDecisionProjectRulesAsync(project, edit with
+            {
+                ExpectedVersion = saved.Version, Rules = [Rule("new", reviewer.AgentId) with { AdditionalAgentIds = [developer] }]
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, invalid.Code);
+        await Admin.UpdateAgentAsync(outside.AgentId, new() { Archived = true, ExpectedVersion = outside.Version }, fixture.Options());
+        Assert.Equal(1, Assert.Single((await admin.GetDecisionPresetsAsync(team)).Presets).InvalidRuleCount);
+    }
+
+    [Fact]
+    public async Task Multi_target_rules_reject_empty_duplicate_unavailable_and_mixed_bindings()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var lead = world.Lead.Agent.AgentId;
+        var developer = world.Developer.Agent.AgentId;
+        var shared = Rule("work", lead) with { AdditionalAgentIds = [developer] };
+        DecisionRuleDraft[][] invalid =
+        [
+            [shared with { AdditionalAgentIds = [Guid.Empty] }],
+            [shared with { AdditionalAgentIds = [lead] }],
+            [shared with { AdditionalAgentIds = [developer, developer] }],
+            [shared with { AdditionalAgentIds = [Guid.NewGuid()] }],
+            [shared with { AgentId = Guid.Empty }],
+            [shared with { AgentId = Guid.Empty, TargetText = world.Lead.Agent.Name }],
+            [shared with { TargetText = "also text" }],
+            [shared, Rule(" WORK ", developer)]
+        ];
+        foreach (var rules in invalid)
+        {
+            var error = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+                Admin.SaveDecisionPresetAsync(world.Team.TeamId, new()
+                {
+                    ExpectedVersion = 0, Name = "Invalid", Rules = rules
+                }, fixture.Options()));
+            Assert.Equal(BusinessErrorCodes.ValidationError, error.Code);
+        }
+        Assert.Empty((await Admin.GetDecisionPresetsAsync(world.Team.TeamId)).Presets);
+    }
+
+    [Fact]
     public async Task Free_text_rule_targets_resolve_unique_available_preserve_unbound_and_keep_legacy_desktop_safe()
     {
         var world = await fixture.CreateWorldAsync(includeReviewer: true);
@@ -445,6 +561,73 @@ public sealed class DecisionServiceTests : IAsyncLifetime
         Assert.Contains(modernMerge.Rules.Rules, r => r.TaskText == "design review" && r.TargetText == "External Designer" && r.AgentState == "unbound");
     }
 
+    [Fact]
+    public async Task Desktop_without_multi_target_support_can_read_and_merge_but_cannot_drop_or_import_hidden_friends()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var team = world.Team.TeamId;
+        var project = world.Project.ProjectId;
+        var branch = world.Project.ActiveBranchId!.Value;
+        var lead = world.Lead.Agent.AgentId;
+        var developer = world.Developer.Agent.AgentId;
+        var shared = new SaveDecisionPresetCommand
+        {
+            Name = "Shared", ExpectedVersion = 0, Rules = [Rule("API", lead) with { AdditionalAgentIds = [developer] }]
+        };
+        var preset = (await Admin.SaveDecisionPresetAsync(team, shared, fixture.Options())).Data;
+        var normal = (await Admin.SaveDecisionPresetAsync(team, new()
+        {
+            Name = "Text", ExpectedVersion = 0, Rules = [Rule("review", Guid.Empty) with { TargetText = "External" }]
+        }, fixture.Options())).Data;
+        var import = new ImportDecisionPresetCommand
+        {
+            BranchId = branch, PresetId = preset.PresetId, ExpectedPresetVersion = preset.Version, ExpectedVersion = 0
+        };
+        using var http = fixture.App.GetTestClient();
+        async Task<JsonElement> LegacyAsync(string method, params object?[] arguments)
+        {
+            using var request = LegacyDesktopRpc("admin", method, arguments);
+            request.Headers.Add(DesktopProtocol.DecisionRuleTargetsHeader, DesktopProtocol.Version);
+            using var response = await http.SendAsync(request);
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+        static void Unsupported(JsonElement response) =>
+            Assert.Equal(BusinessErrorCodes.UnsupportedCapability, response.GetProperty("error").GetProperty("code").GetString());
+
+        var read = await LegacyAsync(nameof(IAdminService.GetDecisionPresetAsync), team, preset.PresetId);
+        var first = Assert.Single(read.GetProperty("rules").EnumerateArray());
+        Assert.Equal(lead, first.GetProperty("agent_id").GetGuid());
+        Assert.False(first.TryGetProperty("additional_agents", out _));
+        Unsupported(await LegacyAsync(nameof(IAdminService.SaveDecisionPresetAsync), team,
+            shared with { Name = "New" }, fixture.Options()));
+        Unsupported(await LegacyAsync(nameof(IAdminService.SaveDecisionPresetAsync), team,
+            shared with { PresetId = preset.PresetId, ExpectedVersion = preset.Version, Rules = [] }, fixture.Options()));
+        Unsupported(await LegacyAsync(nameof(IAdminService.DeleteDecisionPresetAsync), team, preset.PresetId,
+            new DeleteDecisionPresetCommand { ExpectedVersion = preset.Version }, fixture.Options()));
+        foreach (var mode in new[] { "merge", "replace" })
+            Unsupported(await LegacyAsync(nameof(IAdminService.ImportDecisionPresetAsync), project,
+                import with { Mode = mode }, fixture.Options()));
+
+        var group = (await Admin.ImportDecisionPresetAsync(project, import, fixture.Options())).Data.Rules;
+        var groupRead = await LegacyAsync(nameof(IAdminService.GetDecisionProjectRulesAsync), project, branch);
+        Assert.False(Assert.Single(groupRead.GetProperty("rules").EnumerateArray()).TryGetProperty("additional_agents", out _));
+        Unsupported(await LegacyAsync(nameof(IAdminService.SaveDecisionProjectRulesAsync), project,
+            new SaveDecisionProjectRulesCommand { ExpectedVersion = group.Version, BranchId = branch, Rules = [] }, fixture.Options()));
+        var normalImport = import with
+        {
+            PresetId = normal.PresetId, ExpectedPresetVersion = normal.Version, ExpectedVersion = group.Version
+        };
+        Unsupported(await LegacyAsync(nameof(IAdminService.ImportDecisionPresetAsync), project,
+            normalImport with { Mode = "replace" }, fixture.Options()));
+        var merged = await LegacyAsync(nameof(IAdminService.ImportDecisionPresetAsync), project, normalImport, fixture.Options());
+        var mergedRows = merged.GetProperty("data").GetProperty("rules").GetProperty("rules");
+        Assert.False(mergedRows[0].TryGetProperty("additional_agents", out _));
+        Assert.Equal("External", mergedRows[1].GetProperty("target_text").GetString());
+        var current = await Admin.GetDecisionProjectRulesAsync(project, branch);
+        Assert.Equal(developer, Assert.Single(current.Rules[0].AdditionalAgents!).AgentId);
+        Assert.Equal(group.Rules[0].Id, current.Rules[0].Id);
+    }
+
     private HttpRequestMessage LegacyDesktopRpc(string service, string methodName, params object?[] arguments)
     {
         var method = DesktopProtocol.Services[service].GetMethods().Single(item => item.Name == methodName);
@@ -627,6 +810,13 @@ public sealed class DecisionServiceTests : IAsyncLifetime
         Assert.Equal("not_in_branch", Assert.Single(other.Rules).AgentState);
         Assert.NotNull(other.Rules[0].AgentDisplayName);
         Assert.DoesNotContain(other.Candidates, candidate => candidate.AgentId == clone.AgentId);
+        var unavailable = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            Admin.SaveDecisionProjectRulesAsync(project, new()
+            {
+                BranchId = secondBranch, ExpectedVersion = other.Version,
+                Rules = [Rule("new", world.Developer.Agent.AgentId) with { AdditionalAgentIds = [clone.AgentId] }]
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, unavailable.Code);
         var count = provider.Calls;
         using (accessor.Push(principal))
         {

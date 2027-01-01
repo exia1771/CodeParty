@@ -1,23 +1,23 @@
 namespace HarnessHub.Application.Decisions;
 
 /// <summary>
-/// Per-request capability flag indicating whether the desktop caller understands free-text
-/// <c>target_text</c> / <c>unbound</c> Decision rule targets. Direct in-process callers default to true.
+/// Per-request desktop support for free text and multiple bound friends. In-process callers support both.
 /// </summary>
 public static class DecisionClientCapabilityContext
 {
-    private static readonly AsyncLocal<bool?> Current = new();
+    private static readonly AsyncLocal<(bool RuleTargets, bool RuleMultiTargets)?> Current = new();
 
-    public static bool SupportsRuleTargets => Current.Value ?? true;
+    public static bool SupportsRuleTargets => Current.Value?.RuleTargets ?? true;
+    public static bool SupportsRuleMultiTargets => Current.Value?.RuleMultiTargets ?? true;
 
-    public static IDisposable BeginScope(bool supportsRuleTargets)
+    public static IDisposable BeginScope(bool supportsRuleTargets, bool supportsRuleMultiTargets = false)
     {
         var previous = Current.Value;
-        Current.Value = supportsRuleTargets;
+        Current.Value = (supportsRuleTargets, supportsRuleMultiTargets);
         return new Scope(previous);
     }
 
-    private sealed class Scope(bool? previous) : IDisposable
+    private sealed class Scope((bool RuleTargets, bool RuleMultiTargets)? previous) : IDisposable
     {
         private bool disposed;
 

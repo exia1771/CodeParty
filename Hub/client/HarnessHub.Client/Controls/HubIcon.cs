@@ -52,6 +52,13 @@ public sealed class HubIcon : Control
     {
         var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
+            ["Tag"] = "M 3 4 Q 3 3 4 3 H 12 L 21 12 Q 22.5 13.5 21 15 L 15 21 Q 13.5 22.5 12 21 L 3 12 Z M 9 8 A 1.4 1.4 0 1 1 6.2 8 A 1.4 1.4 0 1 1 9 8",
+            ["Ticket"] = "M 3 5 H 21 V 9 A 3 3 0 0 0 21 15 V 19 H 3 V 15 A 3 3 0 0 0 3 9 Z M 15 5 V 7 M 15 11 V 13 M 15 17 V 19 M 8 12 H 11",
+            ["IdCard"] = "M 4 4 H 20 Q 22 4 22 6 V 18 Q 22 20 20 20 H 4 Q 2 20 2 18 V 6 Q 2 4 4 4 Z M 10.6 10 A 2.2 2.2 0 1 1 6.2 10 A 2.2 2.2 0 1 1 10.6 10 M 5 16 Q 8.4 12 12 16 M 15 10 H 19 M 15 14 H 18",
+            ["Note"] = "M 6 3 H 18 Q 20 3 20 5 V 14 L 13 21 H 6 Q 4 21 4 19 V 5 Q 4 3 6 3 Z M 13 21 V 16 Q 13 14 15 14 H 20 M 8 8 H 16 M 8 12 H 11",
+            ["Clear"] = "M 21.5 12 A 9.5 9.5 0 1 1 2.5 12 A 9.5 9.5 0 1 1 21.5 12 M 9 9 L 15 15 M 15 9 L 9 15",
+            ["Unlock"] = "M 6 10 H 18 Q 20 10 20 12 V 19 Q 20 21 18 21 H 6 Q 4 21 4 19 V 12 Q 4 10 6 10 Z M 7.5 10 V 7 A 4.5 4.5 0 0 1 16.5 6 M 12 14 V 17",
+            ["Undo"] = "M 3 4 V 10 H 9 M 3 10 A 9 9 0 1 1 5 18",
             ["Search"] = "M 16 16 L 21 21 M 18 10.5 A 7.5 7.5 0 1 1 3 10.5 A 7.5 7.5 0 1 1 18 10.5",
             ["Add"] = "M 12 5 V 19 M 5 12 H 19",
             ["Send"] = "M 12 20 V 4 M 5 11 L 12 4 L 19 11",

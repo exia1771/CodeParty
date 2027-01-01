@@ -6,7 +6,7 @@
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
         xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
         AutomationProperties.Name="{Binding AccountEditor.Title}">
-    <settings:SettingsEditorCard Icon="Globe" MaxWidth="560" MaxHeight="650"
+    <settings:SettingsEditorCard MaxWidth="600" MaxHeight="650"
                                  SaveCommand="{Binding SaveAccountCommand}" SaveLabel="{loc:T Common.Save}"
                                  IsBusy="{Binding AccountEditor.IsSaving}" SaveOnEnter="True">
         <DockPanel>
@@ -17,99 +17,257 @@
                            behaviors:LiveRegion.IsLive="True" />
             </StackPanel>
             <ScrollViewer Style="{StaticResource DialogScrollViewer}" HorizontalScrollBarVisibility="Disabled">
-                <StackPanel Margin="24,18,24,20" DataContext="{Binding AccountEditor}">
-                    <TextBlock Text="{loc:T KeyVault.Website.Editor.Note}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
-
-                    <DockPanel HorizontalAlignment="Left" Margin="0,12,0,4">
-                        <settings:SettingsHint DockPanel.Dock="Right" x:Name="OriginHelp" Margin="2,0,0,0"
-                                               ToolTip="{loc:T KeyVault.Website.Editor.OriginHelp}" AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Origin}" />
-                        <TextBlock Text="{loc:T KeyVault.Website.Editor.Origin}" TextWrapping="Wrap" Style="{StaticResource Text.Caption}" />
-                    </DockPanel>
-                    <TextBox x:Name="SiteOriginBox"
-                             Style="{StaticResource FormTextBox}"
-                             FontFamily="{DynamicResource Font.Code}" FontSize="{DynamicResource Size.MenuCaption}" Padding="10,6" MinHeight="34"
-                             Text="{Binding SiteOrigin, UpdateSourceTrigger=PropertyChanged}" MaxLength="270"
-                             IsEnabled="{Binding IsSaving, Converter={StaticResource Not}}"
-                             AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Origin}" />
-
-                    <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,8,0,0"
-                            Visibility="{Binding IsHttpOrigin, Converter={StaticResource VisibleWhen}}">
-                        <TextBlock Text="{loc:T KeyVault.Website.HttpScopeValue}" Style="{StaticResource Text.Caption}"
-                                   TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" />
-                    </Border>
-
-                    <TextBlock Text="{loc:T KeyVault.Website.Editor.DisplayName}" Style="{StaticResource Text.Caption}" Margin="0,12,0,4" />
-                    <TextBox x:Name="DisplayNameBox"
-                             Style="{StaticResource FormTextBox}"
-                             FontSize="{DynamicResource Size.MenuCaption}" Padding="10,6" MinHeight="34"
-                             Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" MaxLength="100"
-                             IsEnabled="{Binding IsSaving, Converter={StaticResource Not}}"
-                             AutomationProperties.Name="{loc:T KeyVault.Website.Editor.DisplayName}" />
-
-                    <DockPanel Margin="0,14,0,6">
-                        <Button x:Name="AddCredentialButton" DockPanel.Dock="Right"
-                                Command="{Binding AddCredentialRowCommand}"
-                                Style="{StaticResource CardSecondaryButton}" Padding="9,4" MinHeight="28" FontSize="{DynamicResource Size.MenuCompact}"
-                                AutomationProperties.Name="{loc:T KeyVault.Website.Editor.AddCredential}">
-                            <StackPanel Orientation="Horizontal">
-                                <controls:HubIcon Kind="Add" Width="11" Height="11" Margin="0,0,5,0" />
-                                <TextBlock Text="{loc:T KeyVault.Website.Editor.AddCredential}" VerticalAlignment="Center" />
-                            </StackPanel>
+                <StackPanel Margin="24,18,24,20" DataContext="{Binding AccountEditor}" IsEnabled="{Binding IsSaving, Converter={StaticResource Not}}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1.55*" />
+                            <ColumnDefinition Width="14" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <DockPanel Height="24" Margin="0,0,0,5">
+                                <TextBlock Text="{loc:T KeyVault.Website.Editor.Origin}" Style="{StaticResource Editor.Label}" />
+                                <settings:SettingsHint x:Name="OriginHelp" Margin="2,0,0,0"
+                                                       ToolTip="{loc:T KeyVault.Website.Editor.OriginHelp}" AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Origin}" />
+                                <DockPanel x:Name="HttpNote" Margin="6,0,0,0" VerticalAlignment="Center"
+                                           Visibility="{Binding IsHttpOrigin, Converter={StaticResource VisibleWhen}}"
+                                           ToolTip="{loc:T KeyVault.Website.HttpScopeValue}">
+                                    <controls:HubIcon Kind="Warning" Width="14" Height="14" Margin="0,0,4,0" Foreground="{DynamicResource Brush.Warning}" />
+                                    <TextBlock Text="{loc:T KeyVault.Website.Editor.HttpNote}" Style="{StaticResource Text.Caption}"
+                                               TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Warning}" />
+                                </DockPanel>
+                            </DockPanel>
+                            <Grid>
+                                <TextBox x:Name="SiteOriginBox" Style="{StaticResource Editor.Field}" Padding="128,0,8,0" MinHeight="42"
+                                         Text="{Binding SiteHost, UpdateSourceTrigger=PropertyChanged}" MaxLength="270"
+                                         AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Origin}" />
+                                <TextBlock Text="example.com" IsHitTestVisible="False" Margin="129,0,8,0" VerticalAlignment="Center"
+                                           FontSize="{DynamicResource Size.MenuBody}" Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
+                                           Visibility="{Binding Text, ElementName=SiteOriginBox, Converter={StaticResource CollapsedWhen}}" />
+                                <ComboBox x:Name="ProtocolPicker" HorizontalAlignment="Left" Margin="5,0,0,0" Width="116" MinHeight="32" Height="32"
+                                          Padding="8,0,22,0" BorderThickness="0" FontSize="{DynamicResource Size.Menu}"
+                                          ItemsSource="{Binding Protocols}" SelectedItem="{Binding SiteProtocol, Mode=TwoWay}"
+                                          AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Protocol}">
+                                    <ComboBox.Style>
+                                        <Style TargetType="ComboBox" BasedOn="{StaticResource Settings.ComboBox}">
+                                            <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsHttpOrigin}" Value="True">
+                                                    <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </ComboBox.Style>
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Orientation="Horizontal">
+                                                <controls:HubIcon x:Name="ProtocolIcon" Kind="Lock" Foreground="{DynamicResource Brush.AccentStrong}"
+                                                                  Width="14" Height="14" Margin="0,0,5,0" />
+                                                <TextBlock x:Name="ProtocolName" Text="{Binding}" Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding}" Value="http://">
+                                                    <Setter TargetName="ProtocolIcon" Property="Kind" Value="Unlock" />
+                                                    <Setter TargetName="ProtocolIcon" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                                    <Setter TargetName="ProtocolName" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                </ComboBox>
+                            </Grid>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <Grid Height="24" Margin="0,0,0,5">
+                                <TextBlock Text="{loc:T KeyVault.Website.Editor.DisplayName}" Style="{StaticResource Editor.Label}" />
+                            </Grid>
+                            <Grid>
+                                <TextBox x:Name="DisplayNameBox" Style="{StaticResource Editor.Field}" settings:SettingsEditorCard.FieldIcon="Tag" MinHeight="42"
+                                         Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" MaxLength="100"
+                                         AutomationProperties.Name="{loc:T KeyVault.Website.Editor.DisplayName}" />
+                                <TextBlock Text="{loc:T KeyVault.Website.Editor.NameHint}" Margin="38,0,8,0" VerticalAlignment="Center"
+                                           IsHitTestVisible="False" FontSize="{DynamicResource Size.MenuBody}" Foreground="{DynamicResource Brush.TextSubtle}"
+                                           TextTrimming="CharacterEllipsis" Visibility="{Binding Text, ElementName=DisplayNameBox, Converter={StaticResource CollapsedWhen}}" />
+                            </Grid>
+                        </StackPanel>
+                    </Grid>
+                    <DockPanel Margin="0,16,0,8">
+                        <Button x:Name="AddCredentialButton" DockPanel.Dock="Right" Style="{StaticResource Editor.Add}"
+                                Command="{Binding AddCredentialRowCommand}" Click="OnAddCredential"
+                                ToolTip="{loc:T KeyVault.Website.Editor.AddCredential}" AutomationProperties.Name="{loc:T KeyVault.Website.Editor.AddCredential}">
+                            <controls:HubIcon Kind="Add" Width="18" Height="18" />
                         </Button>
-                        <TextBlock Text="{loc:T KeyVault.Website.Editor.CredentialsSection}" Style="{StaticResource Secondary.SectionSubhead}"
-                                   VerticalAlignment="Center" />
+                        <TextBlock Text="{loc:T KeyVault.Website.Editor.CredentialsSection}" Style="{StaticResource Editor.Label}" VerticalAlignment="Center" />
+                        <Border Background="{DynamicResource Brush.AccentSoft}" CornerRadius="10" Padding="7,1" Margin="7,0,0,0"
+                                HorizontalAlignment="Left" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding ActiveRowCount}" FontSize="{DynamicResource Size.MenuCaption}" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.AccentStrong}" />
+                        </Border>
                     </DockPanel>
-
-                    <ItemsControl x:Name="CredentialRowsControl" ItemsSource="{Binding CredentialRows}">
+                    <ItemsControl x:Name="CredentialRowsControl" ItemsSource="{Binding CredentialRows}" AlternationCount="4">
+                        <ItemsControl.Resources>
+                            <DrawingImage x:Key="Fox">
+                                <DrawingImage.Drawing>
+                                    <DrawingGroup ClipGeometry="M0 24A24 24 0 1 0 48 24A24 24 0 1 0 0 24Z">
+                                        <GeometryDrawing Brush="#FFEAD4" Geometry="M0 0H48V48H0Z" />
+                                        <GeometryDrawing Brush="#df8548" Geometry="M4 8Q4 3 9 7L18 14Q24 12 30 14L39 7Q44 3 44 8L42 25Q49 39 39 47L6 48Q-1 38 6 26Z" />
+                                        <GeometryDrawing Brush="#91523b" Geometry="m8 11 7 6-6 6Zm32 0-7 6 6 6Z" />
+                                        <GeometryDrawing Brush="#fff4db" Geometry="M3 32q11-6 21 3 10-9 21-3l-4 16H6Z" />
+                                        <GeometryDrawing Brush="#4b3330" Geometry="M15.5 25A2 2 0 1 0 15.5 29A2 2 0 1 0 15.5 25Z" />
+                                        <GeometryDrawing Brush="#4b3330" Geometry="M32.5 25A2 2 0 1 0 32.5 29A2 2 0 1 0 32.5 25Z" />
+                                        <GeometryDrawing Brush="#4b3330" Geometry="M20 33q4-2 8 0-4 8-8 0Z" />
+                                    </DrawingGroup>
+                                </DrawingImage.Drawing>
+                            </DrawingImage>
+                            <DrawingImage x:Key="Penguin">
+                                <DrawingImage.Drawing>
+                                    <DrawingGroup ClipGeometry="M0 24A24 24 0 1 0 48 24A24 24 0 1 0 0 24Z">
+                                        <GeometryDrawing Brush="#DCEAF9" Geometry="M0 0H48V48H0Z" />
+                                        <GeometryDrawing Brush="#4c7598" Geometry="M3 48 6 25q1-17 18-17t18 17l3 23Z" />
+                                        <GeometryDrawing Brush="#f7fbff" Geometry="M9 48V30c0-14 10-15 15-9 6-6 15-5 15 9v18Z" />
+                                        <GeometryDrawing Brush="#213943" Geometry="M17 25.1A1.9 1.9 0 1 0 17 28.9A1.9 1.9 0 1 0 17 25.1Z" />
+                                        <GeometryDrawing Brush="#213943" Geometry="M31 25.1A1.9 1.9 0 1 0 31 28.9A1.9 1.9 0 1 0 31 25.1Z" />
+                                        <GeometryDrawing Brush="#f5ac45" Geometry="m18 33 6-3 6 3-6 5Z" />
+                                        <GeometryDrawing Brush="#8cc6d6" Geometry="M5 39q17 7 38 0v5q-16 6-38 0Z" />
+                                    </DrawingGroup>
+                                </DrawingImage.Drawing>
+                            </DrawingImage>
+                            <DrawingImage x:Key="Bear">
+                                <DrawingImage.Drawing>
+                                    <DrawingGroup ClipGeometry="M0 24A24 24 0 1 0 48 24A24 24 0 1 0 0 24Z">
+                                        <GeometryDrawing Brush="#E9E0FF" Geometry="M0 0H48V48H0Z" />
+                                        <GeometryDrawing Brush="#8265a7" Geometry="M11 6A8 8 0 1 0 11 22A8 8 0 1 0 11 6Z" />
+                                        <GeometryDrawing Brush="#8265a7" Geometry="M37 6A8 8 0 1 0 37 22A8 8 0 1 0 37 6Z" />
+                                        <GeometryDrawing Brush="#9882bd" Geometry="M24 11A21 20 0 1 0 24 51A21 20 0 1 0 24 11Z" />
+                                        <GeometryDrawing Brush="#302343" Geometry="M15 24A2 2 0 1 0 15 28A2 2 0 1 0 15 24Z" />
+                                        <GeometryDrawing Brush="#302343" Geometry="M33 24A2 2 0 1 0 33 28A2 2 0 1 0 33 24Z" />
+                                        <GeometryDrawing Brush="#f8eaff" Geometry="M24 26A10 8 0 1 0 24 42A10 8 0 1 0 24 26Z" />
+                                        <GeometryDrawing Brush="#523764" Geometry="M19 31q5-4 10 0-5 8-10 0Z" />
+                                    </DrawingGroup>
+                                </DrawingImage.Drawing>
+                            </DrawingImage>
+                            <DrawingImage x:Key="Frog">
+                                <DrawingImage.Drawing>
+                                    <DrawingGroup ClipGeometry="M0 24A24 24 0 1 0 48 24A24 24 0 1 0 0 24Z">
+                                        <GeometryDrawing Brush="#D2EFE5" Geometry="M0 0H48V48H0Z" />
+                                        <GeometryDrawing Brush="#65ad93" Geometry="M4 48V24C3 9 13 6 19 15q5-2 10 0c8-10 17-4 15 9v24Z" />
+                                        <GeometryDrawing Brush="white" Geometry="M13 14A6 6 0 1 0 13 26A6 6 0 1 0 13 14Z" />
+                                        <GeometryDrawing Brush="white" Geometry="M35 14A6 6 0 1 0 35 26A6 6 0 1 0 35 14Z" />
+                                        <GeometryDrawing Brush="#213e33" Geometry="M13 17.2A2.8 2.8 0 1 0 13 22.8A2.8 2.8 0 1 0 13 17.2Z" />
+                                        <GeometryDrawing Brush="#213e33" Geometry="M35 17.2A2.8 2.8 0 1 0 35 22.8A2.8 2.8 0 1 0 35 17.2Z" />
+                                        <GeometryDrawing Brush="#234839" Geometry="M17 30q7 7 14 0L31 32q-7 7-14 0Z" />
+                                        <GeometryDrawing Brush="#bfecd4" Geometry="M24 40A17 9 0 1 0 24 58A17 9 0 1 0 24 40Z" />
+                                    </DrawingGroup>
+                                </DrawingImage.Drawing>
+                            </DrawingImage>
+                            <Style x:Key="RowAvatar" TargetType="Image">
+                                <Setter Property="Source" Value="{StaticResource Fox}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding (ItemsControl.AlternationIndex), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" Value="1">
+                                        <Setter Property="Source" Value="{StaticResource Penguin}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding (ItemsControl.AlternationIndex), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" Value="2">
+                                        <Setter Property="Source" Value="{StaticResource Bear}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding (ItemsControl.AlternationIndex), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" Value="3">
+                                        <Setter Property="Source" Value="{StaticResource Frog}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ItemsControl.Resources>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Style="{StaticResource Secondary.InsetPanel}" Margin="0,0,0,8" Padding="12,10">
-                                    <StackPanel>
-                                        <DockPanel>
-                                            <Button DockPanel.Dock="Right"
-                                                    Command="{Binding ToggleRemoveCommand}"
-                                                    Content="{Binding ToggleRemoveLabel}"
-                                                    Style="{StaticResource GhostButton}" Padding="8,2" MinHeight="24" FontSize="{DynamicResource Size.MenuSmall}"
-                                                    Visibility="{Binding CanRemove, Converter={StaticResource VisibleWhen}}" />
-                                            <Border DockPanel.Dock="Right" Style="{StaticResource Secondary.Badge}"
-                                                    Padding="7,2" Margin="0,0,8,0"
-                                                    Visibility="{Binding ShowPendingDeleteBadge, Converter={StaticResource VisibleWhen}}">
-                                                <TextBlock Text="{loc:T KeyVault.Website.Editor.PendingDeleteBadge}" Style="{StaticResource Text.Caption}" />
-                                            </Border>
-                                            <TextBlock Text="{Binding RowHeader}" Style="{StaticResource Secondary.SectionSubhead}"
-                                                       VerticalAlignment="Center" />
-                                        </DockPanel>
-
-                                        <TextBlock Text="{Binding ExistingCredentialSummary}" Style="{StaticResource Text.Caption}"
-                                                   Margin="0,4,0,0" TextWrapping="Wrap"
-                                                   Visibility="{Binding IsExisting, Converter={StaticResource VisibleWhen}}" />
-
-                                        <Grid Margin="0,8,0,0" IsEnabled="{Binding IsEnabledForEditing}">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="*" />
-                                            </Grid.ColumnDefinitions>
-                                            <StackPanel Grid.Column="0" Margin="0,0,6,0">
-                                                <TextBlock Text="{loc:T KeyVault.Website.Editor.Username}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
-                                                <TextBox Style="{StaticResource FormTextBox}"
-                                                         FontSize="{DynamicResource Size.MenuCaption}" Padding="10,5" MinHeight="32"
-                                                         Text="{Binding Username, UpdateSourceTrigger=PropertyChanged}" MaxLength="320"
+                                <Border x:Name="AccountRow" Margin="0,0,0,10" Padding="14,11" CornerRadius="14"
+                                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" AutomationProperties.Name="{Binding RowHeader}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="1.16*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="36" />
+                                        </Grid.ColumnDefinitions>
+                                        <Image x:Name="Avatar" Style="{StaticResource RowAvatar}" Width="39" Height="39" Margin="0,0,8,0" />
+                                        <Grid Grid.Column="1" MinHeight="48" IsEnabled="{Binding IsEnabledForEditing}">
+                                            <Grid x:Name="UsernameInput" Margin="0,18,0,0">
+                                                <TextBox x:Name="UsernameBox" Style="{StaticResource Editor.Field}" Padding="6,0" MinHeight="28" BorderBrush="Transparent"
+                                                         Text="{Binding Username, UpdateSourceTrigger=PropertyChanged}" MaxLength="320" IsUndoEnabled="False"
+                                                         ToolTip="{Binding DisplayUsername}" AutomationProperties.HelpText="{Binding DisplayUsername}"
                                                          AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Username}" />
-                                            </StackPanel>
-                                            <StackPanel Grid.Column="1" Margin="6,0,0,0">
-                                                <TextBlock Text="{loc:T KeyVault.Website.Editor.Password}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
-                                                <PasswordBox Style="{StaticResource FormPasswordBox}"
-                                                             FontSize="{DynamicResource Size.MenuCaption}" Padding="10,5" MinHeight="32"
-                                                             PasswordChanged="OnSecretChanged" Unloaded="OnPasswordBoxUnloaded"
-                                                             AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Password}" />
-                                            </StackPanel>
+                                                <TextBlock Text="{Binding DisplayUsername}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False"
+                                                           Margin="7,0" FontSize="{DynamicResource Size.MenuBody}" VerticalAlignment="Center"
+                                                           Visibility="{Binding Username, Converter={StaticResource CollapsedWhen}}" />
+                                            </Grid>
+                                            <TextBlock x:Name="UsernameLabel" Text="{loc:T KeyVault.Website.Editor.Username}" Style="{StaticResource Text.Caption}"
+                                                       Margin="7,0" VerticalAlignment="Top" IsHitTestVisible="False" />
                                         </Grid>
-                                    </StackPanel>
+                                        <Border Grid.Column="2" Width="1" Margin="8,6" Background="{DynamicResource Brush.Border}" />
+                                        <Grid x:Name="PasswordField" Grid.Column="3" IsEnabled="{Binding IsEnabledForEditing}">
+                                            <Grid x:Name="PasswordInput" Margin="0,18,0,0">
+                                                <PasswordBox x:Name="PasswordFieldBox" Style="{StaticResource Editor.Secret}" Padding="6,0,28,0" MinHeight="28" BorderBrush="Transparent"
+                                                             PasswordChanged="OnSecretChanged" Unloaded="OnPasswordBoxUnloaded" IsEnabledChanged="OnPasswordEnabledChanged"
+                                                             AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Password}" />
+                                                <TextBlock x:Name="KeepHint" Text="{loc:T KeyVault.Website.Editor.PasswordKeepHint}" Style="{StaticResource Text.Caption}"
+                                                           VerticalAlignment="Center" Margin="7,0" TextTrimming="CharacterEllipsis" IsHitTestVisible="False"
+                                                           Visibility="{Binding HasStoredPassword, Converter={StaticResource VisibleWhen}}" />
+                                                <Button Style="{StaticResource Editor.Action}" Width="24" Height="24" Margin="0,0,3,0" HorizontalAlignment="Right"
+                                                        Visibility="{Binding HasPasswordDraft, Converter={StaticResource VisibleWhen}}"
+                                                        Click="OnClearPassword" Tag="{Binding ElementName=PasswordFieldBox}"
+                                                        ToolTip="{loc:T KeyVault.Website.Editor.ClearPassword}" AutomationProperties.Name="{loc:T KeyVault.Website.Editor.ClearPassword}">
+                                                    <controls:HubIcon Kind="Clear" Width="14" Height="14" />
+                                                </Button>
+                                            </Grid>
+                                            <TextBlock x:Name="PasswordLabel" Text="{loc:T KeyVault.Website.Editor.Password}" Style="{StaticResource Text.Caption}"
+                                                       Margin="7,0" VerticalAlignment="Top" IsHitTestVisible="False" />
+                                        </Grid>
+                                        <TextBlock x:Name="PendingDelete" Grid.Column="3" Margin="7,0" Text="{loc:T KeyVault.Website.Editor.PendingDeleteBadge}"
+                                                   Style="{StaticResource Text.Caption}" Foreground="{DynamicResource Brush.Danger}" VerticalAlignment="Center"
+                                                   Visibility="{Binding ShowPendingDeleteBadge, Converter={StaticResource VisibleWhen}}" />
+                                        <Button Grid.Column="4" Style="{StaticResource Editor.Danger}" HorizontalAlignment="Right" Command="{Binding ToggleRemoveCommand}"
+                                                ToolTip="{Binding ToggleRemoveLabel}" AutomationProperties.Name="{Binding ToggleRemoveLabel}"
+                                                Visibility="{Binding CanRemove, Converter={StaticResource VisibleWhen}}">
+                                            <controls:HubIcon x:Name="RemoveIcon" Kind="Trash" Width="17" Height="17" />
+                                        </Button>
+                                    </Grid>
                                 </Border>
+                                <DataTemplate.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding IsNew}" Value="True" />
+                                            <Condition Binding="{Binding Username}" Value="" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter TargetName="UsernameInput" Property="Margin" Value="0" />
+                                        <Setter TargetName="UsernameBox" Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+                                        <Setter TargetName="UsernameLabel" Property="VerticalAlignment" Value="Center" />
+                                        <Setter TargetName="UsernameLabel" Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+                                        <Setter TargetName="UsernameLabel" Property="FontSize" Value="{DynamicResource Size.MenuBody}" />
+                                    </MultiDataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding IsNew}" Value="True" />
+                                            <Condition Binding="{Binding HasPasswordDraft}" Value="False" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter TargetName="PasswordInput" Property="Margin" Value="0" />
+                                        <Setter TargetName="PasswordFieldBox" Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+                                        <Setter TargetName="PasswordLabel" Property="VerticalAlignment" Value="Center" />
+                                        <Setter TargetName="PasswordLabel" Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+                                        <Setter TargetName="PasswordLabel" Property="FontSize" Value="{DynamicResource Size.MenuBody}" />
+                                    </MultiDataTrigger>
+                                    <DataTrigger Binding="{Binding IsExisting}" Value="True">
+                                        <Setter TargetName="PasswordField" Property="ToolTip" Value="{loc:T KeyVault.Website.Editor.PairHint}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding HasPasswordDraft}" Value="True">
+                                        <Setter TargetName="KeepHint" Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding MarkedForDelete}" Value="True">
+                                        <Setter TargetName="RemoveIcon" Property="Kind" Value="Undo" />
+                                        <Setter TargetName="PasswordField" Property="Visibility" Value="Hidden" />
+                                        <Setter TargetName="AccountRow" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-
                     <TextBlock Text="{loc:T KeyVault.Website.LoginNotConnected}" Style="{StaticResource Text.Caption}"
                                Margin="0,8,0,0" TextWrapping="Wrap"
                                Visibility="{Binding DataContext.ShowsLoginNotConnected, RelativeSource={RelativeSource AncestorType=settings:WebsiteAccountEditorWindow}, Converter={StaticResource VisibleWhen}}" />

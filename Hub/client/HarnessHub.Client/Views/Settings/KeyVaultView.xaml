@@ -68,6 +68,8 @@
                                                     <TextBlock Text="{Binding DisplayName}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                                                     <TextBlock Text="{Binding KindLabel}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="8,0,0,0" />
                                                 </StackPanel>
+                                                <TextBlock Text="{Binding DisplayUsername}" ToolTip="{Binding DisplayUsername}" TextTrimming="CharacterEllipsis"
+                                                           Visibility="{Binding DisplayUsername, Converter={StaticResource VisibleWhen}}" Margin="0,3,0,0" />
                                                 <TextBlock Text="{Binding SecretLabel}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
                                             </StackPanel>
                                         </Grid>

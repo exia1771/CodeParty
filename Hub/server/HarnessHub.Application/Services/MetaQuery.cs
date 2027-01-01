@@ -163,7 +163,8 @@ public sealed class MetaQuery : IMetaQuery
                 ContextBranchesPerMessage = Contracts.Branches.ConversationBranchLimits.ContextBranchesPerMessage,
                 BranchContextChars = Contracts.Branches.ConversationBranchLimits.BranchContextChars
             },
-            UiCapabilities = [DecisionContract.Capability, DecisionContract.RuleTargetsCapability, DecisionContract.ProviderDeleteCapability],
+            UiCapabilities = [DecisionContract.Capability, DecisionContract.RuleTargetsCapability,
+                DecisionContract.RuleMultiTargetsCapability, DecisionContract.ProviderDeleteCapability],
             ProtocolSupport = new[] { "http/business-1.0", "receiver-report/1" }
                 .Concat(options.McpEnabled
                     ? options.McpProtocolVersions.Select(version => $"mcp/{version}").Append("mcp-attachment-content/1")

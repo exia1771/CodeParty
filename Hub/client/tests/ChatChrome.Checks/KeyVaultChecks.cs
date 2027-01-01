@@ -33,6 +33,7 @@ internal static class KeyVaultChecks
         CheckWebsiteStructure(screenshots);
         CheckWebsiteUsageScopeIsolation();
         CheckConnectionIsolation();
+        CheckUsernameLifetime();
         CheckGatewayMapping();
         CheckSettingsIntegration();
         CheckAllSettingsWindow(screenshots);
@@ -73,7 +74,7 @@ internal static class KeyVaultChecks
             && model.SelectedConsumptionText.Contains("没有已注册消费者", StringComparison.Ordinal)
             && model.Grants.Count == 1 && model.HasActiveSessions && model.HasUsage && model.HasAudit,
             "non-consumable state, grants, active sessions, usage or audit were hidden");
-        var forbidden = new[] { "Token", "ApiKey", "Password", "Username", "SecretValue" };
+        var forbidden = new[] { "Token", "ApiKey", "Password", "SecretValue" };
         Assert(!typeof(KeyVaultEntryItem).GetProperties().Any(info => forbidden.Contains(info.Name, StringComparer.OrdinalIgnoreCase)),
             "the entry projection exposes a secret value property");
 
@@ -539,6 +540,49 @@ internal static class KeyVaultChecks
             "a late website catalog refilled the view after Key Vault website capability was lost");
     }
 
+    private static void CheckUsernameLifetime()
+    {
+        var entry = Entry("合成账号", KeyVaultKinds.UsernamePassword, KeyVaultStatuses.Active, false)
+            with { Username = "old@example.org", UsernameHint = "o•••" };
+        var source = new FakeSource { Snapshot = new KeyVaultSnapshot(true, null, [], [], [entry], [], [], []) };
+        var site = new KeyVaultWebsiteAccount(Guid.NewGuid(), "合成网站", "s•••", "https://example.org",
+            KeyVaultStatuses.Active, true, 0, null) { Username = "site@example.org" };
+        var websites = new FakeWebsiteSource { Groups = [new("example.org", [site.SiteOrigin], [site])] };
+        var model = new KeyVaultViewModel(source, new KeyVaultWebsiteViewModel(websites));
+        Pump(model.OpenAsync());
+        Pump(model.Websites.OpenAsync());
+        var first = new TaskCompletionSource<KeyVaultSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.GetOverride = _ => first.Task;
+        var late = model.RefreshAsync();
+        source.GetOverride = null;
+        var original = source.Snapshot;
+        source.Snapshot = original with { Entries = [entry with { Username = "new@example.org", SecretVersion = 2 }] };
+        Pump(model.RefreshAsync());
+        first.SetResult(original);
+        Pump(late);
+        Assert(model.SelectedEntry?.Username == "new@example.org", "a late read restored a username before rotation");
+
+        var pending = new TaskCompletionSource<KeyVaultSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.GetOverride = _ => pending.Task;
+        websites.GetGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closing = Task.WhenAll(model.RefreshAsync(), model.Websites.RefreshAsync());
+        model.MarkClosed();
+        pending.SetResult(original);
+        websites.GetGate.SetResult(true);
+        Pump(closing);
+        Assert(model.Entries.Single().Username is null && model.SelectedEntry?.DisplayUsername == entry.UsernameHint
+            && model.Websites.Groups.Single().Accounts.Single().Username is null
+            && model.Websites.SelectedAccount?.DisplayUsername == site.UsernameHint && !model.IsBusy && !model.Websites.IsBusy,
+            "closing settings must discard full names and reject late catalog reads");
+        var count = source.GetCalls;
+        source.Generation++;
+        websites.Generation++;
+        model.OnConnectionChanged();
+        Drain();
+        Assert(source.GetCalls == count && !model.HasEntries && !model.Websites.HasGroups,
+            "hidden categories must not query the new connection");
+    }
+
     private static void CheckConnectionIsolation()
     {
         var source = new FakeSource();
@@ -701,8 +745,18 @@ internal static class KeyVaultChecks
         RevokeKeyVaultGrantCommand? revokedGrant = null;
         RevokeKeyVaultEntryCommand? revokedEntry = null;
         DeleteKeyVaultEntryCommand? deletedEntry = null;
+        var usernameCalls = 0;
+        var nameVersion = generalEntry.SecretVersion;
+        Task<IReadOnlyList<KeyVaultUsernameView>> Names(string category)
+        {
+            usernameCalls++;
+            Assert(category == KeyVaultEntryCategories.General, "unexpected username category");
+            return Task.FromResult<IReadOnlyList<KeyVaultUsernameView>>(
+                [new() { EntryId = generalEntry.EntryId, SecretVersion = nameVersion, Username = "work@example.org" }]);
+        }
         var admin = SearchChecksProxy.Make<IAdminService>((method, args) => method.Name switch
         {
+            nameof(IAdminService.GetKeyVaultUsernamesAsync) => Names((string)args![0]!),
             nameof(IAdminService.GetKeyVaultCatalogAsync) => Task.FromResult(catalog),
             nameof(IAdminService.GetKeyVaultUsageHistoryAsync) => Task.FromResult(usage),
             nameof(IAdminService.GetKeyVaultAuditLogsAsync) => Task.FromResult(audit),
@@ -769,6 +823,16 @@ internal static class KeyVaultChecks
             && groups[0].Accounts[0].UsernameHint == "w•••@example.com"
             && groups[0].Accounts[0].GrantCount == 1,
             "website catalog groups must group by origin, display DisplayName instead of AccountLabel, and retain masked metadata");
+
+        Assert(usernameCalls == 0 && groups[0].Accounts[0].DisplayUsername == "w•••@example.com",
+            "the old gateway must keep masked hints without any username request");
+        SetKeyVaultCapability(gateway, keyVault: true, website: true, usernames: true);
+        var named = PumpResult(source.GetAsync(CancellationToken.None)).Entries.Single();
+        Assert(named.DisplayUsername == "work@example.org" && usernameCalls == 1, "missing negotiated username");
+        nameVersion++;
+        Assert(PumpResult(source.GetAsync(CancellationToken.None)).Entries.Single().Username is null,
+            "a username from a different secret version was attached to an older catalog");
+        SetKeyVaultCapability(gateway, keyVault: true, website: true);
 
         Pump(website.SaveAccountAsync(new KeyVaultWebsiteAccountDraft(
             null, 0, "http://192.168.1.25:8080", null, "内网管理", null, ["browser_login"], "user", "password", true),
@@ -1179,13 +1243,16 @@ internal static class KeyVaultChecks
             return Task.FromResult(catalog);
         }
 
-        var admin = SearchChecksProxy.Make<IAdminService>((method, _) => method.Name switch
+        var admin = SearchChecksProxy.Make<IAdminService>((method, args) => method.Name switch
         {
             nameof(IAdminService.GetTeamAgentsAsync) => Task.FromResult(new AgentsResult { Agents = [] }),
             nameof(IAdminService.GetTeamConnectorsAsync) => Task.FromResult(new ConnectorsResult { Connectors = [] }),
             nameof(IAdminService.GetTeamRolesAsync) => Task.FromResult(new TeamRolesResult { Roles = [] }),
             nameof(IAdminService.GetTeamsAsync) => Task.FromResult(new TeamsResult { Teams = [] }),
             nameof(IAdminService.GetKeyVaultCatalogAsync) => Catalog(),
+            nameof(IAdminService.GetKeyVaultUsernamesAsync) when (string)args![0]! == KeyVaultEntryCategories.WebsiteAccount =>
+                Task.FromResult<IReadOnlyList<KeyVaultUsernameView>>(
+                    [new() { EntryId = entry.EntryId, SecretVersion = entry.SecretVersion, Username = "alex@example.com" }]),
             nameof(IAdminService.GetKeyVaultUsageHistoryAsync) => Task.FromResult(new PageResult<KeyVaultUsageRecordView> { Items = [], NextCursor = null }),
             nameof(IAdminService.GetKeyVaultAuditLogsAsync) => Task.FromResult(new PageResult<KeyVaultAccessLogView> { Items = [], NextCursor = null }),
             _ => throw new NotSupportedException(method.Name)
@@ -1270,7 +1337,7 @@ internal static class KeyVaultChecks
 
             navKeyVaultWebsite.IsChecked = true;
             Drain();
-            SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: true);
+            SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: true, deviceBindings: true, usernames: true);
             settings.OnConnectionChanged();
             WaitFor(() => settings.SupportsKeyVault && keyVault.IsSupported && !keyVault.IsUnavailable
                 && keyVault.Websites.Groups.Count == 1 && calls > 0,
@@ -1309,7 +1376,24 @@ internal static class KeyVaultChecks
             ((IInvokeProvider)new ButtonAutomationPeer(rowEditButton).GetPattern(PatternInterface.Invoke)!).Invoke();
             WaitFor(() => keyVault.Websites.IsAccountEditorOpen && keyVault.Websites.AccountEditor?.DisplayName == "合成网站账号",
                 "clicking row edit icon button opened WebsiteAccountEditorWindow");
-            var rowEditDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window, "Globe");
+            var rowEditDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window);
+            WaitStable(rowEditDialog);
+            var stored = keyVault.Websites.AccountEditor!.CredentialRows.Single();
+            Assert(HasVisibleText(websiteView, "alex@example.com") && HasVisibleText(rowEditDialog, "alex@example.com")
+                && stored.DisplayUsername == "alex@example.com" && stored.Username.Length == 0 && !stored.HasPasswordDraft
+                && !keyVault.Websites.Groups.Single().Accounts.Single().ToString().Contains("alex@example.com", StringComparison.Ordinal),
+                "the username must be visible for comparison without entering the draft or logs");
+            Save(window, screenshots, "key-vault-website-saved.png");
+            SettingsHeaderChecks.Invoke(rowEditDialog.AddCredentialButton);
+            WaitFor(() => Descendants<PasswordBox>(rowEditDialog).Count() == 2, "added comparison row");
+            var replacement = Descendants<PasswordBox>(rowEditDialog).First();
+            replacement.Password = "temporary-replacement";
+            var remove = Descendants<Button>(rowEditDialog).Single(b => ReferenceEquals(b.Command, stored.ToggleRemoveCommand));
+            SettingsHeaderChecks.Invoke(remove);
+            WaitFor(() => stored.MarkedForDelete && !stored.HasPasswordDraft && replacement.Password.Length == 0, "remove clears password");
+            SettingsHeaderChecks.Invoke(remove);
+            WaitFor(() => !stored.MarkedForDelete && !stored.HasPasswordDraft && replacement.Password.Length == 0, "undo keeps the cleared draft empty");
+            Assert(HasVisibleText(rowEditDialog, "alex@example.com"), "undo lost the saved username");
             SettingsHeaderChecks.Invoke(SettingsEditorChecks.ActionButton(rowEditDialog, "CloseButton"));
             WaitFor(() => !keyVault.Websites.IsAccountEditorOpen, "closed row edit dialog");
 
@@ -1318,7 +1402,7 @@ internal static class KeyVaultChecks
             var addPeer = new ButtonAutomationPeer(addButton);
             ((IInvokeProvider)addPeer.GetPattern(PatternInterface.Invoke)).Invoke();
             WaitFor(() => keyVault.Websites.IsAccountEditorOpen, "website account editor");
-            var websiteDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window, "Globe");
+            var websiteDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window);
             WaitStable(websiteDialog);
             Save(window, screenshots, "key-vault-website-create.png");
             var websiteEditor = keyVault.Websites.AccountEditor!;
@@ -1351,7 +1435,28 @@ internal static class KeyVaultChecks
                 && websiteEditor.CredentialRows[0].Password == "synthetic-password-01"
                 && websiteEditor.CredentialRows[1].Password == "synthetic-password-02",
                 "website multi-credential editor controls did not sync back to view-model");
+            var avatars = Descendants<Image>(websiteDialog).Where(image => image.Name == "Avatar").ToArray();
+            Assert(avatars.Length == 2 && avatars[0].Source != avatars[1].Source, "website rows must have distinct visual markers");
             Save(window, screenshots, "key-vault-website-editor-multi.png");
+            var protocol = websiteDialog.ProtocolPicker;
+            SettingsUsabilityChecks.CheckJoinedPicker(protocol, screenshots, "key-vault-protocol-drop.png");
+            var before = addCredentialButton.TranslatePoint(new Point(), window);
+            protocol.SelectedItem = "http://";
+            WaitStable(websiteDialog);
+            Assert(websiteEditor.SiteOrigin == "http://portal.example.com" && siteOriginBox.Text == "portal.example.com"
+                && websiteDialog.HttpNote.IsVisible && websiteDialog.HttpNote.TranslatePoint(new Point(), siteOriginBox).Y < 0
+                && (addCredentialButton.TranslatePoint(new Point(), window) - before).Length < 1,
+                "the HTTP hint must fit beside the address label without moving the form");
+            Save(window, screenshots, "key-vault-website-http.png");
+            window.Width = 560;
+            WaitStable(websiteDialog);
+            SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window);
+            Save(window, screenshots, "key-vault-website-http-560.png");
+            window.Width = 920;
+            siteOriginBox.Text = "https://portal.example.com";
+            WaitStable(websiteDialog);
+            Assert(!websiteDialog.HttpNote.IsVisible && websiteEditor.SiteProtocol == "https://" && siteOriginBox.Text == "portal.example.com",
+                "pasting a full HTTPS origin should split its scheme and dismiss the HTTP hint");
             WithPalette("Dark", () =>
             {
                 WaitStable(websiteDialog);
@@ -1365,6 +1470,12 @@ internal static class KeyVaultChecks
                 Save(window, screenshots, "key-vault-website-editor-multi-dark.png");
             });
 
+            var clearPassword = Descendants<Button>(websiteDialog).Single(b => ReferenceEquals(b.Tag, passwordBoxes[0]));
+            SettingsHeaderChecks.Invoke(clearPassword);
+            WaitFor(() => passwordBoxes[0].Password.Length == 0 && !websiteEditor.CredentialRows[0].HasPasswordDraft,
+                "clear password resets the draft");
+            Assert(passwordBoxes[1].Password.Length > 0 && websiteEditor.CredentialRows[1].HasPasswordDraft,
+                "clearing one password must not affect another");
             navKeyVaultCredentials.IsChecked = true;
             Drain();
             WaitFor(() => keyVault.ShowCredentialsSection && keyVault.Entries.Count == 1,
@@ -1380,18 +1491,17 @@ internal static class KeyVaultChecks
                 && keyVault.Websites.Groups.SelectMany(group => group.Accounts).Any(account => account.AccountId == entry.EntryId),
                 "the website account appeared in both sections or the general credential was hidden");
             ScrollSettingsToTop(window);
+            Assert(keyVault.Websites.Groups.SelectMany(g => g.Accounts).All(a => a.Username is null)
+                && keyVault.Websites.SelectedAccount?.Username is null, "a hidden category retained full usernames");
             Save(window, screenshots, "key-vault-other-credentials.png");
 
             keyVault.NewEntryCommand.Execute(null);
             Assert(keyVault.Editor is not null, "the other credentials editor did not open");
-            var credentialDialog = SettingsEditorChecks.Require<KeyVaultEntryEditorWindow>(window, "Key");
+            var credentialDialog = SettingsEditorChecks.Require<KeyVaultEntryEditorWindow>(window);
             WaitStable(credentialDialog);
-            SettingsUsabilityChecks.CheckHint(credentialDialog, "PurposeHelp", "KeyVault.PurposeLengthHint");
+            SettingsUsabilityChecks.CheckHint(credentialDialog, "PurposeHelp", "KeyVault.Editor.PurposeHint");
             Save(window, screenshots, "key-vault-token-create.png");
-            var kind = Descendants<ComboBox>(credentialDialog).Single();
-            Assert(Math.Abs(kind.ActualHeight - ((TextBox)credentialDialog.FindName("DisplayNameBox")).ActualHeight) <= 1,
-                "credential name and kind must have matching field heights");
-            SettingsUsabilityChecks.CheckJoinedPicker(kind, screenshots, "credential-kind-drop.png");
+            CredentialFormChecks.Check(window, credentialDialog, keyVault, screenshots);
             var credentialEditor = keyVault.Editor!;
             var tokenBox = (PasswordBox)credentialDialog.FindName("TokenBox");
             tokenBox.Password = "retained-token-secret";
@@ -1423,7 +1533,7 @@ internal static class KeyVaultChecks
                 "website capability restore");
 
             keyVault.Websites.NewAccountCommand.Execute(null);
-            var capabilityDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window, "Globe");
+            var capabilityDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window);
             keyVault.Websites.AccountEditor!.Password = "capability-close-secret";
             SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: false);
             settings.OnConnectionChanged();
@@ -1436,7 +1546,7 @@ internal static class KeyVaultChecks
             keyVault.Websites.NewAccountCommand.Execute(null);
             var closingWebsiteEditor = keyVault.Websites.AccountEditor!;
             closingWebsiteEditor.Password = "synthetic-settings-secret-2";
-            var closingWebsiteDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window, "Globe");
+            var closingWebsiteDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window);
             closingWebsiteEditor.IsSaving = true;
             closingWebsiteDialog.Close();
             Drain();
@@ -1833,7 +1943,7 @@ internal static class KeyVaultChecks
             // Open WebsiteAccountEditorWindow while KeyVaultDeviceBindings=true and confirm obsolete LoginNotConnected caption stays hidden.
             keyVault.Websites.NewAccountCommand.Execute(null);
             WaitFor(() => keyVault.Websites.IsAccountEditorOpen, "website account editor open");
-            var editorDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window, "Globe");
+            var editorDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window);
             WaitStable(editorDialog);
             Assert(!HasVisibleText(editorDialog, "网页登录尚未接通；当前仅管理账号、授权与使用记录，不执行自动登录。"),
                 "WebsiteAccountEditorWindow kept obsolete LoginNotConnected note when KeyVaultDeviceBindings was enabled");
@@ -1849,7 +1959,7 @@ internal static class KeyVaultChecks
                 "KeyVaultDeviceBindings downgrade refresh");
             keyVault.Websites.NewAccountCommand.Execute(null);
             WaitFor(() => keyVault.Websites.IsAccountEditorOpen, "website account editor reopened after downgrade");
-            var downgradedDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window, "Globe");
+            var downgradedDialog = SettingsEditorChecks.Require<WebsiteAccountEditorWindow>(window);
             WaitStable(downgradedDialog);
             Assert(HasVisibleText(downgradedDialog, "网页登录尚未接通；当前仅管理账号、授权与使用记录，不执行自动登录。"),
                 "LoginNotConnected caption did not return inside WebsiteAccountEditorWindow when KeyVaultDeviceBindings became unsupported");
@@ -1877,7 +1987,7 @@ internal static class KeyVaultChecks
         Drain();
     }
 
-    private static void SetKeyVaultCapability(ServiceGateway gateway, bool keyVault, bool website, bool deviceBindings = false)
+    private static void SetKeyVaultCapability(ServiceGateway gateway, bool keyVault, bool website, bool deviceBindings = false, bool usernames = false)
     {
         var field = typeof(ServiceGateway).GetField("fixedEntries", BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("ServiceGateway.fixedEntries was not found");
@@ -1889,7 +1999,8 @@ internal static class KeyVaultChecks
             EventStream = true,
             KeyVault = keyVault,
             KeyVaultWebsiteAccounts = website,
-            KeyVaultDeviceBindings = deviceBindings
+            KeyVaultDeviceBindings = deviceBindings,
+            KeyVaultUsernames = usernames
         });
     }
 

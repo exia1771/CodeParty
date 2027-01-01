@@ -1,4 +1,4 @@
-<!-- 命名预设与群聊调度规则共用：每条规则纵向排列，好友输入按服务能力提供建议。
+<!-- 命名预设与群聊调度规则共用：每条规则纵向排列，按服务能力提供多选、单选建议或文本输入。
      没有默认按钮：Enter 不保存；Esc 关闭，有未保存修改时先确认。 -->
 <settings:SettingsEditorPopup x:Class="HarnessHub.Client.Views.Decisions.DecisionRuleSetEditWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -6,35 +6,42 @@
         xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
-        x:Name="Root"
+        xmlns:decisions="clr-namespace:HarnessHub.Client.Views.Decisions"
+        xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
         AutomationProperties.Name="{Binding Title}">
     <settings:SettingsEditorPopup.Resources>
-        <Style x:Key="CompactRuleTextBox" TargetType="TextBox" BasedOn="{StaticResource FormTextBox}">
-            <Setter Property="Padding" Value="6,2" />
-            <Setter Property="MinHeight" Value="32" />
-        </Style>
+        <DataTemplate x:Key="MultipleFriendInput">
+            <decisions:DecisionFriendPicker />
+        </DataTemplate>
         <DataTemplate x:Key="LegacyFriendInput">
-            <TextBox x:Name="LegacyFriendBox" Style="{StaticResource CompactRuleTextBox}" Height="32" MaxLength="100"
+            <TextBox x:Name="LegacyFriendBox" Style="{StaticResource Editor.Field}" settings:SettingsEditorCard.FieldIcon="Person"
+                     MinHeight="32" Padding="8,2" MaxLength="100"
                      Text="{Binding AgentInputText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                      AutomationProperties.Name="{loc:T Decision.0163}" />
         </DataTemplate>
         <DataTemplate x:Key="SuggestedFriendInput">
-            <ComboBox x:Name="FriendBox" Style="{StaticResource Secondary.EditableComboBox}"
-                      ItemContainerStyle="{StaticResource Settings.ComboBoxItem}"
-                      ItemsSource="{Binding Choices}" SelectedItem="{Binding SelectedAgent, Mode=TwoWay}"
-                      Text="{Binding AgentInputText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                      DisplayMemberPath="Label" TextSearch.TextPath="Label"
-                      GotKeyboardFocus="OnFriendInput" PreviewMouseDown="OnFriendInput" PreviewTextInput="OnFriendInput"
-                      AutomationProperties.Name="{loc:T Decision.0163}" />
+            <Grid>
+                <ComboBox x:Name="FriendBox" Style="{StaticResource Secondary.EditableComboBox}" Padding="32,2,8,2"
+                          ItemContainerStyle="{StaticResource Settings.ComboBoxItem}"
+                          ItemsSource="{Binding Choices}" SelectedItem="{Binding SelectedAgent, Mode=TwoWay}"
+                          Text="{Binding AgentInputText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                          DisplayMemberPath="Label" TextSearch.TextPath="Label"
+                          GotKeyboardFocus="OnFriendInput" PreviewMouseDown="OnFriendInput" PreviewTextInput="OnFriendInput"
+                          AutomationProperties.Name="{loc:T Decision.0163}" />
+                <controls:HubIcon Kind="Person" Width="16" Height="16" Margin="10,0,0,0" HorizontalAlignment="Left"
+                                  Foreground="{DynamicResource Brush.TextMuted}" />
+            </Grid>
         </DataTemplate>
     </settings:SettingsEditorPopup.Resources>
-    <settings:SettingsEditorCard Icon="List" MaxWidth="680" MaxHeight="660"
+    <settings:SettingsEditorCard MaxWidth="680" MaxHeight="660"
                                  SaveCommand="{Binding SaveCommand}" SaveLabel="{loc:T Decision.0157}"
                                  IsBusy="{Binding IsBusy}">
         <DockPanel>
             <StackPanel DockPanel.Dock="Bottom" Margin="24,0">
-                <TextBlock x:Name="RulesError" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" Margin="0,0,0,16" TextWrapping="Wrap"
-                           Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
+                <ScrollViewer Style="{StaticResource DialogScrollViewer}" MaxHeight="80" Margin="0,0,0,14"
+                              Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock x:Name="RulesError" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" Margin="0" behaviors:LiveRegion.IsLive="True" />
+                </ScrollViewer>
                 <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,16" Visibility="{Binding ConfirmDiscard, Converter={StaticResource VisibleWhen}}">
                     <DockPanel>
                         <Button DockPanel.Dock="Right" Content="{loc:T Decision.0127}" Command="{Binding DiscardCommand}" Style="{StaticResource DangerGhostButton}" AutomationProperties.Name="{loc:T Decision.0155}" />
@@ -44,22 +51,39 @@
                 </Border>
             </StackPanel>
 
-            <ScrollViewer x:Name="RulesScroll" Style="{StaticResource DialogScrollViewer}" HorizontalScrollBarVisibility="Disabled" Margin="24,18,24,20">
-                <StackPanel IsEnabled="{Binding CanEdit}">
-                    <StackPanel Visibility="{Binding HasName, Converter={StaticResource VisibleWhen}}" Margin="0,0,0,14">
-                        <TextBlock Text="{loc:T Decision.0158}" Style="{StaticResource Secondary.FieldLabel}" />
-                        <TextBox x:Name="PresetNameBox" Style="{StaticResource CompactRuleTextBox}" Height="32" Margin="0,4,0,0" MaxLength="80"
-                                 Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{loc:T Decision.0159}"
-                                 AutomationProperties.HelpText="{loc:T Decision.0160}" />
+            <StackPanel DockPanel.Dock="Top" Margin="24,18,24,8" IsEnabled="{Binding CanEdit}">
+                <StackPanel Visibility="{Binding HasName, Converter={StaticResource VisibleWhen}}" Margin="0,0,0,14">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+                        <TextBlock Text="{loc:T Decision.0158}" Style="{StaticResource Editor.Label}" VerticalAlignment="Center" />
+                        <settings:SettingsHint x:Name="PresetNameHelp" Margin="2,0,0,0" ToolTip="{loc:T Decision.0160}"
+                                               AutomationProperties.Name="{loc:T Decision.0159}" />
                     </StackPanel>
-                    <TextBlock x:Name="CandidateNoteText" Text="{Binding CandidateNote}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,12" />
+                    <TextBox x:Name="PresetNameBox" Style="{StaticResource Editor.Field}" settings:SettingsEditorCard.FieldIcon="Bookmark" MaxLength="80"
+                             Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{loc:T Decision.0159}"
+                             AutomationProperties.HelpText="{loc:T Decision.0160}" />
+                </StackPanel>
+                <DockPanel>
+                    <Button x:Name="AddRuleButton" DockPanel.Dock="Right" Style="{StaticResource Editor.Add}" Command="{Binding AddRowCommand}"
+                            ToolTip="{loc:T Decision.0166}" AutomationProperties.Name="{loc:T Decision.0166}">
+                        <controls:HubIcon Kind="Add" />
+                    </Button>
+                    <TextBlock x:Name="RuleCount" Text="{Binding CountText}" Style="{StaticResource Editor.Label}" VerticalAlignment="Center" />
+                    <settings:SettingsHint x:Name="CandidateHelp" HorizontalAlignment="Left" Margin="2,0,0,0"
+                                           Visibility="{Binding AllowFreeTextTarget, Converter={StaticResource VisibleWhen}}"
+                                           ToolTip="{Binding CandidateNote}" AutomationProperties.Name="{loc:T Decision.0163}" />
+                </DockPanel>
+            </StackPanel>
+            <ScrollViewer x:Name="RulesScroll" Style="{StaticResource DialogScrollViewer}" Margin="24,0,24,10">
+                <StackPanel IsEnabled="{Binding CanEdit}">
+                    <TextBlock x:Name="CandidateNoteText" Text="{Binding CandidateNote}" Style="{StaticResource Text.Caption}" Margin="0,0,0,10"
+                               Visibility="{Binding AllowFreeTextTarget, Converter={StaticResource CollapsedWhen}}" />
                     <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,8" Visibility="{Binding HasNoCandidates, Converter={StaticResource VisibleWhen}}">
                         <TextBlock Text="{Binding NoCandidatesText}" TextWrapping="Wrap" />
                     </Border>
                     <ItemsControl x:Name="RuleRows" ItemsSource="{Binding Rows}" Focusable="False" AutomationProperties.Name="{loc:T Decision.0164}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border x:Name="RuleCard" Style="{StaticResource Secondary.SectionPanel}" Padding="12" Margin="0,0,0,10">
+                                <Border x:Name="RuleCard" Style="{StaticResource Secondary.SectionPanel}" Padding="14,12" Margin="0,0,0,10">
                                     <Border.InputBindings>
                                         <KeyBinding Gesture="Alt+Delete" Command="{Binding RemoveCommand}" />
                                     </Border.InputBindings>
@@ -70,10 +94,10 @@
                                         </ContextMenu>
                                     </Border.ContextMenu>
                                     <StackPanel>
-                                        <TextBlock Text="{loc:T Decision.0162}" Style="{StaticResource Secondary.FieldLabel}" />
-                                        <TextBox x:Name="TaskBox" Style="{StaticResource CompactRuleTextBox}" MaxLength="1000" Tag="RuleTask" Margin="0,4,0,0"
+                                        <TextBlock Text="{loc:T Decision.0162}" Style="{StaticResource Editor.Label}" />
+                                        <TextBox x:Name="TaskBox" Style="{StaticResource Editor.Multiline}" MaxLength="1000" Tag="RuleTask" Margin="0,5,0,0"
                                                  AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
-                                                 Height="32" MaxHeight="320" VerticalContentAlignment="Top"
+                                                 Padding="9,2" Height="32" MinHeight="32" MaxHeight="320" VerticalContentAlignment="Top"
                                                  Text="{Binding TaskText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{loc:T Decision.0162}" />
                                         <Thumb x:Name="TaskResizeGrip" Height="9" Margin="0,1,0,5" Cursor="SizeNS"
                                                Tag="{Binding ElementName=TaskBox}" DragDelta="OnTaskResizeDragDelta"
@@ -93,8 +117,8 @@
                                                 </ControlTemplate>
                                             </Thumb.Template>
                                         </Thumb>
-                                        <TextBlock Text="{loc:T Decision.0163}" Style="{StaticResource Secondary.FieldLabel}" />
-                                        <ContentControl Content="{Binding}" Margin="0,4,0,0" HorizontalContentAlignment="Stretch" Focusable="False">
+                                        <TextBlock Text="{loc:T Decision.0163}" Style="{StaticResource Editor.Label}" />
+                                        <ContentControl Content="{Binding}" Margin="0,5,0,0" HorizontalContentAlignment="Stretch" Focusable="False">
                                             <ContentControl.Style>
                                                 <Style TargetType="ContentControl">
                                                     <Setter Property="ContentTemplate" Value="{StaticResource LegacyFriendInput}" />
@@ -102,12 +126,15 @@
                                                         <DataTrigger Binding="{Binding SupportsSuggestions}" Value="True">
                                                             <Setter Property="ContentTemplate" Value="{StaticResource SuggestedFriendInput}" />
                                                         </DataTrigger>
+                                                        <DataTrigger Binding="{Binding AllowMultiple}" Value="True">
+                                                            <Setter Property="ContentTemplate" Value="{StaticResource MultipleFriendInput}" />
+                                                        </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
                                             </ContentControl.Style>
                                         </ContentControl>
                                         <DockPanel Margin="2,6,0,0" Visibility="{Binding ShowsRowHint, Converter={StaticResource VisibleWhen}}">
-                                            <TextBlock DockPanel.Dock="Left" Style="{StaticResource Text.Icon}" FontSize="11" Margin="0,1,6,0" Text="&#xE7BA;" Foreground="{DynamicResource Brush.Warning}" />
+                                            <controls:HubIcon Kind="Warning" Width="15" Height="15" Margin="0,1,6,0" VerticalAlignment="Top" Foreground="{DynamicResource Brush.Warning}" />
                                             <TextBlock Text="{Binding RowHintText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
                                         </DockPanel>
                                     </StackPanel>
@@ -115,16 +142,6 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <DockPanel Margin="0,4,0,0">
-                        <TextBlock DockPanel.Dock="Right" Text="{Binding CountText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
-                        <Button x:Name="AddRuleButton" Style="{StaticResource CardSecondaryButton}" HorizontalAlignment="Left" Command="{Binding AddRowCommand}"
-                                AutomationProperties.Name="{loc:T Decision.0166}">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
-                                <TextBlock Text="{loc:T Decision.0167}" />
-                            </StackPanel>
-                        </Button>
-                    </DockPanel>
                 </StackPanel>
             </ScrollViewer>
         </DockPanel>

@@ -10,6 +10,8 @@ public static class DecisionContract
     public const string Capability = "decision-api/1";
     /// <summary>Advertised alongside decision-api/1 when free-text rule targets (target_text / unbound) are supported.</summary>
     public const string RuleTargetsCapability = "decision-rule-targets/1";
+    /// <summary>Allows a rule to bind multiple friends while keeping the first in agent_id.</summary>
+    public const string RuleMultiTargetsCapability = "decision-rule-multi-targets/1";
     /// <summary>Advertised alongside decision-api/1 when deleting configured providers is supported.</summary>
     public const string ProviderDeleteCapability = "decision-provider-delete/1";
     public const int MaxQuestions = 50;
@@ -149,10 +151,15 @@ public sealed record DecisionRuleDraft
     public required string TaskText { get; init; }
     /// <summary>Explicit bound friend id, or <see cref="Guid.Empty"/> when <see cref="TargetText"/> carries a free-text target.</summary>
     public required Guid AgentId { get; init; }
+    /// <summary>Additional distinct friends in selection order, only for a bound rule.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<Guid>? AdditionalAgentIds { get; init => field = value is { Count: > 0 } ? value : null; }
     /// <summary>Optional free-text recommended friend hint (mutually exclusive with a non-empty <see cref="AgentId"/>).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TargetText { get; init; }
 }
+
+public sealed record DecisionRuleAgentView(Guid AgentId, string? AgentDisplayName, string AgentState);
 
 public sealed record DecisionRuleView
 {
@@ -160,6 +167,8 @@ public sealed record DecisionRuleView
     public required string TaskText { get; init; }
     public required Guid AgentId { get; init; }
     public string? AgentDisplayName { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<DecisionRuleAgentView>? AdditionalAgents { get; init => field = value is { Count: > 0 } ? value : null; }
     /// <summary>Original free-text target when unbound; omitted for bound rows and legacy desktop callers.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TargetText { get; init; }

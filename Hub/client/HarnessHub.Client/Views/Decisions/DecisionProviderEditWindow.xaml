@@ -6,9 +6,10 @@
         xmlns:settings="clr-namespace:HarnessHub.Client.Views.Settings"
         xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
         AutomationProperties.Name="{Binding Title}">
-    <settings:SettingsEditorCard Icon="Decision" MaxWidth="600" MaxHeight="720"
+    <settings:SettingsEditorCard MaxWidth="600" MaxHeight="720"
                                  SaveCommand="{Binding SaveCommand}" SaveLabel="{loc:T Decision.0136}"
                                  IsBusy="{Binding IsBusy}">
         <DockPanel>
@@ -35,100 +36,148 @@
                         <TextBlock Text="{loc:T Decision.0130}" VerticalAlignment="Center" TextWrapping="Wrap" />
                     </DockPanel>
                 </Border>
-                <DockPanel Margin="0,0,0,18">
-                    <Button x:Name="TestProviderButton" DockPanel.Dock="Left" Content="{loc:T Decision.0131}" Command="{Binding TestCommand}" Style="{StaticResource CardSecondaryButton}" MinWidth="80"
-                            AutomationProperties.Name="{loc:T Decision.0132}" AutomationProperties.HelpText="{loc:T Decision.0133}" />
-                    <TextBlock Text="{loc:T Decision.0134}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="10,0,0,0"
-                               Visibility="{Binding IsTesting, Converter={StaticResource VisibleWhen}}" />
-                </DockPanel>
+                <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Brush.BorderHairline}" Padding="0,12,0,16">
+                    <DockPanel>
+                        <Button x:Name="TestProviderButton" DockPanel.Dock="Right" Command="{Binding TestCommand}" Margin="12,0,0,0"
+                                Style="{StaticResource Editor.Action}" ToolTip="{loc:T Decision.0133}" ToolTipService.ShowOnDisabled="True"
+                                AutomationProperties.Name="{loc:T Decision.0132}" AutomationProperties.HelpText="{loc:T Decision.0133}">
+                            <controls:HubIcon Kind="Play" />
+                        </Button>
+                        <controls:HubIcon Kind="Shield" Width="16" Height="16" Margin="0,1,7,0" VerticalAlignment="Top"
+                                          Foreground="{DynamicResource Brush.TextMuted}" />
+                        <StackPanel>
+                            <TextBlock x:Name="ProviderDataNotice" Text="{Binding DataNotice}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
+                            <WrapPanel>
+                                <TextBlock Style="{StaticResource Text.Caption}" Margin="0,4,14,0" Visibility="{Binding HasDataTerms, Converter={StaticResource VisibleWhen}}">
+                                    <Hyperlink NavigateUri="{Binding DataTermsUrl}" RequestNavigate="OnLink" AutomationProperties.Name="{loc:T Decision.0151}"><Run Text="{loc:T Decision.0153}" /></Hyperlink>
+                                </TextBlock>
+                                <TextBlock Style="{StaticResource Text.Caption}" Margin="0,4,0,0" Visibility="{Binding HasDocumentation, Converter={StaticResource VisibleWhen}}">
+                                    <Hyperlink NavigateUri="{Binding DocumentationUrl}" RequestNavigate="OnLink" AutomationProperties.Name="{loc:T Decision.0152}"><Run Text="{loc:T Decision.0154}" /></Hyperlink>
+                                </TextBlock>
+                                <TextBlock Text="{loc:T Decision.0134}" Style="{StaticResource Text.Caption}" Margin="14,4,0,0" behaviors:LiveRegion.IsLive="True"
+                                           Visibility="{Binding IsTesting, Converter={StaticResource VisibleWhen}}" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
             </StackPanel>
 
-            <ScrollViewer Style="{StaticResource DialogScrollViewer}" HorizontalScrollBarVisibility="Disabled" Margin="24,18,24,20">
+            <ScrollViewer x:Name="ProviderScroll" Style="{StaticResource DialogScrollViewer}" Margin="24,18,24,14">
                 <StackPanel>
                     <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12" Visibility="{Binding IsTypeKnown, Converter={StaticResource CollapsedWhen}}">
                         <TextBlock Text="{Binding UnknownTypeText}" TextWrapping="Wrap" />
                     </Border>
 
-                    <TextBlock Text="{loc:T Decision.0137}" Style="{StaticResource Secondary.FieldLabel}" />
-                    <ComboBox x:Name="ProviderTypePicker" Style="{StaticResource Settings.ComboBox}" Margin="0,4,0,0" HorizontalAlignment="Left" MinWidth="260"
-                              ItemsSource="{Binding Types}" SelectedItem="{Binding SelectedType}" DisplayMemberPath="DisplayName"
-                              Visibility="{Binding CanChooseType, Converter={StaticResource VisibleWhen}}" AutomationProperties.Name="{loc:T Decision.0138}"
-                              AutomationProperties.HelpText="{loc:T Decision.0139}" />
-                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0" Visibility="{Binding CanChooseType, Converter={StaticResource CollapsedWhen}}">
-                        <TextBlock x:Name="ProviderTypeName" Text="{Binding TypeName}" Style="{StaticResource Text.Body}" VerticalAlignment="Center" />
-                    </StackPanel>
-                    <Border Style="{StaticResource Secondary.CalloutInfo}" Margin="0,10,0,0" Visibility="{Binding IsExperimental, Converter={StaticResource VisibleWhen}}">
-                        <TextBlock x:Name="ProviderExperimentalNotice" TextWrapping="Wrap"
-                                   Text="{loc:T Decision.0140}" />
-                    </Border>
-                    <TextBlock Text="{Binding TypeDescription}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,8,0,0"
-                               Visibility="{Binding HasTypeDescription, Converter={StaticResource VisibleWhen}}" />
-
-                    <TextBlock Text="{loc:T Decision.0141}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,16,0,0" />
-                    <TextBox x:Name="ProviderNameBox" Style="{StaticResource FormTextBox}" Padding="6,3" MinHeight="34" Margin="0,4,0,0" MaxLength="80" IsEnabled="{Binding CanEdit}"
-                             Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{loc:T Decision.0142}" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition />
+                            <ColumnDefinition Width="14" />
+                            <ColumnDefinition />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+                            <TextBlock Text="{loc:T Decision.0137}" Style="{StaticResource Editor.Label}" VerticalAlignment="Center" />
+                            <settings:SettingsHint x:Name="ProviderTypeHelp" Margin="2,0,0,0" ToolTip="{Binding TypeDescription}"
+                                                   Visibility="{Binding HasTypeDescription, Converter={StaticResource VisibleWhen}}"
+                                                   AutomationProperties.Name="{loc:T Decision.0138}" />
+                        </StackPanel>
+                        <ComboBox Grid.Row="1" x:Name="ProviderTypePicker" Style="{StaticResource Settings.ComboBox}"
+                                  ItemsSource="{Binding Types}" SelectedItem="{Binding SelectedType}" DisplayMemberPath="DisplayName"
+                                  Visibility="{Binding CanChooseType, Converter={StaticResource VisibleWhen}}" AutomationProperties.Name="{loc:T Decision.0138}"
+                                  AutomationProperties.HelpText="{loc:T Decision.0139}" />
+                        <Border Grid.Row="1" Background="{DynamicResource Brush.Surface.Sunken}" CornerRadius="10" Padding="10,4" MinHeight="38"
+                                Visibility="{Binding CanChooseType, Converter={StaticResource CollapsedWhen}}">
+                            <DockPanel VerticalAlignment="Center">
+                                <controls:HubIcon Kind="Layers" Width="16" Height="16" Margin="0,0,8,0" Foreground="{DynamicResource Brush.TextMuted}" />
+                                <TextBlock x:Name="ProviderTypeName" Text="{Binding TypeName}" Style="{StaticResource Text.Body}" TextWrapping="Wrap" />
+                            </DockPanel>
+                        </Border>
+                        <TextBlock Grid.Column="2" Text="{loc:T Decision.0141}" Style="{StaticResource Editor.Label}" VerticalAlignment="Center" Margin="0,0,0,5" />
+                        <TextBox x:Name="ProviderNameBox" Grid.Column="2" Grid.Row="1" Style="{StaticResource Editor.Field}" settings:SettingsEditorCard.FieldIcon="Bookmark"
+                                 MaxLength="80" IsEnabled="{Binding CanEdit}" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
+                                 AutomationProperties.Name="{loc:T Decision.0142}" />
+                    </Grid>
+                    <DockPanel Margin="0,8,0,0" Visibility="{Binding IsExperimental, Converter={StaticResource VisibleWhen}}">
+                        <controls:HubIcon Kind="Info" Width="15" Height="15" Margin="0,1,6,0" VerticalAlignment="Top" Foreground="{DynamicResource Brush.AccentStrong}" />
+                        <TextBlock x:Name="ProviderExperimentalNotice" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Text="{loc:T Decision.0140}" />
+                    </DockPanel>
 
                     <ItemsControl x:Name="ProviderFields" ItemsSource="{Binding Fields}" Focusable="False" IsEnabled="{Binding CanEdit}" AutomationProperties.Name="{loc:T Decision.0143}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <StackPanel Margin="0,16,0,0">
-                                    <TextBlock Text="{Binding Label}" Style="{StaticResource Secondary.FieldLabel}" />
-                                    <TextBox Style="{StaticResource FormTextBox}" Padding="6,3" MinHeight="34" Margin="0,4,0,0" MaxLength="2000"
+                                <StackPanel Margin="0,14,0,0">
+                                    <DockPanel Margin="0,0,0,5" HorizontalAlignment="Left">
+                                        <settings:SettingsHint DockPanel.Dock="Right" Margin="2,0,0,0" ToolTip="{Binding Description}"
+                                                               Visibility="{Binding HasDescription, Converter={StaticResource VisibleWhen}}"
+                                                               AutomationProperties.Name="{Binding AccessibleLabel}" />
+                                        <TextBlock Text="{Binding Label}" Style="{StaticResource Editor.Label}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    </DockPanel>
+                                    <TextBox Style="{StaticResource Editor.Field}" MaxLength="2000"
                                              Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}"
                                              Visibility="{Binding IsText, Converter={StaticResource VisibleWhen}}"
                                              AutomationProperties.Name="{Binding AccessibleLabel}" AutomationProperties.HelpText="{Binding Description}" />
-                                    <ComboBox Style="{StaticResource Settings.ComboBox}" Margin="0,4,0,0" HorizontalAlignment="Left" MinWidth="240"
+                                    <ComboBox Style="{StaticResource Settings.ComboBox}"
                                               ItemsSource="{Binding Options}" SelectedItem="{Binding SelectedOption}" DisplayMemberPath="Label"
                                               Visibility="{Binding IsSelect, Converter={StaticResource VisibleWhen}}"
                                               AutomationProperties.Name="{Binding AccessibleLabel}" AutomationProperties.HelpText="{Binding Description}" />
                                     <StackPanel Visibility="{Binding IsSecret, Converter={StaticResource VisibleWhen}}">
-                                        <DockPanel Margin="0,4,0,0">
-                                            <Button DockPanel.Dock="Right" Content="{loc:T Chat.0581}" Style="{StaticResource GhostButton}" Margin="8,0,0,0" Command="{Binding ClearSecretCommand}"
-                                                    Visibility="{Binding HasStoredSecret, Converter={StaticResource VisibleWhen}}"
-                                                    AutomationProperties.Name="{loc:F Decision.0144, Path=AccessibleLabel}" />
-                                            <Button DockPanel.Dock="Right" Content="{loc:T Decision.0145}" Style="{StaticResource GhostButton}" Margin="8,0,0,0" Command="{Binding UndoClearCommand}"
-                                                    Visibility="{Binding IsClearing, Converter={StaticResource VisibleWhen}}" />
-                                            <PasswordBox Style="{StaticResource FormPasswordBox}" Padding="6,3" MinHeight="34" PasswordChanged="OnSecretChanged" Loaded="OnSecretBoxLoaded" Unloaded="OnSecretBoxUnloaded"
-                                                         AutomationProperties.Name="{Binding AccessibleLabel}"
-                                                         AutomationProperties.HelpText="{loc:T Decision.0146}" />
+                                        <DockPanel>
+                                            <Grid DockPanel.Dock="Right" Margin="6,0,0,0" Visibility="{Binding HasStoredSecret, Converter={StaticResource VisibleWhen}}">
+                                                <Button Style="{StaticResource Editor.Danger}" Command="{Binding ClearSecretCommand}"
+                                                        Visibility="{Binding IsClearing, Converter={StaticResource CollapsedWhen}}"
+                                                        ToolTip="{loc:F Decision.0144, Path=AccessibleLabel}" AutomationProperties.Name="{loc:F Decision.0144, Path=AccessibleLabel}">
+                                                    <controls:HubIcon Kind="Trash" />
+                                                </Button>
+                                                <Button Style="{StaticResource Editor.Action}" Command="{Binding UndoClearCommand}"
+                                                        Visibility="{Binding IsClearing, Converter={StaticResource VisibleWhen}}"
+                                                        ToolTip="{loc:T Decision.0145}" AutomationProperties.Name="{loc:T Decision.0145}">
+                                                    <controls:HubIcon Kind="Reply" />
+                                                </Button>
+                                            </Grid>
+                                            <PasswordBox Style="{StaticResource Editor.Secret}" settings:SettingsEditorCard.FieldIcon="Lock"
+                                                         PasswordChanged="OnSecretChanged" Loaded="OnSecretBoxLoaded" Unloaded="OnSecretBoxUnloaded"
+                                                         AutomationProperties.Name="{Binding AccessibleLabel}" AutomationProperties.HelpText="{loc:T Decision.0146}" />
                                         </DockPanel>
-                                        <DockPanel Margin="2,4,0,0">
-                                            <TextBlock Style="{StaticResource Text.Icon}" FontSize="11" Margin="0,1,6,0" Text="&#xE72E;" />
-                                            <TextBlock Text="{Binding SecretStatus}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True" />
-                                        </DockPanel>
+                                        <TextBlock Text="{Binding SecretStatus}" Style="{StaticResource Text.Caption}" Margin="0,4,0,0" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True" />
                                     </StackPanel>
-                                    <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="2,4,0,0"
-                                               Visibility="{Binding HasDescription, Converter={StaticResource VisibleWhen}}" />
                                 </StackPanel>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
 
-                    <TextBlock Text="{loc:T Member.0200}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,18,0,0" />
-                    <Border Style="{StaticResource SettingsSegmentGroup}" MinWidth="330" HorizontalAlignment="Left" Margin="0,6,0,0" IsEnabled="{Binding CanEdit}">
-                        <UniformGrid Columns="2">
-                            <RadioButton x:Name="ProviderInheritProxy" Style="{StaticResource SettingsSegment}" GroupName="ProviderProxyMode" Content="{loc:T Decision.0091}"
-                                         IsChecked="{Binding IsInheritProxy}" AutomationProperties.Name="{loc:T Decision.0091}"
-                                         AutomationProperties.HelpText="{loc:T Decision.0147}" />
-                            <RadioButton x:Name="ProviderDirectProxy" Style="{StaticResource SettingsSegment}" GroupName="ProviderProxyMode" Content="{loc:T Conn.0092}"
-                                         IsChecked="{Binding IsDirectProxy}" AutomationProperties.Name="{loc:T Decision.0148}" />
-                        </UniformGrid>
-                    </Border>
-                    <TextBlock Text="{loc:T Decision.0149}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,14,0,0" />
-                    <TextBox x:Name="ProviderTimeoutBox" Style="{StaticResource FormTextBox}" Padding="6,3" MinHeight="34" Width="120" HorizontalAlignment="Left" Margin="0,4,0,0" MaxLength="6" IsEnabled="{Binding CanEdit}"
-                             Text="{Binding TimeoutText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{loc:T Decision.0150}" />
-
-                    <Border Style="{StaticResource Secondary.CalloutInfo}" Margin="0,18,0,0">
-                        <StackPanel>
-                            <TextBlock Text="{Binding DataNotice}" TextWrapping="Wrap" />
-                            <TextBlock Margin="0,6,0,0" Visibility="{Binding HasDataTerms, Converter={StaticResource VisibleWhen}}">
-                                <Hyperlink NavigateUri="{Binding DataTermsUrl}" RequestNavigate="OnLink" AutomationProperties.Name="{loc:T Decision.0151}"><Run Text="{loc:T Decision.0153}" /></Hyperlink>
-                            </TextBlock>
-                            <TextBlock Margin="0,4,0,0" Visibility="{Binding HasDocumentation, Converter={StaticResource VisibleWhen}}">
-                                <Hyperlink NavigateUri="{Binding DocumentationUrl}" RequestNavigate="OnLink" AutomationProperties.Name="{loc:T Decision.0152}"><Run Text="{loc:T Decision.0154}" /></Hyperlink>
-                            </TextBlock>
-                        </StackPanel>
-                    </Border>
+                    <Grid Margin="0,14,0,0" IsEnabled="{Binding CanEdit}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="5*" />
+                            <ColumnDefinition Width="14" />
+                            <ColumnDefinition Width="3*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="{loc:T Member.0200}" Style="{StaticResource Editor.Label}" Margin="0,0,0,5" VerticalAlignment="Bottom" />
+                        <Border Grid.Row="1" Style="{StaticResource SettingsSegmentGroup}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="3*" />
+                                    <ColumnDefinition Width="2*" />
+                                </Grid.ColumnDefinitions>
+                                <RadioButton x:Name="ProviderInheritProxy" Style="{StaticResource SettingsSegment}" GroupName="ProviderProxyMode"
+                                             IsChecked="{Binding IsInheritProxy}" AutomationProperties.Name="{loc:T Decision.0091}"
+                                             ToolTip="{loc:T Decision.0147}" AutomationProperties.HelpText="{loc:T Decision.0147}">
+                                    <TextBlock Text="{loc:T Decision.0091}" TextWrapping="Wrap" TextAlignment="Center" />
+                                </RadioButton>
+                                <RadioButton x:Name="ProviderDirectProxy" Grid.Column="1" Style="{StaticResource SettingsSegment}" GroupName="ProviderProxyMode" Content="{loc:T Conn.0092}"
+                                             IsChecked="{Binding IsDirectProxy}" AutomationProperties.Name="{loc:T Decision.0148}" />
+                            </Grid>
+                        </Border>
+                        <TextBlock Grid.Column="2" Text="{loc:T Decision.0149}" Style="{StaticResource Editor.Label}" Margin="0,0,0,5" TextWrapping="Wrap" VerticalAlignment="Bottom" />
+                        <TextBox x:Name="ProviderTimeoutBox" Grid.Column="2" Grid.Row="1" Style="{StaticResource Editor.Field}" settings:SettingsEditorCard.FieldIcon="Clock"
+                                 MaxLength="6" Text="{Binding TimeoutText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{loc:T Decision.0150}" />
+                    </Grid>
                 </StackPanel>
             </ScrollViewer>
         </DockPanel>

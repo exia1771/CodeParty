@@ -9,6 +9,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Appearance;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Data.Connection;
 using HarnessHub.Client.Localization;
@@ -96,6 +97,8 @@ internal static class RoleManagementChecks
             }),
             nameof(IAdminService.GetTeamAgentsAsync) => Task.FromResult(new AgentsResult { Agents = [] }),
             nameof(IAdminService.GetTeamRolesAsync) => Task.FromResult(new TeamRolesResult { Roles = roles.ToArray() }),
+            nameof(IAdminService.UpdateTeamRoleAsync) => Task.FromException<CommandResult<TeamRoleView>>(
+                new HarnessHubBusinessException(BusinessErrorCodes.VersionConflict, "synthetic update conflict")),
             nameof(IAdminService.DeleteTeamRoleAsync) => HandleDelete((string)args![1]!),
             _ => throw new NotSupportedException(method.Name)
         });
@@ -254,9 +257,42 @@ internal static class RoleManagementChecks
             // Open edit window for first role, then delete first role (even with AgentCount = 2!).
             first.EditCommand.Execute(null);
             Drain();
-            var editorWindow = SettingsEditorChecks.Require<RoleEditWindow>(window, "Person");
+            var editorWindow = SettingsEditorChecks.Require<RoleEditWindow>(window);
             var editorVm = (RoleEditorViewModel)editorWindow.DataContext;
+            var prompt = (TextBox)editorWindow.FindName("PromptBox");
+            var counter = (TextBlock)editorWindow.FindName("PromptCounter");
+            Assert(prompt.AcceptsReturn && prompt.TextWrapping == TextWrapping.Wrap && prompt.MaxLength == 4000
+                && prompt.Text == roles[0].Prompt && counter.Text == editorVm.PromptCounter,
+                "role editor must preserve the multiline prompt and counter");
             Save(window, screenshots, "role-editor-popup.png");
+
+            window.Width = 560;
+            window.Height = 480;
+            new AppearanceManager(window).Apply(ThemeChoice.Dark, false);
+            Drain();
+            SettingsEditorChecks.Require<RoleEditWindow>(window);
+            Assert(counter.TranslatePoint(new Point(0, counter.ActualHeight), prompt).Y <= 1 &&
+                counter.TranslatePoint(new Point(counter.ActualWidth, 0), prompt).X <= prompt.ActualWidth + 1,
+                "prompt counter should fit above the narrow editor");
+            Save(window, screenshots, "role-editor-narrow-dark.png");
+
+            // A conflicting save must preserve the local draft until reload is explicitly invoked.
+            prompt.Text = "核对窄窗和键盘操作。";
+            roles[0] = roles[0] with { Version = 2, Prompt = "核对错误提示。" };
+            var save = SettingsEditorChecks.ActionButton(editorWindow, "SaveButton");
+            WaitUntil(() => save.IsEnabled && counter.Text == editorVm.PromptCounter);
+            SettingsHeaderChecks.Invoke(save);
+            var reload = (Button)editorWindow.FindName("ReloadRoleButton");
+            WaitUntil(() => reload.IsVisible && reload.IsEnabled);
+            Assert(reload.Content is HubIcon { Kind: "Refresh" } && reload.Focusable
+                && Equals(reload.ToolTip, Loc.T("Settings.0468")) && AutomationProperties.GetName(reload) == Loc.T("Settings.0468")
+                && prompt.Text == "核对窄窗和键盘操作。" && !string.IsNullOrWhiteSpace(editorVm.Error),
+                "role conflict must preserve the draft and label the reload action");
+            SettingsHeaderChecks.Invoke(reload);
+            Assert(!reload.IsVisible && prompt.Text == roles[0].Prompt && !editorVm.IsDirty && editorVm.Error is null,
+                "reload must restore the latest server prompt");
+            new AppearanceManager(window).Apply(ThemeChoice.Light, false);
+            Drain();
 
             first.DeleteCommand.Execute(null);
             Drain();

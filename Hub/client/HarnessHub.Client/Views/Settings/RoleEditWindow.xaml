@@ -6,28 +6,22 @@
         xmlns:settings="clr-namespace:HarnessHub.Client.Views.Settings"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+        xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
         AutomationProperties.Name="{Binding WindowTitle}">
-    <settings:SettingsEditorPopup.Resources>
-        <Style x:Key="FieldError" TargetType="TextBlock" BasedOn="{StaticResource Secondary.FieldError}">
-            <Setter Property="Margin" Value="2,6,0,0" />
-        </Style>
-        <Style x:Key="PermissionRow" TargetType="CheckBox" BasedOn="{StaticResource ToggleSwitch}">
-            <Setter Property="Padding" Value="0,8" />
-            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-        </Style>
-    </settings:SettingsEditorPopup.Resources>
-
-    <settings:SettingsEditorCard Icon="Person" MaxWidth="580" MaxHeight="600"
+    <settings:SettingsEditorCard MaxWidth="580" MaxHeight="600"
                                  SaveCommand="{Binding SaveCommand}" SaveLabel="{Binding SaveAccessibleName}"
                                  IsBusy="{Binding IsBusy}">
         <DockPanel>
             <StackPanel DockPanel.Dock="Bottom" Margin="24,0">
-                <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="0,0,0,16"
-                           Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
-                <Button Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Content="{loc:T Settings.0467}" FontSize="{DynamicResource Size.Menu}" Margin="0,0,0,16" Command="{Binding ReloadCommand}"
-                        AutomationProperties.Name="{loc:T Settings.0468}"
-                        Visibility="{Binding HasConflict, Converter={StaticResource VisibleWhen}}" />
-
+                <DockPanel>
+                    <Button x:Name="ReloadRoleButton" DockPanel.Dock="Right" Style="{StaticResource Editor.Action}"
+                            Margin="10,0,0,16" Command="{Binding ReloadCommand}" Visibility="{Binding HasConflict, Converter={StaticResource VisibleWhen}}"
+                            ToolTip="{loc:T Settings.0468}" AutomationProperties.Name="{loc:T Settings.0468}">
+                        <controls:HubIcon Kind="Refresh" />
+                    </Button>
+                    <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}"
+                               VerticalAlignment="Center" Margin="0,0,0,16" Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
+                </DockPanel>
                 <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,16"
                         Visibility="{Binding IsConfirmingDiscard, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="4">
                     <DockPanel>
@@ -38,90 +32,38 @@
                                     Command="{Binding DiscardCommand}" AutomationProperties.Name="{loc:T Settings.0469}" />
                         </StackPanel>
                         <DockPanel VerticalAlignment="Center">
-                            <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE7BA;" FontSize="13" Margin="0,1,8,0" Foreground="{DynamicResource Brush.Warning}" />
+                            <controls:HubIcon Kind="Warning" Width="16" Height="16" Margin="0,0,8,0" Foreground="{DynamicResource Brush.Warning}" />
                             <TextBlock behaviors:LiveRegion.IsLive="True" Text="{loc:T Settings.0470}" TextWrapping="Wrap" FontSize="{DynamicResource Size.Menu}" Foreground="{DynamicResource Brush.Text}" />
                         </DockPanel>
                     </DockPanel>
                 </Border>
             </StackPanel>
 
-            <ScrollViewer Style="{StaticResource DialogScrollViewer}" Padding="24,18,24,20">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="230" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-
-                    <StackPanel>
-                        <TextBlock Text="{loc:T Settings.0168}" Style="{StaticResource Secondary.FieldLabel}" />
-                        <TextBox x:Name="NameBox" Style="{StaticResource FormTextBox}" Padding="6,3" MinHeight="36" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" MaxLength="16"
-                                 AutomationProperties.Name="{loc:T Settings.0471}" AutomationProperties.HelpText="{loc:T Settings.0472}" />
-                        <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding NameError}" Style="{StaticResource FieldError}"
-                                   Visibility="{Binding NameError, Converter={StaticResource VisibleWhen}}" />
+            <ScrollViewer Style="{StaticResource DialogScrollViewer}" Margin="24,18,24,20">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+                        <TextBlock Text="{loc:T Settings.0471}" Style="{StaticResource Editor.Label}" VerticalAlignment="Center" />
+                        <settings:SettingsHint x:Name="RoleNameHelp" Margin="2,0,0,0"
+                                               ToolTip="{loc:T Settings.0472}" AutomationProperties.Name="{loc:T Settings.0471}" />
                     </StackPanel>
+                    <TextBox x:Name="NameBox" Style="{StaticResource Editor.Field}" settings:SettingsEditorCard.FieldIcon="Person"
+                             Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" MaxLength="16"
+                             AutomationProperties.Name="{loc:T Settings.0471}" AutomationProperties.HelpText="{loc:T Settings.0472}" />
+                    <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding NameError}" Style="{StaticResource Secondary.FieldError}"
+                               Visibility="{Binding NameError, Converter={StaticResource VisibleWhen}}" />
 
-                    <!-- 权限管理已从角色设置收起：所有角色默认拥有全部现行权限。 -->
-                    <StackPanel Grid.Row="1" Margin="0,14,0,0" Visibility="Collapsed">
-                        <TextBlock Text="{loc:T Settings.0447}" Style="{StaticResource Secondary.SectionTitle}" />
-                        <TextBlock Text="{loc:T Settings.0473}"
-                                   Style="{StaticResource Secondary.Hint}" Margin="2,2,0,8" />
-
-                        <Border Style="{StaticResource Secondary.InsetPanel}" Margin="0,0,0,8"
-                                Visibility="{Binding IsEdit, Converter={StaticResource VisibleWhen}}">
-                            <StackPanel>
-                                <TextBlock Text="{Binding ImpactText}" FontSize="{DynamicResource Size.Menu}" FontWeight="SemiBold" TextWrapping="Wrap"
-                                           Foreground="{DynamicResource Brush.Text}" />
-                                <TextBlock Text="{Binding PermissionImpactText}" Style="{StaticResource Secondary.Hint}" Margin="0,3,0,0" />
-                                <TextBlock Text="{loc:T Settings.0474}"
-                                           Style="{StaticResource Secondary.Hint}" Margin="0,3,0,0"
-                                           Foreground="{DynamicResource Brush.Warning}"
-                                           Visibility="{Binding HasRetiredPermissions, Converter={StaticResource VisibleWhen}}" />
-                            </StackPanel>
-                        </Border>
-
-                        <TextBlock Text="{loc:T Member.0339}" Style="{StaticResource Secondary.FieldLabel}" Margin="2,2,0,0" />
-                        <CheckBox Style="{StaticResource PermissionRow}" IsChecked="{Binding CanSendMessages}"
-                                  AutomationProperties.Name="{Binding MessagesPermissionAccessibleName}"
-                                  AutomationProperties.HelpText="{Binding MessagesPermissionDescription}">
-                            <StackPanel>
-                                <TextBlock Text="{Binding MessagesPermissionName}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
-                                <TextBlock Text="{Binding MessagesPermissionDescription}" Style="{StaticResource Secondary.Hint}" Margin="0,2,0,0" />
-                            </StackPanel>
-                        </CheckBox>
-
-                        <TextBlock Text="{loc:T Member.0340}" Style="{StaticResource Secondary.FieldLabel}" Margin="2,8,0,0" />
-                        <CheckBox Style="{StaticResource PermissionRow}" IsChecked="{Binding CanExecuteRuns}"
-                                  AutomationProperties.Name="{Binding RunsPermissionAccessibleName}"
-                                  AutomationProperties.HelpText="{Binding RunsPermissionDescription}">
-                            <StackPanel>
-                                <TextBlock Text="{Binding RunsPermissionName}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
-                                <TextBlock Text="{Binding RunsPermissionDescription}" Style="{StaticResource Secondary.Hint}" Margin="0,2,0,0" />
-                            </StackPanel>
-                        </CheckBox>
-
-                        <TextBlock Text="{loc:T Settings.0475}"
-                                   Style="{StaticResource Secondary.Hint}" Margin="2,6,0,0"
-                                   Visibility="{Binding ShowsNoPermissions, Converter={StaticResource VisibleWhen}}" />
-                    </StackPanel>
-
-                    <DockPanel Grid.Row="2" HorizontalAlignment="Left" Margin="0,14,0,5">
-                        <settings:SettingsHint DockPanel.Dock="Right" x:Name="RolePromptHelp" Margin="2,0,0,0"
+                    <DockPanel Margin="0,14,0,5">
+                        <TextBlock x:Name="PromptCounter" DockPanel.Dock="Right" Text="{Binding PromptCounter}"
+                                   Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                        <TextBlock Text="{loc:T Settings.0476}" Style="{StaticResource Editor.Label}" VerticalAlignment="Center" />
+                        <settings:SettingsHint x:Name="RolePromptHelp" HorizontalAlignment="Left" Margin="2,0,0,0"
                                                ToolTip="{loc:T Settings.0477}" AutomationProperties.Name="{loc:T Settings.0448}" />
-                        <TextBlock Text="{loc:T Settings.0476}" Style="{StaticResource Secondary.FieldLabel}" />
                     </DockPanel>
-
-                    <!-- Enter 换行；中文输入法组字时 Enter 只上屏。表单没有默认按钮，Enter 不会保存 -->
-                    <TextBox Grid.Row="3" Style="{StaticResource FormTextBox}" Padding="6,4" Text="{Binding Prompt, UpdateSourceTrigger=PropertyChanged}"
-                             AcceptsReturn="True" TextWrapping="Wrap" MaxLength="4000" VerticalScrollBarVisibility="Auto"
-                             VerticalAlignment="Stretch" VerticalContentAlignment="Top"
+                    <TextBox x:Name="PromptBox" Style="{StaticResource Editor.Multiline}" Height="200" MaxLength="4000"
+                             Text="{Binding Prompt, UpdateSourceTrigger=PropertyChanged}"
+                             AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
                              AutomationProperties.Name="{loc:T Settings.0448}" AutomationProperties.HelpText="{loc:T Settings.0478}" />
-
-                    <TextBlock Grid.Row="4" Text="{Binding PromptCounter}" Style="{StaticResource Text.Caption}"
-                               HorizontalAlignment="Right" Margin="0,6,2,0" />
-                </Grid>
+                </StackPanel>
             </ScrollViewer>
         </DockPanel>
     </settings:SettingsEditorCard>

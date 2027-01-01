@@ -8,6 +8,34 @@ namespace HarnessHub.Client.Data;
 /// <summary>Shared Key Vault contract mapping between general and website-account gateway seams.</summary>
 internal static class KeyVaultGatewayMapper
 {
+    // Usernames are a separate opt-in read for the currently displayed settings category.
+    // Do not attach them to a shared catalog or reuse them across rotations or connections.
+    public static async Task<Dictionary<Guid, string>> LoadUsernamesAsync(
+        ServiceGateway gateway, long generation, IEnumerable<KeyVaultEntryView> entries,
+        string category, CancellationToken cancellationToken)
+    {
+        if (!gateway.SupportsKeyVaultUsernames) return [];
+        var versions = entries.Where(e => e.Kind == KeyVaultCredentialKinds.UsernamePassword && e.HasUsername && e.Category == category)
+            .ToDictionary(e => e.EntryId, e => e.SecretVersion);
+        if (versions.Count == 0) return [];
+
+        IReadOnlyList<KeyVaultUsernameView> names;
+        try
+        {
+            names = await gateway.AdminAsync(generation, cancellationToken,
+                admin => admin.GetKeyVaultUsernamesAsync(category, cancellationToken));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && gateway.Generation == generation)
+        {
+            // Keep the catalog usable with its existing masked hints when this optional read fails.
+            return [];
+        }
+
+        return names.Where(n => versions.TryGetValue(n.EntryId, out var version) && version == n.SecretVersion
+                && !string.IsNullOrWhiteSpace(n.Username))
+            .ToDictionary(n => n.EntryId, n => n.Username);
+    }
+
     public static KeyVaultGrantItem MapGrant(KeyVaultGrantView grant) => new(
         grant.GrantId,
         grant.EntryId,

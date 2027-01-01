@@ -65,6 +65,8 @@ public sealed partial class DecisionService
             var records = context.Session.Query<DecisionPresetRecord>().Where(row => row.TeamId == teamId).ToList();
             var record = records.SingleOrDefault(row => row.Id == presetId) ?? throw Fail.NotFound("Decision preset");
             RequireVersion(command.ExpectedVersion, record.Version);
+            if (!DecisionClientCapabilityContext.SupportsRuleMultiTargets)
+                RequireMultiTargetSupport(ReadRules(record.RulesJson));
             context.Session.Remove(record);
             records.Remove(record);
             return PresetCatalog(teamId, ResolveCandidates(context.Session, teamId, null, null), records);
@@ -115,6 +117,8 @@ public sealed partial class DecisionService
                 throw Fail.Validation("Import mode must be merge or replace.", "mode");
             var existingRules = ReadRules(existing?.RulesJson);
             var presetRules = ReadRules(preset.RulesJson);
+            RequireMultiTargetSupport(presetRules);
+            if (command.Mode == "replace") RequireMultiTargetSupport(existingRules);
             if (!DecisionClientCapabilityContext.SupportsRuleTargets)
             {
                 if (command.Mode == "replace" && existingRules.Any(rule => rule.AgentId == Guid.Empty))
@@ -191,11 +195,23 @@ public sealed partial class DecisionService
     private static string SerializeRules(IEnumerable<DecisionRuleDraft> rules)
         => JsonSerializer.Serialize(rules, HarnessJson.Options);
 
+    private static void RequireMultiTargetSupport(IEnumerable<DecisionRuleDraft> rules)
+    {
+        if (!DecisionClientCapabilityContext.SupportsRuleMultiTargets && rules.Any(rule => rule?.AdditionalAgentIds is { Count: > 0 }))
+            throw new BusinessException(BusinessErrorCodes.UnsupportedCapability,
+                "This rule set includes multiple friends for a task. Upgrade the desktop client to manage it.");
+    }
+
+    private static IEnumerable<Guid> BoundAgentIds(DecisionRuleDraft rule)
+        => rule.AgentId == Guid.Empty ? [] : (rule.AdditionalAgentIds ?? []).Prepend(rule.AgentId);
+
     private static DecisionRuleDraft[] ValidateRuleEdits(IReadOnlyList<DecisionRuleDraft> drafts,
         IReadOnlyList<DecisionRuleDraft> previous, CandidateScope scope)
     {
         if (drafts is null || drafts.Count > DecisionContract.MaxRules)
             throw Fail.Validation("Too many Decision rules.", "rules");
+        RequireMultiTargetSupport(previous);
+        RequireMultiTargetSupport(drafts);
         if (!DecisionClientCapabilityContext.SupportsRuleTargets
             && (previous.Any(rule => rule.AgentId == Guid.Empty)
                 || drafts.Any(draft => draft is not null && (draft.AgentId == Guid.Empty || draft.TargetText is not null))))
@@ -219,6 +235,8 @@ public sealed partial class DecisionService
             if (!ids.Add(ruleId)) throw Fail.Validation("Duplicate rule id.", "rules");
             if (draft.AgentId == Guid.Empty)
             {
+                if (draft.AdditionalAgentIds is { Count: > 0 })
+                    throw Fail.Validation("Additional friends require a bound agent_id.", "additional_agent_ids");
                 var targetText = RequiredText(draft.TargetText, "target_text", DecisionContract.MaxTargetTextChars);
                 if (scope.TryMatchUniqueAvailable(targetText, out var matchedAgentId))
                 {
@@ -233,10 +251,18 @@ public sealed partial class DecisionService
             {
                 if (draft.TargetText is not null)
                     throw Fail.Validation("A rule cannot specify both agent_id and target_text.", "target_text");
-                // Preserve a previously imported/removed target without allowing new arbitrary identities.
-                if ((old is null || old.AgentId != draft.AgentId) && scope.State(draft.AgentId).State != "available")
-                    throw Fail.Validation("Select a friend available in this rule scope.", "agent_id");
-                result.Add(new DecisionRuleDraft { Id = ruleId, TaskText = taskText, AgentId = draft.AgentId });
+                // An unavailable binding can stay on its original rule even if the first friend changes.
+                var previousTargets = old is null ? null : BoundAgentIds(old).ToHashSet();
+                var selected = new HashSet<Guid>();
+                foreach (var agentId in BoundAgentIds(draft))
+                {
+                    if (agentId == Guid.Empty || !selected.Add(agentId))
+                        throw Fail.Validation("Each selected friend must have a distinct, non-empty id.", "additional_agent_ids");
+                    if (scope.State(agentId).State != "available" && previousTargets?.Contains(agentId) != true)
+                        throw Fail.Validation("Select a friend available in this rule scope.",
+                            agentId == draft.AgentId ? "agent_id" : "additional_agent_ids");
+                }
+                result.Add(draft with { Id = ruleId, TaskText = taskText, AdditionalAgentIds = draft.AdditionalAgentIds?.ToArray() });
             }
         }
         return result.ToArray();
@@ -253,7 +279,8 @@ public sealed partial class DecisionService
                     return new DecisionPresetSummary
                     {
                         PresetId = row.Id, Name = row.Name, Version = row.Version, RuleCount = rules.Length,
-                        InvalidRuleCount = rules.Count(rule => rule.AgentId == Guid.Empty || scope.State(rule.AgentId).State != "available")
+                        InvalidRuleCount = rules.Count(rule => rule.AgentId == Guid.Empty ||
+                            BoundAgentIds(rule).Any(id => scope.State(id).State != "available"))
                     };
                 }).ToArray()
         };
@@ -293,7 +320,12 @@ public sealed partial class DecisionService
             return new DecisionRuleView
             {
                 Id = rule.Id, TaskText = rule.TaskText, AgentId = rule.AgentId,
-                AgentDisplayName = name, AgentState = state
+                AgentDisplayName = name, AgentState = state,
+                AdditionalAgents = rule.AdditionalAgentIds?.Select(id =>
+                {
+                    var (agentState, agentName) = scope.State(id);
+                    return new DecisionRuleAgentView(id, agentName, agentState);
+                }).ToArray()
             };
         }).ToArray();
 

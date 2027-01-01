@@ -123,7 +123,7 @@ public static class KeyVaultAuditActions
     public const string UsageExpired = "usage_expired";
 }
 
-/// <summary>Write-only secret mutation. Reads never echo plaintext; ToString() is redacted.</summary>
+/// <summary>Write-only secret mutation. Command results never echo plaintext; ToString() is redacted.</summary>
 public sealed record KeyVaultSecretEdit
 {
     [JsonPropertyName("action")]
@@ -244,6 +244,21 @@ public sealed record KeyVaultGrantView
 
     [JsonPropertyName("revoked_at")]
     public DateTimeOffset? RevokedAt { get; init; }
+}
+
+/// <summary>Desktop admin only. Match both IDs and secret versions before displaying in Key Vault.</summary>
+public sealed record KeyVaultUsernameView
+{
+    [JsonPropertyName("entry_id")]
+    public required Guid EntryId { get; init; }
+
+    [JsonPropertyName("secret_version")]
+    public required int SecretVersion { get; init; }
+
+    [JsonPropertyName("username")]
+    public required string Username { get; init; }
+
+    public override string ToString() => "KeyVaultUsernameView (username redacted)";
 }
 
 /// <summary>Metadata-only credential entry view. Never returns decrypted secret fields or raw usernames.</summary>

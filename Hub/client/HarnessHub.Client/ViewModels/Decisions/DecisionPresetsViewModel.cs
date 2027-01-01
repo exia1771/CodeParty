@@ -217,7 +217,7 @@ public sealed class DecisionPresetsViewModel : ObservableObject
             Name = value.Name,
             Version = value.Version,
             RuleCount = value.Rules.Count,
-            InvalidRuleCount = value.Rules.Count(rule => !DecisionText.IsAvailable(rule.AgentState))
+            InvalidRuleCount = value.Rules.Count(rule => !DecisionText.AllAvailable(rule))
         };
         var row = Items.FirstOrDefault(item => item.PresetId == value.PresetId);
         if (row is null)
@@ -244,20 +244,21 @@ public sealed class DecisionPresetsViewModel : ObservableObject
         {
             var version = detail?.Version ?? 0;
             var allowFreeText = gateway.SupportsDecisionRuleTargets;
+            var multi = gateway.SupportsDecisionRuleMultiTargets;
             editor = new DecisionRuleSetEditorViewModel(
                 item is null ? Loc.T("Decision.0020") : Loc.F("Decision.0021", item.Name),
                 hasName: true,
                 detail?.Name ?? string.Empty,
                 detail?.Rules ?? [],
                 detail?.Candidates ?? catalog.Candidates,
-                allowFreeText ? Loc.T("Decision.0174") : Loc.T("Decision.0022"),
+                multi ? Loc.T("Decision.Multi.PresetHelp") : allowFreeText ? Loc.T("Decision.0174") : Loc.T("Decision.0022"),
                 async (name, rules, key) =>
                 {
                     var command = new SaveDecisionPresetCommand { PresetId = target, ExpectedVersion = version, Name = name!, Rules = rules };
                     var result = await gateway.AdminAsync(admin => admin.SaveDecisionPresetAsync(team, command, new CommandOptions { IdempotencyKey = key }));
                     ApplySaved(result.Data);
                 },
-                allowFreeTextTarget: allowFreeText);
+                allowFreeTextTarget: allowFreeText, allowMultiple: multi);
             editors.Add(editor);
             editorTargets[editor] = target;
             var current = editor;

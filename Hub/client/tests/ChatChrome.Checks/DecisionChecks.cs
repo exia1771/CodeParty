@@ -12,6 +12,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Appearance;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
@@ -37,6 +38,7 @@ internal static class DecisionChecks
     public static void Run(string? screenshots)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckMultipleFriends(screenshots);
         CheckOldHubDegradation();
         CheckLabPersistence();
         CheckBrowserUseLabGate(screenshots);
@@ -45,7 +47,7 @@ internal static class DecisionChecks
         CheckPresetFreeTextAlignmentAndLegacyHub(screenshots);
         CheckServerProxy();
         CheckGroupRulesAndImport(screenshots);
-        Console.WriteLine("PASS: settings search/collapsible navigation/persistent lab gate (Decision API + Browser Use), provider type picker, Decision old-Hub degradation, Provider CRUD/test/single-active, vertical presets & arrowless friend suggestions, proxy, group rules/SSE & import preview");
+        Console.WriteLine("PASS: settings search/collapsible navigation/persistent lab gate (Decision API + Browser Use), provider type picker, Decision old-Hub degradation, Provider CRUD/test/single-active, multiple friends per task, vertical presets & legacy suggestions, proxy, group rules/SSE & import preview");
     }
 
     private static void CheckOldHubDegradation()
@@ -365,6 +367,144 @@ internal static class DecisionChecks
         }
     }
 
+    private static void OpenPicker(DecisionFriendPicker picker)
+    {
+        picker.BringIntoView();
+        var editor = PopupSurface.Find<DecisionRuleSetEditWindow>(Window.GetWindow(picker)!)!;
+        Until(() => editor.Opacity >= 1 && picker.IsVisible);
+        Drain();
+        Assert(picker.OpenButton.ActualWidth >= picker.Frame.ActualWidth - 3
+            && picker.OpenButton.InputHitTest(new Point(picker.Frame.ActualWidth - 15, 15)) is not null,
+            $"picker toggle should span field ({picker.OpenButton.ActualWidth} of {picker.Frame.ActualWidth})");
+        ((IToggleProvider)new ToggleButtonAutomationPeer(picker.OpenButton).GetPattern(PatternInterface.Toggle)!).Toggle();
+        Until(() => picker.FriendPopup.IsOpen && picker.Panel.IsVisible && picker.Panel.ActualHeight > 0);
+        Drain();
+    }
+
+    private static void SelectFriend(DecisionFriendPicker picker, Guid id)
+    {
+        var choice = picker.Friends.Items.Cast<DecisionAgentChoice>().Single(c => c.AgentId == id);
+        var row = (ListBoxItem)picker.Friends.ItemContainerGenerator.ContainerFromItem(choice);
+        var peer = new ListBoxItemAutomationPeer(choice, new ListBoxAutomationPeer(picker.Friends));
+        ((ISelectionItemProvider)peer.GetPattern(PatternInterface.SelectionItem)!).AddToSelection();
+        Drain();
+        Assert(row.IsSelected && picker.FriendPopup.IsOpen && picker.Friends.SelectionMode == SelectionMode.Multiple,
+            "choosing a friend must keep the multiple selection list open");
+    }
+
+    private static void PressPickerKey(UIElement source, Key key)
+    {
+        var args = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(source)!, 0, key)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+        source.RaiseEvent(args);
+        Drain();
+        Assert(args.Handled, $"friend picker did not consume {key}");
+    }
+
+    private static void CheckMultipleFriends(string? screenshots)
+    {
+        using var f = new Fixture(supportsDecisionApi: true, multi: true);
+        f.Main.AllSettings.IsDecisionApiEnabled = true;
+        f.Main.AllSettings.Category = SettingsCategory.DecisionPresets;
+        var window = new AllSettingsWindow(f.Main, _ => { }) { Width = 960, Height = 780, ShowActivated = false, ShowInTaskbar = false };
+        window.Show();
+        var presets = f.Main.AllSettings.DecisionPresets!;
+        Until(() => f.PresetReads > 0 && !presets.IsLoading);
+        Invoke((Button)window.FindName("NewDecisionPreset"));
+        var dialog = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(window);
+        var editor = (DecisionRuleSetEditorViewModel)dialog.DataContext;
+        editor.Name = "开发协作";
+        var row = editor.Rows.Single();
+        row.TaskText = "前端交互与样式审查";
+        editor.AddRowCommand.Execute(null);
+        editor.Rows[1].TaskText = "服务端接口联调";
+        editor.Rows[1].SetSelected(editor.Choices.Single(c => c.AgentId == f.AgentC), true);
+        Drain();
+        SettingsUsabilityChecks.CheckHint(dialog, "CandidateHelp", "Decision.Multi.PresetHelp");
+        var picker = Descendants<DecisionFriendPicker>(dialog).First();
+        OpenPicker(picker);
+        Assert(picker.Friends.Items.Count == 4 && picker.Friends.SelectedItems.Count == 0 && picker.Search.IsKeyboardFocused,
+            "multi picker must start with focus in search and no automatic selection");
+        SelectFriend(picker, f.AgentA);
+        picker.Search.Text = "北";
+        Drain();
+        Assert(picker.Friends.Items.Count == 1 && row.SelectedAgents.Single().AgentId == f.AgentA,
+            "filtering the list lost an earlier selection");
+        PressPickerKey(picker.Search, Key.Enter);
+        picker.Search.Clear();
+        Drain();
+        Assert(picker.Friends.SelectedItems.Count == 2 && row.SelectedAgents.Select(a => a.AgentId).SequenceEqual([f.AgentA, f.AgentB]),
+            "search + Enter did not preserve exact ordered IDs");
+        var listOrigin = picker.Panel.PointToScreen(new Point());
+        var fieldOrigin = picker.Frame.PointToScreen(new Point());
+        var gap = listOrigin.Y < fieldOrigin.Y
+            ? fieldOrigin.Y - picker.Panel.PointToScreen(new Point(0, picker.Panel.ActualHeight)).Y
+            : listOrigin.Y - picker.Frame.PointToScreen(new Point(0, picker.Frame.ActualHeight)).Y;
+        Assert(Math.Abs(picker.Panel.ActualWidth - picker.Frame.ActualWidth) < 1
+            && Math.Abs(fieldOrigin.X - listOrigin.X) <= 1 && Math.Abs(gap) <= 1, "friend list is detached from the field");
+        SettingsUsabilityChecks.SaveElement(window, screenshots, "decision-multi-open.png", picker.FriendPopup);
+        PressPickerKey(picker.Search, Key.Escape);
+        Assert(!picker.FriendPopup.IsOpen && dialog.IsOpen && !editor.ConfirmDiscard, "Esc must only dismiss the list");
+        var remove = Descendants<Button>(picker.Chips).First();
+        Invoke(remove);
+        Assert(row.SelectedAgents.Single().AgentId == f.AgentB, "removing the first chip did not promote the other friend");
+        OpenPicker(picker);
+        SelectFriend(picker, f.AgentD);
+        PressPickerKey(picker.Search, Key.Escape);
+        Save(window, screenshots, "decision-multi-selected.png");
+        Invoke(SettingsEditorChecks.ActionButton(dialog, "SaveButton"));
+        Until(() => !dialog.IsOpen && presets.Items.Count == 1);
+        var saved = f.Presets.Single().Rules;
+        Assert(saved.Count == 2 && saved[0].AgentId == f.AgentB && saved[0].AdditionalAgents?.Single().AgentId == f.AgentD
+            && saved[1].AdditionalAgents is null, "a multi-target task was split, reordered or dropped on save");
+        presets.Items.Single().EditCommand.Execute(null);
+        Until(() => PopupSurface.Find<DecisionRuleSetEditWindow>(window) is not null);
+        dialog = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(window);
+        editor = (DecisionRuleSetEditorViewModel)dialog.DataContext;
+        row = editor.Rows[0];
+        Assert(row.Id == saved[0].Id && row.SelectedAgents.Select(a => a.AgentId).SequenceEqual([f.AgentB, f.AgentD]),
+            "reopened preset lost its ID or secondary friend");
+        var appearance = new AppearanceManager(window);
+        appearance.Apply(ThemeChoice.Dark, false, false);
+        window.Width = 560;
+        window.Height = 770;
+        Drain();
+        picker = Descendants<DecisionFriendPicker>(dialog).First();
+        OpenPicker(picker);
+        Assert(picker.Friends.SelectedItems.Count == 2 && picker.Frame.ActualWidth > 300, "narrow multi picker collapsed or lost checkmarks");
+        SettingsUsabilityChecks.SaveElement(window, screenshots, "decision-multi-narrow-dark.png", picker.FriendPopup);
+        PressPickerKey(picker.Search, Key.Escape);
+        appearance.Apply(ThemeChoice.Light, false, false);
+        Invoke(SettingsEditorChecks.ActionButton(dialog, "CloseButton"));
+        Assert(!dialog.IsOpen, "opening the list and filtering must not dirty the rule draft");
+        Invoke((Button)window.FindName("NewDecisionPreset"));
+        dialog = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(window);
+        editor = (DecisionRuleSetEditorViewModel)dialog.DataContext;
+        row = editor.Rows.Single();
+        picker = Descendants<DecisionFriendPicker>(dialog).Single();
+        OpenPicker(picker);
+        picker.Search.Text = "外部顾问";
+        Drain();
+        Assert(picker.KeepHint.IsVisible && !row.IsUnboundFreeText, "filter text alone changed the rule");
+        PressPickerKey(picker.Search, Key.Enter);
+        Assert(row.IsUnboundFreeText && row.AgentInputText == "外部顾问" && !picker.FriendPopup.IsOpen,
+            "explicitly keeping a free-text hint failed");
+        OpenPicker(picker);
+        picker.Search.Clear();
+        Drain();
+        PressPickerKey(picker.Search, Key.Down);
+        Assert(picker.Friends.IsKeyboardFocusWithin, "Down must navigate into the list");
+        PressPickerKey((UIElement)Keyboard.FocusedElement, Key.Enter);
+        Assert(row.SelectedAgents.Count == 1 && !row.IsUnboundFreeText, "keyboard pick must replace the hint");
+        foreach (var id in new[] { f.AgentB, f.AgentC, f.AgentD }) SelectFriend(picker, id);
+        Assert(row.SelectedAgents.Count == 4 && picker.Chips.Items.Count == 3 && row.MoreText == "+1",
+            "a compact field must keep all selected friends when the visible chips fill up");
+        PressPickerKey(picker.Search, Key.Escape);
+        editor.DiscardCommand.Execute(null);
+        Drain();
+        window.Close();
+    }
+
     private static void CheckPresetFreeTextAlignmentAndLegacyHub(string? screenshots)
     {
         // 1. Modern Hub: multiline task, compact single-line friend input, no arrow/remove buttons, suggestions and free text.
@@ -377,7 +517,7 @@ internal static class DecisionChecks
             Until(() => f.PresetReads >= 1 && !f.Main.AllSettings.DecisionPresets!.IsLoading);
 
             f.Main.AllSettings.DecisionPresets!.NewCommand.Execute(null);
-            var editWindow = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(settingsWindow, "List");
+            var editWindow = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(settingsWindow);
             var editor = (DecisionRuleSetEditorViewModel)editWindow.DataContext;
             Drain();
             editWindow.UpdateLayout();
@@ -412,6 +552,11 @@ internal static class DecisionChecks
                     $"[{stage}] remove button still occupies a rule row");
             }
 
+            SettingsUsabilityChecks.CheckHint(editWindow, "PresetNameHelp", "Decision.0160");
+            SettingsUsabilityChecks.CheckHint(editWindow, "CandidateHelp", "Decision.0174");
+            Assert(!((TextBlock)editWindow.FindName("CandidateNoteText")).IsVisible,
+                "modern friend guidance should only appear on request");
+            var addRule = IconAction(editWindow, editor.AddRowCommand, "Add");
             AssertRowLayout("empty");
             var firstTask = Descendants<TextBox>((ItemsControl)editWindow.FindName("RuleRows")).Single(b => b.Name == "TaskBox");
             var grip = Descendants<Thumb>((ItemsControl)editWindow.FindName("RuleRows")).Single(b => b.Name == "TaskResizeGrip");
@@ -432,8 +577,9 @@ internal static class DecisionChecks
             grip.RaiseEvent(new DragDeltaEventArgs(0, 44) { RoutedEvent = Thumb.DragDeltaEvent });
             Drain();
             Save(settingsWindow, screenshots, "decision-preset-vertical-filled.png");
-            editor.AddRowCommand.Execute(null);
-            Drain();
+            Invoke(addRule);
+            Assert(editor.Rows.Count == 2 && ((TextBlock)editWindow.FindName("RuleCount")).Text == editor.CountText,
+                "the add action must append a rule and refresh the visible limit");
             editor.Rows[1].TaskText = "安全审计与依赖检查";
             editor.Rows[1].AgentInputText = "安全同学";
             editor.AddRowCommand.Execute(null);
@@ -452,13 +598,14 @@ internal static class DecisionChecks
             settingsWindow.Height = 480;
             Drain();
             AssertRowLayout("light-narrow");
-            SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(settingsWindow, "List");
+            SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(settingsWindow);
             var scroll = (ScrollViewer)editWindow.FindName("RulesScroll");
             Assert(scroll.ScrollableHeight > 0 && scroll.ViewportHeight > 0, "the rule list should scroll in a 560x480 owner");
             scroll.ScrollToBottom();
             Drain();
-            Assert(scroll.VerticalOffset > 0 && SettingsEditorChecks.ActionButton(editWindow, "SaveButton").IsEnabled,
-                "scrolling the rule list must retain the save action");
+            Assert(scroll.VerticalOffset > 0 && SettingsEditorChecks.ActionButton(editWindow, "SaveButton").IsEnabled
+                && addRule.TranslatePoint(new Point(0, addRule.ActualHeight), scroll).Y <= 1,
+                "scrolling the rule list must retain the save and add actions");
             Save(settingsWindow, screenshots, "decision-preset-narrow.png");
             scroll.ScrollToTop();
             settingsWindow.Width = savedWidth;
@@ -542,7 +689,7 @@ internal static class DecisionChecks
             var presetItem = f.Main.AllSettings.DecisionPresets.Items.Single();
             presetItem.EditCommand.Execute(null);
             Until(() => PopupSurface.Find<DecisionRuleSetEditWindow>(settingsWindow) is not null);
-            var reopenWin = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(settingsWindow, "List");
+            var reopenWin = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(settingsWindow);
             var reopenEditor = (DecisionRuleSetEditorViewModel)reopenWin.DataContext;
             Assert(reopenEditor.Rows.Count == 3
                 && reopenEditor.Rows[0].SelectedAgent is null && reopenEditor.Rows[0].AgentInputText == "外部视觉顾问"
@@ -585,11 +732,12 @@ internal static class DecisionChecks
             var legacyOwner = new Window { Width = 720, Height = 620, ShowInTaskbar = false };
             legacyOwner.Show();
             new DecisionRuleSetEditWindow(editor).Show(legacyOwner);
-            var legacyWindow = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(legacyOwner, "List");
+            var legacyWindow = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(legacyOwner);
             var legacyRows = (ItemsControl)legacyWindow.FindName("RuleRows");
             Assert(!Descendants<ComboBox>(legacyRows).Any(), "legacy Hub must not render a dropdown or suggestion popup");
             var legacyInput = Descendants<TextBox>(legacyRows).Single(b => b.Name == "LegacyFriendBox");
-            Assert(legacyInput.IsVisible && ((TextBlock)legacyWindow.FindName("CandidateNoteText")).Text.Contains("不支持自由文本"),
+            var legacyNote = (TextBlock)legacyWindow.FindName("CandidateNoteText");
+            Assert(legacyInput.IsVisible && legacyNote.IsVisible && legacyNote.Text.Contains("不支持自由文本"),
                 "legacy Hub must display a text field and the explicit unsupported-service note");
             Save(legacyOwner, screenshots, "decision-preset-vertical-legacy.png");
             editor.Rows[0].TaskText = "未匹配任务";
@@ -635,17 +783,33 @@ internal static class DecisionChecks
         var choice = Descendants<Button>(typeList).Single(button => button.CommandParameter is DecisionProviderTypeView type && type.TypeKey == "synthetic_alternate");
         Invoke(choice);
         Until(() => PopupSurface.Find<DecisionProviderEditWindow>(window) is not null);
-        var editorWindow = SettingsEditorChecks.Require<DecisionProviderEditWindow>(window, "Decision");
+        var editorWindow = SettingsEditorChecks.Require<DecisionProviderEditWindow>(window);
         var editor = (DecisionProviderEditorViewModel)editorWindow.DataContext;
         Assert(editor.SelectedType?.TypeKey == "synthetic_alternate" && !vm.IsChoosingType, "chosen provider type was not applied to the editor");
-        editor.Name = "合成 Provider";
+        var name = (TextBox)editorWindow.FindName("ProviderNameBox");
+        var typePicker = (ComboBox)editorWindow.FindName("ProviderTypePicker");
+        var help = (SettingsHint)editorWindow.FindName("ProviderTypeHelp");
+        var typeEnd = typePicker.TranslatePoint(new Point(typePicker.ActualWidth, 0), name);
+        Assert(typePicker.IsVisible && typeEnd.X < 0 && Math.Abs(typeEnd.Y) <= 1
+            && help.IsVisible && Equals(help.ToolTip, editor.TypeDescription), "provider type and name should share a row with type help");
+        name.Text = "研发分工";
         var keyField = editor.Fields.Single(field => field.IsSecret);
+        var secret = Descendants<PasswordBox>(editorWindow).Single(box => box.IsVisible);
         const string fakeSecret = "synthetic-google-key-do-not-display";
-        keyField.SecretDraft = fakeSecret;
-        editor.TestCommand.Execute(null);
+        secret.Password = fakeSecret;
+        Drain();
+        Assert(ReferenceEquals(secret.DataContext, keyField) && keyField.SecretStatus == Loc.T("Decision.0058")
+            && Descendants<SettingsHint>(editorWindow).Any(hint => hint.IsVisible && Equals(hint.ToolTip, keyField.Description)),
+            "the write-only provider field must update the draft and offer the supplied description");
+        var test = IconAction(editorWindow, editor.TestCommand, "Play");
+        Invoke(test);
         Until(() => !editor.IsTesting && editor.TestResult is not null);
         Assert(editor.TestSucceeded && f.TestCalls == 1 && f.Providers.Count == 0, "draft test runs once without saving");
         Assert(AutomationProperties.GetName(editorWindow) == editor.Title, "provider popup title");
+        var notice = (TextBlock)editorWindow.FindName("ProviderDataNotice");
+        var result = (TextBlock)editorWindow.FindName("ProviderTestResult");
+        Assert(notice.IsVisible && notice.Text == editor.DataNotice && result.IsVisible && result.Text == editor.TestResult,
+            "the provider data notice and draft result must stay visible");
         Save(window, screenshots, "decision-provider-edit.png");
 
         Invoke(SettingsEditorChecks.ActionButton(editorWindow, "SaveButton"));
@@ -655,6 +819,8 @@ internal static class DecisionChecks
         Assert(!f.Providers[0].Values.ContainsKey("api_key"), "plain values never include secret");
         Assert(!vm.Items.Single().AccessibleName.Contains(fakeSecret, StringComparison.Ordinal),
             "provider list never exposes secret text");
+
+        CheckStoredProviderSecret(window, vm.Items.Single(), screenshots);
 
         // Toggle active on and deactivate all.
         var item = vm.Items.Single();
@@ -680,7 +846,7 @@ internal static class DecisionChecks
         Until(() => f.PresetReads >= 1 && !f.Main.AllSettings.DecisionPresets!.IsLoading);
         Assert(((Border)window.FindName("DecisionPresetsEmpty")).IsVisible, "empty preset card missing");
         Invoke((Button)window.FindName("NewDecisionPreset"));
-        var presetWindow = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(window, "List");
+        var presetWindow = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(window);
         var presetEditor = (DecisionRuleSetEditorViewModel)presetWindow.DataContext;
         presetEditor.Name = "默认开发分工";
         presetEditor.Rows[0].TaskText = "前端页面与样式调整";
@@ -721,6 +887,52 @@ internal static class DecisionChecks
             "disabling the experiment did not leave the hidden page safely");
         Assert(f.Providers.Count == 1, "hiding Decision settings deleted provider configuration");
         window.Close();
+    }
+
+    private static void CheckStoredProviderSecret(AllSettingsWindow window, DecisionProviderItem item, string? screenshots)
+    {
+        var width = window.Width;
+        var height = window.Height;
+        var appearance = new AppearanceManager(window);
+        window.Width = 560;
+        window.Height = 480;
+        appearance.Apply(ThemeChoice.Dark, false, false);
+        Drain();
+
+        var list = (ItemsControl)window.FindName("DecisionProviderList");
+        Invoke(Descendants<Button>(list).Single(button => button.Command == item.EditCommand));
+        var popup = SettingsEditorChecks.Require<DecisionProviderEditWindow>(window);
+        var editor = (DecisionProviderEditorViewModel)popup.DataContext;
+        var field = editor.Fields.Single(field => field.IsSecret);
+        var box = Descendants<PasswordBox>(popup).Single(box => box.IsVisible);
+        Assert(box.Password.Length == 0 && field.HasStoredSecret && ((TextBlock)popup.FindName("ProviderTypeName")).IsVisible
+            && !((ComboBox)popup.FindName("ProviderTypePicker")).IsVisible, "saved provider must keep its type and hide the secret");
+        var clear = IconAction(popup, field.ClearSecretCommand, "Trash");
+        Save(window, screenshots, "decision-provider-narrow-dark.png");
+
+        box.Password = "synthetic-replacement";
+        Invoke(clear);
+        Assert(field.IsClearing && box.Password.Length == 0 && !clear.IsVisible,
+            "clearing the secret must erase its replacement draft and expose only undo");
+        Invoke(IconAction(popup, field.UndoClearCommand, "Reply"));
+        Assert(!field.IsClearing && field.SecretStatus == Loc.T("Decision.0059") && clear.IsVisible,
+            "undo must keep the original secret without redisplaying it");
+
+        var scroll = (ScrollViewer)popup.FindName("ProviderScroll");
+        scroll.ScrollToBottom();
+        Drain();
+        var timeout = (TextBox)popup.FindName("ProviderTimeoutBox");
+        var timeoutEnd = timeout.TranslatePoint(new Point(timeout.ActualWidth, timeout.ActualHeight), scroll);
+        Assert(timeoutEnd.X <= scroll.ViewportWidth + 1 && timeoutEnd.Y <= scroll.ViewportHeight + 1 && timeoutEnd.Y >= timeout.ActualHeight - 1
+            && ((TextBlock)popup.FindName("ProviderDataNotice")).IsVisible, "narrow provider form must reach the timeout and preserve the privacy notice");
+        Invoke(SettingsEditorChecks.ActionButton(popup, "CloseButton"));
+        Assert(editor.ConfirmDiscard && popup.IsOpen, "secret edits must use the draft discard guard");
+        Invoke(Descendants<Button>(popup).Single(button => button.Command == editor.DiscardCommand));
+        Until(() => !popup.IsOpen);
+        window.Width = width;
+        window.Height = height;
+        appearance.Apply(ThemeChoice.Light, false, false);
+        Drain();
     }
 
     private static void CheckPresetNameFilter(string? screenshots)
@@ -781,7 +993,8 @@ internal static class DecisionChecks
                     "clear must restore the same expanded row");
             }
             Type("   ");
-            Assert(list.Items.Count == 3 && f.PresetReads == reads, "filtering must be local and treat whitespace as empty");
+            Assert(list.Items.Count == 3 && f.PresetReads == reads,
+                $"filtering must be local and treat whitespace as empty (rows {list.Items.Count}, reads {reads} -> {f.PresetReads})");
             Type("服务端");
             box.Focus();
             Drain();
@@ -805,7 +1018,7 @@ internal static class DecisionChecks
             var edit = Descendants<Button>(list).Single(b => b.IsVisible && ReferenceEquals(b.Command, match.EditCommand));
             Invoke(edit);
             Until(() => PopupSurface.Find<DecisionRuleSetEditWindow>(window) is not null);
-            var dialog = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(window, "List");
+            var dialog = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(window);
             var editor = (DecisionRuleSetEditorViewModel)dialog.DataContext;
             editor.Name = "界面分工";
             editor.SaveCommand.Execute(null);
@@ -971,6 +1184,15 @@ internal static class DecisionChecks
         Drain();
     }
 
+    private static Button IconAction(FrameworkElement scope, ICommand command, string kind)
+    {
+        var button = Descendants<Button>(scope).Single(b => b.IsVisible && b.Command == command);
+        Assert(button.Content is HubIcon icon && icon.Kind == kind && button.Focusable && button.IsTabStop
+            && button.ToolTip is string tip && !string.IsNullOrWhiteSpace(tip) && !string.IsNullOrWhiteSpace(AutomationProperties.GetName(button)),
+            $"missing accessible {kind} action");
+        return button;
+    }
+
     private static void Invoke(Button button)
     {
         Until(() => button.IsVisible && button.IsEnabled);
@@ -999,7 +1221,7 @@ internal static class DecisionChecks
 
     private static void CheckGroupRulesAndImport(string? screenshots)
     {
-        using var f = new Fixture(supportsDecisionApi: true);
+        using var f = new Fixture(supportsDecisionApi: true, multi: true);
         f.SeedPresetForImport();
 
         var direct = CreateSyntheticGroup(f.Team, isDirect: true);
@@ -1033,9 +1255,20 @@ internal static class DecisionChecks
         rules.BringIntoView();
         Save(rulesWindow, screenshots, "decision-project-rules.png");
         Invoke((Button)rules.FindName("EditRulesButton"));
-        var editor = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(rulesWindow, "List");
+        var editor = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(rulesWindow);
         Assert(editor.IsVisible && !settings.IsEnabled, "rule editor did not open over group settings");
-        Invoke(SettingsEditorChecks.ActionButton(editor, "CloseButton"));
+        SettingsUsabilityChecks.CheckHint(editor, "CandidateHelp", "Decision.Multi.GroupHelp");
+        var groupPicker = Descendants<DecisionFriendPicker>(editor).Single();
+        OpenPicker(groupPicker);
+        Assert(groupPicker.Friends.Items.Count == 2 && groupPicker.Friends.SelectedItems.Count == 1,
+            "group choices must be scoped to the active branch");
+        SelectFriend(groupPicker, f.AgentC);
+        PressPickerKey(groupPicker.Search, Key.Escape);
+        Save(rulesWindow, screenshots, "decision-group-rule-edit.png");
+        Invoke(SettingsEditorChecks.ActionButton(editor, "SaveButton"));
+        Until(() => !editor.IsOpen);
+        Assert(popOutRules.Rules.Single().AgentName.Contains("云杉") && f.ProjectRules.Rules.Single().AdditionalAgents?.Single().AgentId == f.AgentC,
+            "the group failed to save and project the additional friend");
         Assert(!editor.IsOpen && settings.IsEnabled, "closing the rule editor did not restore group settings");
 
         // SSE version bump triggers refresh.
@@ -1050,6 +1283,9 @@ internal static class DecisionChecks
         Until(() => !importVm.IsLoading && importVm.PreviewRules.Count == 2);
         Assert(importVm.PreviewRules.Any(r => r.View.AgentId == f.AgentB && !r.IsAvailable),
             "import preview marks team friend absent from current group as unavailable");
+        Assert(importVm.PreviewRules.Any(r => r.View.AgentId == f.AgentA && !r.IsAvailable
+            && r.View.AdditionalAgents?.Single().AgentState == "not_in_project" && r.StateText == Loc.T("Decision.Multi.Partial")),
+            "preview must project each friend and report partial availability");
         Assert(importVm.IsMerge && importVm.CanImport, "default merge mode is ready to import");
 
         importVm.IsReplace = true;
@@ -1126,6 +1362,9 @@ internal static class DecisionChecks
         public Guid BranchId { get; } = Guid.NewGuid();
         public Guid AgentA { get; } = Guid.NewGuid();
         public Guid AgentB { get; } = Guid.NewGuid();
+        public Guid AgentC { get; } = Guid.NewGuid();
+        public Guid AgentD { get; } = Guid.NewGuid();
+        private readonly bool multi;
 
         public int CatalogVersion;
         public Guid? ActiveProviderId;
@@ -1157,7 +1396,7 @@ internal static class DecisionChecks
             },
             Fields =
             [
-                new DecisionProviderField { Key = "api_key", Label = "API Key", Kind = "secret", Required = true },
+                new DecisionProviderField { Key = "api_key", Label = "API Key", Kind = "secret", Required = true, Description = "Synthetic API key" },
                 new DecisionProviderField
                 {
                     Key = "model",
@@ -1173,9 +1412,10 @@ internal static class DecisionChecks
         private readonly bool alternateProvider;
 
         public Fixture(bool supportsDecisionApi, bool alternateProvider = false, string? dataDirectory = null,
-            bool supportsRuleTargets = true, bool supportsBrowserPreviews = false)
+            bool supportsRuleTargets = true, bool supportsBrowserPreviews = false, bool multi = false)
         {
             this.alternateProvider = alternateProvider;
+            this.multi = multi;
             ProjectRules = new DecisionProjectRulesView
             {
                 ProjectId = ProjectId,
@@ -1183,9 +1423,9 @@ internal static class DecisionChecks
                 Version = 1,
                 Rules =
                 [
-                    new DecisionRuleView { Id = Guid.NewGuid(), TaskText = "前端页面与样式调整", AgentId = AgentA, AgentDisplayName = "好友甲", AgentState = "available" }
+                    new DecisionRuleView { Id = Guid.NewGuid(), TaskText = "前端页面与样式调整", AgentId = AgentA, AgentDisplayName = multi ? "小满" : "好友甲", AgentState = "available" }
                 ],
-                Candidates = [new DecisionAgentOption(AgentA, "好友甲")]
+                Candidates = multi ? [new(AgentA, "小满"), new(AgentC, "云杉", true)] : [new DecisionAgentOption(AgentA, "好友甲")]
             };
 
             var admin = SearchChecksProxy.Make<IAdminService>((method, args) =>
@@ -1298,8 +1538,10 @@ internal static class DecisionChecks
                                 Id = r.Id == Guid.Empty ? Guid.NewGuid() : r.Id,
                                 TaskText = r.TaskText,
                                 AgentId = r.AgentId,
-                                AgentDisplayName = r.AgentId == AgentA ? "好友甲" : "好友乙",
-                                AgentState = "available"
+                                AgentDisplayName = TeamCandidates().Single(c => c.AgentId == r.AgentId).DisplayName,
+                                AgentState = "available",
+                                AdditionalAgents = r.AdditionalAgentIds?.Select(id =>
+                                    new DecisionRuleAgentView(id, TeamCandidates().Single(c => c.AgentId == id).DisplayName, "available")).ToArray()
                             };
                         }).ToArray(),
                         Candidates = TeamCandidates()
@@ -1335,6 +1577,23 @@ internal static class DecisionChecks
                 {
                     ProjectRulesReads++;
                     return Task.FromResult(ProjectRules);
+                }
+
+                if (method.Name == nameof(IAdminService.SaveDecisionProjectRulesAsync))
+                {
+                    var command = (SaveDecisionProjectRulesCommand)args![1]!;
+                    ProjectRules = ProjectRules with
+                    {
+                        Version = ProjectRules.Version + 1,
+                        Rules = command.Rules.Select(rule => new DecisionRuleView
+                        {
+                            Id = rule.Id, TaskText = rule.TaskText, AgentId = rule.AgentId,
+                            AgentDisplayName = ProjectRules.Candidates.Single(c => c.AgentId == rule.AgentId).DisplayName, AgentState = "available",
+                            AdditionalAgents = rule.AdditionalAgentIds?.Select(id =>
+                                new DecisionRuleAgentView(id, ProjectRules.Candidates.Single(c => c.AgentId == id).DisplayName, "available")).ToArray()
+                        }).ToArray()
+                    };
+                    return Task.FromResult(CmdResult(ProjectRules));
                 }
 
                 if (method.Name == nameof(IAdminService.ImportDecisionPresetAsync))
@@ -1378,7 +1637,8 @@ internal static class DecisionChecks
             var commands = SearchChecksProxy.Make<ICommandService>((_, _) => throw new NotSupportedException());
             var events = SearchChecksProxy.Make<IEventStreamService>((_, _) => throw new NotSupportedException());
             IReadOnlyList<string>? caps = supportsDecisionApi
-                ? (supportsRuleTargets ? [DecisionContract.Capability, DecisionContract.RuleTargetsCapability] : [DecisionContract.Capability])
+                ? multi ? [DecisionContract.Capability, DecisionContract.RuleTargetsCapability, DecisionContract.RuleMultiTargetsCapability]
+                    : supportsRuleTargets ? [DecisionContract.Capability, DecisionContract.RuleTargetsCapability] : [DecisionContract.Capability]
                 : null;
             var entries = new MetaEntriesView { Http = true, Mcp = true, A2a = false, EventStream = true, ReceiverBrowserPreviews = supportsBrowserPreviews, ReceiverWebDrafts = true };
             Main = new MainWindowViewModel(
@@ -1402,15 +1662,17 @@ internal static class DecisionChecks
                 Version = 1,
                 Rules =
                 [
-                    new DecisionRuleView { Id = Guid.NewGuid(), TaskText = "前端页面与样式调整", AgentId = AgentA, AgentDisplayName = "好友甲", AgentState = "available" },
-                    new DecisionRuleView { Id = Guid.NewGuid(), TaskText = "服务端契约与存储", AgentId = AgentB, AgentDisplayName = "好友乙", AgentState = "available" }
+                    new DecisionRuleView { Id = Guid.NewGuid(), TaskText = "前端页面与样式调整", AgentId = AgentA, AgentDisplayName = multi ? "小满" : "好友甲", AgentState = "available",
+                        AdditionalAgents = multi ? [new(AgentB, "北辰", "available")] : null },
+                    new DecisionRuleView { Id = Guid.NewGuid(), TaskText = "服务端契约与存储", AgentId = AgentB, AgentDisplayName = multi ? "北辰" : "好友乙", AgentState = "available" }
                 ],
                 Candidates = TeamCandidates()
             });
         }
 
-        private DecisionAgentOption[] TeamCandidates() =>
-        [
+        private DecisionAgentOption[] TeamCandidates() => multi
+            ? [new(AgentA, "小满"), new(AgentB, "北辰"), new(AgentC, "云杉"), new(AgentD, "青柠")]
+            : [
             new DecisionAgentOption(AgentA, "好友甲"),
             new DecisionAgentOption(AgentB, "好友乙")
         ];

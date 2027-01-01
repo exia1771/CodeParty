@@ -23,6 +23,16 @@ public static class DecisionText
 
     public static bool IsAvailable(string? state) => state == "available";
 
+    public static bool AllAvailable(DecisionRuleView rule) =>
+        IsAvailable(rule.AgentState) && (rule.AdditionalAgents?.All(a => IsAvailable(a.AgentState)) ?? true);
+
+    public static IEnumerable<DecisionRuleAgentView> Targets(DecisionRuleView rule)
+    {
+        if (rule.AgentId == Guid.Empty) yield break;
+        yield return new(rule.AgentId, rule.AgentDisplayName, rule.AgentState);
+        foreach (var agent in rule.AdditionalAgents ?? []) yield return agent;
+    }
+
     public static string AgentName(DecisionRuleView rule)
     {
         if (!string.IsNullOrWhiteSpace(rule.AgentDisplayName)) return rule.AgentDisplayName!;

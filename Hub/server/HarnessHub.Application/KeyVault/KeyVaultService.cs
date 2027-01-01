@@ -115,6 +115,41 @@ public sealed partial class KeyVaultService : IKeyVaultService
         };
     }
 
+    internal async Task<IReadOnlyList<KeyVaultUsernameView>> GetAdminUsernamesAsync(string category, CancellationToken cancellationToken)
+    {
+        RequireAdmin();
+        if (category is not (KeyVaultEntryCategories.General or KeyVaultEntryCategories.WebsiteAccount))
+            throw Fail.Validation("category must be general or website_account.", "category");
+        await using var session = await sessions.BeginReadAsync(cancellationToken);
+        // Filter before materialization. This query must never fetch passwords, tokens or API keys.
+        var rows = from entry in session.QueryNoTracking<KeyVaultEntry>()
+                   join field in session.QueryNoTracking<KeyVaultSecretField>() on entry.Id equals field.EntryId
+                   where entry.DeletedAt == null && entry.Category == category &&
+                         entry.Kind == KeyVaultCredentialKinds.UsernamePassword &&
+                         entry.HasUsername && field.FieldKey == "username" && field.SecretVersion == entry.SecretVersion
+                   select new { field.EntryId, field.SecretVersion, field.Ciphertext };
+
+        var usernames = new List<KeyVaultUsernameView>();
+        foreach (var row in rows)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                usernames.Add(new KeyVaultUsernameView
+                {
+                    EntryId = row.EntryId,
+                    SecretVersion = row.SecretVersion,
+                    Username = UnprotectSafe(row.EntryId, row.SecretVersion, "username", row.Ciphertext)
+                });
+            }
+            catch (BusinessException ex) when (ex.Code == BusinessErrorCodes.KeyVaultSecretUnreadable)
+            {
+                // The desktop falls back to this entry's hint. A failed read never changes its state.
+            }
+        }
+        return usernames;
+    }
+
     public async Task<KeyVaultEntryView> GetAdminEntryAsync(Guid entryId, CancellationToken cancellationToken = default)
     {
         RequireAdmin();

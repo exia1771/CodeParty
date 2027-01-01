@@ -39,9 +39,11 @@ public static class ContractMapping
     /// <summary>A stable, pleasant palette per id so a group or member keeps its colors.</summary>
     public static IReadOnlyList<Color> GroupPalette(Guid projectId) => GroupPalettes[Bucket(projectId, GroupPalettes.Length)];
 
+    internal static IReadOnlyList<Color> MemberPalette(Guid agentId) => MemberColors[Bucket(agentId, MemberColors.Length)];
+
     public static MemberViewModel ToMember(MemberView member, IReadOnlyList<RunViewModel> runs, AvatarStore? avatars = null)
     {
-        var colors = MemberColors[Bucket(member.AgentId, MemberColors.Length)];
+        var colors = MemberPalette(member.AgentId);
         var (presence, status) = PresenceOf(runs);
         var mapped = new MemberViewModel(member.Name, RoleLabel(member.Role, member.RoleDisplayName), colors[0], colors[1], presence, status, runs)
         {
@@ -84,7 +86,7 @@ public static class ContractMapping
     /// </summary>
     public static MemberViewModel ToFriend(Contracts.Admin.AgentAdminView agent, Contracts.Admin.ConnectorView? connector = null, AvatarStore? avatars = null)
     {
-        var colors = MemberColors[Bucket(agent.AgentId, MemberColors.Length)];
+        var colors = MemberPalette(agent.AgentId);
         var friend = new MemberViewModel(agent.Name, RoleLabel(agent.Role, agent.RoleDisplayName), colors[0], colors[1], Presence.Idle, string.Empty, [])
         {
             AgentId = agent.AgentId,
@@ -274,7 +276,7 @@ public static class ContractMapping
 
     private static MemberViewModel Stranger(Guid agentId, string? name)
     {
-        var colors = MemberColors[Bucket(agentId, MemberColors.Length)];
+        var colors = MemberPalette(agentId);
         return new MemberViewModel(string.IsNullOrWhiteSpace(name) ? Loc.T("Ui.0045") : name, Loc.T("Ui.0046"), colors[0], colors[1], Presence.Idle, string.Empty, [])
         {
             AgentId = agentId

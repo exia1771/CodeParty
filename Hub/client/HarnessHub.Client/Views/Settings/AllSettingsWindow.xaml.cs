@@ -209,11 +209,7 @@ public partial class AllSettingsWindow : Window
             viewModel.AllSettings.DecisionProviders?.Close();
             viewModel.AllSettings.DecisionPresets?.Close();
             viewModel.AllSettings.ServerProxy?.Close();
-            if (viewModel.AllSettings.KeyVault is { } closingKeyVault)
-            {
-                closingKeyVault.ClearSensitiveDraft();
-                closingKeyVault.MarkClosed();
-            }
+            viewModel.AllSettings.KeyVault?.MarkClosed();
         };
 
         // The token is typed into a PasswordBox (or filled into it by 初始化 from an authorized token file):

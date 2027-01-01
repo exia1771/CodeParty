@@ -50,7 +50,7 @@ public static class KeyVaultGrantScopes
     public const string Branch = "branch";
 }
 
-/// <summary>Non-sensitive entry projection used by the settings page. Secrets never enter this type.</summary>
+/// <summary>Settings projection. A saved username is display-only. Passwords, tokens and API keys are never returned.</summary>
 public sealed record KeyVaultEntryItem(
     Guid EntryId,
     int Version,
@@ -73,8 +73,13 @@ public sealed record KeyVaultEntryItem(
     IReadOnlyList<KeyVaultGrantItem> Grants,
     DateTimeOffset UpdatedAt,
     DateTimeOffset? RotatedAt,
-    DateTimeOffset? RevokedAt)
+    DateTimeOffset? RevokedAt,
+    string? UsernameHint = null)
 {
+    public string? Username { get; init; }
+    public string? DisplayUsername => Username ?? UsernameHint;
+    public override string ToString() => $"KeyVaultEntryItem ({EntryId})";
+
     public string StatusLabel => Loc.T("KeyVault.Status." + Status);
     public string KindLabel => Loc.T("KeyVault.Kind." + Kind);
     public string OwnerLabel => OwnerKind == "agent"
@@ -309,6 +314,7 @@ public interface IKeyVaultSource
     object ScopeIdentity { get; }
     long Generation { get; }
     bool IsSupported { get; }
+    bool SupportsUsernames => false;
 
     Task<KeyVaultSnapshot> GetAsync(CancellationToken cancellationToken);
 
@@ -333,11 +339,16 @@ public interface IKeyVaultSource
 
 public sealed class KeyVaultEntryEditor : ObservableObject
 {
+    internal const string PurposeSeparators = ",，;；\r\n";
+
+    public KeyVaultEntryEditor() => ObserveLanguage(nameof(Title), nameof(KindLabel));
+
     private string displayName = string.Empty;
     private string? accountLabel;
     private string kind = KeyVaultKinds.Token;
     private string? description;
-    private string purposesText = string.Empty;
+    private IReadOnlyList<string> purposes = [];
+    private string pendingPurpose = string.Empty;
     private string? token;
     private string? apiKey;
     private string? username;
@@ -349,6 +360,8 @@ public sealed class KeyVaultEntryEditor : ObservableObject
     public int ExpectedVersion { get; private set; }
     public int ExpectedSecretVersion { get; private set; }
     public bool IsRotate { get; private set; }
+    public string? DisplayUsername { get; private set; }
+    public string? SecretHint { get; private set; }
 
     public string DisplayName { get => displayName; set => SetProperty(ref displayName, value); }
     public string? AccountLabel { get => accountLabel; set => SetProperty(ref accountLabel, value); }
@@ -358,6 +371,8 @@ public sealed class KeyVaultEntryEditor : ObservableObject
         set
         {
             if (!SetProperty(ref kind, value)) return;
+            ClearSensitive();
+            Error = null;
             OnPropertyChanged(nameof(KindLabel));
             OnPropertyChanged(nameof(IsToken));
             OnPropertyChanged(nameof(IsApiKey));
@@ -365,7 +380,35 @@ public sealed class KeyVaultEntryEditor : ObservableObject
         }
     }
     public string? Description { get => description; set => SetProperty(ref description, value); }
-    public string PurposesText { get => purposesText; set => SetProperty(ref purposesText, value); }
+    public IReadOnlyList<string> Purposes
+    {
+        get => purposes;
+        private set
+        {
+            if (!SetProperty(ref purposes, value)) return;
+            OnPropertyChanged(nameof(PurposeCount));
+            OnPropertyChanged(nameof(PurposesText));
+        }
+    }
+    public string PurposeCount => $"{Purposes.Count} / {KeyVaultContract.MaxPurposesPerEntryOrGrant}";
+    public string PurposesText
+    {
+        get => string.Join(", ", Purposes);
+        set
+        {
+            PendingPurpose = string.Empty;
+            Purposes = SplitPurposes(value).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+    }
+    public string PendingPurpose
+    {
+        get => pendingPurpose;
+        set
+        {
+            if (SetProperty(ref pendingPurpose, value) && Error is not null && Error == Loc.T("KeyVault.Editor.PurposesInvalid"))
+                Error = null;
+        }
+    }
     public string? Token { get => token; set => SetProperty(ref token, value); }
     public string? ApiKey { get => apiKey; set => SetProperty(ref apiKey, value); }
     public string? Username { get => username; set => SetProperty(ref username, value); }
@@ -377,9 +420,9 @@ public sealed class KeyVaultEntryEditor : ObservableObject
         ? Loc.T("KeyVault.Editor.RotateTitle")
         : EntryId is null ? Loc.T("KeyVault.Editor.CreateTitle") : Loc.T("KeyVault.Editor.EditTitle");
     public string KindLabel => Loc.T("KeyVault.Kind." + Kind);
-    public bool IsToken => Kind == KeyVaultKinds.Token;
-    public bool IsApiKey => Kind == KeyVaultKinds.ApiKey;
-    public bool IsUsernamePassword => Kind == KeyVaultKinds.UsernamePassword;
+    public bool IsToken { get => Kind == KeyVaultKinds.Token; set { if (value && IsKindEditable) Kind = KeyVaultKinds.Token; } }
+    public bool IsApiKey { get => Kind == KeyVaultKinds.ApiKey; set { if (value && IsKindEditable) Kind = KeyVaultKinds.ApiKey; } }
+    public bool IsUsernamePassword { get => Kind == KeyVaultKinds.UsernamePassword; set { if (value && IsKindEditable) Kind = KeyVaultKinds.UsernamePassword; } }
     public bool IsKindEditable => EntryId is null;
 
     public void ClearSensitive()
@@ -400,18 +443,46 @@ public sealed class KeyVaultEntryEditor : ObservableObject
         AccountLabel = entry?.AccountLabel;
         Kind = kind;
         Description = entry?.Description;
-        PurposesText = entry is null ? string.Empty : string.Join(", ", entry.Purposes);
-        Token = null;
-        ApiKey = null;
-        Username = null;
-        Password = null;
+        // Keep existing purposes intact even when a server-supplied value contains a separator.
+        Purposes = entry?.Purposes ?? [];
+        PendingPurpose = string.Empty;
+        DisplayUsername = entry?.DisplayUsername;
+        SecretHint = entry?.SecretHint;
+        ClearSensitive();
         Error = null;
+        OnPropertyChanged(nameof(IsRotate));
+        OnPropertyChanged(nameof(DisplayUsername));
+        OnPropertyChanged(nameof(SecretHint));
         OnPropertyChanged(nameof(Title));
         OnPropertyChanged(nameof(KindLabel));
         OnPropertyChanged(nameof(IsToken));
         OnPropertyChanged(nameof(IsApiKey));
         OnPropertyChanged(nameof(IsUsernamePassword));
         OnPropertyChanged(nameof(IsKindEditable));
+    }
+
+    private static string[] SplitPurposes(string text) => text.Split(
+        PurposeSeparators.ToCharArray(), StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    // Adding tags and saving an unfinished input use the same validation. A rejected paste stays editable.
+    public bool CommitPurposes()
+    {
+        var next = Purposes.Concat(SplitPurposes(PendingPurpose)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (next.Length > KeyVaultContract.MaxPurposesPerEntryOrGrant
+            || next.Any(p => p.Length > KeyVaultContract.MaxPurposeChars || p.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))))
+        {
+            Error = Loc.T("KeyVault.Editor.PurposesInvalid");
+            return false;
+        }
+        if (PendingPurpose.Length > 0) Purposes = next;
+        PendingPurpose = string.Empty;
+        return true;
+    }
+
+    public void RemovePurpose(string purpose)
+    {
+        Purposes = Purposes.Where(p => p != purpose).ToArray();
+        if (Error == Loc.T("KeyVault.Editor.PurposesInvalid")) Error = null;
     }
 
     public bool TryBuildDraft(out KeyVaultEntryDraft draft)
@@ -424,41 +495,24 @@ public sealed class KeyVaultEntryEditor : ObservableObject
             return false;
         }
 
-        var purposes = PurposesText
-            .Split([',', ';', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-        if (purposes.Length > 16 || purposes.Any(purpose => purpose.Length > 80))
+        if (!CommitPurposes())
         {
-            Error = Loc.T("KeyVault.Editor.PurposesInvalid");
             draft = null!;
             return false;
         }
 
-        var replace = IsRotate ||
-            (Kind == KeyVaultKinds.Token && !string.IsNullOrEmpty(Token)) ||
-            (Kind == KeyVaultKinds.ApiKey && !string.IsNullOrEmpty(ApiKey)) ||
-            (Kind == KeyVaultKinds.UsernamePassword && (!string.IsNullOrEmpty(Username) || !string.IsNullOrEmpty(Password)));
-        if (IsRotate && !replace)
-        {
-            Error = Loc.T("KeyVault.Editor.SecretRequired");
-            draft = null!;
-            return false;
-        }
-
-        if (Kind == KeyVaultKinds.UsernamePassword && (string.IsNullOrEmpty(Username) || string.IsNullOrEmpty(Password)))
+        var replace = EntryId is null || IsRotate ||
+            (IsToken && !string.IsNullOrEmpty(Token)) ||
+            (IsApiKey && !string.IsNullOrEmpty(ApiKey)) ||
+            (IsUsernamePassword && (!string.IsNullOrEmpty(Username) || !string.IsNullOrEmpty(Password)));
+        if (replace && IsUsernamePassword && (string.IsNullOrWhiteSpace(Username) || string.IsNullOrEmpty(Password)))
         {
             Error = Loc.T("KeyVault.Editor.UsernamePasswordRequired");
             draft = null!;
             return false;
         }
 
-        if (EntryId is null && Kind switch
-            {
-                KeyVaultKinds.Token => string.IsNullOrEmpty(Token),
-                KeyVaultKinds.ApiKey => string.IsNullOrEmpty(ApiKey),
-                _ => false
-            })
+        if (replace && ((IsToken && string.IsNullOrEmpty(Token)) || (IsApiKey && string.IsNullOrEmpty(ApiKey))))
         {
             Error = Loc.T("KeyVault.Editor.SecretRequired");
             draft = null!;
@@ -471,11 +525,11 @@ public sealed class KeyVaultEntryEditor : ObservableObject
             string.IsNullOrWhiteSpace(AccountLabel) ? null : AccountLabel.Trim(),
             Kind,
             string.IsNullOrWhiteSpace(Description) ? null : Description.Trim(),
-            purposes,
-            Token,
-            ApiKey,
-            Username,
-            Password,
+            Purposes,
+            replace && IsToken ? Token : null,
+            replace && IsApiKey ? ApiKey : null,
+            replace && IsUsernamePassword ? Username : null,
+            replace && IsUsernamePassword ? Password : null,
             replace);
         return true;
     }
@@ -835,7 +889,9 @@ public sealed class KeyVaultViewModel : ObservableObject
     private long currentGeneration;
     private object? currentScope;
     private bool currentSupported;
+    private bool currentUsernamesSupported;
     private long capabilityEpoch;
+    private CancellationTokenSource? catalogRead;
     private KeyVaultSection section = KeyVaultSection.Website;
 
     public event Action? EditorRequested;
@@ -847,6 +903,7 @@ public sealed class KeyVaultViewModel : ObservableObject
         currentGeneration = source?.Generation ?? 0;
         currentScope = source?.ScopeIdentity;
         currentSupported = source?.IsSupported == true;
+        currentUsernamesSupported = source?.SupportsUsernames == true;
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
         NewEntryCommand = new RelayCommand(StartNewEntry, () => IsSupported && !busy && Editor is null);
         EditEntryCommand = new RelayCommand(StartEdit, () => SelectedEntry is not null && !busy && Editor is null);
@@ -991,6 +1048,19 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal void MarkClosed()
     {
         opened = false;
+        capabilityEpoch++;
+        catalogRead?.Cancel();
+        IsBusy = false;
+        DiscardEditor();
+        GrantEditor = null;
+        if (snapshot is not null && Entries.Any(e => e.Username is not null))
+        {
+            var selectedId = SelectedEntry?.EntryId;
+            var masked = Entries.Select(e => e with { Username = null }).ToArray();
+            snapshot = snapshot with { Entries = masked };
+            for (var i = 0; i < masked.Length; i++) Entries[i] = masked[i];
+            SelectedEntry = masked.FirstOrDefault(e => e.EntryId == selectedId);
+        }
         Websites.MarkClosed();
     }
 
@@ -1006,7 +1076,9 @@ public sealed class KeyVaultViewModel : ObservableObject
         var nextGeneration = source?.Generation ?? 0;
         var nextScope = source?.ScopeIdentity;
         var supported = IsSupported;
-        var supportChanged = supported != currentSupported;
+        var usernamesSupported = source?.SupportsUsernames == true;
+        var supportChanged = supported != currentSupported || usernamesSupported != currentUsernamesSupported;
+        currentUsernamesSupported = usernamesSupported;
         currentSupported = supported;
         if (supportChanged) capabilityEpoch++;
         var changed = nextGeneration != currentGeneration || !ReferenceEquals(nextScope, currentScope);
@@ -1020,6 +1092,7 @@ public sealed class KeyVaultViewModel : ObservableObject
             return;
         }
 
+        catalogRead?.Cancel();
         currentGeneration = nextGeneration;
         currentScope = nextScope;
         snapshot = null;
@@ -1117,24 +1190,29 @@ public sealed class KeyVaultViewModel : ObservableObject
             return;
         }
 
+        catalogRead?.Cancel();
+        using var read = new CancellationTokenSource();
+        catalogRead = read;
         var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
+        bool IsLatest() => !read.IsCancellationRequested && IsCurrent(generation, scope);
         IsBusy = true;
         Notice = null;
         try
         {
-            var next = await source.GetAsync(CancellationToken.None);
-            if (!IsCurrent(generation, scope)) return;
+            var next = await source.GetAsync(read.Token);
+            if (!IsLatest()) return;
             Apply(next);
             StatusText = string.Empty;
         }
         catch (Exception)
         {
-            if (IsCurrent(generation, scope)) Notice = Loc.T("KeyVault.Error.Load");
+            if (IsLatest()) Notice = Loc.T("KeyVault.Error.Load");
         }
         finally
         {
-            if (IsCurrent(generation, scope)) IsBusy = false;
+            if (catalogRead == read) catalogRead = null;
+            if (IsLatest()) IsBusy = false;
         }
     }
 

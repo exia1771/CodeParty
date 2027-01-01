@@ -10,6 +10,9 @@ public sealed partial class AdminService
     public Task<KeyVaultCatalogView> GetKeyVaultCatalogAsync(CancellationToken cancellationToken = default)
         => keyVault.GetCatalogAsync(cancellationToken);
 
+    public Task<IReadOnlyList<KeyVaultUsernameView>> GetKeyVaultUsernamesAsync(string category, CancellationToken cancellationToken = default)
+        => keyVault.GetAdminUsernamesAsync(category, cancellationToken);
+
     public Task<KeyVaultEntryView> GetKeyVaultEntryAsync(Guid entryId, CancellationToken cancellationToken = default)
         => keyVault.GetAdminEntryAsync(entryId, cancellationToken);
 

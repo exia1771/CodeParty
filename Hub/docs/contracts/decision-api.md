@@ -36,7 +36,18 @@ Provider 类型描述（type_key、display_name、experimental、documentation_u
 
 ## 3. 规则、成员与代理
 
-一套预设在团队内有唯一名称（去首尾空白、不区分大小写），规则为 `{id, task_text, agent_id, target_text?}`。新规则使用空 UUID，服务生成稳定 ID。每规则集最多 256 行，同一任务键去首尾空白后不区分大小写唯一。全局候选是非归档且非临时分支克隆的常驻团队好友。群规则以 project_id 保存，读取时按明确 branch_id 投影；当前分支可显式选择临时好友。使用团队级 AgentId，不用 MembershipId 或显示名；好友改名实时解析，移除后重新加入同一 AgentId 可恢复可用。
+一套预设在团队内有唯一名称（去首尾空白、不区分大小写），规则草稿为 `{id, task_text, agent_id, additional_agent_ids?, target_text?}`。新规则使用空 UUID，服务生成稳定 ID。每规则集最多 256 行，同一任务键去首尾空白后不区分大小写唯一。全局候选是非归档且非临时分支克隆的常驻团队好友。群规则以 project_id 保存，读取时按明确 branch_id 投影；当前分支可显式选择临时好友。使用团队级 AgentId，不用 MembershipId 或显示名；好友改名实时解析，移除后重新加入同一 AgentId 可恢复可用。
+
+### 多选推荐好友
+
+服务在 `meta.ui_capabilities` 宣告 `decision-rule-multi-targets/1`，桌面端通过 `X-HarnessHub-Decision-Rule-Multi-Targets: 1` 声明支持。预设和群规则使用同一格式。
+
+- 同一任务选中多位好友时仍为一行。首位沿用 `agent_id`，其余按选择顺序写入 `additional_agent_ids`。所有 ID 必须非空，行内不得重复。自由文本只能单独填写一个目标，不能与已选好友混用。
+- 读取时首位沿用 `agent_id`、`agent_display_name`、`agent_state`，其余返回 `additional_agents: [{agent_id, agent_display_name, agent_state}]`。只有一位好友或填写自由文本时，读写均省略附加列表。
+- 新增绑定逐一检查当前可选范围。原规则上的不可用好友可保留、调整顺序或移除，不能借其他规则的 ID 新增不可用绑定。预设摘要的 `invalid_rule_count` 按行计数，任一好友不可用或目标未绑定都计一行。导入按任务键整行复制或跳过，保留每位好友的 ID，并按目标分支重新计算状态。
+- 未声明多选的桌面端只能读取首位好友，响应省略 `additional_agents`。服务端以 `UNSUPPORTED_CAPABILITY` 拒绝该端提交多选、保存含多选的预设或群规则、删除或导入多选预设、以 `replace` 覆盖含多选的群规则。仍可用 `merge` 导入普通预设，已存在的多选行保留。新版客户端连接缺少多选能力的 Hub 时沿用单选，不发送 `additional_agent_ids`。
+
+### 自由文本与绑定状态
 
 - **自由文本推荐好友与能力协商（`decision-rule-targets/1`）**：服务在 `meta.ui_capabilities` 额外宣告 `decision-rule-targets/1`，桌面端经 `X-HarnessHub-Decision-Rule-Targets: 1` 请求头声明支持。规则目标为互斥二选一：
   - 显式选择好友：`agent_id != 00000000-0000-0000-0000-000000000000` 且 `target_text` 省略（null），保留精确 ID 语义，不因重名好友改绑。
@@ -65,7 +76,7 @@ Provider 类型描述（type_key、display_name、experimental、documentation_u
 
 `decision_route(project_id, branch_id, task_text, context?, min_confidence?, min_margin?)`：仅群聊，branch_id 必须明确；检查认证 Connector 的团队、项目 allowlist、当前成员、分支资格/现有绑定。普通 evaluate 不使用预设或好友信息，合法群聊/单聊均可调用。选定的自动参与 Connector 在提供分支时必须使用其有效会话；不得借省略 branch_id 获取另一分支的规则或临时成员。
 
-Route 合并同一好友的有效规则，以内部别名与工作描述而非真实 ID/名称构建选项，并永远追加 unmatched。零候选不请求外部 API；单候选可与 unmatched 比较；Google 最多 254 好友+unmatched，超限报错不截断。正常结果 status:
+Route 将每行的任务描述分配给该行所有可用好友，按 AgentId 合并同一好友的描述。首位不可用时其余可用好友仍参与判定，选择顺序不影响优先级。选项使用内部别名与工作描述，始终追加 unmatched。零候选不请求外部 API；单候选可与 unmatched 比较；Google 最多 254 好友+unmatched，超限报错不截断。每次至多返回一位推荐好友，结果状态如下。
 - matched：推荐 ID、各候选概率及配置描述、置信度、有则附 usage。
 - no_match：unmatched 获胜，推荐为空。
 - low_confidence：胜出概率/置信度低于默认 0.60、与第二项概率差低于默认 0.15，或者请求期间规则变化/推荐对象失去资格，推荐为空；可查看仍有效的候选结果。

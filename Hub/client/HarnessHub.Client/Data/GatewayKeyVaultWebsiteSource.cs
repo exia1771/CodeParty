@@ -8,6 +8,7 @@ namespace HarnessHub.Client.Data;
 /// <summary>Maps shared website-account catalog into the settings view seam.</summary>
 internal sealed class GatewayKeyVaultWebsiteSource(ServiceGateway gateway, Func<Task<Guid?>> resolveTeam) : IKeyVaultWebsiteSource
 {
+    public bool SupportsUsernames => gateway.SupportsKeyVaultUsernames;
     public bool IsSupported => gateway.SupportsKeyVaultWebsiteAccounts;
     public bool SupportsDeviceBindings => gateway.SupportsKeyVaultDeviceBindings;
     public long Generation => gateway.Generation;
@@ -15,7 +16,10 @@ internal sealed class GatewayKeyVaultWebsiteSource(ServiceGateway gateway, Func<
 
     public async Task<IReadOnlyList<KeyVaultWebsiteGroup>> GetAsync(CancellationToken cancellationToken)
     {
+        var generation = gateway.Generation;
         var catalog = await gateway.AdminAsync(admin => admin.GetKeyVaultCatalogAsync(cancellationToken));
+        var usernames = await KeyVaultGatewayMapper.LoadUsernamesAsync(gateway, generation, catalog.Entries,
+            KeyVaultEntryCategories.WebsiteAccount, cancellationToken);
         return catalog.Entries
             .Where(entry => entry is { Category: KeyVaultEntryCategories.WebsiteAccount })
             .Select(entry =>
@@ -48,7 +52,7 @@ internal sealed class GatewayKeyVaultWebsiteSource(ServiceGateway gateway, Func<
                     entry.Description,
                     entry.AllowedPurposes,
                     entry.Grants.Select(KeyVaultGatewayMapper.MapGrant).ToArray(),
-                    entry.AccountLabel);
+                    entry.AccountLabel) { Username = usernames.GetValueOrDefault(entry.EntryId) };
                 return (Origin: origin, Domain: domain, Account: account);
             })
             .Where(item => !string.IsNullOrWhiteSpace(item.Origin))
@@ -60,7 +64,7 @@ internal sealed class GatewayKeyVaultWebsiteSource(ServiceGateway gateway, Func<
                 var accounts = group
                     .Select(item => item.Account)
                     .OrderBy(account => account.Label, StringComparer.OrdinalIgnoreCase)
-                    .ThenBy(account => account.UsernameHint ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(account => account.DisplayUsername ?? string.Empty, StringComparer.OrdinalIgnoreCase)
                     .ThenBy(account => account.AccountId)
                     .ToArray();
                 return new KeyVaultWebsiteGroup(domain, [group.Key], accounts);

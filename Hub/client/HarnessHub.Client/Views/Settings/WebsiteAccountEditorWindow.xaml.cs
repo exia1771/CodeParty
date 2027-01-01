@@ -51,6 +51,37 @@ public partial class WebsiteAccountEditorWindow : SettingsEditorPopup
         model.ClearSensitiveDraft();
     }
 
+    private void OnAddCredential(object sender, RoutedEventArgs args)
+    {
+        Dispatcher.InvokeAsync(() =>
+        {
+            var rows = CredentialRowsControl;
+            if (!IsOpen || rows.Items.Count == 0) return;
+            rows.UpdateLayout();
+            if (rows.ItemContainerGenerator.ContainerFromIndex(rows.Items.Count - 1) is ContentPresenter presenter
+                && rows.ItemTemplate.FindName("UsernameBox", presenter) is TextBox username)
+            {
+                username.BringIntoView();
+                username.Focus();
+            }
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private void OnClearPassword(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button { Tag: PasswordBox box })
+        {
+            box.Clear();
+            box.Focus();
+        }
+    }
+
+    private void OnPasswordEnabledChanged(object sender, DependencyPropertyChangedEventArgs args)
+    {
+        if (sender is PasswordBox { DataContext: KeyVaultWebsiteCredentialRow { MarkedForDelete: true } } box)
+            box.Clear();
+    }
+
     private void OnSecretChanged(object sender, RoutedEventArgs args)
     {
         if (sender is PasswordBox box && box.DataContext is KeyVaultWebsiteCredentialRow row)

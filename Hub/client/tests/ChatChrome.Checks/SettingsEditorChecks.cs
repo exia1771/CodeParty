@@ -8,7 +8,7 @@ using HarnessHub.Client.Views.Shell;
 
 internal static class SettingsEditorChecks
 {
-    internal static T Require<T>(Window owner, string icon) where T : SettingsEditorPopup
+    internal static T Require<T>(Window owner) where T : SettingsEditorPopup
     {
         Phase1MainWindowFixture.Drain();
         owner.UpdateLayout();
@@ -21,7 +21,7 @@ internal static class SettingsEditorChecks
         var end = card.TranslatePoint(new Point(card.ActualWidth, card.ActualHeight), editor);
         if (string.IsNullOrWhiteSpace(title)
             || card.Template.FindName("Heading", card) is not TextBlock { IsVisible: true } heading || heading.Text != title
-            || card.Template.FindName("TitleIcon", card) is not HubIcon { IsVisible: true } glyph || glyph.Kind != icon
+            || card.Template.FindName("TitleIcon", card) is not null
             || end.X > editor.ActualWidth + 1 || end.Y > editor.ActualHeight + 1)
             throw new InvalidOperationException($"{typeof(T).Name} caption or in-window bounds are incorrect");
 
