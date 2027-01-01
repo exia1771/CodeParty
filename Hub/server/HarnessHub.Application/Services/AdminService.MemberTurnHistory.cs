@@ -21,7 +21,8 @@ public sealed partial class AdminService
                      join agent in session.QueryNoTracking<Agent>() on member.AgentId equals agent.Id
                      where project.Id == projectId && project.ArchivedAt == null && branch.BranchId == branchId &&
                            branch.DeletedAt == null && member.MembershipId == membershipId &&
-                           (member.ScopeBranchId == null || member.ScopeBranchId == branchId) &&
+                           (member.ScopeBranchId == null || member.ScopeBranchId == branchId ||
+                            member.ScopeBranchId == branch.SideQuestionSourceBranchId && member.AgentId == branch.SideQuestionRecipientAgentId) &&
                            agent.TeamId == project.TeamId && !agent.Archived
                      select new { project.TeamId, member.AgentId, branch.HistoryClearedAfterSeq }).SingleOrDefault()
             ?? throw Fail.NotFound("Project member");

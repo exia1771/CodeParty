@@ -242,8 +242,11 @@ test('completed turns retain the original delivery branch and fall back to the r
   route.binding.workspace = null;
   route.binding.scopeBranchId = branchId;
   await Connector.prototype.recordUsageTurn.call(connector, route, { threadId, turnId: 'clone-branch' });
+  route.extraBranch = true;
+  route.binding.workspace = { branch_id: workspaceBranch };
+  await Connector.prototype.recordUsageTurn.call(connector, route, { threadId, turnId: 'clone-side-question' });
   const pending = await ledger.pending(owner);
-  assert.deepEqual(pending.map(entry => usageWireEntry(entry).branch_id), [null, branchId, workspaceBranch, branchId]);
+  assert.deepEqual(pending.map(entry => usageWireEntry(entry).branch_id), [null, branchId, workspaceBranch, branchId, workspaceBranch]);
   assert.equal(pending[0].entry_id, legacy.entry_id);
   assert.equal(pending[1].source_event_id, sourceEventId);
 });

@@ -112,8 +112,8 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
             foreach (var branch in branches)
             {
                 // Avoid starting every receiver when a group has no unambiguous target.
-                var target = project.IsDirect ? project.DirectAgentId :
-                    branch.IsSideQuestion ? branch.SideQuestionRecipientAgentId :
+                var target = branch.IsSideQuestion ? branch.SideQuestionRecipientAgentId ?? project.DirectAgentId :
+                    project.IsDirect ? project.DirectAgentId :
                     project.IsTaskConversation ? session.QueryNoTracking<TaskItem>().Where(t => t.Id == project.RootTaskId)
                         .Select(t => t.OwnerAgentId).SingleOrDefault() :
                     members.Count == 1 ? member.AgentId : (Guid?)null;
@@ -213,7 +213,7 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
         var liveBranches = session.QueryNoTracking<ConversationBranch>()
             .Where(branch => projectIds.Contains(branch.ProjectId) && branch.DeletedAt == null)
             .Select(branch => branch.BranchId).ToHashSet();
-        var rows = branchSessions
+        var rows = BranchScope.Sessions(session, branchSessions)
             .Where(item => membershipIds.Contains(item.MembershipId) && item.ConnectorId == connectorId && item.SessionClosedAt == null)
             .ToList().ToLookup(item => (item.ProjectId, item.MembershipId));
         var items = new List<ReceiverWorkspaceIntentView>();
@@ -237,7 +237,6 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
                     Workspace = WorkspaceBindings.ToView(session, row.Member, row.Project),
                     BrowserSites = BrowserSitePolicies.ToView(row.Project.Id, row.Member.MembershipId, baseBranchId, row.Member)
                 });
-            if (row.Member.ScopeBranchId is not null) continue;
             foreach (var branch in rows[(row.Project.Id, row.Member.MembershipId)].Where(branch => liveBranches.Contains(branch.BranchId)).OrderBy(item => item.BranchId))
             {
                 if (reconcileWrites)

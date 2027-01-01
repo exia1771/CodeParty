@@ -201,15 +201,6 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
     public void OpenWebsiteSettings(string? siteOrigin = null, string? accountLabel = null) =>
         main.OpenWebsiteSettings(siteOrigin, accountLabel);
 
-    public bool CanDeleteFriend(Members.MemberViewModel? member) => main.CanDeleteFriend(member);
-
-    public void RequestDeleteFriend(Members.MemberViewModel member)
-    {
-        if (!CanDeleteFriend(member)) return;
-        DetailMember = null;
-        InMain(main.DeleteFriendCommand, member);
-    }
-
     public bool CanEditFriend(Members.MemberViewModel? member) =>
         !detached && member is not null && main.CanOpenFriendEditorFor(member);
 
@@ -220,7 +211,7 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
         DetailMember = null;
         // An open editor keeps its own window and its unsaved input; only a fresh editor is presented here.
         if (!main.IsEditFriendOpen) FriendEditorRequested?.Invoke();
-        main.OpenFriendEditorFor(member, SelectedGroup.TeamId);
+        main.OpenFriendEditorFor(member, SelectedGroup.TeamId, SelectedGroup);
     }
 
     /// <summary>The pop-out docks its panel; there is no floating panel to close.</summary>
@@ -322,6 +313,8 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
     public void Detach()
     {
         detached = true;
+        GroupSettingsRequested = null;
+        FriendEditorRequested = null;
         Search.Dispose();
         main.ConnectionErrorChanged -= OnConnectionError;
         main.PropertyChanged -= OnMainPropertyChanged;

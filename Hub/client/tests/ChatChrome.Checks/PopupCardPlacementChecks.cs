@@ -90,7 +90,7 @@ internal static class PopupCardPlacementChecks
             Card.Children.Add(headers);
             host.Children.Add(Card);
             Layout(1400, 900);
-            placement = new PopupCardPlacement(host, Card, CreateGroupDialog.CardLayout, LeftMove, RightMove) { Pointer = () => pointer };
+            placement = new PopupCardPlacement(host, host, Card, CreateGroupDialog.CardLayout, LeftMove, RightMove) { Pointer = () => pointer };
         }
 
         public void Layout(double width, double height)

@@ -286,6 +286,10 @@ public sealed partial class ProjectConnection
         // stops being null: the host must hear it to report the window's branch as foreground (§6.1).
         if (args.PropertyName == nameof(ConversationBranchesViewModel.IsSupported)) ShownBranchChanged?.Invoke();
         if (args.PropertyName != nameof(ConversationBranchesViewModel.IsListLoaded)) return;
+        // A pinned question can receive its member snapshot before its recipient metadata.
+        if (branches.ViewedBranch is { IsSideQuestion: true, SideQuestionRecipientAgentId: { } recipient }
+            && group.Members.All(member => member.AgentId != recipient) && lastSnapshot is { } snapshot)
+            ApplyRuntime(snapshot, lastSnapshotReadOrder);
         RefreshBranchReferenceText();
         backgroundPoller.RefreshTitle();
     }
@@ -369,7 +373,7 @@ public sealed partial class ProjectConnection
             return snapshotMembers.Where(MemberVisibility.IsOrdinary).ToArray();
 
         var scopedSnapshot = snapshotMembers
-            .Where(member => MemberVisibility.InBranch(member, branchId))
+            .Where(member => branches.IsVisibleMember(member, branchId))
             .ToArray();
         if (branchMembersCache is not { } cached || cached.BranchId != branchId)
             return scopedSnapshot;
@@ -381,7 +385,7 @@ public sealed partial class ProjectConnection
         var seen = new HashSet<Guid>();
         foreach (var cachedMember in cached.Members)
         {
-            if (!MemberVisibility.InBranch(cachedMember, branchId)) continue;
+            if (!branches.IsVisibleMember(cachedMember, branchId)) continue;
             if (byAgent.TryGetValue(cachedMember.AgentId, out var snapMember))
             {
                 merged.Add(IsFresherMember(snapMember, cachedMember, snapshotReadOrder > cached.ReadOrder)
@@ -400,7 +404,7 @@ public sealed partial class ProjectConnection
         if (snapshotReadOrder <= cached.ReadOrder) return merged;
         foreach (var snapMember in scopedSnapshot)
         {
-            if (!seen.Contains(snapMember.AgentId) && snapMember.ScopeBranchId == branchId)
+            if (!seen.Contains(snapMember.AgentId) && snapMember.ScopeBranchId.HasValue)
                 merged.Add(snapMember);
         }
         return merged;

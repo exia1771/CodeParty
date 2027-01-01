@@ -103,9 +103,13 @@ public sealed partial class ReceiverUsageService(IDataSessionFactory sessions, I
                 sourceEvent = session.Query<EventRecord>().SingleOrDefault(item => item.EventId == eventId && item.ProjectId == entry.ProjectId);
                 if (sourceEvent is not null)
                 {
+                    // Directed messages are agent-addressed. A clone owns a unique agent and connector,
+                    // so its current selected route can also recover the branch of that delivery.
+                    var currentClone = member?.ScopeBranchId is not null && member.ParticipationConnectorId == connectorId;
                     delivery = session.Query<InboxEntry>().FirstOrDefault(item =>
-                        item.RecipientAgentId == agent.Id && item.ConnectorId == connectorId &&
-                        item.MembershipId == entry.MembershipId && item.EventSeq == sourceEvent.Seq);
+                        item.RecipientAgentId == agent.Id && item.EventSeq == sourceEvent.Seq &&
+                        ((item.ConnectorId == connectorId && item.MembershipId == entry.MembershipId) ||
+                         (currentClone && item.ConnectorId == null && item.MembershipId == null)));
                 }
             }
 
@@ -114,8 +118,8 @@ public sealed partial class ReceiverUsageService(IDataSessionFactory sessions, I
                     "The membership is no longer current and no inbox delivery proves the historical attribution.");
             // Older receivers omitted the base route's branch. Recover it from durable
             // route evidence rather than using whichever branch is currently active.
-            var branchId = entry.BranchId ?? member?.ScopeBranchId ?? delivery?.BranchId;
-            if (member?.ScopeBranchId is { } scoped && branchId != scoped)
+            var branchId = entry.BranchId ?? delivery?.BranchId ?? member?.ScopeBranchId;
+            if (member?.ScopeBranchId is not null && branchId is { } target && !BranchScope.Includes(session, member, target))
                 throw Fail.Validation("A branch-scoped clone must report its own branch.", "entries.branch_id");
             if (delivery?.BranchId is { } deliveryBranch && branchId != deliveryBranch)
                 throw Fail.Validation("branch_id does not match the delivery branch.", "entries.branch_id");

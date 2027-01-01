@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Chat;
@@ -28,7 +27,8 @@ public partial class MemberDetailView : UserControl
     public MemberDetailCardViewModel Card { get; } = new();
     internal MetricPopupHost SnapshotPopup { get; }
 
-    public void FocusFirst() => MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+    // The first tab stop may be Remove from group. Start on the card itself.
+    public void FocusFirst() => Focus();
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs args)
     {

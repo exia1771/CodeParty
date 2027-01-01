@@ -49,7 +49,7 @@ public partial class ConversationBranchesWindow : PopupSurface
             () => new Size(Math.Clamp(ActualWidth * .786, 1020, 1160), 634),
             () => ShellLayoutStore.Shared?.Current.BranchManagerPopup,
             bounds => _ = ShellLayoutStore.Shared?.UpdateAsync(state => state with { BranchManagerPopup = bounds }));
-        Placement = new PopupCardPlacement(Workspace, Card, layout, BranchMove, DetailsMove);
+        Placement = new PopupCardPlacement(this, Workspace, Card, layout, BranchMove, DetailsMove);
         Placement.EnableResetOnDoubleClick();
 
         Model.Confirm = AskDeleteAsync;

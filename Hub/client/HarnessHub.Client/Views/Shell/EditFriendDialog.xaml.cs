@@ -87,6 +87,11 @@ public partial class EditFriendDialog : UserControl
     public bool TryHandleEscape()
     {
         if (ModelSettings.TryHandleEscape()) return true;
+        if (ConversationReceiverSettings.ReceiverChoiceBox.IsDropDownOpen)
+        {
+            ConversationReceiverSettings.ReceiverChoiceBox.IsDropDownOpen = false;
+            return true;
+        }
         if (RoleBox.IsDropDownOpen)
         {
             RoleBox.IsDropDownOpen = false;

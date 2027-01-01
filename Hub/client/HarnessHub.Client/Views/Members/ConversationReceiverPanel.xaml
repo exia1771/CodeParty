@@ -1,0 +1,62 @@
+<UserControl x:Class="HarnessHub.Client.Views.Members.ConversationReceiverPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors">
+    <StackPanel>
+        <Border x:Name="LockedNoticeBanner" Style="{StaticResource Secondary.CalloutInfo}" Margin="0,0,0,12"
+                Visibility="{Binding IsLocked, Converter={StaticResource VisibleWhen}}">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Text="&#xE72E;" FontFamily="{DynamicResource Font.Icon}" FontSize="13" Margin="0,2,8,0"
+                           VerticalAlignment="Top" Foreground="{DynamicResource Brush.TextMuted}" AutomationProperties.Name="{loc:T Member.0489}" />
+                <TextBlock Text="{Binding LockNotice}" Style="{StaticResource Secondary.Hint}" />
+            </DockPanel>
+        </Border>
+
+        <Border CornerRadius="14" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}" Padding="15,12">
+            <StackPanel>
+                <TextBlock Text="{loc:T Member.0490}" Style="{StaticResource Secondary.FieldLabel}" />
+                <TextBlock x:Name="CurrentReceiverText" Text="{Binding Current}" Style="{StaticResource Text.Body}" TextWrapping="Wrap"
+                           Visibility="{Binding Current, Converter={StaticResource VisibleWhen}}" />
+                <TextBlock Text="{Binding MatchNote}" Style="{StaticResource Secondary.Hint}" Margin="0,4,0,0"
+                           Visibility="{Binding MatchNote, Converter={StaticResource VisibleWhen}}" />
+
+                <StackPanel Visibility="{Binding IsLocked, Converter={StaticResource CollapsedWhen}}">
+                    <ComboBox x:Name="ReceiverChoiceBox" Margin="0,9,0,0" Style="{StaticResource Secondary.ComboBox}"
+                              ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected}" DisplayMemberPath="Label"
+                              MaxDropDownHeight="300" AutomationProperties.Name="{loc:T Member.0491}"
+                              IsEnabled="{Binding CanEdit}" />
+                    <Button x:Name="UseDefaultReceiverButton" Style="{StaticResource CardSecondaryButton}"
+                            Content="{loc:T Member.UseDefaultReceiver}" Command="{Binding UseDefaultReceiverCommand}"
+                            HorizontalAlignment="Left" Padding="10,4" MinHeight="26" FontSize="11.5" Margin="0,8,0,0"
+                            Visibility="{Binding CanUseDefaultReceiver, Converter={StaticResource VisibleWhen}}" />
+
+                    <StackPanel x:Name="WorkspaceSectionPanel" Margin="0,12,0,0"
+                                Visibility="{Binding ShowsWorkspaceSection, Converter={StaticResource VisibleWhen}}">
+                        <Border Style="{StaticResource Secondary.HairlineDivider}" Margin="0,0,0,10" />
+                        <TextBlock Text="{loc:T Member.0649}" Style="{StaticResource Secondary.FieldLabel}" />
+                        <TextBox x:Name="WorkspacePathText" Text="{Binding WorkspaceDisplayText, Mode=OneWay}" IsReadOnly="True"
+                                 FontFamily="{StaticResource Font.Code}" FontSize="11.5" BorderThickness="0" Background="Transparent"
+                                 Padding="0" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" />
+                        <TextBlock x:Name="WorkspaceStatusText" Text="{Binding WorkspaceStatusText}" Style="{StaticResource Secondary.Hint}"
+                                   Margin="0,4,0,0" Visibility="{Binding WorkspaceStatusText, Converter={StaticResource VisibleWhen}}" />
+                        <TextBlock x:Name="WorkspaceErrorText" Text="{Binding WorkspaceError}" Style="{StaticResource Secondary.FieldError}"
+                                   Margin="0,4,0,0" Visibility="{Binding WorkspaceError, Converter={StaticResource VisibleWhen}}" />
+                        <WrapPanel Margin="0,8,0,0">
+                            <Button x:Name="ChooseWorkspaceButton" Style="{StaticResource CardSecondaryButton}" Content="{loc:T Member.0651}"
+                                    Command="{Binding ChooseDirectoryCommand}" Margin="0,0,8,0" Padding="10,4" MinHeight="28" />
+                            <Button x:Name="UseDefaultWorkspaceButton" Style="{StaticResource CardSecondaryButton}" Content="{loc:T Member.0652}"
+                                    Command="{Binding UseDefaultWorkspaceCommand}" Padding="10,4" MinHeight="28"
+                                    Visibility="{Binding CanUseDefaultWorkspace, Converter={StaticResource VisibleWhen}}" />
+                        </WrapPanel>
+                    </StackPanel>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Feedback}" Style="{StaticResource Secondary.Hint}"
+                   Margin="0,10,0,0" Visibility="{Binding Feedback, Converter={StaticResource VisibleWhen}}" />
+        <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}"
+                   Margin="0,8,0,0" Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
+    </StackPanel>
+</UserControl>

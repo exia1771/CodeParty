@@ -169,6 +169,5 @@ internal static class FriendLifetimeCostChecks
         public ICommand OpenEditFriendCommand => OpenFriendsCommand;
         public ICommand OpenAccessCommand => OpenFriendsCommand;
         public ICommand OpenFriendDetailCommand => OpenFriendsCommand;
-        public ICommand DeleteFriendCommand => OpenFriendsCommand;
     }
 }

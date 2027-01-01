@@ -66,7 +66,6 @@ public partial class ChatView : UserControl
         {
             var resolved = group.ResolveCurrentMember(member);
             Members.MemberMenu.Build(menu, group, resolved, openDetail: null, restarted: SetSessionFeedbackVisible,
-                host: DataContext as IChatHost,
                 sourceMessageId: button.DataContext switch
                 {
                     MessageItemViewModel message => message.MessageId,
@@ -85,8 +84,7 @@ public partial class ChatView : UserControl
         menu.Items.Clear();
         if (ObservedGroup is { IsDirect: true, DirectFriend: { } friend })
         {
-            Members.MemberMenu.Build(menu, ObservedGroup, friend, openDetail: null, restarted: SetSessionFeedbackVisible,
-                host: DataContext as IChatHost);
+            Members.MemberMenu.Build(menu, ObservedGroup, friend, openDetail: null, restarted: SetSessionFeedbackVisible);
             if (menu.Items.Count > 0) return;
         }
         menu.IsOpen = false;
@@ -107,8 +105,7 @@ public partial class ChatView : UserControl
     private void OnFallbackRecoveryMenuOpened(object sender, RoutedEventArgs args)
     {
         if (sender is not ContextMenu { PlacementTarget: FrameworkElement { DataContext: WorkspaceFailureRow row } } menu) return;
-        Members.MemberMenu.Build(menu, ObservedGroup, row.Member, openDetail: null, restarted: SetSessionFeedbackVisible,
-            host: DataContext as IChatHost);
+        Members.MemberMenu.Build(menu, ObservedGroup, row.Member, openDetail: null, restarted: SetSessionFeedbackVisible);
     }
 
     private void RecoverWorkspaceFromFailure(WorkspaceFailureRow row)
@@ -154,11 +151,12 @@ public partial class ChatView : UserControl
 
     private void OnAttachFileClick(object sender, RoutedEventArgs args)
     {
-        if (ObservedGroup is not { CanSend: true } group) return;
+        if (ObservedGroup is not { CanEditComposer: true } group) return;
+        var tray = group.ActiveComposer;
         var paths = ComposerAttachmentInput.PickFiles(Window.GetWindow(this));
-        if (paths.Length > 0 && ReferenceEquals(ObservedGroup, group))
+        if (paths.Length > 0 && ReferenceEquals(ObservedGroup, group) && group.CanEditComposer && tray == group.ActiveComposer)
         {
-            group.Composer.AddFiles(paths);
+            tray.AddFiles(paths);
             FocusComposer();
         }
     }
@@ -361,6 +359,7 @@ public partial class ChatView : UserControl
 
     private void OnViewedBranchResetAttachmentsScroll()
     {
+        viewedActivityRow = null;
         ClearLocateFeedback();
         CloseActivityFlyout(restoreFocus: false);
         CloseWorkingMembersPopup(restoreFocus: false);
@@ -426,8 +425,8 @@ public partial class ChatView : UserControl
         // Esc in the composer (or on its cancel-reply button) drops a pending 回复 (bubbling, so the @ picker gets Esc first).
         KeyDown += (_, args) =>
         {
-            if (args.Key == Key.Escape && (Composer.IsKeyboardFocusWithin || CancelReplyButton.IsKeyboardFocusWithin)
-                && ObservedGroup is { ReplyTarget: not null } group)
+            if (args.Key == Key.Escape && (Composer.IsKeyboardFocusWithin || CancelReplyButton.IsKeyboardFocusWithin || CancelQuestionButton.IsKeyboardFocusWithin)
+                && !ChatInput.GetIsComposing(Composer) && ObservedGroup is { } group && (group.IsAsking || group.ReplyTarget is not null))
             {
                 group.CancelReplyCommand.Execute(null);
                 FocusComposer();
@@ -564,6 +563,7 @@ public partial class ChatView : UserControl
 
     private void OnObservedGroupChanged(GroupViewModel? previous, GroupViewModel? next)
     {
+        viewedActivityRow = null;
         CancelComposerPosition();
         previous?.Activity.SetShown(this, false);
         previous?.Work.SetWatched(this, false);
@@ -594,6 +594,7 @@ public partial class ChatView : UserControl
             previous.TopLevelSentWithoutComposer -= OnTopLevelSentWithoutComposer;
             CanExecuteChangedEventManager.RemoveHandler(previous.SendCommand, OnSendAvailabilityChanged);
             PropertyChangedEventManager.RemoveHandler(previous, OnObservedBranchesChanged, nameof(GroupViewModel.Branches));
+            PropertyChangedEventManager.RemoveHandler(previous, OnActiveComposerChanged, nameof(GroupViewModel.ActiveComposer));
             PropertyChangedEventManager.RemoveHandler(previous, OnObservedWorkspaceSessionsChanged, nameof(GroupViewModel.WorkspaceSessions));
             var owner = Window.GetWindow(this);
             if (owner is not null && Shell.PopupSurface.Find<Shell.CloneFriendWindow>(owner) is { } clone
@@ -607,6 +608,7 @@ public partial class ChatView : UserControl
             next.TopLevelSentWithoutComposer += OnTopLevelSentWithoutComposer;
             CanExecuteChangedEventManager.AddHandler(next.SendCommand, OnSendAvailabilityChanged);
             PropertyChangedEventManager.AddHandler(next, OnObservedBranchesChanged, nameof(GroupViewModel.Branches));
+            PropertyChangedEventManager.AddHandler(next, OnActiveComposerChanged, nameof(GroupViewModel.ActiveComposer));
             PropertyChangedEventManager.AddHandler(next, OnObservedWorkspaceSessionsChanged, nameof(GroupViewModel.WorkspaceSessions));
         }
         composerSendCommand.RaiseCanExecuteChanged();
@@ -614,9 +616,17 @@ public partial class ChatView : UserControl
         ObserveWorkspaceSessions(next?.WorkspaceSessions);
         RefreshWebDraftScope();
         UpdateBrowserPreviewButton();
-        ObserveAttachmentItems(next?.Composer.Items);
+        ObserveComposer(next?.ActiveComposer);
+    }
+
+    private void OnActiveComposerChanged(object? sender, PropertyChangedEventArgs args) =>
+        ObserveComposer(ObservedGroup?.ActiveComposer);
+
+    private void ObserveComposer(ComposerAttachmentsViewModel? composer)
+    {
+        ObserveAttachmentItems(composer?.Items);
         if (observedComposer is not null) observedComposer.Removed -= OnComposerAttachmentRemoved;
-        observedComposer = next?.Composer;
+        observedComposer = composer;
         if (observedComposer is not null) observedComposer.Removed += OnComposerAttachmentRemoved;
         if (FindAttachmentScroller() is { } scroller) scroller.ScrollToHorizontalOffset(0);
         ScheduleAttachmentStripUpdate();
@@ -852,6 +862,7 @@ public partial class ChatView : UserControl
     private void SendFromComposer()
     {
         if (ObservedGroup is not { } group || !group.SendCommand.CanExecute(null)) return;
+        if (group.IsAsking) { group.SendCommand.Execute(null); return; }
         var sourceId = group.ReplyTarget?.MessageId ?? group.PendingQuotes.LastOrDefault()?.SourceMessageId;
         if (HoldComposerBubble(sourceId))
         {
@@ -975,39 +986,10 @@ public partial class ChatView : UserControl
     {
         if (sender is not ButtonBase button || ObservedGroup?.Branches is not { } branches) return;
         args.Handled = true;
-        if (button.ContextMenu is { IsOpen: true } shown)
-        {
-            shown.IsOpen = false;
-            return;
-        }
-
-        var targets = branches.SideQuestions;
-        if (button.DataContext is FlatThreadBarViewModel bar)
-        {
-            targets = targets.Where(item => item.SideQuestionSourceMessageId == bar.Root.MessageId).ToArray();
-            if (targets.Count == 1)
-            {
-                branches.OpenWindowCommand.Execute(targets[0]);
-                return;
-            }
-        }
-
-        var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
-        foreach (var item in targets)
-            menu.Items.Add(new MenuItem
-            {
-                Header = item.Title,
-                Command = branches.OpenWindowCommand,
-                CommandParameter = item
-            });
-
-        button.ContextMenu = menu;
-        menu.Closed += (_, _) =>
-        {
-            if (!ReferenceEquals(button.ContextMenu, menu)) return;
-            button.ContextMenu = null;
-        };
-        menu.IsOpen = true;
+        var anchor = (button.DataContext as FlatThreadBarViewModel)?.Root.MessageId;
+        var targets = branches.SideQuestions.Where(item => anchor is null || item.SideQuestionSourceMessageId == anchor);
+        var latest = targets.OrderByDescending(item => item.LastActiveAt).FirstOrDefault();
+        if (latest is not null) branches.OpenWindowCommand.Execute(latest);
     }
 
     /// <summary>回复楼入口（2026-12-29）：主楼引用、回复数入口与摘要条都在原地开只读气泡浮窗，不跳转、不折叠、不吸顶。</summary>
@@ -1272,15 +1254,6 @@ public partial class ChatView : UserControl
         return group.Activity.AllRows.FirstOrDefault(row => row.Key == key)?.LiveActivity;
     }
 
-    internal async Task JumpToMemberActivityAsync(GroupViewModel group, ViewModels.Members.MemberViewModel member)
-    {
-        if (DataContext is not IChatHost host || MemberPanel is not { } panel
-            || FindMemberActivity(group, member)?.ActivityRow is not { } row) return;
-        host.ShowMembersTile();
-        panel.ShowMembers(restoreFocus: false, animate: false);
-        await Dispatcher.InvokeAsync(() => panel.FocusMember(row), DispatcherPriority.Loaded);
-    }
-
     private async Task OnJumpRequestedAsync(Guid messageId, CancellationToken cancellationToken)
     {
         if (DataContext is not IChatHost owner || owner.SelectedGroup is not { } group)
@@ -1456,6 +1429,8 @@ public partial class ChatView : UserControl
     {
         if (IsMembersPageVisible)
             trackingSessionError = false;
+        else
+            viewedActivityRow = null;
         UpdateSessionFeedbackVisibility();
     }
 

@@ -813,7 +813,7 @@ internal static partial class ChatWindowEditChecks
                         $"{source}: cancelling must return keyboard focus to the invoking pop-out window");
                 }
 
-                // 1. 成员详情右上角的编辑图标：编辑界面直接在独立会话窗打开。
+                // Member details no longer edit profiles. Exercise the existing host command separately.
                 var bobAvatar = FindMessageAvatar(popHistory, bob);
                 var tip = (ToolTip)bobAvatar.ToolTip;
                 using var mouse = realMouse ? new CheckMouse() : null;
@@ -853,15 +853,14 @@ internal static partial class ChatWindowEditChecks
                     WaitUntilActive(detail, "return to member details");
                 }
                 var detailView = Child<HarnessHub.Client.Views.Members.MemberDetailView>(popWindow.MemberDetailWindow!);
-                var editButton = (Button)detailView.FindName("EditFriendButton");
-                if (mouse is null) InvokeButton(editButton);
-                else mouse.Click(editButton);
-                AssertEditorInPopOut(bob, "detail edit icon");
+                Assert(detailView.FindName("EditFriendButton") is null, "pop-out member details exposed an edit shortcut");
+                popWindow.ViewModel.OpenContextFriendEditorCommand.Execute(bob);
+                AssertEditorInPopOut(bob, "pop-out editor command");
                 Assert(!popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailWindow is null,
-                    "detail edit icon: the pop-out member detail should close when the editor opens");
+                    "pop-out editor command: the pop-out member detail should close when the editor opens");
                 Assert(openings == 0, "avatar hint flashed during the handoff to the editor");
                 var friendEditor = mainWindow.FindOpenDialogWindow("edit-friend")!;
-                WaitUntilActive(friendEditor, "detail edit icon");
+                WaitUntilActive(friendEditor, "pop-out editor command");
                 mouse?.Move(bobAvatar);
                 if (mouse is not null) CheckMouse.Pump(450);
                 Assert(openings == 0, "inactive chat showed an avatar hint while editing");
@@ -871,7 +870,7 @@ internal static partial class ChatWindowEditChecks
                 Assert(openings == 0, "restoring chat focus reopened the avatar hint");
                 friendEditor.Activate();
                 WaitUntilActive(friendEditor, "resume editing");
-                CancelAndAssertFocus("detail edit icon");
+                CancelAndAssertFocus("pop-out editor command");
                 Assert(openings == 0, "closing the editor reopened the avatar hint");
                 if (mouse is not null)
                 {
@@ -890,7 +889,7 @@ internal static partial class ChatWindowEditChecks
                 PressEscape(bobAvatar);
                 Assert(!tip.IsOpen && !popWindow.IsClosed, "Escape should dismiss only the avatar hint");
 
-                // 2. 头像右键菜单的「编辑好友」：同一个入口，同样按发起窗口打开。
+                // Confirm the actual avatar menu in a pop-out also omits global friend actions.
                 popWindow.Activate();
                 WaitUntil(() => popWindow.IsActive);
                 var aliceAvatar = FindMessageAvatar(popHistory, alice);
@@ -898,13 +897,10 @@ internal static partial class ChatWindowEditChecks
                 menu.PlacementTarget = aliceAvatar;
                 menu.IsOpen = true;
                 Drain();
-                var edit = menu.Items.OfType<MenuItem>().Single(item => item.Header as string == "编辑好友");
-                Assert(edit.IsEnabled, "avatar context menu: 编辑好友 entry is disabled");
-                ((IInvokeProvider)new MenuItemAutomationPeer(edit).GetPattern(PatternInterface.Invoke)!).Invoke();
+                Assert(!menu.Items.OfType<MenuItem>().Any(item => item.Header is "编辑好友" or "全局删除好友"),
+                    "pop-out avatar exposed global profile management");
                 menu.IsOpen = false;
                 Drain();
-                AssertEditorInPopOut(alice, "avatar context menu");
-                CancelAndAssertFocus("avatar context menu");
 
                 // 3. 主窗口自己的入口仍然归主窗口。
                 var mainFriend = new MemberViewModel("主窗好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
@@ -987,17 +983,6 @@ internal static partial class ChatWindowEditChecks
                     Descendants<Button>(history.ActiveList!)
                         .First(b => b.Name == "Avatar" && b.CommandParameter is MemberViewModel m && m.AgentId == target.AgentId);
 
-                (ContextMenu Menu, MenuItem Item) OpenEditFriendMenuItem(Button avatar)
-                {
-                    var menu = avatar.ContextMenu!;
-                    menu.PlacementTarget = avatar;
-                    menu.IsOpen = true;
-                    Drain();
-                    var item = menu.Items.OfType<MenuItem>().Single(entry => entry.Header as string == "编辑好友");
-                    Assert(item.IsEnabled, "编辑好友 entry is disabled");
-                    return (menu, item);
-                }
-
                 var historyB = History(popB);
                 WaitUntil(() => !historyB.IsPreparing && historyB.ActiveList is { IsLoaded: true });
                 var historyA = History(popA);
@@ -1008,7 +993,7 @@ internal static partial class ChatWindowEditChecks
                 WaitUntil(() => popB.IsActive);
                 InvokeButton(FindMessageAvatar(historyB, bob));
                 WaitUntil(() => popB.ViewModel.IsMemberDetailOpen && popB.MemberDetailWindow is { IsVisible: true, IsActive: true });
-                InvokeButton((Button)Child<HarnessHub.Client.Views.Members.MemberDetailView>(popB.MemberDetailWindow!).FindName("EditFriendButton"));
+                popB.ViewModel.OpenContextFriendEditorCommand.Execute(bob);
                 WaitUntil(() => vm.IsEditFriendOpen && mainWindow.FindOpenDialogWindow("edit-friend") is { IsVisible: true });
                 Drain();
                 var editor = mainWindow.FindOpenDialogWindow("edit-friend")!;
@@ -1017,13 +1002,10 @@ internal static partial class ChatWindowEditChecks
                 vm.EditFriend.Name = "未保存草稿";
                 FlatShellChecks.Save(editor, output, "friend-editor-before-second-request.png");
 
-                // 2. 在另一个独立窗（会话 A）点「编辑好友」：旧编辑器留在原窗口、保留草稿，不被当作 memberA 的界面。
+                // 2. 在另一个独立窗（会话 A）请求编辑：旧编辑器留在原窗口、保留草稿，不被当作 memberA 的界面。
                 popA.Activate();
                 WaitUntil(() => popA.IsActive);
-                var avatarA = FindMessageAvatar(historyA, memberA);
-                var (menuA, edit) = OpenEditFriendMenuItem(avatarA);
-                ((IInvokeProvider)new MenuItemAutomationPeer(edit).GetPattern(PatternInterface.Invoke)!).Invoke();
-                menuA.IsOpen = false;
+                popA.ViewModel.OpenContextFriendEditorCommand.Execute(memberA);
                 Drain();
                 WaitUntil(() => mainWindow.FindOpenDialogWindow("edit-friend") is { IsVisible: true });
                 Assert(ReferenceEquals(mainWindow.FindOpenDialogWindow("edit-friend"), editor),
@@ -1042,9 +1024,7 @@ internal static partial class ChatWindowEditChecks
                 // 4. 再从会话 A 的独立窗编辑另一个好友：对象与 owner 都属于新请求。
                 popA.Activate();
                 WaitUntil(() => popA.IsActive);
-                var (menuA2, edit2) = OpenEditFriendMenuItem(avatarA);
-                ((IInvokeProvider)new MenuItemAutomationPeer(edit2).GetPattern(PatternInterface.Invoke)!).Invoke();
-                menuA2.IsOpen = false;
+                popA.ViewModel.OpenContextFriendEditorCommand.Execute(memberA);
                 Drain();
                 WaitUntil(() => vm.IsEditFriendOpen && mainWindow.FindOpenDialogWindow("edit-friend") is { IsVisible: true });
                 Drain();

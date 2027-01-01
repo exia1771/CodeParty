@@ -68,14 +68,14 @@
 
 创建仅模式（`create_only=true`）校验管理员权限、Project、标题、分支 revision、活动 ID 和 200 分支上限。有活动分支时创建非活动分支，发出 `conversation.branch_updated`，保持路由代次与活动分支。列表为空时，手动新建的第一条分支立即成为活动分支。同幂等键重放只返回原结果。
 
-桌面需携带 `X-HarnessHub-Side-Question-Start: 1` 且服务声明 `meta.entries.side_question_start=true`（同时保留 `meta.entries.side_questions=true`）时发起旁问。桌面点击好友头像进入旁问时仅在本地保留草稿，不提前建分支；首条消息通过 `ICommandService.SendMessageAsync`（带大附件时通过分阶段上传 `BeginAttachmentUploadRequest.side_question` + `CommitAttachmentUploadAsync`）携带 `side_question`（`source_branch_id`、`source_message_id?`、`recipient_agent_id?`）并在同一写事务内原子完成“新建非活动旁问分支 + 写入首条消息 + 定向投递 + 发出 `conversation.branch_updated`”。不改变 `active_branch_id` 与 `branch_revision`。旧 `CreateConversationBranchAsync` 传入 `side_question_source_*` 时返回 `INVALID_TRANSITION`，不再创建空旁问分支。
+桌面需携带 `X-HarnessHub-Side-Question-Start: 1` 且服务声明 `meta.entries.side_question_start=true`（同时保留 `meta.entries.side_questions=true`）时发起旁问。桌面在当前输入框内显示旁问对象和来源摘要，原会话的草稿与附件独立保留。只有首条消息收到有效回执后才打开旁问窗口。顶栏按钮和原消息旁问入口可以重新打开同一来源分支的旁问列表。首条消息通过 `ICommandService.SendMessageAsync`（带大附件时通过分阶段上传 `BeginAttachmentUploadRequest.side_question` + `CommitAttachmentUploadAsync`）携带 `side_question`（`source_branch_id`、`source_message_id?`、`recipient_agent_id?`）并在同一写事务内原子完成“新建非活动旁问分支 + 写入首条消息 + 定向投递 + 发出 `conversation.branch_updated`”。不改变 `active_branch_id` 与 `branch_revision`。旧 `CreateConversationBranchAsync` 传入 `side_question_source_*` 时返回 `INVALID_TRANSITION`，不再创建空旁问分支。
 
 - **来源与无消息锚点**：`source_branch_id` 须为本项目未删除分支，否则 `NOT_FOUND`。`source_message_id` 可选：原分支点击时有可见公开消息时传对应消息 ID（历史头像为该消息，顶栏/成员头像为当时最新可见公开消息），消息不存在或已被清空返回 `NOT_FOUND`；原分支当时无可见公开消息时省略（`null`），不挂消息分割线，也不自动附带来源分支上下文。
-- **锁定好友与分支专属好友边界**：群聊须指定普通未归档成员 `recipient_agent_id`（`mentions` 可省略或同为 `[recipient_agent_id]`），私聊可省略或等于 `project.direct_agent_id`。若目标为分支专属分身（`scope_branch_id != null`），服务端直接返回 `UNSUPPORTED_CAPABILITY`（`details.reason="branch_scoped_member"`），绝不静默改投同源或同名好友。
+- **锁定好友与分支专属好友边界**：群聊须指定未归档成员 `recipient_agent_id`（`mentions` 可省略或同为 `[recipient_agent_id]`）。私聊省略此字段或传 `project.direct_agent_id` 时仍定向原好友。群聊与私聊都可显式指定来源分支的克隆好友，要求 `scope_branch_id == source_branch_id`，跨分支指定克隆返回 `NOT_FOUND`。旁问使用该克隆自己的 Agent、成员和 Connector，单独建立分支会话，首条消息、追问和回复均不会转投原好友。
 - **首条回执与幂等重试**：携带 `side_question` 成功时，`SendMessageResult` 额外返回 `branch_id` 与提交后的权威 `branch`（`ConversationBranchView`）；普通消息及旧端省略这两个字段。使用同一 `client_message_id` / `Idempotency-Key` 重试已提交请求时重放原 `SendMessageResult`，不产生重复旁问或重复消息；任一校验、选端或接收端投递检查失败整笔回滚，不留空旁问。
 - **统一身份与可见性**：服务端以 `ConversationBranch.IsSideQuestion`（`side_question_source_branch_id != null || side_question_source_message_id != null`）统一判定旁问分支、投递隔离与自动标题去引用。`GetConversationBranchesAsync` 仅返回未删除且已提交过消息（`last_message_at != null || message_count > 0`）的旁问分支，完整保留旧版非空旁问回读并隐藏历史遗留空旁问。无锚点旁问在来源分支未删除且未被后续清空历史时返回 `side_question_source_branch_id` 与 `side_question_source_message_id=null`；来源分支删除或清空历史越过锚点/首条创建时间后隐藏来源 ID，保留 `is_side_question=true`、`side_question_recipient_agent_id` 与旁问历史。普通分支与旧数据不输出旁问字段。
 
-旁问分支返回 `is_side_question=true`，普通分支省略。普通群旁问只向单一锁定好友投递；追问可省略 `mentions`，服务端补上 `side_question_recipient_agent_id`。多人、改投或未选人返回 `VALIDATION_ERROR`，非选定好友写入返回 `FORBIDDEN`。群聊和私聊旁问在接收端不支持独立分支导致无法投递（`!HasDelivery`）时均整笔回滚并返回 `RESOURCE_BUSY`。未点名通知开关不会扩大旁问收件范围。删除最后一个普通活动分支时不会把旁问分支提升为 `active_branch_id`。私聊沿用原定向。
+旁问分支返回 `is_side_question=true`，普通分支省略。群聊旁问和私聊中的克隆旁问只向单一锁定好友投递；追问可省略 `mentions`，服务端补上 `side_question_recipient_agent_id`。多人、改投或未选人返回 `VALIDATION_ERROR`，非选定好友写入返回 `FORBIDDEN`。群聊和私聊旁问在接收端不支持独立分支导致无法投递（`!HasDelivery`）时均整笔回滚并返回 `RESOURCE_BUSY`。未点名通知开关不会扩大旁问收件范围。删除最后一个普通活动分支时不会把旁问分支提升为 `active_branch_id`。
 
 ### 5.2 前置校验（同一事务内，任一失败整体回滚）
 
@@ -115,7 +115,7 @@ Receiver回执沿用`receivers.report.workspace`，在meta开启后增加（均�
 ### 5.5 与“新开原生会话”的关系与界面迁移
 
 - `RequestReceiverSessionAsync`保留全部现有用途与校验；代次绑定当前活动分支，模式fresh（`resume_branch_session=true`时resume），Receiver把该路由在当前分支的原生会话映射替换为新会话。它不新建分支、不影响其他成员。
-- 界面：会话窗口头部右侧新增“分支”按钮（群/私聊/委托详情都有），承担会话级“新建会话”。全景头像菜单“新开会话（重置上下文）”改名“重开原生会话（仅此好友·当前分支）”，提示“聊天记录与分支不变”。工作区更换、扩展“应用并重开”、审批卡“新开会话并撤销授权”、委托“恢复”的文案与行为不变。
+- 界面：会话窗口头部右侧新增“分支”按钮（群/私聊/委托详情都有），承担会话级“新建会话”。头像菜单“重开原生会话”只针对当前分支的这位好友，保留聊天记录。优先新开原生会话，仅能恢复时尝试恢复原会话。工作区更换、扩展“应用并重开”、审批卡“新开会话并撤销授权”、委托“恢复”的文案与行为不变。
 
 ## 6. 分支列表与改名
 

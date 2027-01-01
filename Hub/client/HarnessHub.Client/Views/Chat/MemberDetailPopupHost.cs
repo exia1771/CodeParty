@@ -109,7 +109,6 @@ public sealed class MemberDetailPopupHost : IDisposable
 
     public bool Open(
         Window? host,
-        object? chatHost,
         GroupViewModel? group,
         MemberViewModel targetMember,
         FrameworkElement anchorElement,
@@ -150,7 +149,7 @@ public sealed class MemberDetailPopupHost : IDisposable
         var cardWidth = Math.Min(PreferredWidth, Math.Max(340, workArea.Width - 40));
         var cardMaxHeight = Math.Min(PreferredMaxHeight, Math.Max(340, workArea.Height - 40));
 
-        detailContext = new MemberDetailPopupContext(resolved, group, chatHost,
+        detailContext = new MemberDetailPopupContext(resolved, group,
             restoreFocus =>
             {
                 if (sessionActive && sessionGeneration == openingGeneration)
@@ -604,27 +603,14 @@ public sealed class MemberDetailPopupHost : IDisposable
     {
         private readonly GroupViewModel? group;
         private readonly Action<bool> closePopup;
-        private readonly ICommand? hostEditCommand;
         private string? detailError;
         private bool removing;
 
-        public MemberDetailPopupContext(MemberViewModel detailMember, GroupViewModel? group, object? chatHost, Action<bool> closePopup)
+        public MemberDetailPopupContext(MemberViewModel detailMember, GroupViewModel? group, Action<bool> closePopup)
         {
             DetailMember = detailMember;
             this.group = group;
             this.closePopup = closePopup;
-            hostEditCommand = ResolveEditCommand(chatHost);
-
-            OpenContextFriendEditorCommand = new RelayCommand(
-                parameter =>
-                {
-                    var target = parameter ?? DetailMember;
-                    if (hostEditCommand?.CanExecute(target) != true) return;
-                    closePopup(false);
-                    hostEditCommand.Execute(target);
-                },
-                parameter => hostEditCommand?.CanExecute(parameter ?? DetailMember) == true);
-
             RemoveFromGroupCommand = new RelayCommand(
                 parameter =>
                 {
@@ -638,8 +624,6 @@ public sealed class MemberDetailPopupHost : IDisposable
         public MemberViewModel DetailMember { get; }
 
         public GroupViewModel? DetailGroup => group;
-
-        public ICommand OpenContextFriendEditorCommand { get; }
 
         public ICommand RemoveFromGroupCommand { get; }
 
@@ -684,13 +668,5 @@ public sealed class MemberDetailPopupHost : IDisposable
                 RefreshCanRemove();
             }
         }
-
-        private static ICommand? ResolveEditCommand(object? host) => host switch
-        {
-            MainWindowViewModel main => main.OpenContextFriendEditorCommand,
-            ChatWindowViewModel chat => chat.OpenContextFriendEditorCommand,
-            { } other => TypeDescriptor.GetProperties(other)[nameof(MainWindowViewModel.OpenContextFriendEditorCommand)]?.GetValue(other) as ICommand,
-            _ => null
-        };
     }
 }

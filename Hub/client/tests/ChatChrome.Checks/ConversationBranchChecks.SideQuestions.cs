@@ -34,6 +34,8 @@ internal static partial class ConversationBranchChecks
             new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "main-b2", StartedAt = DateTimeOffset.UtcNow.AddSeconds(-2) });
         var original = hub.Messages[hub.B2][^1];
         var recipient = hub.Agent("阿澈");
+        hub.ScopeClone("木木", recipient, hub.B2);
+        hub.ScopeClone("青禾", recipient, hub.B1);
         hub.Messages[hub.B2][^1] = original with { AuthorAgentId = recipient, AuthorName = "阿澈" };
         var attempts = new List<(SendMessageCommand Command, string? Key, TaskCompletionSource<CommandResult<SendMessageResult>> Result)>();
         var commands = SearchChecksProxy.Make<ICommandService>((method, args) =>
@@ -109,7 +111,7 @@ internal static partial class ConversationBranchChecks
                 CheckLists();
             }
 
-            SideQuestionWindow FromAvatar(Button avatar, string name)
+            ChatView FromAvatar(Button avatar, string name)
             {
                 main.Activate();
                 var menu = avatar.ContextMenu!;
@@ -119,16 +121,14 @@ internal static partial class ConversationBranchChecks
                 var action = menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "旁问"));
                 Assert(action.Icon is HubIcon { Kind: "Chat", IsVisible: true }, "missing conversation icon in avatar menu");
                 Choose(action);
-                WaitFor(() => main.OwnedWindows.OfType<SideQuestionWindow>().Any(window => window.IsLoaded), "avatar draft");
-                var draft = main.OwnedWindows.OfType<SideQuestionWindow>().Single();
-                Assert(HubWindowChrome.GetTitleIcon(draft) == "Chat", "missing conversation icon on draft");
-                Assert(((TextBlock)draft.FindName("RecipientName")).Text == name
-                    && !Descendants<ComboBox>(draft).Any() && ((TextBox)draft.FindName("Composer")).Text.Length == 0,
-                    "the clicked friend was not locked or the draft contained a quote");
-                return draft;
+                WaitFor(() => group.IsAsking && chat.ComposerQuestion.IsVisible, "inline side question");
+                Assert(chat.QuestionName.Text == name && chat.Composer.Text.Length == 0
+                    && main.OwnedWindows.Count == 0 && !chat.BranchNotifyButton.IsVisible,
+                    "the inline recipient was wrong or a window appeared before send");
+                return chat;
             }
 
-            void Submit(SideQuestionWindow window, int expected)
+            void Submit(ChatView window, int expected)
             {
                 var send = (Button)window.FindName("SendButton");
                 Invoke(send);
@@ -171,18 +171,19 @@ internal static partial class ConversationBranchChecks
             var canceled = FromAvatar(Avatar(), "阿澈");
             ((TextBox)canceled.FindName("Composer")).Text = "取消";
             CheckHidden();
-            Invoke((Button)canceled.FindName("CancelButton"));
-            WaitFor(() => !canceled.IsLoaded, "cancel draft");
-            FromAvatar(Avatar(), "阿澈").Close();
+            Invoke(canceled.CancelQuestionButton);
+            WaitFor(() => !group.IsAsking && chat.Composer.Text == "主窗口保留的草稿", "cancel draft");
+            Invoke(FromAvatar(Avatar(), "阿澈").CancelQuestionButton);
             CheckHidden();
             Assert(attempts.Count == 0 && hub.CreateCalls.Count == 0, "opening a draft wrote to the service");
 
             var draft = FromAvatar(Avatar(), "阿澈");
             var composer = (TextBox)draft.FindName("Composer");
             var submit = (Button)draft.FindName("SendButton");
-            draft.Width = 360;
+            main.Width = 760;
+            Drain();
             var tray = ComposerAttachmentInput.GetPasteTarget(composer)!;
-            var dropRoot = (DockPanel)draft.FindName("DropRoot");
+            var dropRoot = (Border)draft.FindName("DropRoot");
             var attach = (Button)draft.FindName("AttachFileButton");
             Assert(attach.IsVisible && attach.IsEnabled && ComposerAttachmentInput.GetDropTarget(dropRoot) == tray
                 && tray != group.Composer && dropRoot.AllowDrop, "attachment input is not local to the side draft");
@@ -206,7 +207,9 @@ internal static partial class ConversationBranchChecks
             Assert(strip.IsVisible && tray.Items[0].HasThumbnail && tray.Items[1].IsFile
                 && !group.Composer.HasItems && composer.ActualHeight > 20, "side previews or narrow composer layout");
             File.WriteAllText(path, "Changed after staging");
-            Save(draft, screenshots, "side-question-attachments.png");
+            Save(main, screenshots, "side-question-attachments.png");
+            main.Width = 1280;
+            Drain();
             Submit(draft, 1);
             CheckHidden();
             var initial = attempts[0].Command;
@@ -219,7 +222,7 @@ internal static partial class ConversationBranchChecks
                 "first send changed the question, source, recipient or target");
             attempts[0].Result.SetException(new HarnessHubBusinessException(BusinessErrorCodes.ResourceBusy, "Synthetic rollback"));
             WaitFor(() => submit.IsEnabled && !composer.IsReadOnly, "restore failed draft");
-            Assert(attach.IsEnabled && tray.Items.Count == 2 && composer.Text == initial.Body && ((TextBlock)draft.FindName("ErrorText")).IsVisible, "draft lost after failure");
+            Assert(attach.IsEnabled && tray.Items.Count == 2 && composer.Text == initial.Body && draft.ComposerNotice.IsVisible, "draft lost after failure");
             CheckHidden();
             Submit(draft, 2);
             attempts[1].Result.SetException(new DesktopTransportException(DesktopTransportError.Timeout, usesProxy: false, retryable: true));
@@ -237,7 +240,7 @@ internal static partial class ConversationBranchChecks
             var firstId = Commit(3);
             var first = main.FindOpenBranchWindow(hub.ProjectId, firstId)!;
             CheckSideHeader(first);
-            Assert(!draft.IsLoaded && group.Thinking.IsVisible && hub.CreateCalls.Count == 0
+            Assert(!group.IsAsking && group.Thinking.IsVisible && hub.CreateCalls.Count == 0
                 && hub.SwitchCalls.Count == 0 && group.Draft == "主窗口保留的草稿" && !group.HasPendingQuotes
                 && branches.ViewedBranchId == hub.B2 && branches.SideQuestions.Count == 1, "source or primary branch changed");
             FlatThreadBarViewModel Bar() => group.ChatItems.OfType<FlatThreadBarViewModel>().Single(bar => bar.Root == source);
@@ -252,8 +255,7 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => main.FindOpenBranchWindow(hub.ProjectId, firstId) is null, "close first question");
             main.Activate();
             Invoke(header);
-            WaitFor(() => header.ContextMenu is { IsOpen: true }, "open header");
-            Choose(header.ContextMenu!.Items.OfType<MenuItem>().Single(item => item.CommandParameter is ConversationBranchItemViewModel));
+            Assert(header.ContextMenu is null, "header must open the question browser directly");
             WaitFor(() => main.FindOpenBranchWindow(hub.ProjectId, firstId) is { IsLoaded: true }, "reopen from header");
             first = main.FindOpenBranchWindow(hub.ProjectId, firstId)!;
             CheckSideHeader(first);
@@ -354,7 +356,25 @@ internal static partial class ConversationBranchChecks
             Invoke(Descendants<Button>(Realize(group.ChatItems.OfType<FlatThreadBarViewModel>().Single(row => row.Root == reply))).Single(button => button.Name == "SideQuestionButton"));
             WaitFor(() => main.FindOpenBranchWindow(hub.ProjectId, activityId) is { IsLoaded: true }, "reopen via divider");
             CheckTarget(main.FindOpenBranchWindow(hub.ProjectId, activityId)!, activityId, author.AgentId.Value, 3);
-            CheckTarget(first, firstId, recipient, 4);
+            var browser = main.FindOpenBranchWindow(hub.ProjectId, activityId)!;
+            WaitFor(() => browser.QuestionDirectory.IsVisible && browser.QuestionList.Items.Count == 2, "two-column question history");
+            Assert(browser.QuestionDirectory.ActualWidth >= 260 && browser.QuestionHeading.IsVisible,
+                "question history did not show its friend list");
+            Assert(Descendants<Button>(browser.QuestionList).Where(b => b.Name == "QuestionRow")
+                .All(button => button.ActualWidth >= browser.QuestionDirectory.ActualWidth - 32), "friend rows must fill the directory");
+            Save(browser, screenshots, "side-question-browser.png");
+            browser.Width = 520;
+            Drain();
+            Assert(browser.QuestionDirectory.ActualWidth <= 62 && browser.Chat.ActualWidth >= 420, "narrow question browser");
+            Save(browser, screenshots, "side-question-browser-narrow.png");
+            browser.Width = 1120;
+            Drain();
+            var earlier = Descendants<Button>(browser.QuestionList).Single(button => button.DataContext is
+                ConversationBranchesViewModel.QuestionRow row && row.Thread.BranchId == firstId);
+            Invoke(earlier);
+            WaitFor(() => main.FindOpenBranchWindow(hub.ProjectId, firstId) == browser && main.OpenChatWindows.Count == 1,
+                "selecting a different recipient should reuse the same window");
+            CheckTarget(browser, firstId, recipient, 4);
             CheckLists();
             var manage = ConversationBranchesWindow.Open(branches, group.Name, main);
             Drain();
@@ -368,6 +388,23 @@ internal static partial class ConversationBranchChecks
             branches.ToggleSelectingCommand.Execute(null);
             manage.Close();
             CheckOldHubSideQuestions(hub);
+            var scopedMember = group.Members.Single(m => m.Name == "木木");
+            Assert(scopedMember.IsClone && group.Members.All(m => m.Name != "青禾"), "clone leaked across source branches");
+            var cloneActions = new ContextMenu { PlacementTarget = chat };
+            MemberMenu.Build(cloneActions, group, scopedMember);
+            cloneActions.IsOpen = true;
+            Drain();
+            Choose(cloneActions.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "旁问")));
+            Assert(chat.ComposerQuestion.IsVisible && chat.QuestionName.Text == scopedMember.Name, "clone not selected");
+            chat.Composer.Text = "只问分支克隆";
+            var cloneIndex = attempts.Count;
+            Submit(chat, cloneIndex + 1);
+            Assert(attempts[cloneIndex].Command.SideQuestion?.RecipientAgentId == scopedMember.AgentId, "addressed original instead of clone");
+            var cloneId = Commit(cloneIndex);
+            var cloneQuestion = main.FindOpenBranchWindow(hub.ProjectId, cloneId)!;
+            CheckTarget(cloneQuestion, cloneId, scopedMember.AgentId!.Value, 5);
+            Assert(cloneQuestion.ViewModel.SelectedGroup.Members.Count(m => m.IsClone) == 1
+                && branches.ViewedBranchId == hub.B2 && group.Draft == "主窗口保留的草稿", "wrong clone scope or draft");
             CheckMemberQuestionAnchor(group, author, later.MessageId);
             group.ResetTimeline();
             group.Thread = null;
@@ -380,7 +417,8 @@ internal static partial class ConversationBranchChecks
                 menu.IsOpen = true;
                 Drain();
                 Choose(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "旁问")));
-                var dialog = main.OwnedWindows.OfType<SideQuestionWindow>().Single();
+                var dialog = chat;
+                Assert(group.IsAsking && chat.ComposerQuestion.IsVisible, "member action did not use the current composer");
                 chatGroup.Append(new MessageItemViewModel(null, "下一条", DateTimeOffset.UtcNow.AddSeconds(2))
                     { MessageId = Guid.NewGuid() });
                 ((TextBox)dialog.FindName("Composer")).Text = "成员旁问";
@@ -391,9 +429,9 @@ internal static partial class ConversationBranchChecks
                     "member question did not preserve the anchor at draft creation");
                 if (expected.HasValue)
                 {
-                    dialog.Close();
                     attempts[index].Result.SetException(new HarnessHubBusinessException(BusinessErrorCodes.ResourceBusy, "Synthetic rollback"));
-                    Drain();
+                    WaitFor(() => dialog.SendButton.IsEnabled, "rollback from member action");
+                    Invoke(dialog.CancelQuestionButton);
                 }
                 else
                 {

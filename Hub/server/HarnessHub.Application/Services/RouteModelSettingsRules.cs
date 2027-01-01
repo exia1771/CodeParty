@@ -117,7 +117,8 @@ internal static class RouteModelSettingsRules
                       join branch in session.QueryNoTracking<ConversationBranch>() on setting.BranchId equals branch.BranchId
                       join agent in session.QueryNoTracking<Agent>() on member.AgentId equals agent.Id
                       where member.ParticipationConnectorId == connectorId && setting.ConnectorId == connectorId && setting.Revision > 0
-                          && (member.ScopeBranchId == null || member.ScopeBranchId == setting.BranchId)
+                          && (member.ScopeBranchId == null || member.ScopeBranchId == setting.BranchId ||
+                              member.ScopeBranchId == branch.SideQuestionSourceBranchId && member.AgentId == branch.SideQuestionRecipientAgentId)
                           && branch.DeletedAt == null && !agent.Archived
                       select setting).ToList();
         return routes.OrderBy(setting => setting.ProjectId).ThenBy(setting => setting.MembershipId).ThenBy(setting => setting.BranchId)
@@ -217,7 +218,7 @@ internal static class RouteModelSettingsRules
     {
         if (BranchSessions.BaseBranch(member, project) == branchId)
             return BranchSessions.IsOpen(member) ? member.SessionGeneration : null;
-        if (member.ScopeBranchId is not null) return null;
+        if (!BranchScope.Includes(session, member, branchId, project)) return null;
         return session.QueryNoTracking<BranchSession>().Where(item => item.ProjectId == project.Id &&
             item.MembershipId == member.MembershipId && item.BranchId == branchId && item.SessionClosedAt == null)
             .Select(item => (long?)item.SessionGeneration).SingleOrDefault();

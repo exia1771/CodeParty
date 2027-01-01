@@ -153,6 +153,7 @@ public partial class MainWindow : Window
         {
             ChatView.FocusComposer();
             await viewModel.InitializeAsync();
+            PrepareFriendsPopup();
         };
         Closing += (_, _) =>
         {
@@ -290,6 +291,20 @@ public partial class MainWindow : Window
         }
 
         var context = viewModel.AttachPopOut(group);
+        if (group.QuestionSource is { } source && chatWindows.Values.FirstOrDefault(candidate =>
+            candidate.ViewModel.SelectedGroup.ProjectId == group.ProjectId &&
+            candidate.ViewModel.SelectedGroup.QuestionSource == source && candidate.CanReplaceQuestion) is { } browser)
+        {
+            var previous = browser.ViewModel;
+            chatWindows.Remove(previous.SelectedGroup);
+            chatWindows[group] = browser;
+            AttachDialogOwners(browser, context);
+            browser.ReplaceQuestion(context);
+            viewModel.DetachPopOut(previous);
+            if (browser.WindowState == WindowState.Minimized) browser.WindowState = WindowState.Normal;
+            browser.Activate();
+            return;
+        }
         var step = 32 * (chatWindows.Count % 6);
         var window = new ChatWindow(context, appearance.ApplyTitleBar)
         {
@@ -303,7 +318,7 @@ public partial class MainWindow : Window
         };
         window.Activated += (_, _) =>
         {
-            if (!closingRelatedWindows && !isClosed) viewModel.NotePopOutOpened(group);
+            if (!closingRelatedWindows && !isClosed) viewModel.NotePopOutOpened(window.ViewModel.SelectedGroup);
         };
         // The rail can open quick settings while the chat retains keyboard focus.
         window.PreviewKeyDown += (_, args) =>
@@ -316,18 +331,9 @@ public partial class MainWindow : Window
         {
             if (viewModel.IsSettingsOpen) viewModel.IsSettingsOpen = false;
         };
-        void OnGroupSettingsRequested() => preferredDialogOwners["group-settings"] = window;
-        void OnFriendEditorRequested()
-        {
-            // An open editor keeps its window and draft; a second request only brings it forward.
-            if (!viewModel.IsEditFriendOpen) preferredDialogOwners["edit-friend"] = window;
-        }
-        context.GroupSettingsRequested += OnGroupSettingsRequested;
-        context.FriendEditorRequested += OnFriendEditorRequested;
+        AttachDialogOwners(window, context);
         window.Closed += (_, _) =>
         {
-            context.GroupSettingsRequested -= OnGroupSettingsRequested;
-            context.FriendEditorRequested -= OnFriendEditorRequested;
             if (preferredDialogOwners.TryGetValue("group-settings", out var preferred) && ReferenceEquals(preferred, window))
             {
                 preferredDialogOwners.Remove("group-settings");
@@ -336,13 +342,25 @@ public partial class MainWindow : Window
             {
                 preferredDialogOwners.Remove("edit-friend");
             }
-            chatWindows.Remove(group);
-            viewModel.DetachPopOut(context);
+            chatWindows.Remove(window.ViewModel.SelectedGroup);
+            viewModel.DetachPopOut(window.ViewModel);
             if (!closingRelatedWindows && !isClosed) viewModel.SaveChatWindows();
         };
         chatWindows[group] = window;
         ChatWindowOpened?.Invoke(window);
         window.Show();
+    }
+
+    private void AttachDialogOwners(ChatWindow window, ChatWindowViewModel context)
+    {
+        void OnGroupSettingsRequested() => preferredDialogOwners["group-settings"] = window;
+        void OnFriendEditorRequested()
+        {
+            // An open editor keeps its window and draft; a second request only brings it forward.
+            if (!viewModel.IsEditFriendOpen) preferredDialogOwners["edit-friend"] = window;
+        }
+        context.GroupSettingsRequested += OnGroupSettingsRequested;
+        context.FriendEditorRequested += OnFriendEditorRequested;
     }
 
     internal bool IsClosed => isClosed;
@@ -899,6 +917,18 @@ public partial class MainWindow : Window
     private IInputElement? beforeFriends;
     internal Shell.FriendsPopup? FriendSurface => FriendsLayer.Content as Shell.FriendsPopup;
 
+    private Shell.FriendsPopup? preparedFriends;
+
+    private void PrepareFriendsPopup()
+    {
+        // Build only the empty controls at idle. Never reuse a bound editor, its drafts or login state.
+        Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+        {
+            if (isClosed || !IsVisible || FriendSurface is not null || preparedFriends is not null) return;
+            preparedFriends = new Shell.FriendsPopup(this, viewModel);
+        });
+    }
+
     private void SyncFriendSurface()
     {
         if (isClosed) return;
@@ -913,7 +943,9 @@ public partial class MainWindow : Window
             if (viewModel.IsSettingsOpen) viewModel.IsSettingsOpen = false;
             beforeFriends = Keyboard.FocusedElement;
             Rail.CloseHoverCard(restoreFocus: false);
-            FriendsLayer.Content = new Shell.FriendsPopup(this, viewModel);
+            var popup = preparedFriends ?? new Shell.FriendsPopup(this, viewModel);
+            preparedFriends = null;
+            FriendsLayer.Content = popup;
             FriendsLayer.Visibility = Visibility.Visible;
             UpdateOverlayBackground();
         }
@@ -921,6 +953,7 @@ public partial class MainWindow : Window
         {
             FriendsLayer.Visibility = Visibility.Collapsed;
             FriendsLayer.Content = null;
+            PrepareFriendsPopup();
             UpdateOverlayBackground();
             var target = beforeFriends;
             beforeFriends = null;
@@ -1368,6 +1401,11 @@ public partial class MainWindow : Window
         else if (ChatView.SearchPalette.IsOpen)
         {
             ChatView.SearchPalette.Close();
+        }
+        else if (viewModel.SelectedGroup is { IsAsking: true } asking)
+        {
+            if (ChatInput.GetIsComposing(ChatView.Composer)) return;
+            Execute(asking.CancelReplyCommand);
         }
         else if (viewModel.SelectedGroup is { ReplyTarget: not null } answering)
         {

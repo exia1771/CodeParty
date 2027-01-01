@@ -171,7 +171,7 @@ public sealed partial class AdminService
     private static ConversationBranch RequireModelBranch(IDataSession session, Project project, ProjectMember member, Guid? branchId)
     {
         var target = branchId ?? member.ScopeBranchId ?? project.ActiveBranchId;
-        if (member.ScopeBranchId is { } scope && scope != target) throw Fail.NotFound("Membership");
+        if (!BranchScope.Includes(session, member, target, project)) throw Fail.NotFound("Membership");
         return session.Query<ConversationBranch>().SingleOrDefault(item => item.ProjectId == project.Id && item.BranchId == target && item.DeletedAt == null)
             ?? throw Fail.NotFound("Branch");
     }

@@ -196,23 +196,27 @@ public sealed partial class AdminService
             var project = LoadBranchProject(context, projectId);
             var branch = context.Session.Query<ConversationBranch>().SingleOrDefault(item => item.ProjectId == projectId &&
                 item.BranchId == branchId && item.DeletedAt == null) ?? throw Fail.NotFound("Branch");
+            bool CanReopen(ProjectMember member)
+            {
+                if (branch.SideQuestionRecipientAgentId is { } recipient && member.AgentId != recipient) return false;
+                if (member.ScopeBranchId is { } scope)
+                    return scope == branchId || (BranchScope.Includes(branch, scope, member.AgentId) &&
+                        BranchSessions.Supports(context.Session, member) && !context.Session.Query<Agent>()
+                            .Any(agent => agent.Id == member.AgentId && agent.Archived));
+                return member.ReceiverRoutingAutomatic || branchId == BranchSessions.BaseBranch(member, project) ||
+                    branchId == project.ActiveBranchId || BranchSessions.Supports(context.Session, member);
+            }
+
             var deliveryTargets = context.Session.Query<ProjectMember>()
                 .Where(member => member.ProjectId == projectId &&
                     (member.ReceiverRoutingAutomatic || member.ParticipationConnectorId != null))
                 .ToList()
-                .Where(member => member.ReceiverRoutingAutomatic ||
-                    (member.ScopeBranchId is { } scope ? scope == branchId :
-                        branchId == BranchSessions.BaseBranch(member, project) ||
-                        branchId == project.ActiveBranchId ||
-                        BranchSessions.Supports(context.Session, member)))
+                .Where(CanReopen)
                 .Select(member => member.AgentId)
                 .ToArray();
             ConversationReceivers.PrepareDelivery(context, project, branch, deliveryTargets);
             await context.Session.SaveChangesAsync(cancellationToken);
-            var routes = AutomaticRoutes(context, project)
-                .Where(member => member.ScopeBranchId is { } scope ? scope == branchId :
-                    branchId == BranchSessions.BaseBranch(member, project) ||
-                    branchId == project.ActiveBranchId || BranchSessions.Supports(context.Session, member)).ToList();
+            var routes = AutomaticRoutes(context, project).Where(CanReopen).ToList();
             foreach (var member in routes)
             {
                 var selected = BranchSessions.Supports(context.Session, member)
@@ -297,6 +301,11 @@ public sealed partial class AdminService
             {
                 if (BranchSessions.BaseBranch(member, project) == branchId)
                     BranchSessions.Close(context, member, member, branchId, RouteSessionCloseReasons.BranchDeleted);
+                if (member.ScopeBranchId == branchId)
+                {
+                    BranchSessions.CloseRows(context, member, RouteSessionCloseReasons.BranchDeleted);
+                    continue;
+                }
                 foreach (var row in BranchSessions.OpenRows(context.Session, member).Where(row => row.BranchId == branchId))
                     BranchSessions.Close(context, member, row, branchId, RouteSessionCloseReasons.BranchDeleted);
             }

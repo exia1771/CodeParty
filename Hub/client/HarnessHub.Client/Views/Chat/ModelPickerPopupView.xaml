@@ -130,7 +130,7 @@
         </Style>
       </ResourceDictionary>
     </UserControl.Resources>
-    <Grid x:Name="CardRoot" Margin="12">
+    <Grid x:Name="CardRoot" behaviors:Motion.PopOnShow="True" Margin="12">
       <Border x:Name="Paper" Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}"
               BorderThickness="1" CornerRadius="19" Effect="{DynamicResource Effect.Floating}"/>
       <Grid x:Name="LayoutRoot" Margin="14,12" ClipToBounds="True">

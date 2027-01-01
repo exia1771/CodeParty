@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using PopupBounds = HarnessHub.Client.Data.ShellLayoutStore.PopupBounds;
 
@@ -23,8 +24,9 @@ internal sealed class PopupCardPlacement
 
     internal Func<Point> Pointer { get; set; }
 
-    internal PopupCardPlacement(Canvas host, Grid card, PopupCardLayout layout, params Thumb[] moveHandles)
+    internal PopupCardPlacement(UIElement layer, Canvas host, Grid card, PopupCardLayout layout, params Thumb[] moveHandles)
     {
+        Motion.AttachPopupCard(layer, card);
         this.host = host;
         this.card = card;
         this.layout = layout;

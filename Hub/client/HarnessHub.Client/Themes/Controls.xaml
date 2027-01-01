@@ -914,7 +914,7 @@
                                 </Grid>
                             </Border>
                             <AdornerDecorator>
-                                <ContentPresenter />
+                                <ContentPresenter x:Name="WindowBody" />
                             </AdornerDecorator>
                         </DockPanel>
                     </Border>
@@ -977,7 +977,7 @@
                     <Border Background="{TemplateBinding Background}"
                             Padding="{Binding (behaviors:HubWindowChrome.FrameMargin), RelativeSource={RelativeSource TemplatedParent}}">
                         <AdornerDecorator>
-                            <ContentPresenter />
+                            <ContentPresenter x:Name="WindowBody" />
                         </AdornerDecorator>
                     </Border>
                 </ControlTemplate>
@@ -2035,9 +2035,9 @@
                         <MenuItem Header="{loc:T Ui.0131}" Command="{Binding RemoveCommand}" InputGestureText="Delete" />
                     </ContextMenu>
                 </Button.ContextMenu>
-                <Grid>
+                <Grid Height="64">
                     <!-- 图片：64×64 圆角缩略图 -->
-                    <Border x:Name="ImageBox" Width="64" Height="64" CornerRadius="8" Background="{DynamicResource Brush.Surface.Sunken}"
+                    <Border x:Name="ImageBox" Width="64" CornerRadius="8" Background="{DynamicResource Brush.Surface.Sunken}"
                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Visibility="Collapsed">
                         <Grid>
                             <controls:HubIcon x:Name="ImageGlyph" Kind="Attach" Width="20" Height="20" Foreground="{DynamicResource Brush.TextSubtle}"
@@ -2055,7 +2055,7 @@
                         </Grid>
                     </Border>
                     <!-- 其他文件：链接样式（图标 + 下划线名字 + 大小） -->
-                    <Border x:Name="FileBox" MinHeight="44" MaxWidth="240" CornerRadius="8" Padding="8,5,12,5" Background="{DynamicResource Brush.Surface.Sunken}"
+                    <Border x:Name="FileBox" MaxWidth="240" CornerRadius="8" Padding="8,5,12,5" Background="{DynamicResource Brush.Surface.Sunken}"
                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
                         <DockPanel>
                             <controls:HubIcon x:Name="FileGlyph" Kind="File" Width="18" Height="18" Margin="0,0,8,0" VerticalAlignment="Center"

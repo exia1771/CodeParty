@@ -196,7 +196,7 @@ public sealed record StartSideQuestionInput
     public Guid? SourceMessageId { get; init; }
 
     /// <summary>
-    /// Locked target friend. Required in group conversations; optional (or equal to direct_agent_id) in direct conversations.
+    /// Required for groups and source-branch clones. Omit to address the default direct friend.
     /// </summary>
     [JsonPropertyName("recipient_agent_id")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

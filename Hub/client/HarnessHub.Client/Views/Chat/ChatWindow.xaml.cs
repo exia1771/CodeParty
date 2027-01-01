@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Controls;
+using HarnessHub.Client.ViewModels.Branches;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
@@ -30,17 +32,17 @@ public partial class ChatWindow : Window
     {
         InitializeComponent();
         this.applyTitleBar = applyTitleBar;
+        ViewModel = viewModel;
         // 2026-11-24: focus inside hidden floating tiles goes back to the chat composer.
         OverviewPane.FocusStranded += (_, _) => Chat.FocusComposer();
-        OverviewPane.TileLayoutStore = viewModel.TileLayoutStore;
+        OverviewPane.TileLayoutStore = ViewModel.TileLayoutStore;
         OverviewPane.AttachMemberPanel(Chat);
         OverviewPane.HostWindow = this;
         OverviewPane.EnsureHostVisible = () =>
         {
-            viewModel.ShowMembersTile();
+            ViewModel.ShowMembersTile();
         };
         OverviewPane.NavigateToMessage = (group, messageId, token) => Chat.JumpToMessageAsync(group, messageId, token);
-        ViewModel = viewModel;
         DataContext = viewModel;
         SourceInitialized += (_, _) =>
         {
@@ -54,7 +56,7 @@ public partial class ChatWindow : Window
             Chat.FocusComposer();
             ApplyLayout();
             ReportOnScreen();
-            viewModel.LoadRightTab();
+            ViewModel.LoadRightTab();
         };
         StateChanged += (_, _) =>
         {
@@ -73,27 +75,47 @@ public partial class ChatWindow : Window
             isClosed = true;
             OverviewPane.TileLayoutStore = null;
             if (frameSource is { IsDisposed: false } source) source.RemoveHook(OnWindowFrameMessage);
-            viewModel.PropertyChanged -= OnViewModelChanged;
-            if (viewModel.IsMemberDetailOpen) viewModel.DetailMember = null;
+            ViewModel.PropertyChanged -= OnViewModelChanged;
+            if (ViewModel.IsMemberDetailOpen) ViewModel.DetailMember = null;
         };
         Root.SizeChanged += (_, _) => ApplyLayout();
-        Chat.Header.SizeChanged += (_, _) => UpdateChatInset();
+        FrameRoot.SizeChanged += (_, _) => FitQuestionDirectory();
+        QuestionDirectory.IsVisibleChanged += (_, _) => FitQuestionDirectory();
+        Chat.Header.SizeChanged += (_, _) => { UpdateChatInset(); FitQuestionDirectory(); };
         Chat.Header.IsVisibleChanged += (_, _) => UpdateChatInset();
         OverviewSplitter.DragCompleted += (_, _) => RememberWidth();
         OverviewSplitter.KeyUp += (_, _) => RememberWidth();
         // 搜索聊天记录 (2026-11-10): Ctrl+F anywhere in this window, side panel included, opens its chat's search palette.
         PreviewKeyDown += (_, args) =>
         {
-            if (PopupLayers.Children.Count != 0 || args.Key != Key.F || Keyboard.Modifiers != ModifierKeys.Control || viewModel.Search.CanOpen != true) return;
+            if (PopupLayers.Children.Count != 0 || args.Key != Key.F || Keyboard.Modifiers != ModifierKeys.Control || ViewModel.Search.CanOpen != true) return;
             Chat.OpenSearchPalette();
             args.Handled = true;
         };
         PreviewKeyDown += OnPreviewKeyDown;
         HubWindowChrome.EnableEscapeClose(this);
-        viewModel.PropertyChanged += OnViewModelChanged;
+        ViewModel.PropertyChanged += OnViewModelChanged;
     }
 
-    public ChatWindowViewModel ViewModel { get; }
+    public ChatWindowViewModel ViewModel { get; private set; }
+
+    // Preserve a separate live window if switching would discard non-text composer state.
+    internal bool CanReplaceQuestion => !isClosed && PopupLayers.Children.Count == 0
+        && !ViewModel.IsMemberDetailOpen && ViewModel.SelectedGroup is
+            { Composer.HasItems: false, HasPendingQuotes: false, HasBranchReferences: false,
+              HasExtensionReferences: false, ReplyTarget: null, HasDetachedAttachmentSends: false };
+
+    internal void ReplaceQuestion(ChatWindowViewModel next)
+    {
+        ViewModel.SetOnScreen(false);
+        ViewModel.PropertyChanged -= OnViewModelChanged;
+        Chat.SearchPalette.Close(restoreFocus: false);
+        ViewModel = next;
+        DataContext = next;
+        next.PropertyChanged += OnViewModelChanged;
+        ReportOnScreen();
+        Chat.FocusComposer();
+    }
 
     internal bool IsClosed => isClosed;
 
@@ -116,8 +138,26 @@ public partial class ChatWindow : Window
 
     private void ReportOnScreen() => ViewModel.SetOnScreen(IsVisible && WindowState != WindowState.Minimized);
 
+    private void FitQuestionDirectory()
+    {
+        if (!QuestionDirectory.IsVisible) return;
+        var compact = FrameRoot.ActualWidth < 760;
+        QuestionDirectory.Width = compact ? 60 : Math.Clamp(FrameRoot.ActualWidth * .33, 260, 380);
+        QuestionHeading.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        QuestionHeader.Height = Math.Max(40, Chat.Header.ActualHeight + 1);
+    }
+
+    private void OnQuestionSelected(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { DataContext: ConversationBranchesViewModel.QuestionRow row }
+            || ViewModel.SelectedGroup.Branches is not { } branches || !branches.QuestionRows.Contains(row)) return;
+        if (row.Thread.IsViewed) Chat.FocusComposer();
+        else branches.OpenWindowCommand.Execute(row.Thread);
+    }
+
     private void ApplyLayout()
     {
+        FitQuestionDirectory();
         OverviewSplitter.Visibility = Visibility.Collapsed;
         OverviewColumn.MinWidth = 0;
         OverviewColumn.MaxWidth = 0;

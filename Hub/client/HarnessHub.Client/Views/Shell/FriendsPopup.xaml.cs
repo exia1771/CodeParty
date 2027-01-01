@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Members;
@@ -19,16 +20,20 @@ public partial class FriendsPopup : UserControl
     private bool narrow;
     private bool showDetails;
     private bool refreshing;
+    private bool selectionPending;
     private Guid? selected;
     private Action? onDiscard;
     private IInputElement? returnFocus;
-    private bool HasEdits => shell.EditFriend.HasProfileEdits || shell.FriendModelSettings.HasDraft;
+    private bool HasEdits => shell.EditFriend.HasProfileEdits || shell.FriendModelSettings.HasDraft
+        || shell.EditFriend.ConversationReceiver?.HasDraft == true;
 
     internal FriendsPopup(MainWindow owner, MainWindowViewModel viewModel)
     {
         this.owner = owner;
         shell = viewModel;
         InitializeComponent();
+        Motion.AttachDialog(PairingLayer, PairingDialog);
+        Motion.AttachDialog(Discard, DiscardDialog);
         DirectoryView.EditRequested += Select;
         Editor.ReceiverSettings.PairingRequested += OpenPairing;
         PairingCard.CloseRequested += (_, _) => ClosePairing();
@@ -36,7 +41,7 @@ public partial class FriendsPopup : UserControl
             () => new Size(shell.IsFriendsOpen && !owner.HasDetachedFriendEditor && Workspace.ActualWidth >= 816 ? 948 : 596, 616),
             () => ShellLayoutStore.Shared?.Current.FriendsPopup,
             bounds => _ = ShellLayoutStore.Shared?.UpdateAsync(state => state with { FriendsPopup = bounds }));
-        Placement = new PopupCardPlacement(Workspace, Card, layout, DirectoryMove, Editor.ProfileMove, EmptyMove);
+        Placement = new PopupCardPlacement(this, Workspace, Card, layout, DirectoryMove, Editor.ProfileMove, EmptyMove);
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }
@@ -101,8 +106,12 @@ public partial class FriendsPopup : UserControl
     private void OnDraftChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (!IsLoaded || refreshing) return;
-        if (args.PropertyName == nameof(FriendModelSettingsViewModel.IsLoading) && !shell.FriendModelSettings.IsLoading)
-            Editor.ModelSettings.ContentCard.MinHeight = 0;
+        if (sender == shell.FriendModelSettings)
+        {
+            if (args.PropertyName == nameof(FriendModelSettingsViewModel.IsLoading) && !shell.FriendModelSettings.IsLoading)
+                Editor.ModelSettings.ContentCard.MinHeight = 0;
+            if (args.PropertyName != nameof(FriendModelSettingsViewModel.HasDraft)) return;
+        }
         Editor.HasChanges = HasEdits;
         if (args.PropertyName == nameof(shell.EditFriend.IsBusy) && !shell.EditFriend.IsBusy && !shell.IsEditFriendOpen)
             Sync();
@@ -139,8 +148,11 @@ public partial class FriendsPopup : UserControl
         Editor.ShowBackButton = HasDirectory && narrow;
 
         // PropertyChanged is raised before cleanup of the old form finishes. Defer loading its successor.
-        if (split && !shell.IsEditFriendOpen && !shell.IsDeleteConfirmOpen && !shell.EditFriend.IsBusy)
+        if (split && !selectionPending && !shell.IsEditFriendOpen && !shell.IsDeleteConfirmOpen && !shell.EditFriend.IsBusy)
+        {
+            selectionPending = true;
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, EnsureSelection);
+        }
         Editor.Visibility = shell.IsEditFriendOpen ? Visibility.Visible : Visibility.Collapsed;
         EmptyEditor.Visibility = shell.IsEditFriendOpen ? Visibility.Collapsed : Visibility.Visible;
         DirectoryView.EditingId = shell.IsEditFriendOpen ? selected : null;
@@ -151,6 +163,7 @@ public partial class FriendsPopup : UserControl
 
     private void EnsureSelection()
     {
+        selectionPending = false;
         if (!IsLoaded || !shell.IsFriendsOpen || narrow || owner.HasDetachedFriendEditor || shell.IsEditFriendOpen || shell.IsDeleteConfirmOpen || shell.EditFriend.IsBusy) return;
         var items = shell.FriendsDialogFriends;
         var friend = items.FirstOrDefault(item => item.AgentId == selected)

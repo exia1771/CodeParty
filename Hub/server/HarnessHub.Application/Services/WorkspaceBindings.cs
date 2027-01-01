@@ -490,11 +490,10 @@ internal static class WorkspaceBindings
         // branch-sessions.md §4.3: the output belongs to its source event's branch and is fenced by that branch's session.
         var project = context.Session.Query<Project>().Single(item => item.Id == member.ProjectId);
         var branchId = delivery.BranchId ?? BranchSessions.BaseBranch(member, project);
-        if (member.ScopeBranchId is { } scopedBranch && scopedBranch != branchId) throw Stale();
         var route = BranchSessions.Find(context.Session, member, project, branchId);
         if (route is null || !BranchSessions.IsOpen(route))
         {
-            if (unfenced) return;
+            if (unfenced && member.ScopeBranchId is null) return;
             throw Stale();
         }
         if (route.SessionGeneration == 0)

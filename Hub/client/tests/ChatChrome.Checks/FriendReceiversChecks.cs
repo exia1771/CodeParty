@@ -47,6 +47,7 @@ internal static class FriendReceiversChecks
         CheckRemoteDirectoryPickerAddressBarThemesAndAbsoluteMode(screenshots);
         CheckOutsideBrowseRootVerificationAndOneTimeConfirmation();
         CheckLockedReceiverReadOnlyWindow();
+        CheckFriendConversationReceiver();
         CheckConversationReceiverWorkspacesAndFailureRecovery();
         CheckResizableWindowsAndRailPreservation();
         CheckDialogHostModelessAndCloseReentrancy();
@@ -435,6 +436,7 @@ internal static class FriendReceiversChecks
         try
         {
             Drain();
+            PopupMotionChecks.WaitForRest(view, view.Card);
             // 1. Default folder browse button is icon-only (FolderOpen), preserves ToolTip & accessible name.
             var defaultBrowseBtn = (Button)view.FindName("BrowseDefaultFolderButton");
             var defaultBrowseIcons = Descendants<HubIcon>(defaultBrowseBtn);
@@ -1399,15 +1401,125 @@ internal static class FriendReceiversChecks
                 "ConversationReceiverWindow must be bidirectionally resizable");
             Assert(picker.IsLocked && !picker.CanEdit && !picker.ApplyCommand.CanExecute(null),
                 "locked conversation receiver remained editable");
-            var banner = (Border)window.FindName("LockedNoticeBanner");
+            var banner = (Border)window.ReceiverPanel.FindName("LockedNoticeBanner");
             var applyButton = (Button)window.FindName("ApplyReceiverButton");
-            var combo = (ComboBox)window.FindName("ReceiverChoiceBox");
+            var combo = (ComboBox)window.ReceiverPanel.FindName("ReceiverChoiceBox");
             Assert(banner.IsVisible && !applyButton.IsVisible && !combo.IsVisible,
                 "locked receiver window did not render strictly read-only");
             Assert(picker.Current!.Contains("锁定端", StringComparison.Ordinal), "locked receiver window did not display bound connector");
         }
         finally
         {
+            window.Close();
+        }
+    }
+
+    private static void CheckFriendConversationReceiver()
+    {
+        using var f = new Fixture();
+        var first = f.AddExisting(f.Agent, "A", "/work/a", isOnline: true, pathKind: "posix", browseRoots: ["/work"]);
+        var second = f.AddExisting(f.Agent, "B", "/work/b", isOnline: true, pathKind: "posix", browseRoots: ["/work"]);
+        f.AgentDefaultConnectorId = second;
+        var project = Guid.NewGuid();
+        var membership = Guid.NewGuid();
+        var branch = Guid.NewGuid();
+        f.GetConversationReceiverHandler = (id, memberId, branchId) => new ConversationReceiverView
+        {
+            MembershipId = memberId, Revision = 7, Automatic = false, ConnectorId = first,
+            Connectors = f.Connectors.ToArray(), BranchWorkspacePath = "/work/a"
+        };
+        var shell = new MainWindowViewModel(new Info(),
+            ModelSettingsServiceProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            ModelSettingsServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            f.Admin, ModelSettingsServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            new AvatarStore(Path.GetTempPath()));
+        var friend = new MemberViewModel("Friend", "developer", Colors.Teal, Colors.Plum, Presence.Idle, "", [])
+            { AgentId = f.Agent, Version = 1 };
+        var member = new MemberViewModel("Friend", "developer", Colors.Teal, Colors.Plum, Presence.Idle, "", [])
+            { AgentId = f.Agent, Version = 1, MembershipId = membership };
+        friend.SetDefaultConnectorId(second);
+        var other = new MemberViewModel("Friend", "developer", Colors.Teal, Colors.Plum, Presence.Idle, "", [])
+            { AgentId = f.OtherAgent, Version = 1 };
+        typeof(MainWindowViewModel).GetField("teamFriends", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(shell, new[] { friend, other });
+        typeof(MainWindowViewModel).GetField("teamFriendsTeamId", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(shell, f.Team);
+        var group = new GroupViewModel("Conversation", "", [Colors.Teal, Colors.Plum], [member], new Channel())
+            { ProjectId = project, IsDirect = true, TeamId = f.Team };
+        using var branches = new HarnessHub.Client.ViewModels.Branches.ConversationBranchesViewModel(shell.Gateway, project, group);
+        group.SetBranches(branches);
+        branches.ApplyProject(branch, 1);
+        var chat = new ChatWindowViewModel(shell, group);
+        var editor = new EditFriendDialog { DataContext = shell };
+        var window = new Window { Content = editor, Width = 420, Height = 600, ShowActivated = false, ShowInTaskbar = false };
+        window.Show();
+        try
+        {
+            shell.SelectedGroup = group;
+            shell.OpenFriendsCommand.Execute(null);
+            shell.OpenContextFriendEditorCommand.Execute(shell.FriendsDialogFriends.First());
+            var panel = editor.ConversationReceiverSettings;
+            Until(() => panel.IsVisible && panel.ReceiverChoiceBox.IsEnabled && panel.WorkspacePathText.Text == "/work/a");
+            var picker = shell.EditFriend.ConversationReceiver!;
+            Assert(picker.ScopeKey == (project, membership, branch, shell.Gateway.Generation)
+                && editor.ReceiverSettings.IsVisible && picker.ConversationLabel == group.Name && !picker.HasDraft,
+                "the directory lost its opening conversation, overwrote global receivers or dirtied routing on load");
+            panel.ReceiverChoiceBox.IsDropDownOpen = true;
+            Assert(editor.TryHandleEscape() && !panel.ReceiverChoiceBox.IsDropDownOpen, "Esc did not dismiss just the receiver list");
+            panel.UseDefaultReceiverButton.Command.Execute(null);
+            Until(() => panel.WorkspacePathText.Text == "/work/b" && picker.ApplyCommand.CanExecute(null));
+            Assert(picker.HasDraft && f.SetConversationReceiverCommands.Count == 0, "selecting the default receiver must only stage a draft");
+            shell.EditFriend.Name = "Draft";
+            shell.SwitchFriendEditor(friend);
+            Until(() => panel.WorkspacePathText.Text == "/work/a");
+            Assert(shell.EditFriend.Name == friend.Name && !picker.HasDraft && shell.EditFriend.ConversationReceiver == picker,
+                "revert failed to reset the profile and receiver, or dropped the original conversation");
+            panel.UseDefaultReceiverButton.Command.Execute(null);
+            Assert(picker.HasDraft, "receiver selection after revert was ignored");
+            shell.CloseEditFriendCommand.Execute(null);
+            var differentTeam = new GroupViewModel("Other", "", [Colors.Teal, Colors.Plum], [member], new Channel())
+                { ProjectId = Guid.NewGuid(), TeamId = Guid.NewGuid() };
+            using var otherBranches = new HarnessHub.Client.ViewModels.Branches.ConversationBranchesViewModel(
+                shell.Gateway, differentTeam.ProjectId.Value, differentTeam);
+            differentTeam.SetBranches(otherBranches);
+            otherBranches.ApplyProject(Guid.NewGuid(), 1);
+            shell.SelectedGroup = differentTeam;
+            shell.SwitchFriendEditor(other);
+            Drain();
+            Assert(shell.IsEditFriendOpen && !panel.IsVisible && !picker.IsScopeCurrent && shell.EditFriend.ConversationReceiver is null
+                && f.SetConversationReceiverCommands.Count == 0, "an unrelated same-name friend retained another member's receiver draft");
+            shell.SwitchFriendEditor(friend);
+            Until(() => panel.IsVisible && panel.ReceiverChoiceBox.IsEnabled);
+            Assert(shell.EditFriend.ConversationReceiver?.ScopeKey == picker.ScopeKey,
+                "switching friends after changing teams retargeted the directory's conversation");
+            shell.CloseEditFriendCommand.Execute(null);
+            shell.CloseFriendsCommand.Execute(null);
+            shell.OpenFriendEditorFor(member, f.Team, differentTeam);
+            Assert(shell.EditFriend.ConversationReceiver is null, "different-team editor inherited a receiver by agent ID");
+            shell.CloseEditFriendCommand.Execute(null);
+
+            group.SetReceiversLocked(true);
+            chat.RequestEditFriend(member);
+            Until(() => panel.LockedNoticeBanner.IsVisible && panel.CurrentReceiverText.Text.Contains("A"));
+            Assert(!panel.ReceiverChoiceBox.IsVisible && !panel.WorkspaceSectionPanel.IsVisible,
+                "detached chat did not respect the conversation receiver lock");
+            shell.CloseEditFriendWithHost();
+            group.SetReceiversLocked(false);
+            chat.RequestEditFriend(member);
+            Until(() => panel.ReceiverChoiceBox.IsVisible && panel.ReceiverChoiceBox.IsEnabled);
+            panel.ReceiverChoiceBox.SelectedItem = shell.EditFriend.ConversationReceiver!.Choices.Single(c => c.ConnectorId == second);
+            Until(() => shell.EditFriend.ConversationReceiver!.ApplyCommand.CanExecute(null));
+            shell.EditFriend.SubmitCommand.Execute(null);
+            Until(() => !shell.EditFriend.IsBusy);
+            Assert(!shell.IsEditFriendOpen && shell.EditFriend.ConversationReceiver is null &&
+                f.SetConversationReceiverCommands.Single() is { ExpectedRevision: 7, WorkspacePath: "/work/b", UseDefaultWorkspace: true } sent
+                && sent.MembershipId == membership && sent.BranchId == branch && sent.ConnectorId == second,
+                $"editor save lost the receiver target, revision or directory: {shell.EditFriend.Error}");
+        }
+        finally
+        {
+            chat.Detach();
+            shell.Shutdown();
             window.Close();
         }
     }
@@ -1470,9 +1582,9 @@ internal static class FriendReceiversChecks
         {
             Drain();
             Until(() => !directPicker.IsBusy && directPicker.Current is not null);
-            var wsSection = (StackPanel)window.FindName("WorkspaceSectionPanel");
-            var pathBox = (TextBox)window.FindName("WorkspacePathText");
-            var errText = (TextBlock)window.FindName("WorkspaceErrorText");
+            var wsSection = (StackPanel)window.ReceiverPanel.FindName("WorkspaceSectionPanel");
+            var pathBox = (TextBox)window.ReceiverPanel.FindName("WorkspacePathText");
+            var errText = (TextBlock)window.ReceiverPanel.FindName("WorkspaceErrorText");
             Assert(wsSection.IsVisible && pathBox.Text == @"D:\WinDefault", "current direct connector path was not displayed");
 
             directPicker.Selected = directPicker.Choices.Single(c => c.ConnectorId == c2);
@@ -2869,8 +2981,8 @@ internal static class FriendReceiversChecks
                 .Select(m => m.Header switch { TextBlock tb => tb.Text, string s => s, _ => string.Empty })
                 .ToArray();
             Assert(menuHeaders.Any(h => h.Contains("选择目录", StringComparison.Ordinal))
-                   && menuHeaders.Any(h => h.Contains("重试恢复", StringComparison.Ordinal))
-                   && menuHeaders.Any(h => h.Contains("接收端", StringComparison.Ordinal))
+                   && menuHeaders.Count(h => h == "重开原生会话") == 1
+                   && !menuHeaders.Any(h => h == "重试恢复" || h.Contains("接收端", StringComparison.Ordinal))
                    && pillMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, Loc.T("Chat.0791"))
                        && Equals(item.ToolTip, group.WorkspaceFailures[0].Detail)
                        && item.ToolTip is string detail && detail.Contains("不会自动重放", StringComparison.Ordinal)),
@@ -3273,7 +3385,7 @@ internal static class FriendReceiversChecks
             try
             {
                 Until(() => !picker.IsBusy && picker.Choices.Count > 1);
-                var useDefaultBtn = (Button)pickerWin.FindName("UseDefaultReceiverButton");
+                var useDefaultBtn = (Button)pickerWin.ReceiverPanel.FindName("UseDefaultReceiverButton");
                 Assert(useDefaultBtn.IsVisible && picker.Choices.Any(ch => ch.ConnectorId == c4 && ch.Label.Contains("默认", StringComparison.Ordinal)),
                     "ConversationReceiverWindow did not show default badge or UseDefaultReceiver button");
                 useDefaultBtn.Command!.Execute(null);

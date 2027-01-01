@@ -124,22 +124,22 @@ public sealed partial class CommandService
                     "client_message_id",
                     BusinessLimits.MaxClientMessageIdLength);
                 var mentions = CommandValidation.Mentions(command.Mentions);
-                Guid? startGroupRecipient = null;
+                Guid? startRecipient = null;
                 IReadOnlyList<Guid>? effectiveContextBranchIds = contextBranchIds;
                 if (startSideQuestion is not null)
                 {
-                    startGroupRecipient = ConversationBranches.ValidateSideQuestionStart(
+                    startRecipient = ConversationBranches.ValidateSideQuestionStart(
                         context.Session, project, startSideQuestion, checkExistence: false);
-                    if (project.IsDirect)
+                    if (startRecipient is null)
                     {
                         if (mentions.Count > 1 || (mentions.Count == 1 && mentions[0] != project.DirectAgentId))
                             throw Fail.Validation("旁问只能发给当前私聊好友。", "mentions");
                     }
                     else
                     {
-                        if (mentions.Count > 1 || (mentions.Count == 1 && mentions[0] != startGroupRecipient!.Value))
+                        if (mentions.Count > 1 || (mentions.Count == 1 && mentions[0] != startRecipient.Value))
                             throw Fail.Validation("旁问只能发给选定的好友。", "mentions");
-                        mentions = [startGroupRecipient!.Value];
+                        mentions = [startRecipient.Value];
                     }
 
                     if (startSideQuestion.SourceMessageId is not null)
@@ -220,7 +220,7 @@ public sealed partial class CommandService
                         var sameSideQuestion = existingBranch is { IsSideQuestion: true } &&
                             existingBranch.SideQuestionSourceBranchId == startSideQuestion.SourceBranchId &&
                             existingBranch.SideQuestionSourceMessageId == startSideQuestion.SourceMessageId &&
-                            (project.IsDirect || existingBranch.SideQuestionRecipientAgentId == startGroupRecipient);
+                            existingBranch.SideQuestionRecipientAgentId == startRecipient;
                         if (!sameSideQuestion)
                             throw Application.Errors.Fail.IdempotencyConflict();
                     }
@@ -298,7 +298,7 @@ public sealed partial class CommandService
                         context.Now,
                         startSideQuestion.SourceBranchId,
                         startSideQuestion.SourceMessageId,
-                        startGroupRecipient);
+                        startRecipient);
                     context.Session.Add(branch);
                     context.Branch = branch.BranchId;
                     targetBranch = branch.BranchId;
@@ -339,8 +339,9 @@ public sealed partial class CommandService
 
                 // Keep historical client-message replays above unchanged. Only new sends
                 // must not appear successful while omitting an explicitly addressed friend.
-                var groupSideQuestion = project.ConversationKind == Contracts.Queries.ConversationKinds.Group && branch.IsSideQuestion;
-                if (groupSideQuestion)
+                var directedSideQuestion = branch.IsSideQuestion &&
+                    (project.ConversationKind == Contracts.Queries.ConversationKinds.Group || branch.SideQuestionRecipientAgentId is not null);
+                if (directedSideQuestion)
                     mentions = SideQuestionMentions(context, branch, mentions);
                 MessageAddressing.Validate(context, project, targetBranch, body, mentions, replyTarget);
                 var resolvedExtensionMentions = SharedSkillRules.ResolveMessageMentions(
@@ -370,7 +371,7 @@ public sealed partial class CommandService
                     context.Now,
                     authorConnector is null ? null : ReceiverEndpointProfiles.DisplayName(context.Session, authorConnector),
                     authorKind);
-                if (groupSideQuestion && context.Principal.IsAdmin)
+                if (directedSideQuestion && context.Principal.IsAdmin)
                     branch.SelectSideQuestionRecipient(mentions[0]);
                 branch.RecordMessage(message, context.Now);
                 if (effectiveContextBranchIds is not null) message.ReferenceBranches(effectiveContextBranchIds);
@@ -378,7 +379,7 @@ public sealed partial class CommandService
                     message.ReferenceExtensions(ReceiverModelSettingsRules.Json(resolvedExtensionMentions));
                 var threadId = parentMessageId ?? message.Id;
                 // A side question is one-to-one even when the branch allows ambient group notifications.
-                var recipients = groupSideQuestion
+                var recipients = directedSideQuestion
                     ? (context.Principal.IsAdmin ? mentions : Array.Empty<Guid>())
                     : ResolveMessageRecipients(context, project, branch.BranchId, replyTarget, threadId, mentions, effectiveTaskId);
                 ConversationReceivers.PrepareDelivery(context, project, branch, recipients);
@@ -410,7 +411,7 @@ public sealed partial class CommandService
                         context.Now));
                 }
 
-                var ambientRecipients = groupSideQuestion ? [] : ResolveAmbientMessageRecipients(context, project, branch)
+                var ambientRecipients = directedSideQuestion ? [] : ResolveAmbientMessageRecipients(context, project, branch)
                     .Where(recipient => !recipients.Contains(recipient.AgentId))
                     .ToArray();
                 var payload = new Dictionary<string, object?>
@@ -448,7 +449,7 @@ public sealed partial class CommandService
                 context.DeliverInBranch(messageEvent, project, message.BranchId);
                 var requiredSideQuestionRecipient = !context.Principal.IsAdmin
                     ? (Guid?)null
-                    : groupSideQuestion
+                    : directedSideQuestion
                         ? mentions[0]
                         : (branch.IsSideQuestion && project.IsDirect ? project.DirectAgentId : null);
                 if (requiredSideQuestionRecipient is { } requiredRecipient && !context.HasDelivery(messageEvent, requiredRecipient))

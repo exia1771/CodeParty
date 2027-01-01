@@ -616,6 +616,13 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--friend-menu-only"))
+            {
+                FriendConversationMenuChecks.Run();
+                SecondaryWindowsChecks.CheckFriendsDialog(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--rail-only"))
             {
                 CheckRail(output);
@@ -761,13 +768,14 @@ internal static class Program
             if (args.Contains("--create-popup-only"))
             {
                 PopupCardPlacementChecks.Run();
+                PopupMotionChecks.Run();
                 SecondaryWindowsChecks.CheckCreateGroupDialog(output);
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
             if (args.Contains("--friends-popup-only"))
             {
-                SecondaryWindowsChecks.CheckFriendsDialog(output, popup: true);
+                SecondaryWindowsChecks.CheckFriendsDialog(output, popup: true, measureEntrance: args.Contains("--measure-entrance"));
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }

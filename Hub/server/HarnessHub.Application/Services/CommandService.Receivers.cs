@@ -116,9 +116,10 @@ public sealed partial class CommandService
                     command.ActiveTurn,
                     SameBaseSessionGeneration(member, previousReport, command.Workspace));
 
-                var branchSessions = context.Session.Query<BranchSession>()
-                    .Where(item => item.ProjectId == projectId && item.MembershipId == member.MembershipId)
-                    .ToList();
+                var sessionRows = context.Session.Query<BranchSession>()
+                    .Where(item => item.ProjectId == projectId && item.MembershipId == member.MembershipId);
+                if (member.ScopeBranchId is not null) sessionRows = BranchScope.Sessions(context.Session, sessionRows);
+                var branchSessions = sessionRows.ToList();
                 var branchSessionsByBranch = branchSessions.ToDictionary(item => item.BranchId);
                 Dictionary<ReceiverRuntimeSnapshots.SnapshotEntryKey, ReceiverRuntimeSnapshot>? snapshots = null;
 

@@ -29,7 +29,7 @@ internal static class BranchTokenEstimates
         foreach (var branch in branches)
         {
             var branchMembers = members
-                .Where(member => member.ScopeBranchId is null || member.ScopeBranchId == branch.BranchId)
+                .Where(member => BranchScope.Includes(branch, member.ScopeBranchId, member.AgentId))
                 .ToList();
             long sum = 0;
             var complete = branchMembers.Count > 0;

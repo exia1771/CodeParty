@@ -322,6 +322,7 @@ internal static class FriendCloneChecks
         {
             var manager = ConversationBranchesWindow.Open(branches, group.Name, owner);
             WaitFor(() => manager.CloneButton.IsVisible && manager.Card.ActualWidth > 0, "clone entry on viewed branch");
+            PopupMotionChecks.WaitForRest(manager, manager.Card);
             SaveWindow(owner, screenshots, "branch-member-list.png");
             var before = Bounds(manager.Card);
             Drag(manager.Placement, manager.DetailsMove, 18, -10);
@@ -336,6 +337,7 @@ internal static class FriendCloneChecks
             WaitFor(() => clone.DataContext is CloneFriendViewModel { CanCreate: true }, "clone overlay preview");
             Assert(manager.IsVisible && !manager.IsEnabled && clone.IsVisible && owner.OwnedWindows.Count == 0,
                 "clone did not stack above the branch manager");
+            PopupMotionChecks.WaitForRest(clone, clone.Card);
             var original = Bounds(clone.Card);
             Drag(clone.Placement, clone.DirectoryMove, -27, 12);
             Drag(clone.Placement, Corner(clone.Card), 44, 18);
@@ -967,6 +969,7 @@ internal static class FriendCloneChecks
         Assert(vm.CanCreate && vm.Name == "小岚 - 2", "reset did not restore the source name");
 
         Invoke(dialog.ExpandPromptButton);
+        PopupMotionChecks.WaitForRest(dialog.PromptSheet, dialog.PromptSheet);
         dialog.ExpandedPromptBox.Text = "取消修改";
         Escape(dialog.ExpandedPromptBox);
         Assert(!dialog.PromptSheet.IsVisible && !vm.HasChanges, "cancelled prompt edit leaked into the draft");
@@ -1052,8 +1055,8 @@ internal static class FriendCloneChecks
                 menu.PlacementTarget = avatar;
                 menu.IsOpen = true;
                 Drain();
-                var retry = menu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, MemberSessionAction.RetryResumeTitle));
-                Assert(retry.IsEnabled == supported && !menu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, MemberSessionAction.Title)).IsEnabled,
+                var retry = menu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, MemberSessionAction.Title));
+                Assert(retry.IsEnabled == supported && !MemberSessionAction.For(group, member).CanRestart,
                     "offline clone bypassed Hub capability or offered a fresh session");
                 if (supported) retry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                 menu.IsOpen = false;
@@ -1174,12 +1177,9 @@ internal static class FriendCloneChecks
                 }
 
                 var avatarItems = OpenAndRead(cloneAvatar, out var avatarMenu);
-                var avatarRetry = avatarItems.Single(i => Equals(i.Header, MemberSessionAction.RetryResumeTitle));
-                var avatarRestart = avatarItems.Single(i => Equals(i.Header, MemberSessionAction.Title));
+                var avatarRetry = avatarItems.Single(i => Equals(i.Header, MemberSessionAction.Title));
                 var avatarRetryEnabled = avatarRetry.IsEnabled;
                 var avatarRetryTip = avatarRetry.ToolTip as string;
-                var avatarRestartEnabled = avatarRestart.IsEnabled;
-                var avatarRestartTip = avatarRestart.ToolTip as string;
                 Assert(!avatarItems.Any(i => Equals(i.Header, Loc.T("Member.0564"))
                     || Equals(i.Header, Loc.T("Chat.0345"))
                     || Equals(i.Header, Loc.T("Preview.0266"))),
@@ -1188,12 +1188,9 @@ internal static class FriendCloneChecks
                 Drain();
 
                 var listItems = OpenAndRead(listTarget, out var listMenu);
-                var listRetry = listItems.Single(i => Equals(i.Header, MemberSessionAction.RetryResumeTitle));
-                var listRestart = listItems.Single(i => Equals(i.Header, MemberSessionAction.Title));
+                var listRetry = listItems.Single(i => Equals(i.Header, MemberSessionAction.Title));
                 var listRetryEnabled = listRetry.IsEnabled;
                 var listRetryTip = listRetry.ToolTip as string;
-                var listRestartEnabled = listRestart.IsEnabled;
-                var listRestartTip = listRestart.ToolTip as string;
                 Assert(!listItems.Any(i => Equals(i.Header, Loc.T("Member.0564"))
                     || Equals(i.Header, Loc.T("Chat.0345"))
                     || Equals(i.Header, Loc.T("Preview.0266"))),
@@ -1206,9 +1203,8 @@ internal static class FriendCloneChecks
                     $"retry-resume mismatch between chat avatar and member list (supported={supported}): avatar=({avatarRetryEnabled}, '{avatarRetryTip}'), list=({listRetryEnabled}, '{listRetryTip}')");
                 Assert(string.Equals(avatarRetryTip, Loc.T(supported ? "Work.CloneReconnect" : "Work.CloneReconnectUnavailable"), StringComparison.Ordinal),
                     $"unexpected retry-resume tooltip for supported={supported}: '{avatarRetryTip}'");
-                Assert(!avatarRestartEnabled && !listRestartEnabled
-                    && string.Equals(avatarRestartTip, listRestartTip, StringComparison.Ordinal),
-                    "restart mismatch between chat avatar and member list");
+                Assert(!avatarItems.Concat(listItems).Any(i => Equals(i.Header, "重试恢复")),
+                    "offline clone menu offered a separate retry action");
 
                 // Model selection moved out of the right-click menu; the composer model picker entry
                 // still resolves and selects the exact branch clone for both Stranger and live instances.
@@ -1241,7 +1237,7 @@ internal static class FriendCloneChecks
                     Assert(((MemberViewModel)otherAvatar.CommandParameter!).AvatarRef is null,
                         "departed or same-name non-member inherited a clone avatar");
                     var items = OpenAndRead(otherAvatar, out var otherMenu);
-                    var retryItem = items.Single(i => Equals(i.Header, MemberSessionAction.RetryResumeTitle));
+                    var retryItem = items.Single(i => Equals(i.Header, MemberSessionAction.Title));
                     Assert(!retryItem.IsEnabled
                         && !items.Any(i => Equals(i.Header, Loc.T("Chat.0345")))
                         && !items.Any(i => Equals(i.Header, Loc.T("Member.0567"))),
@@ -1259,7 +1255,7 @@ internal static class FriendCloneChecks
                 {
                     // Trigger retry-resume from Stranger chat avatar.
                     OpenAndRead(cloneAvatar, out avatarMenu);
-                    avatarMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, MemberSessionAction.RetryResumeTitle))
+                    avatarMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, MemberSessionAction.Title))
                         .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                     avatarMenu.IsOpen = false;
                     WaitFor(() => !group.WorkspaceSessions!.IsBusy && hub.SessionRequests.Count == 1,
@@ -1282,7 +1278,7 @@ internal static class FriendCloneChecks
                     hub.SetCloneWorkspace(clone.AgentId, fence2);
                     Pump(connection.RefreshAsync());
                     OpenAndRead(listTarget, out listMenu);
-                    listMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, MemberSessionAction.RetryResumeTitle))
+                    listMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, MemberSessionAction.Title))
                         .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                     listMenu.IsOpen = false;
                     WaitFor(() => !group.WorkspaceSessions!.IsBusy && hub.SessionRequests.Count == 2,

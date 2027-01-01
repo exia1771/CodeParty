@@ -240,35 +240,7 @@
                     </Style>
                 </MenuItem.Style>
             </MenuItem>
-            <MenuItem Header="{loc:T Shell.0124}"
-                      Command="{Binding PlacementTarget.Tag.OpenContextFriendEditorCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                      CommandParameter="{Binding PlacementTarget.DataContext.Friend, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
-                <MenuItem.Style>
-                    <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
-                        <Setter Property="Visibility" Value="Collapsed" />
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding PlacementTarget.DataContext.IsFriend, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Value="True">
-                                <Setter Property="Visibility" Value="Visible" />
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </MenuItem.Style>
-            </MenuItem>
-            <MenuItem Header="{loc:T Shell.0092}" Foreground="{DynamicResource Brush.Danger}"
-                      Command="{Binding PlacementTarget.Tag.DeleteFriendCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                      CommandParameter="{Binding PlacementTarget.DataContext.Friend, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
-                <MenuItem.Style>
-                    <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
-                        <Setter Property="Visibility" Value="Collapsed" />
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding PlacementTarget.DataContext.IsFriend, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Value="True">
-                                <Setter Property="Visibility" Value="Visible" />
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </MenuItem.Style>
-            </MenuItem>
-            <Separator />
+            <Separator Visibility="{Binding PlacementTarget.DataContext.IsGroup, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource VisibleWhen}}" />
             <MenuItem Header="{loc:T Shell.0181}"
                       Command="{Binding PlacementTarget.Tag.TogglePinCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                       CommandParameter="{Binding PlacementTarget.DataContext.Conversation, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
@@ -304,7 +276,7 @@
                     </Style>
                 </MenuItem.Style>
             </MenuItem>
-            <Separator />
+            <Separator Visibility="{Binding PlacementTarget.DataContext.Conversation, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource VisibleWhen}}" />
             <MenuItem Header="{loc:T Member.0564}"
                       Command="{Binding PlacementTarget.Tag.OpenGroupDetailCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                       CommandParameter="{Binding PlacementTarget.DataContext.Group, RelativeSource={RelativeSource AncestorType=ContextMenu}}">

@@ -885,7 +885,7 @@ public sealed partial class BranchSessionTests(ServerTestFixture fixture) : ICla
         public required Guid MembershipId { get; init; }
         public required ReceiverWorkspaceView Binding { get; set; }
         public Guid InstallationId { get; } = Guid.NewGuid();
-        public Guid InstanceId { get; } = Guid.NewGuid();
+        public Guid InstanceId { get; init; } = Guid.NewGuid();
         public DateTimeOffset StartedAt { get; } = DateTimeOffset.UtcNow;
         public long Seq { get; set; }
         public bool PermissionModes { get; set; }

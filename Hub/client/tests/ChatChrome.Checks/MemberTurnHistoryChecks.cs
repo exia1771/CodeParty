@@ -279,7 +279,7 @@ internal static class MemberTurnHistoryChecks
         Drain();
         using var popup = new MemberDetailPopupHost();
         var anchor = (FrameworkElement)f.View.FindName("MemberNameText");
-        Assert(popup.Open(f.Window, f, f.DetailGroup, f.DetailMember, anchor), "could not open member popup");
+        Assert(popup.Open(f.Window, f.DetailGroup, f.DetailMember, anchor), "could not open member popup");
         var view = popup.DetailContent!;
         var connector = Guid.NewGuid();
         var entries = Enumerable.Range(1, 5).Select(i => Entry(connector, i, partial: i == 2)).ToArray();
@@ -393,7 +393,7 @@ internal static class MemberTurnHistoryChecks
         Drain();
         using var popup = new MemberDetailPopupHost();
         var anchor = (FrameworkElement)f.View.FindName("MemberNameText");
-        Assert(popup.Open(f.Window, f, f.DetailGroup, f.DetailMember, anchor), "could not open the live member card");
+        Assert(popup.Open(f.Window, f.DetailGroup, f.DetailMember, anchor), "could not open the live member card");
         var view = popup.DetailContent!;
         var connector = Guid.NewGuid();
         var entry = Entry(connector, 1);
@@ -444,7 +444,7 @@ internal static class MemberTurnHistoryChecks
         Drain();
         using var popup = new MemberDetailPopupHost();
         var anchor = (FrameworkElement)f.View.FindName("MemberNameText");
-        Assert(popup.Open(f.Window, f, f.DetailGroup, f.DetailMember, anchor), "could not reopen a cleared member card");
+        Assert(popup.Open(f.Window, f.DetailGroup, f.DetailMember, anchor), "could not reopen a cleared member card");
         var reopened = popup.DetailContent!.Card;
         var reload = f.NextRead();
         AssertCleared(reopened, "reopening before the response");
@@ -560,7 +560,6 @@ internal static class MemberTurnHistoryChecks
         public DialogHostWindow Window { get; }
         public bool CanRemoveDetailMember => false;
         public string? DetailError => null;
-        public ICommand OpenContextFriendEditorCommand { get; } = new RelayCommand(() => { });
         private MemberViewModel member;
         public MemberViewModel DetailMember { get => member; set => SetProperty(ref member, value); }
 

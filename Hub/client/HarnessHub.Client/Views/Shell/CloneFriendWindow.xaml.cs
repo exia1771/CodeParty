@@ -39,7 +39,7 @@ public partial class CloneFriendWindow : PopupSurface
             () => new Size(Math.Clamp(ActualWidth * .75, 962, 1080), 576),
             () => ShellLayoutStore.Shared?.Current.CloneFriendPopup,
             bounds => _ = ShellLayoutStore.Shared?.UpdateAsync(state => state with { CloneFriendPopup = bounds }));
-        Placement = new PopupCardPlacement(Workspace, Card, layout, DirectoryMove, EditorMove);
+        Placement = new PopupCardPlacement(this, Workspace, Card, layout, DirectoryMove, EditorMove);
         Placement.EnableResetOnDoubleClick();
         model.Group = group;
         drafts.Add(model.SourceMember.MembershipId!.Value, model);

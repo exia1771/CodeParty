@@ -1245,7 +1245,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         if (sender is Button { DataContext: ActivityRowViewModel { Member: { } member } } avatar)
         {
             CloseTaskDetailPopup(restoreFocus: false);
-            memberDetailHost.Open(HostWindow(), EffectiveHost, EffectiveGroup, member, avatar);
+            memberDetailHost.Open(HostWindow(), EffectiveGroup, member, avatar);
         }
     }
 
@@ -1372,7 +1372,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             SessionFeedback.Visibility = restarted && !string.IsNullOrEmpty(EffectiveGroup?.WorkspaceSessions?.ActionableFeedbackText)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
-        }, host: EffectiveHost as IChatHost, includeConversationShortcuts: false);
+        }, includeConversationShortcuts: false);
     }
 
     private void OnKeyDown(object sender, KeyEventArgs args)

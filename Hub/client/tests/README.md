@@ -20,7 +20,9 @@
 
 使用 `ChatChrome.Checks -- --shell-render-perf` 在主窗口的 37 个会话之间往返滚动侧栏，`--friends` 在好友页滚动侧栏，`--details` 在群详情窗口滚动成员列表。测试通过合成服务每 200 毫秒同时更新 12 个成员的状态、上下文和账号配额，沿用实际的 ProjectConnection 刷新路径。预热 8 批后采集 75 批，`--short` 改为 20 批。对比 `moving_fps`、`dip`、`over25`、`over33` 和 `input_p95_ms`。帧率按滚动位置变化的 WPF 渲染回调计，输入耗时从请求刷新到输入优先级回调执行，均不代表显示器扫描时间。加 `--details --verify` 检查稳定列表、排序和移除，单独运行 `--work-updates-only` 验证工作计划复用和隐藏计划时的文件磁贴。
 
-会话顶栏与群设置检查使用 `ChatChrome.Checks`。运行 `--chat-window-edit-only` 验证从会话列表右键打开群设置、独立窗口的成员列表和对话框焦点。运行 `--side-question-only` 验证旁问按钮紧跟成员列表、旁问窗口隐藏成员列表和编辑按钮，以及从顶栏和气泡重新打开旁问。
+会话顶栏与群设置检查使用 `ChatChrome.Checks`。运行 `--chat-window-edit-only` 验证从会话列表右键打开群设置、独立窗口的成员列表和对话框焦点。运行 `--side-question-only` 验证主输入框旁问、原草稿隔离、确认后开窗、超时重试、克隆定向、顶栏和气泡入口、双栏切换与窄窗。用 `--staged-attachment-send-only` 检查旁问附件取消与提交重放。
+
+成员菜单用 `--friend-menu-only` 核对查看成员活动的开关与定位、编辑入口收敛，以及只有好友与发现能发起全局删除。用 `--member-sessions-only` 检查重开原生会话与仅支持恢复的兼容路径。用 `--friend-receivers-only` 验证编辑好友里的当前会话接收端、目录选择、锁定只读和跨会话隔离。
 
 设置稳定性：`ChatChrome.Checks -- --flat-shell-only` 包含底部菜单和会话顶栏群编辑按钮移除、提示字体、两种关闭偏好下6次关闭重开、120次连续打开、最小化恢复、12次快捷关闭方式和36次双向主题UIA选择；验证共享主题控件尺寸、各自单选同步、选中字对比度、全部设置无关闭项残留、主题缓存复用及资源数不增长。主题计时仅为合成调度耗时，不代表桌面帧率。
 
@@ -38,7 +40,11 @@
 
 头像详情轮次用 `ChatChrome.Checks -- --member-turn-history-only` 验证真实弹层、分页展开、部分统计、切换好友与分支、清除历史、失败重读和旧服务回退。加 `--screenshots <绝对目录>` 导出合成数据的折叠、展开及中英文弹层截图。`--receiver-cost-only` 另验最近一轮与实时数据的区分和金额格式。
 
-新建会话使用 `ChatChrome.Checks -- --create-popup-only` 从主窗打开，检查双栏与窄窗、好友筛选、工作区草稿、根外确认、拖动和八向拉伸、位置尺寸恢复。用 `--remote-picker-only` 检查路径补全、键盘导航、输入防抖、过期结果、拒绝访问及旧接收端兼容。两组均使用合成数据，可加 `--screenshots <绝对目录>` 导出截图。
+新建会话使用 `ChatChrome.Checks -- --create-popup-only` 从主窗打开，检查双栏与窄窗、好友筛选、工作区草稿、根外确认、拖动和八向拉伸、位置尺寸恢复。该用例也会模拟耗时的首次布局，验证弹窗从首帧开始淡入、只缩放卡片、快速关闭后重播，以及中途开启减少动态效果时立即归位。用 `--remote-picker-only` 检查路径补全、键盘导航、输入防抖、过期结果、拒绝访问及旧接收端兼容。两组均使用合成数据，可加 `--screenshots <绝对目录>` 导出截图。
+
+可拖动弹窗通过 `new PopupCardPlacement(this, Workspace, Card, layout, ...)` 自动入场。每次打开创建一个实例，切换主题重新挂载时不会重播。常驻的内层表单用 `Motion.AttachDialog(遮罩层, 卡片)`，无独立遮罩的卡片用 `behaviors:Motion.PopOnShow="True"`。原生二级窗口沿用 `HubWindow` 或 `MemberPanelWindow`，正文自动淡入，外框由 Windows 处理。这些入口都遵循减少动态效果设置。用 `--create-popup-only` 检查窗口与表单的入场和取消。
+
+用 `--friends-popup-only --measure-entrance` 通过主窗按钮打开合成好友界面，测一次首次打开和五次重开。输出从点击到首个渲染回调、编辑器显示、开始缩放和结束的毫秒数，以及不同缩放值数量和动画期间回调间隔的中位数、最大值。采样按 WPF 渲染时间戳去重，不能据此推算显示器实际帧率。
 
 好友与发现弹层用 `ChatChrome.Checks -- --friends-popup-only` 从主窗打开，验证双栏与窄窗切换、拖动与拉伸后的位置和尺寸恢复、添加弹窗、凭证历史独立滚动、高亮行命中、切换好友时布局稳定与过期回包隔离、原位搜索、角色和模型下拉框、思考档位渐变、草稿保护、保存和 Esc 关闭。加 `--screenshots <绝对目录>` 可导出浅色、深色和不同速度下的合成截图。用 `--friend-receivers-only` 检查接收端配对、默认端切换和仅为新会话保存速度。
 

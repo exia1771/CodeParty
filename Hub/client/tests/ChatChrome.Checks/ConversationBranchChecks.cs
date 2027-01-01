@@ -108,7 +108,7 @@ internal static partial class ConversationBranchChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckMemberRestartTargetsViewedBranch();
         CheckMemberRestartOnBaseBranch();
-        CheckRetryResumeInUniversalMemberMenu();
+        CheckRestartInUniversalMemberMenu();
         CheckMemberSessionResourceBusyAndComposerErrors(screenshots);
         Console.WriteLine("PASS: member session restart and resume in the viewed branch");
     }
@@ -813,6 +813,7 @@ internal static partial class ConversationBranchChecks
             Invoke((Button)branchWindow.FindName("CreateButton"));
             WaitFor(() => branchWindow.FormLayer.Content is BranchForm, "create form");
             var createForm = (BranchForm)branchWindow.FormLayer.Content;
+            PopupMotionChecks.WaitForRest(createForm, createForm.Card);
             Assert(hub.CreateCalls.Count == 0 && createForm.TitleEditor.IsVisible && createForm.TitleEditor.Text == "会话 6",
                 "new branch was submitted before confirming its name");
             Save(branchWindow, screenshots, "branch-create-form.png");
@@ -1020,7 +1021,7 @@ internal static partial class ConversationBranchChecks
     }
 
     /// <summary>
-    /// 2026-11-08: 头像菜单 “重开原生会话（仅此好友·当前分支）” on an extra branch reopened the friend's base session instead
+    /// 2026-11-08: 头像菜单 “重开原生会话” on an extra branch reopened the friend's base session instead
     /// (the request had no branch_id). It must target the shown branch's own session, fenced by that session's identity.
     /// </summary>
     private static void CheckMemberRestartTargetsViewedBranch()
@@ -1104,11 +1105,10 @@ internal static partial class ConversationBranchChecks
     }
 
     /// <summary>
-    /// Item 5 regression: failure prompt area removes "重试恢复"/"新开会话" buttons; "重试恢复" moves into the
-    /// shared MemberMenu across branch rows, message avatars and member list, stays clickable in
-    /// Failed state (including Queued/null queue), sends resume_branch_session=true, and surfaces real results/errors.
+    /// The single restart item chooses fresh when possible and retains the resume-only path for a failed
+    /// session whose activity is unconfirmed. Both requests are fenced to the clicked member and branch.
     /// </summary>
-    private static void CheckRetryResumeInUniversalMemberMenu()
+    private static void CheckRestartInUniversalMemberMenu()
     {
         using var hub = new BranchHub();
         hub.Foreground.Add(hub.B3);
@@ -1135,7 +1135,7 @@ internal static partial class ConversationBranchChecks
             ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
             Drain();
 
-            // 1. ConversationBranchesWindow failure area has NO "重试恢复" or "新开会话" buttons, and row exposes MemberMenu.
+            // 1. ConversationBranchesWindow failure area has NO "重开原生会话" or "新开会话" buttons, and row exposes MemberMenu.
             var branchWindow = chat.OpenBranches() ?? throw new InvalidOperationException("branch window did not open");
             try
             {
@@ -1144,17 +1144,18 @@ internal static partial class ConversationBranchChecks
                     .Where(btn => btn.IsVisible)
                     .Select(btn => btn.Content as string ?? string.Concat(Descendants<TextBlock>(btn).Select(tb => tb.Text)))
                     .ToArray();
-                Assert(buttonTexts.All(text => text != "重试恢复" && text != "新开会话"),
+                Assert(buttonTexts.All(text => text != "重试恢复" && text != "重开原生会话" && text != "新开会话"),
                     "ConversationBranchesWindow failure area still rendered removed retry/fresh buttons: " + string.Join(", ", buttonTexts));
 
-                // 2. Shared MemberMenu exposes enabled "重试恢复" in Failed state across branch row and message avatar.
+                // 2. Shared MemberMenu exposes enabled "重开原生会话" in Failed state across branch row and message avatar.
                 var branchMenu = new ContextMenu();
                 MemberMenu.Build(branchMenu, group, mumu, null);
-                var branchRetry = branchMenu.Items.OfType<MenuItem>().SingleOrDefault(item => Equals(item.Header, MemberSessionAction.RetryResumeTitle));
-                Assert(branchRetry is { IsEnabled: true },
-                    "MemberMenu did not expose an enabled 重试恢复 item for a failed branch member");
+                var branchRetry = branchMenu.Items.OfType<MenuItem>().SingleOrDefault(item => Equals(item.Header, MemberSessionAction.Title));
+                Assert(branchRetry is { IsEnabled: true }
+                    && !branchMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "重试恢复")),
+                    "MemberMenu did not expose an enabled 重开原生会话 item for a failed branch member");
 
-                // Message avatar menu in ChatView shares MemberMenu with 重试恢复.
+                // Message avatar menu in ChatView shares MemberMenu with 重开原生会话.
                 var messageList = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList
                     ?? throw new InvalidOperationException("ChatHistoryHost ActiveList missing");
                 var avatarButton = Descendants<Button>(messageList)
@@ -1164,29 +1165,49 @@ internal static partial class ConversationBranchChecks
                 avatarMenu.PlacementTarget = avatarButton;
                 avatarMenu.IsOpen = true;
                 Drain();
-                var avatarRetry = avatarMenu.Items.OfType<MenuItem>().SingleOrDefault(item => Equals(item.Header, MemberSessionAction.RetryResumeTitle));
+                var avatarRetry = avatarMenu.Items.OfType<MenuItem>().SingleOrDefault(item => Equals(item.Header, MemberSessionAction.Title));
                 Assert(avatarRetry is { IsEnabled: true },
-                    "message avatar right-click menu did not expose enabled 重试恢复");
+                    "message avatar right-click menu did not expose enabled 重开原生会话");
 
-                // 3. Clicking 重试恢复 from the message avatar menu triggers real resume_branch_session=true and surfaces feedback.
+                // 3. Clicking 重开原生会话 from the message avatar menu triggers real a fresh session and surfaces feedback.
                 var failedRow = branches.Members.Single(item => item.Name == "木木");
                 var expectedGen = failedRow.Generation;
                 var expectedReq = failedRow.RequestId;
                 avatarRetry!.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                 avatarMenu.IsOpen = false;
-                WaitFor(() => hub.SessionRequests.Count == 1 && !workspace.IsBusy, "avatar menu retry resume request");
+                WaitFor(() => hub.SessionRequests.Count == 1 && !workspace.IsBusy, "avatar menu fresh session request");
                 Assert(hub.SessionRequests[0].MembershipId == mumu.MembershipId
                     && hub.SessionRequests[0].BranchId == hub.B3
                     && hub.SessionRequests[0].ExpectedGeneration == expectedGen
                     && hub.SessionRequests[0].ExpectedRequestId == expectedReq
-                    && hub.SessionRequests[0].ResumeBranchSession == true,
-                    "avatar menu 重试恢复 did not send fenced resume_branch_session=true request");
+                    && hub.SessionRequests[0].ResumeBranchSession is null && !hub.SessionRequests[0].ChangeWorkspace,
+                    "avatar menu 重开原生会话 did not send a fenced fresh session request");
                 Assert(workspace.Error is null && workspace.FeedbackText.Contains("等待接入端确认", StringComparison.Ordinal),
-                    $"重试恢复 did not show honest pending feedback: error='{workspace.Error}', feedback='{workspace.FeedbackText}'");
+                    $"重开原生会话 did not show honest pending feedback: error='{workspace.Error}', feedback='{workspace.FeedbackText}'");
                 WaitFor(() => branches.Members.Single(item => item.Name == "木木").Phase == BranchMemberPhase.Pending,
                     "failed branch row transitioned to Pending after retry");
 
-                // 4. With branch list and members panel closed, real chat avatar menu 重试恢复 surfaces a single visible error.
+                // If a failed row has no confirmed activity, a resume remains possible without a fresh reset.
+                hub.FailRow("木木", hub.B3, "native_start_failed");
+                hub.SetRowActivity("木木", hub.B3, "unknown");
+                Pump(branches.RefreshSessionsAsync());
+                var onlyResume = MemberSessionAction.For(group, mumu);
+                Assert(!onlyResume.CanRestart && onlyResume.CanRetryResume, "fixture did not isolate a resume-only failure");
+                var failed = branches.Members.Single(item => item.Name == "木木");
+                var generation = failed.Generation;
+                var request = failed.RequestId;
+                MemberMenu.Build(branchMenu, group, mumu);
+                var resume = branchMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, MemberSessionAction.Title));
+                Assert(resume.IsEnabled && Equals(resume.ToolTip, onlyResume.RetryResumeReason), "resume-only fallback was unavailable or mislabeled");
+                resume.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                WaitFor(() => hub.SessionRequests.Count == 2 && !workspace.IsBusy, "avatar menu resume fallback");
+                var resumed = hub.SessionRequests[1];
+                Assert(resumed.MembershipId == mumu.MembershipId && resumed.BranchId == hub.B3
+                    && resumed.ExpectedGeneration == generation && resumed.ExpectedRequestId == request
+                    && resumed.ResumeBranchSession == true && !resumed.ChangeWorkspace,
+                    "resume-only fallback sent a fresh or unfenced request");
+
+                // 4. With branch list and members panel closed, real chat avatar menu 重开原生会话 surfaces a single visible error.
                 branchWindow.Close();
                 Drain();
                 hub.FailRow("木木", hub.B3, "native_start_failed");
@@ -1196,8 +1217,8 @@ internal static partial class ConversationBranchChecks
                 avatarMenu.PlacementTarget = avatarButton;
                 avatarMenu.IsOpen = true;
                 Drain();
-                var retryForError = avatarMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, MemberSessionAction.RetryResumeTitle));
-                Assert(retryForError.IsEnabled, "重试恢复 was disabled after second failure");
+                var retryForError = avatarMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, MemberSessionAction.Title));
+                Assert(retryForError.IsEnabled, "重开原生会话 was disabled after second failure");
                 retryForError.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                 avatarMenu.IsOpen = false;
                 WaitFor(() => !workspace.IsBusy && workspace.Error == busyError, "retry resume real error surfaced");
@@ -1209,7 +1230,7 @@ internal static partial class ConversationBranchChecks
                 Assert(workspace.Error == busyError
                     && branches.Members.Single(item => item.Name == "木木").Error == busyError
                     && barNotice.IsVisible && barError.IsVisible && barErrorTexts.Contains(busyError),
-                    $"重试恢复 failure from closed-panel chat avatar did not render visible BarSessionError (notice={barNotice.IsVisible}, error={barError.IsVisible}, texts=[{string.Join(" | ", barErrorTexts)}])");
+                    $"重开原生会话 failure from closed-panel chat avatar did not render visible BarSessionError (notice={barNotice.IsVisible}, error={barError.IsVisible}, texts=[{string.Join(" | ", barErrorTexts)}])");
                 hub.SessionFailure = null;
             }
             finally
@@ -1223,7 +1244,7 @@ internal static partial class ConversationBranchChecks
             window.Close();
             Drain();
         }
-        Console.WriteLine("PASS: retry resume removed from failure banner, shared across universal friend right-click menus, clickable in failed state, and surfaces real results/errors");
+        Console.WriteLine("PASS: unified member restart prefers fresh, preserves resume-only recovery and surfaces request errors");
     }
 
     // ---- Viewing races and the primary-only thinking line ----------------------------------------------------
@@ -2891,6 +2912,9 @@ internal static partial class ConversationBranchChecks
         public Guid Membership(string name) => members.Single(member => member.Name == name).MembershipId;
 
         public ReceiverWorkspaceView BaseWorkspace(string name) => members.Single(member => member.Name == name).Workspace!;
+
+        public void ScopeClone(string name, Guid source, Guid branch) =>
+            Update(name, member => member with { SourceAgentId = source, ScopeBranchId = branch });
 
         public MemberView MemberOf(string name) { lock (members) return members.Single(member => member.Name == name); }
 

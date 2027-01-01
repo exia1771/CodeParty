@@ -409,8 +409,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             parameter => ConfirmDeleteGroup(parameter as GroupViewModel ?? SelectedGroup),
             parameter => (parameter as GroupViewModel ?? SelectedGroup) is { ProjectId: not null, IsDirect: false });
         DeleteFriendCommand = new RelayCommand(
-            parameter => ConfirmDeleteFriend(parameter as MemberViewModel ?? SelectedFriend),
-            parameter => (parameter as MemberViewModel ?? SelectedFriend) is { AgentId: not null, Version: > 0 });
+            parameter => ConfirmDeleteFriend(parameter as MemberViewModel),
+            parameter => CanDeleteDirectoryFriend(parameter as MemberViewModel));
         CloseDeleteConfirmCommand = new RelayCommand(() => IsDeleteConfirmOpen = false, () => !DeleteConfirm.IsBusy);
         CloseInviteCommand = new RelayCommand(() => { InviteFriends.ClearOutsideRootConfirmation(); IsInviteOpen = false; }, () => !InviteFriends.IsBusy);
         // The rail's context menu passes its row (2026-11-07): edit that group without switching the chat to it.
@@ -688,21 +688,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         OpenAllSettingsCommand.Execute(null);
     }
 
-    public bool CanDeleteFriend(MemberViewModel? member) =>
-        member is { AgentId: { } agentId, IsClone: false }
-        && agentId != Guid.Empty
-        && teamFriends.Concat(friendsScope?.Friends ?? [])
-            .Any(friend => friend.AgentId == agentId && friend.Version > 0);
-
-    public void RequestDeleteFriend(MemberViewModel member)
-    {
-        if (!CanDeleteFriend(member) || member.AgentId is not { } agentId) return;
-        var target = teamFriends.Concat(friendsScope?.Friends ?? [])
-            .FirstOrDefault(friend => friend.AgentId == agentId && friend.Version > 0)
-            ?? member;
-        ConfirmDeleteFriend(target);
-    }
-
     public bool CanEditFriend(MemberViewModel? member) =>
         !EditFriend.IsBusy && !FriendReceivers.IsSubmitting && ResolveContextFriend(member) is not null;
 
@@ -715,10 +700,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     public bool CanOpenFriendEditorFor(MemberViewModel? member) =>
         member is not null && !EditFriend.IsBusy && !FriendReceivers.IsSubmitting && ResolveWindowFriend(member) is not null;
 
-    public void OpenFriendEditorFor(MemberViewModel member, Guid? teamId)
+    public void OpenFriendEditorFor(MemberViewModel member, Guid? teamId, GroupViewModel? group = null)
     {
         if (!CanOpenFriendEditorFor(member) || ResolveWindowFriend(member) is not { } friend) return;
-        OpenFriendEditor(friend, teamId ?? SelectedGroup?.TeamId ?? serviceGroups.FirstOrDefault()?.TeamId);
+        OpenFriendEditor(friend, teamId ?? SelectedGroup?.TeamId ?? serviceGroups.FirstOrDefault()?.TeamId, group);
     }
 
     /// <summary>
@@ -1218,6 +1203,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             if (SetProperty(ref isEditFriendOpen, value) && !value)
             {
                 EndDialogScope(ref editFriendScope);
+                EditFriend.ConversationReceiver = null;
                 EditFriend.DiscardUnsavedAvatar();
                 FriendModelSettings.Close();
                 FriendReceivers.Close();
@@ -1245,7 +1231,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     /// <summary>群聊 menu and 群设置 "删除群聊": archives the group after confirmation.</summary>
     public ICommand DeleteGroupCommand { get; }
 
-    /// <summary>好友 menu and the profile's "删除好友": archives the friend after confirmation.</summary>
+    /// <summary>Archives a friend selected in Friends & discovery after confirmation.</summary>
     public ICommand DeleteFriendCommand { get; }
 
     /// <summary>A conversation left the lists (group deleted, friend deleted); the view closes its pop-out window.</summary>
@@ -1363,7 +1349,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         get => isFriendsOpen;
         set
         {
-            if (value) friendsScope ??= CaptureDialogScope();
+            if (value) friendsScope ??= CaptureDialogScope(SelectedGroup);
             else EndDialogScope(ref friendsScope);
             if (!SetProperty(ref isFriendsOpen, value))
             {
@@ -1977,7 +1963,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             return;
         }
 
-        OpenFriendEditor(friend, SelectedGroup?.TeamId ?? serviceGroups.FirstOrDefault()?.TeamId);
+        OpenFriendEditor(friend, SelectedGroup?.TeamId ?? serviceGroups.FirstOrDefault()?.TeamId, SelectedGroup);
     }
 
     /// <summary>The live instance when the conversation is open (it carries this chat's runs), else the team's friend.</summary>
@@ -2009,21 +1995,36 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     private void OpenContextFriendEditor(object? parameter)
     {
         if (EditFriend.IsBusy || FriendReceivers.IsSubmitting || ResolveContextFriend(parameter) is not { } friend) return;
-        var teamId = (parameter as GroupViewModel)?.TeamId
-            ?? (friendsScope is { } scope && scope.Friends.Contains(friend) ? scope.TeamId : null)
-            ?? SelectedGroup?.TeamId ?? serviceGroups.FirstOrDefault()?.TeamId;
-        OpenFriendEditor(friend, teamId);
+        if (parameter is MemberViewModel row && friendsScope is { } scope && scope.Friends.Contains(row))
+        {
+            OpenFriendEditor(friend, scope.TeamId, scope.Group);
+            return;
+        }
+
+        var group = parameter as GroupViewModel;
+        if (parameter is MemberViewModel member && SelectedGroup?.Members.Contains(member) == true)
+            group = SelectedGroup;
+        OpenFriendEditor(friend, group?.TeamId ?? SelectedGroup?.TeamId ?? serviceGroups.FirstOrDefault()?.TeamId, group);
     }
 
     // The directory has already resolved any unsaved edits. Keep the same editor and its role list.
     internal void SwitchFriendEditor(MemberViewModel row)
     {
-        if (!CloseEditFriendCommand.CanExecute(null) || friendsScope is not { } scope ||
-            !IsDialogScopeCurrent(scope) || ResolveContextFriend(row) is not { } friend || !scope.Friends.Contains(friend)) return;
-        LoadFriendEditor(friend, scope.TeamId);
+        if (!CloseEditFriendCommand.CanExecute(null) || ResolveContextFriend(row) is not { } friend) return;
+        // Reverting the open editor also works without the directory. Preserve its original branch.
+        if (IsEditFriendOpen && EditFriend.AgentId == friend.AgentId &&
+            editFriendScope is { } current && IsDialogScopeCurrent(current))
+        {
+            var receiver = EditFriend.ConversationReceiver;
+            receiver?.DiscardDraft();
+            LoadFriendEditor(friend, current.TeamId, receiver);
+            return;
+        }
+        if (friendsScope is { } scope && IsDialogScopeCurrent(scope) && scope.Friends.Contains(friend))
+            LoadFriendEditor(friend, scope.TeamId, CreateFriendReceiver(friend, scope.TeamId, scope.Group));
     }
 
-    private void OpenFriendEditor(MemberViewModel friend, Guid? teamId)
+    private void OpenFriendEditor(MemberViewModel friend, Guid? teamId, GroupViewModel? group)
     {
         if (IsEditFriendOpen)
         {
@@ -2031,15 +2032,37 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             return;
         }
         if (EditFriend.IsBusy || EditFriend.IsImporting || FriendModelSettings.IsSubmitting) return;
-        LoadFriendEditor(friend, teamId);
+        LoadFriendEditor(friend, teamId, CreateFriendReceiver(friend, teamId, group));
     }
 
-    private void LoadFriendEditor(MemberViewModel friend, Guid? teamId)
+    // The directory owns its opening conversation. A different selected chat, even one containing
+    // the same friend, must never supply the membership, branch or workspace for this edit.
+    private static ConversationReceiverPickerViewModel? CreateFriendReceiver(
+        MemberViewModel friend, Guid? teamId, GroupViewModel? group)
+    {
+        if (teamId is null || group is null || group.TeamId != teamId || group.FindCurrentMember(friend) is not { } current ||
+            current.AgentId != friend.AgentId || group.Branches is not { } branches ||
+            !branches.CanConfigureReceiver(current)) return null;
+
+        var failure = group.WorkspaceFailures.FirstOrDefault(row => row.MembershipId == current.MembershipId);
+        var receiver = failure?.CreateRecoveryPicker(() => branches.CanConfigureReceiver(current))
+            ?? branches.CreateReceiverPicker(current);
+        if (receiver is not null)
+        {
+            receiver.SetDefaultConnectorId(friend.DefaultConnectorId);
+            receiver.ConversationLabel = receiver.ScopeKey.BranchId is { } branch && branches.TitleOf(branch) is { } title
+                ? $"{group.Name} · {title}" : group.Name;
+        }
+        return receiver;
+    }
+
+    private void LoadFriendEditor(MemberViewModel friend, Guid? teamId, ConversationReceiverPickerViewModel? receiver = null)
     {
         var keepRoles = teamId is not null && editFriendScope is { } prior && prior.TeamId == teamId && IsDialogScopeCurrent(prior);
         EndDialogScope(ref editFriendScope);
         editFriendScope = CaptureDialogScope(team: teamId);
         if (!keepRoles) editFriendRoles.Set([]);
+        EditFriend.ConversationReceiver = receiver;
         EditFriend.Load(friend);
         IsEditFriendOpen = true;
         var connectors = teamId is { } team ? gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(team)) : null;
@@ -2067,6 +2090,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         }
 
         FriendModelSettings.SetDefaultConnectorId(updated.DefaultConnectorId, selectIfPresent: updated.DefaultConnectorId is not null);
+        if (EditFriend.AgentId == updated.AgentId)
+            EditFriend.ConversationReceiver?.SetDefaultConnectorId(updated.DefaultConnectorId);
         await LoadFriendsAsync();
         if (friendsScope is { } scope && IsDialogScopeCurrent(scope))
         {
@@ -2092,6 +2117,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
     private async Task RefreshAfterReceiverChangeAsync()
     {
+        if (EditFriend.ConversationReceiver is { HasDraft: false } receiver)
+            _ = receiver.LoadAsync();
         await FriendModelSettings.ReloadConnectorsAsync();
         await LoadFriendsAsync();
         if (friendsScope is { } scope && IsDialogScopeCurrent(scope))
@@ -2113,6 +2140,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
         if (FriendModelSettings.DraftError is { } invalidDraft) return invalidDraft;
         var modelDraft = FriendModelSettings.CaptureDraft();
+        var receiver = EditFriend.ConversationReceiver;
+        if (receiver?.DraftError is { } receiverError) return receiverError;
         try
         {
             var profileChanged = EditFriend.HasProfileEdits;
@@ -2143,6 +2172,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                 await LoadFriendsAsync();
                 return Loc.F("Settings.ProfileOnlySaved", failure);
             }
+            if (receiver is { HasDraft: true } && !await receiver.ApplyAsync())
+            {
+                if (!IsDialogScopeCurrent(scope)) return DialogScopeChanged;
+                var error = receiver.Error ?? receiver.DraftError ?? Loc.T("Member.0245");
+                if (!profileChanged && modelDraft is null) return error;
+                await LoadFriendsAsync();
+                return Loc.F("Member.ConversationReceiverPartialSave", error);
+            }
+            if (!IsDialogScopeCurrent(scope)) return DialogScopeChanged;
             IsEditFriendOpen = false;
             await LoadFriendsAsync();
             if (scope.Generation != gateway.Generation) return DialogScopeChanged;
@@ -2283,9 +2321,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         return null;
     }
 
+    private bool CanDeleteDirectoryFriend(MemberViewModel? friend) =>
+        IsFriendsOpen && friend is { AgentId: { } id, Version: > 0, IsClone: false }
+        && id != Guid.Empty && FriendsDialogFriends.Contains(friend);
+
     private void ConfirmDeleteFriend(MemberViewModel? friend)
     {
-        if (friend is not { AgentId: { } agentId })
+        if (!CanDeleteDirectoryFriend(friend) || friend?.AgentId is not { } agentId)
         {
             return;
         }
@@ -2601,6 +2643,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
         Search.Dispose();
         Update.Dispose();
+        EditFriend.ConversationReceiver = null;
         FriendModelSettings.Close();
         CancelRailBranchTip();
         watchRequests.Clear();
@@ -4030,7 +4073,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
     private async Task<string?> SubmitAddFriendAsync()
     {
-        var scope = friendsScope ??= CaptureDialogScope();
+        var scope = friendsScope ??= CaptureDialogScope(SelectedGroup);
         if (!IsDialogScopeCurrent(scope)) return DialogScopeChanged;
         var form = AddFriend;
         try

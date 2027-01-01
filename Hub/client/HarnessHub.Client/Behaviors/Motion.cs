@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Threading;
 
 namespace HarnessHub.Client.Behaviors;
 
@@ -16,6 +17,8 @@ public static class Motion
 {
     public static readonly TimeSpan Feedback = TimeSpan.FromMilliseconds(120);
     public static readonly TimeSpan Expand = TimeSpan.FromMilliseconds(220);
+    internal static readonly TimeSpan DialogEnter = TimeSpan.FromMilliseconds(250);
+    private static readonly IEasingFunction DialogEase = Freeze(new QuadraticEase { EasingMode = EasingMode.EaseOut });
     public static readonly TimeSpan Ambient = TimeSpan.FromMilliseconds(700);
     public static readonly TimeSpan BubbleEnter = TimeSpan.FromMilliseconds(190);
     public static readonly TimeSpan BubbleExit = TimeSpan.FromMilliseconds(150);
@@ -342,9 +345,88 @@ public static class Motion
 
     private static void OnPopVisibleChanged(object sender, DependencyPropertyChangedEventArgs eventArgs)
     {
-        if (eventArgs.NewValue is true)
+        if (eventArgs.NewValue is not true || sender is not UIElement element) return;
+        EnterDialog(element, element);
+    }
+
+    /// <summary>DWM animates the native frame. Fade its content without scaling the title bar or border.</summary>
+    internal static void EnterWindowBody(UIElement body) => EnterDialog(body, null, startOpacity: 0.4);
+
+    /// <summary>Reusable form layers animate on every opening, including after a cancellation.</summary>
+    internal static void AttachDialog(UIElement layer, UIElement card)
+    {
+        layer.IsVisibleChanged += (_, args) =>
         {
-            Pop((UIElement)sender);
+            if (args.NewValue is true) EnterDialog(layer, card);
+        };
+    }
+
+    /// <summary>Each movable popup owns one placement. Reattaching its template on a theme change
+    /// must not replay the entrance or displace an already open editor.</summary>
+    internal static void AttachPopupCard(UIElement layer, UIElement card)
+    {
+        layer.IsVisibleChanged += OnShown;
+        void OnShown(object sender, DependencyPropertyChangedEventArgs args)
+        {
+            if (args.NewValue is not true) return;
+            layer.IsVisibleChanged -= OnShown;
+            // Give immediate feedback behind the card while its two panes finish loading.
+            EnterDialog(layer, null);
+            EnterDialog(card, card, waitForContent: true);
+        }
+    }
+
+    private static void EnterDialog(UIElement layer, UIElement? card, double startOpacity = 0, bool waitForContent = false)
+    {
+        if (IsReduced) return;
+
+        const double startScale = 0.92;
+        var scale = card is null ? null : EnsureScale(card);
+        var active = true;
+        layer.Opacity = startOpacity;
+        if (scale is not null) scale.ScaleX = scale.ScaleY = startScale;
+        layer.IsVisibleChanged += OnVisibilityChanged;
+        ReducedMotionChanged += Finish;
+        // Large two-pane cards select and lay out their editor after Loaded. Let that work
+        // and the initial focus run before taking the first animation timestamp.
+        if (waitForContent)
+            layer.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            {
+                if (active) CompositionTarget.Rendering += Start;
+            });
+        else CompositionTarget.Rendering += Start;
+
+        void Start(object? sender, EventArgs args)
+        {
+            CompositionTarget.Rendering -= Start;
+            if (!active) return;
+            var fade = new DoubleAnimation(startOpacity, 1, scale is null ? Feedback : DialogEnter) { EasingFunction = DialogEase };
+            fade.Completed += (_, _) => Finish();
+            layer.BeginAnimation(UIElement.OpacityProperty, fade);
+            if (scale is null) return;
+            var zoom = new DoubleAnimation(startScale, 1, DialogEnter) { EasingFunction = DialogEase };
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, zoom);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, zoom);
+        }
+
+        void OnVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
+        {
+            if (args.NewValue is false) Finish();
+        }
+
+        void Finish()
+        {
+            if (!active) return;
+            active = false;
+            CompositionTarget.Rendering -= Start;
+            ReducedMotionChanged -= Finish;
+            layer.IsVisibleChanged -= OnVisibilityChanged;
+            layer.BeginAnimation(UIElement.OpacityProperty, null);
+            layer.Opacity = 1;
+            if (scale is null) return;
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            scale.ScaleX = scale.ScaleY = 1;
         }
     }
 

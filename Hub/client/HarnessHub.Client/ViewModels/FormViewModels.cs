@@ -1249,6 +1249,32 @@ public sealed class EditFriendViewModel : FormViewModel
     private Color startColor = Colors.LightSeaGreen;
     private Color endColor = Colors.SkyBlue;
 
+    private ConversationReceiverPickerViewModel? conversationReceiver;
+
+    public ConversationReceiverPickerViewModel? ConversationReceiver
+    {
+        get => conversationReceiver;
+        internal set
+        {
+            if (conversationReceiver == value) return;
+            if (conversationReceiver is { } previous)
+            {
+                previous.PropertyChanged -= OnReceiverChanged;
+                previous.Dispose();
+            }
+            SetProperty(ref conversationReceiver, value);
+            if (value is null) return;
+            value.PropertyChanged += OnReceiverChanged;
+            _ = value.LoadAsync();
+        }
+    }
+
+    private void OnReceiverChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(ConversationReceiverPickerViewModel.HasDraft))
+            OnPropertyChanged(nameof(ConversationReceiver));
+    }
+
     public EditFriendViewModel(TeamRoleCatalog roles)
     {
         ClearAvatarCommand = new RelayCommand(ClearAvatar, () => HasAvatar && !IsBusy && !IsImporting);

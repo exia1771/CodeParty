@@ -157,15 +157,15 @@ internal static class StagedAttachmentSendChecks
         group.SetBranches(branches);
         branches.ApplyProject(hub.B1, hub.Revision);
         await WaitAsync(() => branches.IsListLoaded);
-        var owner = new Window { ShowActivated = false, ShowInTaskbar = false };
+        var dialog = new ChatView { DataContext = new ChatFixture(group) };
+        var owner = new Window { ShowActivated = false, ShowInTaskbar = false, Content = dialog };
         owner.Show();
         try
         {
-            SideQuestionWindow.Open(owner, branches, member, hub.B1, start.SourceMessageId);
-            var dialog = owner.OwnedWindows.OfType<SideQuestionWindow>().Single();
+            group.StartSideQuestion(member, hub.B1, start.SourceMessageId);
             var composer = (TextBox)dialog.FindName("Composer");
             var send = (Button)dialog.FindName("SendButton");
-            var cancel = (Button)dialog.FindName("CancelButton");
+            var cancel = dialog.CancelQuestionButton;
             var tray = ComposerAttachmentInput.GetPasteTarget(composer)!;
             tray.AddFiles([paths[0]]);
             composer.Text = "Synthetic body";
@@ -173,7 +173,7 @@ internal static class StagedAttachmentSendChecks
             send.Command.Execute(null);
             await WaitAsync(() => server.UploadWaiting && cancel.IsEnabled);
             Assert(!branches.HasSideQuestions && !send.IsEnabled && composer.IsReadOnly, "side published before upload");
-            cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            cancel.Command.Execute(null);
             await WaitAsync(() => server.DeleteCount == 1 && send.IsEnabled);
             Assert(!branches.HasSideQuestions && server.CommitCount == 0 && tray.HasReady && composer.Text == "Synthetic body"
                 && !composer.IsReadOnly && dialog.IsLoaded, "cancelling staged question lost the draft or exposed a side");
@@ -189,7 +189,7 @@ internal static class StagedAttachmentSendChecks
             Assert(composer.IsReadOnly && tray.Items.Count == 2 && !branches.HasSideQuestions
                 && !((Button)dialog.FindName("AttachFileButton")).IsEnabled, "uncertain question lost its frozen attachments");
             send.Command.Execute(null);
-            await WaitAsync(() => !dialog.IsLoaded);
+            await WaitAsync(() => !group.IsAsking);
             Assert(branches.SideQuestions.Single().BranchId == committed.BranchId && server.BeginCount == 1
                 && server.CommitCount == 2 && group.RailBranches.All(row => !row.IsSideQuestion),
                 "side commit replay changed upload, visibility or branch");

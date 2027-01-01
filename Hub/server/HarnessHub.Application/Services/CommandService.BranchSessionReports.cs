@@ -43,8 +43,13 @@ public sealed partial class CommandService
         {
             if (row.SessionClosedAt is null) row.ClearReport(clearRuntime: !sameReceiver);
         }
-        // A scoped clone owns just its base session. Older receivers may still report a superseded extra row.
-        if (member.ScopeBranchId is not null || command.BranchSessions is not { } elements) return command.BranchSessions;
+        if (command.BranchSessions is not { } elements) return null;
+        // Old clone receivers may still send a superseded extra row. Only process directed side sessions.
+        if (member.ScopeBranchId is not null)
+        {
+            elements = elements.Where(item => item is not null && branchSessionsByBranch.ContainsKey(item.BranchId)).ToArray();
+            if (elements.Count == 0) return elements;
+        }
         if (!command.Capabilities.TryGetValue(ReceiverCapabilityKeys.BranchSessions, out var capability) ||
             capability?.State != ReceiverCapabilityStates.Supported)
             throw Fail.Validation("branch_sessions requires the branch_sessions capability.", "branch_sessions");

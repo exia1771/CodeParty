@@ -38,8 +38,9 @@ public partial class CreateGroupDialog : UserControl
     public CreateGroupDialog()
     {
         InitializeComponent();
+        Motion.AttachDialog(ConfirmPanel, ConfirmDialog);
         ((CollectionViewSource)Resources["Selected"]).LiveFilteringProperties.Add(nameof(FriendChoice.IsSelected));
-        placement = new PopupCardPlacement(Workspace, Card, CardLayout, LeftMove, RightMove);
+        placement = new PopupCardPlacement(this, Workspace, Card, CardLayout, LeftMove, RightMove);
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }

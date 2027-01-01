@@ -29,7 +29,6 @@ internal static class BranchSessionProjections
         if (aggregate is null) return null;
         if (route is BranchSession row)
         {
-            if (member.ScopeBranchId is not null) return null;
             // A missing or ignored element in a newer aggregate report cannot keep an old branch looking idle or busy.
             var element = aggregate.BranchSessions?.SingleOrDefault(item => item.BranchId == row.BranchId &&
                 item.Generation == row.SessionGeneration && item.RequestId == row.SessionRequestId);
@@ -148,7 +147,7 @@ internal static class BranchSessionProjections
         var agentIds = members.Select(item => item.AgentId).ToArray();
         var names = session.QueryNoTracking<Agent>().Where(item => agentIds.Contains(item.Id) && !item.Archived)
             .Select(item => new { item.Id, item.Name }).ToList().ToDictionary(item => item.Id, item => item.Name);
-        var rows = session.QueryNoTracking<BranchSession>().Where(item => item.ProjectId == project.Id).ToList()
+        var rows = BranchScope.Sessions(session, session.QueryNoTracking<BranchSession>()).Where(item => item.ProjectId == project.Id).ToList()
             .ToLookup(item => item.MembershipId);
         var snapshots = includeDesktopDetails ? ReceiverRuntimeSnapshots.Load(session, project,
             members.SelectMany(member => rows[member.MembershipId].Cast<IRouteSession>().Prepend(member).Select(route => (member, route)))) : null;
@@ -178,7 +177,6 @@ internal static class BranchSessionProjections
                 Supported(ReceiverCapabilityKeys.ConversationBranches) && Supported(ReceiverCapabilityKeys.WorkspaceSessions);
             if (!supports && member.ScopeBranchId is null) unsupported.Add(member.MembershipId);
             items.Add(View(session, project, member, member, true, names[member.AgentId], now, report, lease, aggregate, supports, includeDesktopDetails, snapshots, background, pending, stops[member.MembershipId]));
-            if (member.ScopeBranchId is not null) continue;
             // A capability downgrade can move the base identity onto a historical
             // branch row. Keep that row's history, but expose the authoritative base only.
             foreach (var row in rows[member.MembershipId].Where(item => item.BranchId != BranchSessions.BaseBranch(member, project)))

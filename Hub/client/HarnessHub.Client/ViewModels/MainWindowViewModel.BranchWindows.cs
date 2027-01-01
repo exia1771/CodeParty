@@ -116,11 +116,13 @@ public sealed partial class MainWindowViewModel
     public void OpenBranchWindow(GroupViewModel source, Guid branchId)
     {
         if (isShuttingDown) return;
+        var questionSource = source.Branches?.Branches.FirstOrDefault(item => item.BranchId == branchId)?.SideQuestionSourceBranchId;
         source = source.BranchViewSource ?? source;
         if (source.ProjectId is not { } projectId) return;
         if (!branchViews.TryGetValue((projectId, branchId), out var view))
         {
             view = CreateBranchView(source, projectId, branchId);
+            view.OpeningQuestionSource = questionSource;
             branchViews[(projectId, branchId)] = view;
         }
         PopOutRequested?.Invoke(view);

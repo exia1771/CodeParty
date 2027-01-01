@@ -759,10 +759,42 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     public IReadOnlyList<ConversationBranchItemViewModel> SideQuestions { get; private set; } = [];
     public bool HasSideQuestions => SideQuestions.Count > 0;
     internal bool CanStartSideQuestion => !lifetime.IsCancellationRequested && gateway.SupportsSideQuestionStart
-        && CanCreate && ViewedBranchId.HasValue && !group.IsTaskConversation;
+        && CanCreate && ViewedBranchId.HasValue && ViewedBranch?.IsSideQuestion != true && !group.IsTaskConversation;
+
+    public sealed record QuestionRow(ConversationBranchItemViewModel Thread, MemberViewModel? Recipient)
+    {
+        public string Name => Recipient?.Name ?? Loc.T("Chat.SideQuestion.Unavailable");
+        public string Label => $"{Name} · {Thread.Title}";
+    }
+
+    public IReadOnlyList<QuestionRow> QuestionRows { get; private set; } = [];
+
+    internal void RefreshQuestionRows()
+    {
+        if (!IsPinned || ViewedBranch is not { IsSideQuestion: true } selected) return;
+        var rows = Branches.Where(item => item == selected || item.IsSideQuestion
+                && selected.SideQuestionSourceBranchId.HasValue && item.SideQuestionSourceBranchId == selected.SideQuestionSourceBranchId
+                && (gateway.SupportsSideQuestionStart || item.MessageCount > 0 || item.WorkspaceFolderLocked == true))
+            .OrderByDescending(item => item.LastActiveAt).ThenByDescending(item => item.Ordinal)
+            .Select(item =>
+            {
+                var id = item.SideQuestionRecipientAgentId ?? group.DirectAgentId;
+                var recipient = group.Members.FirstOrDefault(m => m.AgentId == id)
+                    ?? group.BranchViewSource?.Members.FirstOrDefault(m => m.AgentId == id);
+                if (recipient is null && branchRoster.FirstOrDefault(m => m.AgentId == id && !m.Archived
+                    && m.ScopeBranchId == item.SideQuestionSourceBranchId) is { } clone)
+                    recipient = QuestionRows.FirstOrDefault(row => row.Recipient is { } prior && prior.AgentId == id && prior.Name == clone.Name)?.Recipient
+                        ?? ContractMapping.ToMember(clone, [], group.Avatars);
+                return new QuestionRow(item, recipient);
+            }).ToArray();
+        if (QuestionRows.SequenceEqual(rows)) return;
+        QuestionRows = rows;
+        OnPropertyChanged(nameof(QuestionRows));
+    }
 
     private void RefreshSideQuestions()
     {
+        RefreshQuestionRows();
         // Older Hubs also returned abandoned drafts. A cleared but previously used branch retains its folder lock.
         var next = Branches.Where(item => item.IsSideQuestion && item.SideQuestionSourceBranchId is { } source
             && source == ViewedBranchId && (gateway.SupportsSideQuestionStart || item.MessageCount > 0 || item.WorkspaceFolderLocked == true)).ToArray();
@@ -914,17 +946,23 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     }
 
     /// <summary>Use this window's merged roster for chat and the full snapshot for other branches' temporary members.</summary>
+    internal bool IsVisibleMember(MemberView member, Guid? branchId) =>
+        MemberVisibility.InBranch(member, branchId)
+        || (branchId.HasValue && ViewedBranchId == branchId && ViewedBranch is { IsSideQuestion: true } side
+            && member.ScopeBranchId.HasValue && member.AgentId == side.SideQuestionRecipientAgentId);
+
     public void ApplyMembers(IReadOnlyList<MemberView> members, IReadOnlyList<MemberView>? allMembers = null)
     {
         var viewed = ViewedBranchId;
-        lastMembers = members.Where(member => MemberVisibility.InBranch(member, viewed)).ToArray();
+        lastMembers = members.Where(member => IsVisibleMember(member, viewed)).ToArray();
         // A branch read may be newer than the snapshot, including removal of a temporary member.
         // Only supplement it with clones outside the branch that was read.
         var roster = lastMembers.Concat((allMembers ?? members).Where(member =>
-            member.ScopeBranchId is { } scope && scope != viewed)).ToArray();
+            member.ScopeBranchId is not null && !IsVisibleMember(member, viewed))).ToArray();
         var changed = !branchRoster.Where(IsEligible).Select(member => (member.MembershipId, member.ScopeBranchId))
             .SequenceEqual(roster.Where(IsEligible).Select(member => (member.MembershipId, member.ScopeBranchId)));
         branchRoster = roster;
+        RefreshQuestionRows();
         if (changed && sessions is not null) ApplySessions();
         else RebuildMembers();
         // A snapshot may observe an accepted receiver report before the session list does: the shown state keeps the
@@ -1150,8 +1188,9 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     internal async Task<Guid?> SendSideQuestionAsync(MessageItemViewModel message, StartSideQuestionInput start, long generation)
     {
-        if (!CanStartSideQuestion || gateway.Generation != generation
-            || !group.Members.Any(member => member.AgentId == start.RecipientAgentId && member.ScopeBranchId is null))
+        if (!CanStartSideQuestion || gateway.Generation != generation || ViewedBranchId != start.SourceBranchId
+            || !group.Members.Any(member => member.AgentId == start.RecipientAgentId
+                && (!member.IsClone || member.ScopeBranchId == start.SourceBranchId)))
             throw new HarnessHubBusinessException(BusinessErrorCodes.NotFound, Loc.T("Chat.SideQuestion.Unavailable"));
 
         var result = await new ProjectMessageChannel(gateway, projectId).SendCommandAsync(message, start);
@@ -1164,7 +1203,8 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         if (result.Data.Branch is { } committed)
         {
             if (committed.BranchId != branchId || committed.ProjectId != projectId || !committed.IsSideQuestion
-                || !group.IsDirect && committed.SideQuestionRecipientAgentId != start.RecipientAgentId) return null;
+                || (committed.SideQuestionRecipientAgentId != start.RecipientAgentId
+                    && !(group.IsDirect && start.RecipientAgentId == group.DirectAgentId && committed.SideQuestionRecipientAgentId is null))) return null;
             // The branch event can race the command receipt. Keep an already refreshed row and its newer state.
             if (!Branches.Any(item => item.BranchId == branchId))
             {

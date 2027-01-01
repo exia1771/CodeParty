@@ -9,7 +9,7 @@ using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
-internal sealed class ConversationReceiverPickerViewModel : ObservableObject, IDisposable
+public sealed class ConversationReceiverPickerViewModel : ObservableObject, IDisposable
 {
     private readonly ServiceGateway gateway;
     private readonly Guid projectId;
@@ -20,7 +20,7 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
     private readonly bool isDirect;
     private readonly Action? onApplied;
     private readonly bool requireWorkspaceConfirmation;
-    private readonly Guid? defaultConnectorId;
+    private Guid? defaultConnectorId;
     private readonly long connectionGeneration;
     private readonly CancellationTokenSource lifetime = new();
     private ConversationReceiverView? view;
@@ -37,6 +37,7 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
     private bool isVerifyingWorkspace;
     private bool workspaceVerifyFailed;
     private bool hasConfirmedDirectoryInput;
+    private bool updatingChoices;
     private int verifySerial;
     private bool isBusy;
     private bool isSaving;
@@ -72,6 +73,7 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
     internal event Action<ConversationReceiverPickerViewModel>? PickDirectoryRequested;
     internal ServiceGateway Gateway => gateway;
     public string ConversationMember { get; }
+    public string? ConversationLabel { get; internal set; }
     internal (Guid ProjectId, Guid MembershipId, Guid? BranchId, long Generation) ScopeKey =>
         (projectId, membershipId, branchId, connectionGeneration);
     internal bool IsScopeCurrent => IsCurrent;
@@ -81,7 +83,7 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
     public ICommand ChooseDirectoryCommand { get; }
     public ICommand UseDefaultWorkspaceCommand { get; }
     public bool IsLocked => receiversLocked || string.Equals(view?.Reason, "locked", StringComparison.OrdinalIgnoreCase);
-    public bool CanEdit => !IsLocked && !IsBusy;
+    public bool CanEdit => !IsLocked && !IsBusy && view is not null && IsCurrent;
     public bool CanUseDefaultReceiver => CanEdit && defaultConnectorId is { } defId
         && Choices.Any(choice => !choice.Automatic && choice.ConnectorId == defId)
         && Selected?.ConnectorId != defId;
@@ -100,6 +102,7 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
             if (SetProperty(ref selectedWorkspacePath, value))
             {
                 OnPropertyChanged(nameof(WorkspaceDisplayText));
+                OnPropertyChanged(nameof(HasDraft));
                 CommandManager.InvalidateRequerySuggested();
             }
         }
@@ -131,9 +134,11 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
         get => selected;
         set
         {
-            if (SetProperty(ref selected, value))
+            if (!updatingChoices && SetProperty(ref selected, value))
             {
+                hasConfirmedDirectoryInput = false;
                 OnSelectionChanged();
+                OnPropertyChanged(nameof(HasDraft));
                 OnPropertyChanged(nameof(CanUseDefaultReceiver));
                 CommandManager.InvalidateRequerySuggested();
             }
@@ -165,12 +170,26 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
     internal ConversationReceiverView? CurrentView => view;
     private bool IsCurrent => !disposed && gateway.Generation == connectionGeneration && scopeIsCurrent();
     private bool WorkspaceChangedForCurrent => !string.Equals(SelectedWorkspacePath, initialResolvedWorkspacePath, StringComparison.Ordinal);
+    // Directory verification can canonicalize a path or suggest a default on load. Only an
+    // explicit choice may change routing when the friend editor saves unrelated profile edits.
+    internal bool HasDraft => !IsLocked && Selected is { } choice && (view is not { } current ||
+        EndpointChanged(choice, current) || (!choice.Automatic && hasConfirmedDirectoryInput &&
+            (WorkspaceChangedForCurrent || requireWorkspaceConfirmation)));
+
+    internal string? DraftError => !HasDraft || CanApply ? null :
+        !IsCurrent ? Loc.T("Member.0245") :
+        Error ?? WorkspaceError ?? (IsBusy ? Loc.T("Shell.0080") :
+            isVerifyingWorkspace ? Loc.T("Member.0653") : Loc.T("Member.0650"));
+
+    private static bool EndpointChanged(Choice choice, ConversationReceiverView current) =>
+        choice.Automatic != current.Automatic || !choice.Automatic && choice.ConnectorId != current.ConnectorId;
+
     private bool CanApply
     {
         get
         {
             if (IsLocked || IsBusy || !IsCurrent || view is not { } current || Selected is not { } choice) return false;
-            var endpointChanged = choice.Automatic != current.Automatic || !choice.Automatic && choice.ConnectorId != current.ConnectorId;
+            var endpointChanged = EndpointChanged(choice, current);
             if (!gateway.SupportsConversationReceiverWorkspaces) return endpointChanged;
             if (!choice.Automatic && isVerifyingWorkspace) return false;
             if (!choice.Automatic && workspaceVerifyFailed) return false;
@@ -186,6 +205,7 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
         UsingDefaultWorkspace = false;
         workspaceSelectionRequired = false;
         hasConfirmedDirectoryInput = true;
+        OnPropertyChanged(nameof(HasDraft));
         SelectedWorkspacePath = path.Trim();
         var serial = ++verifySerial;
         await VerifySelectedDirectoryAsync(connector, SelectedWorkspacePath, serial);
@@ -206,6 +226,7 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
         UsingDefaultWorkspace = true;
         workspaceSelectionRequired = false;
         hasConfirmedDirectoryInput = true;
+        OnPropertyChanged(nameof(HasDraft));
         SelectedWorkspacePath = defPath;
         var serial = ++verifySerial;
         _ = VerifySelectedDirectoryAsync(connector, defPath, serial);
@@ -567,19 +588,9 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
                 : null;
         initialResolvedWorkspacePath = mappedInitial
             ?? (requireWorkspaceConfirmation ? null : value.BranchWorkspacePath);
-        Choices = [new Choice(null, true, Loc.T("Member.0233")),
-            .. value.Connectors
-                .Where(connector => connector.RevokedAt is null)
-                .OrderByDescending(connector => connector.ConnectorId == defaultConnectorId)
-                .Select(ForConnector)];
-        var nextSelected = value.Automatic ? Choices[0] : Choices.FirstOrDefault(choice =>
-            !choice.Automatic && choice.ConnectorId == value.ConnectorId);
-        if (!Equals(selected, nextSelected))
-        {
-            selected = nextSelected;
-            OnPropertyChanged(nameof(Selected));
-        }
+        UpdateChoices(value, value.Automatic, value.ConnectorId);
         OnSelectionChanged();
+        OnPropertyChanged(nameof(HasDraft));
         OnPropertyChanged(nameof(IsLocked));
         OnPropertyChanged(nameof(CanEdit));
         OnPropertyChanged(nameof(CanUseDefaultReceiver));
@@ -587,6 +598,51 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
         OnPropertyChanged(nameof(Current));
         OnPropertyChanged(nameof(MatchNote));
         CommandManager.InvalidateRequerySuggested();
+    }
+
+    internal void DiscardDraft()
+    {
+        if (IsSaving) return;
+        attempt = null;
+        if (view is { } current)
+        {
+            Error = Feedback = null;
+            SetView(current);
+        }
+        else
+        {
+            Selected = null;
+            _ = LoadAsync();
+        }
+    }
+
+    internal void SetDefaultConnectorId(Guid? id)
+    {
+        if (defaultConnectorId == id) return;
+        defaultConnectorId = id;
+        if (view is not { } current) return;
+        // Relabel options without losing an unsaved receiver or directory selection.
+        UpdateChoices(current, selected?.Automatic == true, selected?.ConnectorId);
+        OnPropertyChanged(nameof(Current));
+        OnPropertyChanged(nameof(CanUseDefaultReceiver));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private void UpdateChoices(ConversationReceiverView current, bool automatic, Guid? connectorId)
+    {
+        updatingChoices = true;
+        try
+        {
+            Choices = [new Choice(null, true, Loc.T("Member.0233")),
+                .. current.Connectors
+                    .Where(connector => connector.RevokedAt is null)
+                    .OrderByDescending(connector => connector.ConnectorId == defaultConnectorId)
+                    .Select(ForConnector)];
+            selected = automatic ? Choices[0] : Choices.FirstOrDefault(choice =>
+                !choice.Automatic && choice.ConnectorId == connectorId);
+            OnPropertyChanged(nameof(Selected));
+        }
+        finally { updatingChoices = false; }
     }
 
     private Choice ForConnector(ConnectorView connector)

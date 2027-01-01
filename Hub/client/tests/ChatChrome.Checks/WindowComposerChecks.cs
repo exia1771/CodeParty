@@ -1054,9 +1054,14 @@ internal static class WindowComposerChecks
             Assert(IsInside(chips, inputField), "thumbnails must render inside the input card");
             var imageCard = Card(chips, 0);
             var fileCard = Card(chips, 1);
-            Assert(Descendants<Border>(imageCard).Single(border => border.Name == "ImageBox").IsVisible
+            var imageBox = Descendants<Border>(imageCard).Single(border => border.Name == "ImageBox");
+            var fileBox = Descendants<Border>(fileCard).Single(border => border.Name == "FileBox");
+            Assert(imageBox.IsVisible && fileBox.IsVisible
                 && !Descendants<Border>(imageCard).Single(border => border.Name == "FileBox").IsVisible,
-                "image chip must show its thumbnail box");
+                "mixed attachments must show the thumbnail and file boxes");
+            Assert(imageBox.ActualHeight == 64 && fileBox.ActualHeight == imageBox.ActualHeight
+                && Math.Abs(fileBox.TranslatePoint(default, chips).Y - imageBox.TranslatePoint(default, chips).Y) < 0.5,
+                $"mixed attachment heights or alignment differ: image={imageBox.RenderSize}, file={fileBox.RenderSize}");
             var fileName = Descendants<TextBlock>(fileCard).First(block => block.Name == "FileName");
             Assert(fileName.TextDecorations is { Count: > 0 } decorations && decorations[0].Location == TextDecorationLocation.Underline && fileName.Text == "需求说明.txt", "file chip must look like a link with its name");
             Assert(AutomationProperties.GetName(imageCard).StartsWith("待发送图片 合成截图.png", StringComparison.Ordinal)

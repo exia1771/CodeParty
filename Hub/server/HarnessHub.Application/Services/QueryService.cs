@@ -222,13 +222,13 @@ public sealed partial class QueryService : IQueryService
     {
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         var project = LoadProject(session, projectId);
-        if (!session.QueryNoTracking<ConversationBranch>().Any(branch =>
-                branch.ProjectId == projectId && branch.BranchId == branchId && branch.DeletedAt == null))
-            throw Fail.NotFound("Conversation branch");
+        var branch = session.QueryNoTracking<ConversationBranch>().SingleOrDefault(item =>
+                item.ProjectId == projectId && item.BranchId == branchId && item.DeletedAt == null)
+            ?? throw Fail.NotFound("Conversation branch");
         var members = BuildMembers(session, project, projectId);
         return members with
         {
-            Members = members.Members.Where(member => member.ScopeBranchId is null || member.ScopeBranchId == branchId).ToArray()
+            Members = members.Members.Where(member => BranchScope.Includes(branch, member.ScopeBranchId, member.AgentId)).ToArray()
         };
     }
 

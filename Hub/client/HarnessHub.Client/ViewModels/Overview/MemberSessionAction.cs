@@ -4,7 +4,7 @@ using HarnessHub.Client.Localization;
 namespace HarnessHub.Client.ViewModels.Overview;
 
 /// <summary>
-/// "重开原生会话（仅此好友·当前分支）" for one friend, as offered from that friend's avatar (conversation-branches §5.5:
+/// "重开原生会话" for one friend, as offered from that friend's avatar (conversation-branches §5.5:
 /// the conversation-level "新建会话" moved to the header's branch button; this only resets one friend's native session). It reuses the
 /// conversation's workspace-session rules: select the friend, then run the existing restart command,
 /// which owns availability, idempotency and error reporting. Nothing is attempted when it cannot run.
@@ -27,8 +27,6 @@ public sealed class MemberSessionAction
     }
 
     public static string Title => Loc.T("Work.0043");
-
-    public static string RetryResumeTitle => Loc.T("Work.0044");
 
     public bool CanRestart { get; }
 

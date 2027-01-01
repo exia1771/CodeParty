@@ -171,7 +171,8 @@ internal static partial class ConversationBranchChecks
                 var headers = menu.Items.OfType<MenuItem>().Select(item => item.Header).ToArray();
                 Assert(!headers.Contains(Loc.T("Member.0564")) && !headers.Contains(Loc.T("Chat.Activity.JumpToBubble"))
                     && !headers.Contains(Loc.T("Chat.0345")) && !headers.Contains(Loc.T("Preview.0266"))
-                    && headers.Contains(MemberSessionAction.Title) && headers.Contains(MemberSessionAction.RetryResumeTitle),
+                    && headers.Count(h => Equals(h, MemberSessionAction.Title)) == 1
+                    && !headers.Contains("重试恢复") && !headers.Contains(Loc.T("Member.0486")),
                     "member context menu did not omit removed items or lost existing session actions");
             }
             finally
@@ -356,8 +357,8 @@ internal static partial class ConversationBranchChecks
                 Assert(!headers.Contains(Loc.T("Member.0564"))
                     && !headers.Contains(Loc.T("Chat.0345"))
                     && !headers.Contains(Loc.T("Preview.0266"))
-                    && headers.Contains(MemberSessionAction.Title)
-                    && headers.Contains(MemberSessionAction.RetryResumeTitle),
+                    && headers.Count(h => Equals(h, MemberSessionAction.Title)) == 1
+                    && !headers.Contains("重试恢复") && !headers.Contains(Loc.T("Member.0486")),
                     $"{label} exposed removed menu items or lost existing session actions");
                 ctx.IsOpen = false;
                 ctx.ClearValue(ContextMenu.PlacementTargetProperty);
@@ -374,8 +375,8 @@ internal static partial class ConversationBranchChecks
                 Assert(!msgHeaders.Contains(Loc.T("Member.0564"))
                     && !msgHeaders.Contains(Loc.T("Chat.0345"))
                     && !msgHeaders.Contains(Loc.T("Preview.0266"))
-                    && msgHeaders.Contains(MemberSessionAction.Title)
-                    && msgHeaders.Contains(MemberSessionAction.RetryResumeTitle),
+                    && msgHeaders.Count(h => Equals(h, MemberSessionAction.Title)) == 1
+                    && !msgHeaders.Contains("重试恢复") && !msgHeaders.Contains(Loc.T("Member.0486")),
                     "chat message avatar context menu exposed removed items or lost existing session actions");
                 msgCtx.IsOpen = false;
                 msgCtx.ClearValue(ContextMenu.PlacementTargetProperty);
@@ -1743,8 +1744,7 @@ internal static partial class ConversationBranchChecks
 
         ApplyCWorkspace("failed", 1, "directory_unavailable");
 
-        var editInvocations = 0;
-        var host = new V13ChatHost(group, () => editInvocations++);
+        var host = new SimpleChatHost(group);
         var panel = new ActivityOverflowView { Host = host, Group = group, FillsHost = true, ShowsClose = true, Width = 360 };
         var win = new Window { Content = panel, Width = 384, Height = 640, ShowActivated = true, ShowInTaskbar = false, Title = "UI v13 member list & header check" };
         win.Show();
@@ -1798,11 +1798,11 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => panel.MemberDetailPopup.IsOpen && ReferenceEquals(panel.MemberDetailPopup.Member, memberA),
                 "open member detail popup from the avatar");
             var detail = panel.MemberDetailPopup.DetailContent!;
-            var editBtn = (Button)detail.FindName("EditFriendButton");
             var removeBtn = (Button)detail.FindName("RemoveFromGroupButton");
-            Assert(editBtn.IsVisible && removeBtn.IsVisible, "EditFriendButton or RemoveFromGroupButton not visible in group member detail");
+            Assert(detail.FindName("EditFriendButton") is null && removeBtn.IsVisible, "group member details should only offer group removal");
+            Assert(!removeBtn.IsKeyboardFocused, "opening the card focused the removal action");
 
-            // Verify hover-only border on Edit & Remove buttons (resting/mouse-focus has transparent Face border and collapsed FocusBorder).
+            // Verify hover-only border on the Remove button (resting/mouse-focus has transparent Face border and collapsed FocusBorder).
             static object? SetterResourceKey(object? value) => value switch
             {
                 DynamicResourceExtension ext => ext.ResourceKey,
@@ -1825,7 +1825,6 @@ internal static partial class ConversationBranchChecks
                 Assert(hasHoverBorderTrigger && button.FindResource(expectedHoverBrushKey) is SolidColorBrush { Color.A: > 0 },
                     $"{button.Name} missing IsMouseOver border highlight trigger for {expectedHoverBrushKey}");
             }
-            AssertHoverOnlyBorderButton(editBtn, "Brush.Accent");
             AssertHoverOnlyBorderButton(removeBtn, "Brush.Danger");
 
             // Verify RemoveFromGroupButton is trash icon only, preserves accessible name/tooltip & original error/success feedback.
@@ -1841,17 +1840,13 @@ internal static partial class ConversationBranchChecks
                 "RemoveFromGroupButton lost in-place error feedback");
             Assert(panel.MemberDetailPopup.IsOpen, "failed removal unexpectedly closed member detail popup");
 
-            // Keyboard navigation activates FocusBorder cleanly on both Edit and Remove buttons.
             FocusCue.Current.SetValue(FocusCue.IsKeyboardNavigationProperty, true);
-            foreach (var btn in new[] { editBtn, removeBtn })
-            {
-                Keyboard.Focus(btn);
-                Phase1MainWindowFixture.Drain();
-                var focusBorder = (Border)btn.Template.FindName("FocusBorder", btn);
-                Assert(btn.IsEnabled && btn.IsKeyboardFocused && focusBorder.Visibility == Visibility.Visible
-                    && Equals(focusBorder.BorderBrush, btn.FindResource("Brush.FocusRing")),
-                    $"{btn.Name} lost keyboard navigation FocusBorder (enabled={btn.IsEnabled}, focused={btn.IsKeyboardFocused}, vis={focusBorder.Visibility}, border={focusBorder.BorderBrush})");
-            }
+            Keyboard.Focus(removeBtn);
+            Phase1MainWindowFixture.Drain();
+            var focusBorder = (Border)removeBtn.Template.FindName("FocusBorder", removeBtn);
+            Assert(removeBtn.IsEnabled && removeBtn.IsKeyboardFocused && focusBorder.Visibility == Visibility.Visible
+                && Equals(focusBorder.BorderBrush, removeBtn.FindResource("Brush.FocusRing")),
+                "Remove button lost keyboard navigation focus border");
             FocusCue.Current.SetValue(FocusCue.IsKeyboardNavigationProperty, false);
             Phase1MainWindowFixture.Drain();
             Phase1MainWindowFixture.SaveElement(panel.MemberDetailPopup.ContentElement!, output, "ui-v13-member-detail-header.png");
@@ -1859,15 +1854,6 @@ internal static partial class ConversationBranchChecks
             // Re-invoking the same avatar toggles the popup closed.
             Invoke(whoA);
             WaitFor(() => !panel.MemberDetailPopup.IsOpen, "re-invoking avatar did not toggle member detail popup closed");
-
-            // Verify EditFriendButton command wiring works via the same header button.
-            Invoke(whoA);
-            WaitFor(() => panel.MemberDetailPopup.IsOpen && ReferenceEquals(panel.MemberDetailPopup.Member, memberA),
-                "re-open member detail popup for edit command check");
-            var editBtn2 = (Button)panel.MemberDetailPopup.DetailContent!.FindName("EditFriendButton");
-            Invoke(editBtn2);
-            WaitFor(() => editInvocations == 1 && !panel.MemberDetailPopup.IsOpen,
-                "EditFriendButton did not invoke host editor command and close popup");
 
             // 3. Online -> Offline transitions: A expires (失联), B connector goes stale (没连上) -> Idle disappears, Abnormal becomes 4.
             memberA.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
@@ -3158,15 +3144,6 @@ internal static partial class ConversationBranchChecks
             win.Close();
             SetHoverCursorPos(origin.X, origin.Y);
         }
-    }
-
-    private sealed class V13ChatHost(GroupViewModel selectedGroup, Action onEdit) : IChatHost
-    {
-        public GroupViewModel? SelectedGroup => selectedGroup;
-        public bool IsTilesVisible => true;
-        public bool ShowsTilesToggle => false;
-        public void ToggleTiles() { }
-        public ICommand OpenContextFriendEditorCommand { get; } = new HarnessHub.Client.Mvvm.RelayCommand(_ => onEdit());
     }
 
     private sealed class SimpleChatHost(GroupViewModel selectedGroup) : IChatHost

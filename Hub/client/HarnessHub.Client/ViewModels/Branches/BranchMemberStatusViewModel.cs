@@ -244,7 +244,7 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
         && (IsBase || HasCapability(ReceiverCapabilityKeys.BranchSessions));
 
     /// <summary>
-    /// Availability reason for the avatar context menu's "重试恢复" action in the shown branch.
+    /// Availability of the resume fallback when a fresh restart is blocked on the viewed branch.
     /// In Failed state it stays clickable whenever the receiver is online and not actively running a turn,
     /// so stale/missing branch activity snapshots never trap a failed friend behind a disabled menu item.
     /// </summary>
@@ -290,7 +290,7 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 头像菜单 “重开原生会话（仅此好友·当前分支）” on an extra branch (branch-sessions.md §5.1): why a fresh request for this
+    /// 头像菜单 “重开原生会话” on an extra branch (branch-sessions.md §5.1): why a fresh request for this
     /// branch's own session cannot be sent now, or null when it can. A session closed by idle / Hub restart can be reopened;
     /// one that was never opened cannot (sending opens it, BS-4). Base rows are judged by the workspace panel instead.
     /// </summary>

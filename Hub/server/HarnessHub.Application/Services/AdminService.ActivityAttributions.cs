@@ -25,10 +25,9 @@ public sealed partial class AdminService
 
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         LoadLiveProject(session, projectId);
-        RequireBranch(session, projectId, branchId);
+        var branch = RequireBranch(session, projectId, branchId);
         var resolver = new ActivitySourceResolver(session, projectId, branchId);
-        var members = session.QueryNoTracking<ProjectMember>().Where(row => row.ProjectId == projectId &&
-            (row.ScopeBranchId == null || row.ScopeBranchId == branchId)).ToDictionary(row => row.MembershipId);
+        var members = BranchScope.Members(session.QueryNoTracking<ProjectMember>(), branch).ToDictionary(row => row.MembershipId);
         var turns = new List<ActivityTurnAttribution>();
         foreach (var reference in query.Turns.Distinct())
         {

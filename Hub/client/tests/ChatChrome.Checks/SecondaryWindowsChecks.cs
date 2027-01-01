@@ -201,6 +201,7 @@ internal static class SecondaryWindowsChecks
             var launch = FindDescendants<Button>(host).Single(b => b.Name == "AddAction");
             OpenCard(launch);
             var view = host.CreateGroupSurface!;
+            PopupMotionChecks.WaitForRest(view, view.Card);
             Assert(shell.CreateGroup.Choices.Count == 6 && shell.CreateGroup.SelectedCount == 6,
                 $"opening from the rail should preselect the available receivers ({shell.CreateGroup.Choices.Count}, {shell.CreateGroup.Error})");
             shell.CreateGroup.Name = "桌面端改版";
@@ -279,6 +280,7 @@ internal static class SecondaryWindowsChecks
             };
             shell.CreateGroup.SetOutsideRootConfirmation(confirmation);
             Drain();
+            PopupMotionChecks.WaitForRest(view.ConfirmPanel, view.ConfirmDialog);
             Assert(view.ConfirmPanel.IsVisible && view.ConfirmCreate.IsEnabled && !view.CreateSubmitButton.IsEnabled,
                 "a separate confirmation must be required for outside-root paths");
             Save(host, screenshots, "create-group-confirm.png");
@@ -320,7 +322,7 @@ internal static class SecondaryWindowsChecks
         }
     }
 
-    internal static void CheckFriendsDialog(string? screenshots, bool popup = false)
+    internal static void CheckFriendsDialog(string? screenshots, bool popup = false, bool measureEntrance = false)
     {
         var now = DateTimeOffset.UtcNow;
         var team = Guid.NewGuid();
@@ -447,7 +449,7 @@ internal static class SecondaryWindowsChecks
             new AvatarStore(Path.GetTempPath()));
         if (popup)
         {
-            CheckPopupHost(shell, screenshots, delayed, requested.Task);
+            CheckPopupHost(shell, screenshots, delayed, requested.Task, measureEntrance);
             return;
         }
         var view = new FriendsDialog();
@@ -590,7 +592,7 @@ internal static class SecondaryWindowsChecks
     }
 
     private static void CheckPopupHost(MainWindowViewModel shell, string? screenshots,
-        TaskCompletionSource<ReceiverModelSettingsView> delayed, Task<Guid> requested)
+        TaskCompletionSource<ReceiverModelSettingsView> delayed, Task<Guid> requested, bool measureEntrance)
     {
         var previousStore = ShellLayoutStore.Shared;
         var layout = Directory.CreateTempSubdirectory("friends-layout-");
@@ -621,9 +623,15 @@ internal static class SecondaryWindowsChecks
         {
             Drain();
             var launch = FindDescendants<Button>(main).Single(b => b.Name == "DiscoverAction");
+            if (measureEntrance)
+            {
+                PopupMotionChecks.MeasureFriends(main, () => Click(launch), () => PressKey(Key.Escape));
+                return;
+            }
             Click(launch);
             Until(() => shell.IsEditFriendOpen && shell.FriendModelSettings.HasModels);
             var popup = main.FriendSurface!;
+            PopupMotionChecks.WaitForRest(popup, popup.Card);
             var directory = popup.DirectoryView;
             var editor = popup.Editor;
             Assert(directory.IsVisible && editor.IsVisible && main.IsAncestorOf(popup)
@@ -664,6 +672,7 @@ internal static class SecondaryWindowsChecks
                 && add.AddButton.IsVisible && add.AddButton.IsDefault && add.AddButton.Command == shell.AddFriend.SubmitCommand
                 && add.AddButton.Content is HubIcon { Kind: "Check" } && !add.IssueButton.IsVisible,
                 "manual add must appear over the directory");
+            PopupMotionChecks.WaitForRest(add, add.Card);
             Save(main, screenshots, "friends-add.png");
             Until(() => add.RoleBox.Items.Count >= 6);
             CheckRolePicker(add.RoleBox, "friend-add-role-joined.png");
@@ -682,6 +691,7 @@ internal static class SecondaryWindowsChecks
             Assert(add.CredentialNameBox.IsVisible && !add.FriendNameBox.IsVisible && add.IssueButton.IsVisible
                 && add.IssueButton.IsDefault && add.IssueButton.Command == shell.Discover.IssueCommand && !add.AddButton.IsVisible,
                 "credential editor not isolated");
+            PopupMotionChecks.WaitForRest(add, add.Card);
             void CheckActions(Button primary, Button close, FrameworkElement surface, string screenshot)
             {
                 Assert(primary.Content is HubIcon { Kind: "Check" } && close.Content is HubIcon { Kind: "Close" }
@@ -714,6 +724,8 @@ internal static class SecondaryWindowsChecks
                 Drain();
                 Assert(add.Surface.Background != light && add.Surface.Background == main.FindResource("Brush.Surface.Card"),
                     "open credential popup did not follow the global theme");
+                Assert(popup.Card.RenderTransform.Value.IsIdentity && popup.Card.Opacity == 1,
+                    "a palette change replayed the open directory entrance");
                 Save(main, screenshots, "friends-credential-dark.png");
                 shell.Settings.Theme = ThemeChoice.Light;
                 Drain();
@@ -728,7 +740,7 @@ internal static class SecondaryWindowsChecks
             history.ScrollToBottom();
             Drain();
             Assert(history.VerticalOffset > 0 && Math.Abs(list.TranslatePoint(default, main).Y - before) < 1,
-                "history scrolled the directory");
+                $"history scrolled the directory (offset={history.VerticalOffset}, before={before}, now={list.TranslatePoint(default, main).Y})");
             Save(main, screenshots, "friends-history.png");
             Toggle(directory.History);
             var row = FindDescendants<Grid>(list).First(g => g.Name == "RowArea");
@@ -781,6 +793,7 @@ internal static class SecondaryWindowsChecks
                 && pair.DataContext is ReceiverPairingViewModel { HasIssuedToken: false } && pair.IssueTokenButton.IsEnabled,
                 "the friend editor should open its own pairing popup without issuing a token");
             var pairing = (ReceiverPairingViewModel)pair.DataContext;
+            PopupMotionChecks.WaitForRest(popup.PairingLayer, popup.PairingDialog);
             CheckActions(pair.IssueTokenButton, pair.CloseButton, popup.PairingSurface, "friends-pairing.png");
             Click(pair.IssueTokenButton);
             Until(() => pairing.HasIssuedToken && !pairing.IsBusy && pair.CopyTokenButton.IsEnabled);
@@ -828,6 +841,7 @@ internal static class SecondaryWindowsChecks
             Assert(main.CreateGroupSurface is null && popup.IsEnabled && name.Text == "测试草稿", "closing new conversation discarded the underlying friend draft");
             Click(FindDescendants<Button>(list).First(b => b.Name == "SelectFriend" && b.DataContext == list.Items[0]));
             Assert(popup.Discard.IsVisible && name.Text == "测试草稿", "row switch lost unsaved profile");
+            PopupMotionChecks.WaitForRest(popup.Discard, popup.DiscardDialog);
             PressKey(Key.Escape);
             Assert(!popup.Discard.IsVisible && name.Text == "测试草稿", "Esc did not preserve unsaved edits");
             name.Text = "哈基米";
@@ -851,6 +865,7 @@ internal static class SecondaryWindowsChecks
             Phase1MainWindowFixture.SaveElement((FrameworkElement)modelDrop.Child, screenshots, "friends-popup-models.png");
             modelPicker.IsDropDownOpen = false;
             Click((Button)editor.FindName("ExpandPromptButton"));
+            PopupMotionChecks.WaitForRest(editor.PromptSheet, editor.PromptSheet);
             Assert(shell.EditFriend.IsExtraPromptExpanded && !popup.DirectoryMove.IsHitTestVisible,
                 "expanded prompt should block dragging from the directory");
             CheckActions(editor.ApplyPromptButton, editor.CancelPromptButton, editor.PromptSheet, "friends-prompt.png");
@@ -1187,7 +1202,7 @@ internal static class SecondaryWindowsChecks
             Assert(status.IsVisible && status.TextWrapping == TextWrapping.NoWrap &&
                 status.Text == member.RuntimeCard.StatusLine && status.Text == Loc.T("Member.0222"),
                 "friend details did not use the single canonical connected/standby status");
-            var edit = (Button)view.FindName("EditFriendButton");
+            Assert(view.FindName("EditFriendButton") is null, "member details exposed a profile editor");
             void AssertHeaderGeometry()
             {
                 Rect Box(FrameworkElement element) => new(element.TranslatePoint(new Point(), view), element.RenderSize);
@@ -1195,14 +1210,11 @@ internal static class SecondaryWindowsChecks
                 var identity = Box((StackPanel)view.FindName("MemberNameStatusGroup"));
                 var name = Box((TextBlock)view.FindName("MemberNameText"));
                 var state = Box(status);
-                var action = Box(edit);
                 Assert(Math.Abs(avatar.Width - 56) <= 0.5 && Math.Abs(avatar.Height - 56) <= 0.5,
                     $"avatar size expected 56x56 ({avatar})");
-                Assert(identity.Left >= avatar.Right + 8 && identity.Right <= action.Left + 0.5
-                    && state.Right <= action.Left + 0.5 && state.Top >= name.Bottom - 0.5,
-                    $"name/status group overlaps avatar or edit action (group={identity}, avatar={avatar}, edit={action})");
-                Assert(action.Top >= 0 && action.Bottom <= 92 && action.Left > view.ActualWidth * 0.6,
-                    $"MemberDetail EditFriendButton geometry violated ({action}, width={view.ActualWidth:0.#})");
+                Assert(identity.Left >= avatar.Right + 8 && identity.Right <= view.ActualWidth
+                    && state.Right <= identity.Right + 0.5 && state.Top >= name.Bottom - 0.5,
+                    $"name/status group overlaps avatar or extends outside card (group={identity}, avatar={avatar})");
             }
             AssertHeaderGeometry();
             var summary = (FrameworkElement)view.FindName("SummaryStatsCard");
@@ -1228,8 +1240,8 @@ internal static class SecondaryWindowsChecks
             Drain();
             Save(host, screenshots, "member-detail-narrow.png");
             AssertHeaderGeometry();
-            Assert(status.IsVisible && status.Text == member.CompactStatusLine && edit.IsVisible,
-                "narrow friend details lost access to status or Edit");
+            Assert(status.IsVisible && status.Text == member.CompactStatusLine,
+                "narrow friend details lost access to status");
 
         }
         finally

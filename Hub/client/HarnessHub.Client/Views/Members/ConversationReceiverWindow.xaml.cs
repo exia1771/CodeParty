@@ -28,7 +28,6 @@ public partial class ConversationReceiverWindow : Window
         else WindowStartupLocation = WindowStartupLocation.CenterScreen;
         this.model = model;
         DataContext = model;
-        model.PickDirectoryRequested += OnPickDirectoryRequested;
         Loaded += (_, _) => _ = model.LoadAsync();
     }
 
@@ -50,19 +49,10 @@ public partial class ConversationReceiverWindow : Window
         window.Closed += (_, _) =>
         {
             if (Windows.TryGetValue(key, out var current) && ReferenceEquals(current, window)) Windows.Remove(key);
-            model.PickDirectoryRequested -= window.OnPickDirectoryRequested;
             model.Dispose();
         };
         window.Show();
         OwnedWindowFocus.ActivateAndFocus(window, owner);
-    }
-
-    private void OnPickDirectoryRequested(ConversationReceiverPickerViewModel picker)
-    {
-        if (picker.SelectedConnectorOption is not { } option) return;
-        var picked = PickConnectorDirectory(this, picker.Gateway, option, picker.ConversationMember, picker.SelectedWorkspacePath);
-        if (!string.IsNullOrWhiteSpace(picked))
-            _ = picker.ApplyPickedDirectoryAsync(picked);
     }
 
     internal static string? PickConnectorDirectory(

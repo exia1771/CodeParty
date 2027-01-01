@@ -101,7 +101,7 @@
                             <StackPanel>
                                 <DockPanel>
                                     <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="{loc:T Member.0495}" FontSize="12"
-                                            Margin="0,-4,-8,0" Command="{Binding DataContext.OpenEditFriendCommand, ElementName=Root}"
+                                            Margin="0,-4,-8,0" Command="{Binding DataContext.OpenFriendsCommand, ElementName=Root}"
                                             AutomationProperties.Name="{loc:T Shell.0124}" />
                                     <TextBlock Text="{loc:T Member.0496}" Style="{StaticResource Text.Section}" VerticalAlignment="Center" />
                                 </DockPanel>
@@ -229,17 +229,6 @@
                                            TextWrapping="Wrap" Margin="0,6,0,0" Foreground="{DynamicResource Brush.Danger}"
                                            Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
                             </StackPanel>
-                        </Border>
-
-                        <!-- 危险操作：和右键“删除好友”相同，确认后归档 -->
-                        <Border Style="{StaticResource ProfileCard}">
-                            <DockPanel>
-                                <Button DockPanel.Dock="Right" Style="{StaticResource DangerGhostButton}" Content="{loc:T Shell.0092}" VerticalAlignment="Center"
-                                        Command="{Binding DataContext.DeleteFriendCommand, ElementName=Root}"
-                                        AutomationProperties.Name="{loc:F Member.0516, Path=Name}" />
-                                <TextBlock Text="{loc:T Member.0517}"
-                                           Style="{StaticResource Text.Caption}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0" />
-                            </DockPanel>
                         </Border>
                     </StackPanel>
                 </ScrollViewer>

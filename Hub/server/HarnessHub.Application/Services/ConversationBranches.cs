@@ -108,7 +108,7 @@ internal static class ConversationBranches
 
     /// <summary>
     /// Validates atomic side-question start metadata (conversation-branches.md §5).
-    /// Returns the locked group recipient (null for direct conversations).
+    /// Returns the locked recipient (null for the default direct friend).
     /// </summary>
     public static Guid? ValidateSideQuestionStart(
         IDataSession session,
@@ -128,9 +128,7 @@ internal static class ConversationBranches
         {
             if (project.DirectAgentId is not { } directAgent)
                 throw Fail.InvalidTransition("The direct conversation has no target friend.");
-            if (sideQuestion.RecipientAgentId is { } requested && requested != directAgent)
-                throw Fail.Validation("旁问只能发给当前私聊好友。", "side_question.recipient_agent_id");
-            targetAgentId = directAgent;
+            targetAgentId = sideQuestion.RecipientAgentId ?? directAgent;
         }
         else
         {
@@ -139,8 +137,9 @@ internal static class ConversationBranches
             targetAgentId = recipient;
         }
 
+        var defaultDirect = project.IsDirect && targetAgentId == project.DirectAgentId;
         if (!checkExistence)
-            return project.IsDirect ? null : targetAgentId;
+            return defaultDirect ? null : targetAgentId;
 
         var sourceBranchExists = session.QueryNoTracking<ConversationBranch>().Any(branch =>
             branch.ProjectId == project.Id && branch.BranchId == sideQuestion.SourceBranchId && branch.DeletedAt == null);
@@ -157,27 +156,19 @@ internal static class ConversationBranches
 
         var member = session.QueryNoTracking<ProjectMember>()
             .SingleOrDefault(item => item.ProjectId == project.Id && item.AgentId == targetAgentId);
+        if (project.IsDirect && !defaultDirect && member?.ScopeBranchId is null)
+            throw Fail.Validation("旁问只能发给当前私聊好友。", "side_question.recipient_agent_id");
         if (member is null)
             throw Fail.Validation("The target agent is not a member of this project.", "side_question.recipient_agent_id");
 
-        if (member.ScopeBranchId is { } scopeBranchId)
-            throw new BusinessException(
-                BusinessErrorCodes.UnsupportedCapability,
-                "分支专属好友暂不支持在独立旁问分支中接收消息。",
-                new Dictionary<string, object?>
-                {
-                    ["field"] = "side_question.recipient_agent_id",
-                    ["agent_id"] = targetAgentId,
-                    ["membership_id"] = member.MembershipId,
-                    ["scope_branch_id"] = scopeBranchId,
-                    ["reason"] = "branch_scoped_member"
-                });
+        if (member.ScopeBranchId is { } scopeBranchId && scopeBranchId != sideQuestion.SourceBranchId)
+            throw Fail.NotFound("Member");
 
         var agent = session.QueryNoTracking<Agent>().SingleOrDefault(item => item.Id == targetAgentId);
         if (agent is null || agent.Archived)
             throw Fail.Validation("The target agent is archived or missing.", "side_question.recipient_agent_id");
 
-        return project.IsDirect ? null : targetAgentId;
+        return defaultDirect ? null : targetAgentId;
     }
 
     // Imported messages can be visible without a branch row, but a side question needs a navigable source.

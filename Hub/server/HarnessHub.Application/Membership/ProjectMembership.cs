@@ -3,6 +3,7 @@ using HarnessHub.Application.Commands;
 using HarnessHub.Application.Errors;
 using HarnessHub.Application.Mapping;
 using HarnessHub.Application.Roles;
+using HarnessHub.Application.Services;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Domain;
 
@@ -31,7 +32,7 @@ internal static class ProjectMembership
             return false;
         }
 
-        if (branchId is { } scopedBranch && member.ScopeBranchId is { } cloneBranch && cloneBranch != scopedBranch)
+        if (branchId is { } scopedBranch && !BranchScope.Includes(session, member, scopedBranch))
         {
             return false;
         }
@@ -70,7 +71,7 @@ internal static class ProjectMembership
             throw Fail.Validation("The target agent is not a member of this project.", field);
         }
 
-        if (branchId is { } scopedBranch && member.ScopeBranchId is { } cloneBranch && cloneBranch != scopedBranch)
+        if (branchId is { } scopedBranch && !BranchScope.Includes(session, member, scopedBranch))
         {
             throw Fail.NotFound("Member");
         }

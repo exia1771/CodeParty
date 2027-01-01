@@ -29,7 +29,7 @@ internal static class BranchSessions
     public static IRouteSession? Find(IDataSession session, ProjectMember member, Project project, Guid? branchId)
     {
         if (branchId is null || branchId == BaseBranch(member, project)) return member;
-        if (member.ScopeBranchId is not null) return null;
+        if (!BranchScope.Includes(session, member, branchId.Value, project)) return null;
         return session.Query<BranchSession>().SingleOrDefault(item => item.ProjectId == member.ProjectId &&
             item.MembershipId == member.MembershipId && item.BranchId == branchId);
     }
@@ -52,7 +52,7 @@ internal static class BranchSessions
         (route as ProjectMember)?.ScopeBranchId ?? route.SessionBranchId ?? primaryBranchId;
 
     public static bool CanDeliver(IDataSession session, ProjectMember member, Project project, Guid branchId) =>
-        branchId == BaseBranch(member, project) || (member.ScopeBranchId is null && Supports(session, member));
+        branchId == BaseBranch(member, project) || (BranchScope.Includes(session, member, branchId, project) && Supports(session, member));
 
     /// <summary>§2: the selected receiver's latest report declares branch_sessions (and the two capabilities it needs).</summary>
     public static bool Supports(IDataSession session, ProjectMember member)

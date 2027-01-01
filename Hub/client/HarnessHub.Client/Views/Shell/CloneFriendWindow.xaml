@@ -103,7 +103,7 @@
     </shell:PopupSurface.Resources>
 
     <Canvas x:Name="Workspace" Margin="10,38,10,10">
-        <Grid x:Name="Card" Width="1020" Height="576" Background="Transparent" behaviors:Motion.RevealOffsetY="8">
+        <Grid x:Name="Card" Width="1020" Height="576" Background="Transparent">
             <Border CornerRadius="22" Background="{DynamicResource Brush.Surface.Card}" Effect="{DynamicResource Effect.Floating}" />
             <Grid x:Name="Panes" SizeChanged="OnPaneSizeChanged">
                 <Grid.ColumnDefinitions>
@@ -302,7 +302,7 @@
                     </ScrollViewer>
                 </DockPanel>
 
-                <DockPanel x:Name="PromptSheet" Grid.Column="1" Visibility="Collapsed" Background="{DynamicResource Brush.Surface.Card}"
+                <DockPanel x:Name="PromptSheet" behaviors:Motion.PopOnShow="True" Grid.Column="1" Visibility="Collapsed" Background="{DynamicResource Brush.Surface.Card}"
                            KeyboardNavigation.TabNavigation="Cycle">
                     <Border DockPanel.Dock="Top" Style="{StaticResource Friends.Header}">
                         <DockPanel VerticalAlignment="Center">

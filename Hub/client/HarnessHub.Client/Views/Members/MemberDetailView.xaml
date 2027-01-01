@@ -19,51 +19,15 @@
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
-        <Style x:Key="ProfileIconActionButton" TargetType="Button" BasedOn="{StaticResource IconButton}">
+        <Style x:Key="ProfileDangerIconActionButton" TargetType="Button" BasedOn="{StaticResource IconButton}">
             <Setter Property="Width" Value="32" />
             <Setter Property="Height" Value="32" />
             <Setter Property="Padding" Value="0" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Grid>
-                            <Border x:Name="Face" CornerRadius="8" Background="{TemplateBinding Background}"
-                                    BorderBrush="Transparent" BorderThickness="1" SnapsToDevicePixels="True">
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <Border x:Name="FocusBorder" CornerRadius="8" Background="Transparent"
-                                    BorderBrush="Transparent" BorderThickness="1.5" IsHitTestVisible="False"
-                                    Visibility="{Binding IsKeyboardNavigation, Source={x:Static behaviors:FocusCue.Current}, Converter={StaticResource VisibleWhen}}" />
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
-                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
-                            </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="FocusBorder" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Opacity" Value="0.4" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <Style x:Key="ProfileDangerIconActionButton" TargetType="Button" BasedOn="{StaticResource ProfileIconActionButton}">
             <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -359,7 +323,7 @@
     <Border Style="{StaticResource Secondary.CanvasSurface}">
         <ScrollViewer Style="{StaticResource DialogScrollViewer}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="14,16,14,16">
-                <!-- 头部：无渐变横幅；头像 56px + 名字 + 状态 + 编辑好友图标 + 移出群垃圾桶图标 -->
+                <!-- 头部：无渐变横幅；头像 56px + 名字 + 状态 + 移出群垃圾桶图标 -->
                 <Grid Margin="4,0,0,14">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
@@ -388,21 +352,12 @@
                                    Visibility="{Binding DetailMember.CompactStatusLine, Converter={StaticResource VisibleWhen}}" />
                     </StackPanel>
 
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button x:Name="EditFriendButton" Style="{StaticResource ProfileIconActionButton}"
-                                Command="{Binding OpenContextFriendEditorCommand}" CommandParameter="{Binding DetailMember}"
-                                ToolTip="{loc:T Member.0525}" AutomationProperties.Name="{loc:T Shell.0124}"
-                                AutomationProperties.HelpText="{loc:T Member.0524}"
-                                Visibility="{Binding DetailMember.AgentId, Converter={StaticResource VisibleWhen}}">
-                            <controls:HubIcon Kind="Edit" Width="16" Height="16" />
-                        </Button>
-                        <Button x:Name="RemoveFromGroupButton" Style="{StaticResource ProfileDangerIconActionButton}" Margin="4,0,0,0"
-                                Command="{Binding RemoveFromGroupCommand}" CommandParameter="{Binding DetailMember}"
-                                ToolTip="{loc:T Member.0563}" AutomationProperties.Name="{loc:T Member.0562}"
-                                Visibility="{Binding CanRemoveDetailMember, Converter={StaticResource VisibleWhen}}">
-                            <controls:HubIcon Kind="Trash" Width="16" Height="16" />
-                        </Button>
-                    </StackPanel>
+                    <Button x:Name="RemoveFromGroupButton" Style="{StaticResource ProfileDangerIconActionButton}" Grid.Column="2" VerticalAlignment="Center"
+                            Command="{Binding RemoveFromGroupCommand}" CommandParameter="{Binding DetailMember}"
+                            ToolTip="{loc:T Member.0563}" AutomationProperties.Name="{loc:T Member.0562}"
+                            Visibility="{Binding CanRemoveDetailMember, Converter={StaticResource VisibleWhen}}">
+                        <controls:HubIcon Kind="Trash" Width="16" Height="16" />
+                    </Button>
                 </Grid>
 
                 <!-- 移除操作失败时的原位反馈 -->

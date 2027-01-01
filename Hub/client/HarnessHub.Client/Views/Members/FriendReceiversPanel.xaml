@@ -51,7 +51,7 @@
                     ToolTip="{loc:T Member.0518}" AutomationProperties.Name="{loc:T Member.0518}">
                 <controls:HubIcon Kind="Refresh" Width="17" Height="17" />
             </Button>
-            <TextBlock Text="{loc:T Member.0357}" FontSize="14" FontWeight="SemiBold"
+            <TextBlock Text="{loc:T Member.FriendReceivers}" FontSize="14" FontWeight="SemiBold"
                        Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
         </DockPanel>
         <Border x:Name="ContentCard" CornerRadius="14" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}">

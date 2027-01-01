@@ -464,7 +464,7 @@
         <Grid x:Name="ConfirmPanel" Background="{DynamicResource Brush.Scrim}" DataContext="{Binding CreateGroup}"
               KeyboardNavigation.TabNavigation="Cycle" Visibility="{Binding HasPendingOutsideRootConfirmation, Converter={StaticResource VisibleWhen}}"
               IsVisibleChanged="OnConfirmationChanged">
-            <Border MaxWidth="454" Margin="14,32,14,14" VerticalAlignment="Center" Padding="20" CornerRadius="17" Background="{DynamicResource Brush.Surface.Card}">
+            <Border x:Name="ConfirmDialog" MaxWidth="454" Margin="14,32,14,14" VerticalAlignment="Center" Padding="20" CornerRadius="17" Background="{DynamicResource Brush.Surface.Card}">
                 <DockPanel>
                     <TextBlock Text="{loc:T Shell.CreateGroup.Confirm}" DockPanel.Dock="Top" FontWeight="SemiBold" FontSize="16" Margin="0,0,0,9" />
                     <StackPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" Orientation="Horizontal" Margin="0,14,0,0">

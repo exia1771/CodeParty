@@ -356,7 +356,7 @@
 
     <Grid>
         <Canvas x:Name="Workspace" Margin="10,38,10,10">
-            <Grid x:Name="Card" Background="Transparent" Width="1020" Height="634" behaviors:Motion.RevealOffsetY="8">
+            <Grid x:Name="Card" Background="Transparent" Width="1020" Height="634">
                 <Border Background="{DynamicResource Brush.Surface.Card}" CornerRadius="22" Effect="{DynamicResource Effect.Floating}" />
                 <Grid x:Name="Panes" SizeChanged="OnPaneSizeChanged">
                     <Grid.ColumnDefinitions>

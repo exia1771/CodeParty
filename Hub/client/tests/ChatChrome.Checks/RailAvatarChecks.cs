@@ -1412,16 +1412,8 @@ internal static class RailAvatarChecks
         WithMenu(rail, friendEntry, menu =>
         {
             Assert(VisibleItemOrNull(menu, "编辑群信息") is null, "a friend entry offered 编辑群信息");
-            var edit = VisibleItem(menu, "编辑好友资料");
-            Assert(ReferenceEquals(edit.CommandParameter, friend), "friend entry passed the selected friend instead of the clicked friend");
-            Invoke(edit);
-            Assert(shell.IsEditFriendOpen && shell.EditFriend.AgentId == friend.AgentId, "right-clicking a friend edited another friend");
-            Assert(ReferenceEquals(shell.SelectedGroup, shown), "friend menu unexpectedly switched the active conversation");
-        });
-        shell.CloseEditFriendCommand.Execute(null);
-
-        WithMenu(rail, friendEntry, menu =>
-        {
+            Assert(VisibleItemOrNull(menu, "编辑好友资料") is null && VisibleItemOrNull(menu, "删除好友") is null,
+                "friend menu offered global profile management");
             var hide = VisibleItem(menu, "隐藏会话（保留历史）");
             Assert(ReferenceEquals(hide.CommandParameter, direct), "隐藏会话 did not target the friend's direct conversation");
             var detail = VisibleItem(menu, "查看详情");
@@ -1429,12 +1421,12 @@ internal static class RailAvatarChecks
             Assert(ReferenceEquals(shell.DetailMember, friend), "friend 查看详情 opened the wrong member");
         });
         shell.CloseMemberCommand.Execute(null);
-        CheckDetailEditButton(shell, friend, output);
+        CheckDetailHeader(shell, friend, output);
         CheckGroupDetailWindow(shell, other, output);
     }
 
-    /// <summary>The friend detail overlay must offer editing the displayed friend without switching the chat.</summary>
-    private static void CheckDetailEditButton(MainWindowViewModel shell, MemberViewModel friend, string? output)
+    /// <summary>The rail opens the read-only friend profile without switching the chat.</summary>
+    private static void CheckDetailHeader(MainWindowViewModel shell, MemberViewModel friend, string? output)
     {
         shell.SelectedGroup = shell.Groups.Single(group => group.IsDirect && group.DirectAgentId == friend.AgentId);
         var shown = shell.SelectedGroup;
@@ -1457,38 +1449,23 @@ internal static class RailAvatarChecks
         {
             Drain();
             Assert(detail.FindName("MemberBanner") is null, "friend detail card should no longer draw the top gradient banner");
-            var edit = Descendants<Button>(detail).Single(button => AutomationProperties.GetName(button) == "编辑好友资料");
-            Assert(edit.IsVisible, "friend detail overlay lost the edit button");
-            var editOrigin = edit.TranslatePoint(new Point(0, 0), detail);
-            Assert(editOrigin.Y >= 0 && editOrigin.Y + edit.ActualHeight <= 92,
-                $"detail edit icon button must sit inside the compact header strip (top={editOrigin.Y:0.#}, bottom={editOrigin.Y + edit.ActualHeight:0.#})");
-            Assert(editOrigin.X > detail.ActualWidth * 0.6,
-                $"detail edit button must sit on the right side of the header (x={editOrigin.X:0.#}, width={detail.ActualWidth:0.#})");
-            var editIcon = Descendants<HubIcon>(edit).SingleOrDefault(icon => string.Equals(icon.Kind, "Edit", StringComparison.OrdinalIgnoreCase));
-            Assert(editIcon is not null, "detail edit button must contain an Edit HubIcon");
-            Save(detail, output, "member-detail-edit.png");
+            Assert(detail.FindName("EditFriendButton") is null && !shell.IsEditFriendOpen,
+                "friend details exposed an edit shortcut");
+            Save(detail, output, "member-detail.png");
 
-            foreach (var (palette, file) in new[] { ("Dark", "member-detail-edit-dark.png"), ("HighContrast", "member-detail-edit-hc.png") })
+            foreach (var (palette, file) in new[] { ("Dark", "member-detail-dark.png"), ("HighContrast", "member-detail-hc.png") })
             {
                 var dict = new ResourceDictionary { Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{palette}.xaml") };
                 Application.Current.Resources.MergedDictionaries.Add(dict);
                 Drain();
-                var themedMuted = (Brush)Application.Current.FindResource("Brush.TextMuted");
-                Assert(Equals(edit.Foreground, themedMuted),
-                    $"detail edit icon button did not adapt theme foreground in {palette}");
                 Save(detail, output, file);
                 Application.Current.Resources.MergedDictionaries.Remove(dict);
                 Drain();
             }
 
-            var selectedBefore = shell.SelectedGroup;
-            ((IInvokeProvider)new ButtonAutomationPeer(edit).GetPattern(PatternInterface.Invoke)!).Invoke();
-            Drain();
-            Assert(shell.IsEditFriendOpen && shell.EditFriend.AgentId == friend.AgentId,
-                "detail edit button did not target the displayed friend");
-            Assert(ReferenceEquals(shell.SelectedGroup, selectedBefore), "detail edit button switched the active chat");
+            Assert(ReferenceEquals(shell.SelectedGroup, shown), "member details switched the active chat");
         }
-        finally { shell.CloseEditFriendCommand.Execute(null); shell.CloseMemberCommand.Execute(null); window.Close(); Drain(); }
+        finally { shell.CloseMemberCommand.Execute(null); window.Close(); Drain(); }
     }
 
     /// <summary>Right-clicking a row that is not selected leaves the selection (and the chat) alone.</summary>

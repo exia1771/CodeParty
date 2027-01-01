@@ -7,7 +7,7 @@
              x:Name="Root" Background="{DynamicResource Brush.Scrim}"
              KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle"
              Visibility="{Binding Discover.IsAdding, Converter={StaticResource VisibleWhen}}">
-    <Grid MaxWidth="432" VerticalAlignment="Center" Margin="18" DataContext="{Binding Discover}">
+    <Grid x:Name="Card" MaxWidth="432" VerticalAlignment="Center" Margin="18" DataContext="{Binding Discover}">
         <Border x:Name="Surface" CornerRadius="22" Background="{DynamicResource Brush.Surface.Card}" Effect="{DynamicResource Effect.Floating}" />
         <Border CornerRadius="22" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
             <DockPanel>

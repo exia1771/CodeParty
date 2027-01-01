@@ -6,7 +6,7 @@
              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
              Background="{DynamicResource Brush.Scrim}"
              KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
-    <Grid MaxWidth="432" VerticalAlignment="Center" Margin="18">
+    <Grid x:Name="Card" MaxWidth="432" VerticalAlignment="Center" Margin="18">
         <Border CornerRadius="22" Background="{DynamicResource Brush.Surface.Card}" Effect="{DynamicResource Effect.Floating}" />
         <Border CornerRadius="22" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
             <DockPanel>

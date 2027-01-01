@@ -940,13 +940,17 @@ internal static partial class ModelPickerWindowChecks
             {
                 var opened = chat.OpenModelPickerPopup(round % 2 == 0 ? member1 : member2)
                     ?? throw new InvalidOperationException($"model picker failed to open on round {round}");
+                Assert(Motion.IsReduced || chat.ModelPickerView!.PopupCard.Opacity < 1,
+                    $"model picker did not start its entrance on round {round}");
                 Drain();
                 var view = chat.ModelPickerView ?? throw new InvalidOperationException("model picker view missing");
                 var popupElement = chat.FindName("ModelPickerPopup") as Popup
                     ?? throw new InvalidOperationException("ModelPickerPopup element missing");
                 Assert(chat.IsModelPickerOpen && popupElement.IsOpen && ReferenceEquals(popupElement.Child, view),
                     "in-chat model popup did not open with its picker view");
+                if (round == 0) PopupMotionChecks.WaitForRest(view.PopupCard, view.PopupCard);
                 var same = chat.OpenModelPickerPopup(member3);
+                if (round == 0) Assert(view.PopupCard.Opacity == 1, "retarget replayed the model picker entrance");
                 Drain();
                 Assert(ReferenceEquals(chat.ModelPickerView, view) && ReferenceEquals(same, opened)
                     && ReferenceEquals(opened.SelectedMember?.Member, member3),
@@ -1874,11 +1878,15 @@ internal static partial class ModelPickerWindowChecks
                 "missing resize edges or enlarged picker minimum");
             var dpi = VisualTreeHelper.GetDpi(card);
             Rect Bounds() => new(card.PointToScreen(new Point()), card.PointToScreen(new Point(card.ActualWidth, card.ActualHeight)));
-            var original = Bounds();
+            // Start resizing immediately. The card may still be zooming, so compare the final
+            // opposite corner to its layout position in the unscaled popup host.
+            var original = new Rect(view.PointToScreen(new Point(card.Margin.Left, card.Margin.Top)),
+                view.PointToScreen(new Point(view.ActualWidth - card.Margin.Right, view.ActualHeight - card.Margin.Bottom)));
             var pointer = original.TopRight;
             edges.BeginResize("TopRight", pointer);
             edges.ResizeTo(pointer + new Vector(-48 * dpi.DpiScaleX, -60 * dpi.DpiScaleY));
             Drain();
+            PopupMotionChecks.WaitForRest(card, card);
             var grown = Bounds();
             Assert(host.IsOpen && store.ModelPickerSize is null && Math.Abs(grown.Left - original.Left) <= 1
                 && Math.Abs(grown.Bottom - original.Bottom) <= 1 && Math.Abs(card.ActualWidth - 792) <= 1
@@ -1928,6 +1936,7 @@ internal static partial class ModelPickerWindowChecks
                 Drain();
                 host.Open(hostWindow, group, anchor);
                 Drain();
+                PopupMotionChecks.WaitForRest(card, card);
                 Assert(host.IsOpen && card.ActualWidth <= hostWindow.ActualWidth && card.ActualHeight <= hostWindow.ActualHeight
                     && view.IsNarrow == (width < 620) && popup.PlacementRectangle.IsEmpty,
                     "card did not adapt to a resized host");

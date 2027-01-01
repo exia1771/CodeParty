@@ -30,7 +30,7 @@ using HarnessHub.Contracts.Telemetry;
 /// <summary>
 /// 全景 view-model math (session scopes, cache inside input, exact currencies, unknown / partial / stale / demo) plus the
 /// merged right panel (folder card and work view) plus the activity bar's all-member progress view. Member profile,
-/// invite and 重开原生会话（仅此好友·当前分支） remain reachable after retiring the separate member dock.
+/// invite and 重开原生会话 remain reachable after retiring the separate member dock.
 /// </summary>
 public static class OverviewRingChecks
 {
@@ -297,7 +297,7 @@ public static class OverviewRingChecks
             var card = (Border)panel.FindName("FolderBindingCard");
             Assert(panel.FindName("FolderNameText") is TextBox && panel.FindName("FolderPathText") is TextBlock, "the folder card lost its folder name or the path tooltip");
             Assert(!Descendants<ComboBox>(card).Any() && !Descendants<Expander>(card).Any()
-                && !Descendants<Button>(card).Any(button => button.IsVisible && AutomationProperties.GetName(button) == "重开原生会话（仅此好友·当前分支）")
+                && !Descendants<Button>(card).Any(button => button.IsVisible && AutomationProperties.GetName(button) == "重开原生会话")
                 // 2026-11-08 用户恢复群资源入口，群聊和私聊均显示；实际可用性仍由工作区门禁决定。
                 && Descendants<Button>(card).Any(button => button.IsVisible && AutomationProperties.GetName(button) == "更换文件夹…")
                 && Descendants<Button>(card).Any(button => button.IsVisible && AutomationProperties.GetName(button) == "隐藏工作区磁贴")
@@ -397,7 +397,7 @@ public static class OverviewRingChecks
         finally { window.Close(); }
     }
 
-    /// <summary>Right-click: 查看详情 and 重开原生会话（仅此好友·当前分支） through the existing workspace-session request.</summary>
+    /// <summary>Right-click: 查看详情 and 重开原生会话 through the existing workspace-session request.</summary>
     private static void CheckMemberSessionMenu(string? screenshots)
     {
         var ready = Friend("可重开", 10, 5, 0, 0, "USD", "0.01");

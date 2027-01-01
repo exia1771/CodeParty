@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
@@ -69,22 +70,21 @@ internal static class FriendConversationMenuChecks
             WithMenu(rail, friendEntry, menu =>
             {
                 Assert(VisibleItemOrNull(menu, "编辑群信息") is null, "friend entry offered group editing");
-                var edit = VisibleItem(menu, "编辑好友资料");
-                Assert(VisibleItemOrNull(menu, "删除好友") is { IsEnabled: true }, "friend entry lost 删除好友");
+                Assert(VisibleItemOrNull(menu, "编辑好友资料") is null, "friend entry offered global editing");
+                Assert(VisibleItemOrNull(menu, "删除好友") is null, "rail menu offered global deletion");
                 Assert(VisibleItemOrNull(menu, "置顶会话") is { IsEnabled: true }, "friend entry lost 置顶会话");
                 Assert(VisibleItemOrNull(menu, "隐藏会话（保留历史）") is { IsEnabled: true }, "friend entry lost 隐藏会话");
-                Assert(ReferenceEquals(edit.CommandParameter, friendB), "friend entry passed the selected friend instead of the clicked friend");
-                var peer = new MenuItemAutomationPeer(edit);
-                Assert(peer.GetName().Contains("编辑好友资料", StringComparison.Ordinal),
-                    "friend edit entry lost its accessible name");
-                ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)!).Invoke();
+                Assert(menu.Items.OfType<Control>().First(c => c.Visibility == Visibility.Visible) is MenuItem,
+                    "friend menu starts with a separator");
+                var detail = VisibleItem(menu, "查看详情");
+                ((IInvokeProvider)new MenuItemAutomationPeer(detail).GetPattern(PatternInterface.Invoke)!).Invoke();
                 Drain();
-                Assert(shell.IsEditFriendOpen && shell.EditFriend.AgentId == friendB.AgentId && shell.EditFriend.ExpectedVersion == 7,
-                    "right-clicking friend B edited selected friend A or used stale member data");
+                Assert(ReferenceEquals(shell.DetailMember, friendB) && !shell.IsEditFriendOpen,
+                    "right-clicking friend B opened the wrong details or edited the friend");
                 Assert(ReferenceEquals(shell.SelectedFriend, friendA) && ReferenceEquals(shell.SelectedGroup, selected),
-                    "editing a context row unexpectedly changed the active conversation or friend selection");
+                    "viewing a context row unexpectedly changed the active conversation or friend selection");
             });
-            shell.CloseEditFriendCommand.Execute(null);
+            shell.CloseMemberCommand.Execute(null);
 
             var staleFriendB = new MemberViewModel("固定旧资料乙", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
             {
@@ -107,6 +107,7 @@ internal static class FriendConversationMenuChecks
             CheckMemberMenu(shell, friendA, friendB);
         }
         finally { shell.Shutdown(); }
+        CheckActivityToggle();
         Console.WriteLine("PASS: dual-rail friend context menu (RailEntryMenu target binding, group/friend visibility, stale-profile resolve, invalid contexts) and member menu permissions");
     }
 
@@ -119,20 +120,94 @@ internal static class FriendConversationMenuChecks
         try
         {
             AppLocalization.Current.Apply(LanguageChoice.ZhCn);
+            var directMenu = new ContextMenu();
+            MemberMenu.Build(directMenu, Conversation(member, true), member);
+            Assert(VisibleItemOrNull(directMenu, "移出当前群聊") is null
+                && VisibleItemOrNull(directMenu, "全局删除好友") is null
+                && VisibleItemOrNull(directMenu, "删除好友") is null
+                && VisibleItemOrNull(directMenu, "编辑好友") is null
+                && VisibleItemOrNull(directMenu, "重开原生会话") is not null
+                && VisibleItemOrNull(directMenu, "重试恢复") is null,
+                "direct friend menu exposed removal or lost the single restart action");
+            foreach (var target in new MemberViewModel?[] { null, member })
+            {
+                Assert(!shell.DeleteFriendCommand.CanExecute(target), "delete command available outside Friends & discovery");
+                shell.DeleteFriendCommand.Execute(target);
+                Assert(!shell.IsDeleteConfirmOpen, "delete command used a friend outside Friends & discovery");
+            }
             var histMenu = new ContextMenu();
-            MemberMenu.Build(histMenu, group, historicalAuthor, host: shell);
+            MemberMenu.Build(histMenu, group, historicalAuthor);
             Assert(VisibleItemOrNull(histMenu, "移出当前群聊") is null
                 && VisibleItemOrNull(histMenu, "全局删除好友") is null,
                 "historical author menu exposed group removal or global delete");
 
             AppLocalization.Current.Apply(LanguageChoice.EnUs);
             var enMenu = new ContextMenu();
-            MemberMenu.Build(enMenu, group, member, host: shell);
+            MemberMenu.Build(enMenu, group, member);
             Assert(VisibleItemOrNull(enMenu, "Remove from this group") is not null
-                && VisibleItemOrNull(enMenu, "Delete Friend (Global)") is not null,
-                "English menu headers missing for group removal / global delete");
+                && VisibleItemOrNull(enMenu, "Delete Friend (Global)") is null
+                && VisibleItemOrNull(enMenu, "Delete Friend") is null
+                && VisibleItemOrNull(enMenu, "Edit friend") is null
+                && VisibleItemOrNull(enMenu, "Restart native session") is not null
+                && VisibleItemOrNull(enMenu, "Retry restore") is null,
+                "English group menu exposed global deletion or lost group removal / unified restart");
         }
         finally { AppLocalization.Current.Apply(originalChoice); }
+    }
+
+    private static void CheckActivityToggle()
+    {
+        using var fixture = Phase1MainWindowFixture.Open();
+        var chat = fixture.ChatView;
+        var panel = chat.MemberPanel!;
+        fixture.Shell.HideMembersTile();
+        fixture.Window.Activate();
+        var list = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList!;
+        static IEnumerable<Button> Buttons(DependencyObject parent)
+        {
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+            {
+                var child = VisualTreeHelper.GetChild(parent, i);
+                if (child is Button button) yield return button;
+                foreach (var nested in Buttons(child)) yield return nested;
+            }
+        }
+        Button Toggle(MemberViewModel member, bool expected)
+        {
+            var message = new MessageItemViewModel(member, "活动开关", DateTimeOffset.UtcNow) { MessageId = Guid.NewGuid() };
+            fixture.Group.AppendTimeline(message, message.CreatedAt);
+            Drain();
+            list.ScrollIntoView(message);
+            Drain();
+            var avatar = Buttons(list).First(b => b.Name == "Avatar" && b.IsVisible
+                && b.CommandParameter is MemberViewModel target && target.AgentId == member.AgentId);
+            var menu = avatar.ContextMenu!;
+            menu.PlacementTarget = avatar;
+            menu.IsOpen = true;
+            Drain();
+            var action = VisibleItem(menu, Loc.T("Chat.Activity.JumpToBubble"));
+            Assert(action.IsCheckable && action.IsChecked == expected, "activity toggle state does not match the viewed member");
+            var peer = new MenuItemAutomationPeer(action);
+            ((IToggleProvider)peer.GetPattern(PatternInterface.Toggle)!).Toggle();
+            menu.IsOpen = false;
+            Drain();
+            return avatar;
+        }
+        Toggle(fixture.Alice, false);
+        Assert(panel.IsMembersPageVisible && Buttons(panel).Any(b => b.Name == "OverflowWho"
+            && b.DataContext is ActivityRowViewModel row && row.Member == fixture.Alice && b.IsKeyboardFocused),
+            "opening activity did not focus the selected member");
+        Toggle(fixture.Bob, false);
+        Assert(panel.IsMembersPageVisible && Buttons(panel).Any(b => b.Name == "OverflowWho"
+            && b.DataContext is ActivityRowViewModel row && row.Member == fixture.Bob && b.IsKeyboardFocused),
+            "switching member closed the panel or focused the wrong row");
+        var anchor = Toggle(fixture.Bob, true);
+        Assert(!panel.IsVisible && anchor.IsKeyboardFocused, "closing activity did not restore the message avatar focus");
+        fixture.Shell.ShowMembersTile();
+        Drain();
+        Toggle(fixture.Alice, true);
+        Assert(!fixture.Shell.IsMembersTileVisible, "the menu lost the toolbar panel state");
+        Console.WriteLine("PASS: message avatar activity switch, member targeting, toolbar state and focus return");
     }
 
     private static MemberViewModel Friend(string name, int version) =>

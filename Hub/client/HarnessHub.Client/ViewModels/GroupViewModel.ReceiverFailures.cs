@@ -265,7 +265,7 @@ public sealed class WorkspaceFailureRow : ObservableObject
     public bool RequiresDirectorySelection => requiresDirectorySelection;
     public string ShortStatusText => shortStatusKey is not null ? Loc.T(shortStatusKey) : shortStatusText;
     public string ErrorSummary => errorText;
-    public string PrimaryActionLabel => CanChooseFolder || CanSwitchReceiver ? Loc.T("Chat.0799") : Loc.T("Chat.0790");
+    public string PrimaryActionLabel => CanChooseFolder || CanSwitchReceiver ? Loc.T("Chat.0799") : Overview.MemberSessionAction.Title;
     public string Title => Loc.F("Chat.0787", member.Name, errorText);
     public string Detail
     {
@@ -280,6 +280,8 @@ public sealed class WorkspaceFailureRow : ObservableObject
         }
     }
     public bool CanRetry => canRetry;
+    internal bool CanRetryBranch => HasReceiptFailure && RetryCommand.CanExecute(null)
+        && branchMember?.RetryFreshCommand.CanExecute(null) == true;
     public bool CanChooseFolder => canChooseFolder;
     public bool CanSwitchReceiver => canSwitchReceiver;
     public bool IsBusy { get => isBusy; private set { if (SetProperty(ref isBusy, value)) CommandManager.InvalidateRequerySuggested(); } }

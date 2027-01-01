@@ -40,7 +40,7 @@ public sealed partial class CommandService
                 EnsureParticipationRoute(context, projectId, command.MembershipId);
                 var member = context.Session.Query<ProjectMember>()
                     .Single(item => item.ProjectId == projectId && item.AgentId == agentId);
-                if (member.ScopeBranchId is { } memberBranch && memberBranch != ConversationBranches.Target(context, project))
+                if (!BranchScope.Includes(context.Session, member, ConversationBranches.Target(context, project), project))
                     throw Fail.NotFound("Member");
 
                 var title = CommandValidation.Text(command.Title, "title", 1, InteractionRules.MaxTitle);

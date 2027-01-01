@@ -76,6 +76,13 @@ public static class HubWindowChrome
         window.CommandBindings.Add(new CommandBinding(SystemCommands.RestoreWindowCommand,
             (_, _) => window.WindowState = WindowState.Normal));
         window.StateChanged += (_, _) => Fit(window);
+        // Follow the window lifetime, not Loaded on a template that can be rebuilt by a palette change.
+        window.IsVisibleChanged += (_, e) =>
+        {
+            if (e.NewValue is not true || Motion.IsReduced || window.WindowState == WindowState.Minimized) return;
+            window.ApplyTemplate();
+            if (window.Template?.FindName("WindowBody", window) is UIElement body) Motion.EnterWindowBody(body);
+        };
         window.SourceInitialized += (_, _) =>
         {
             Fit(window);

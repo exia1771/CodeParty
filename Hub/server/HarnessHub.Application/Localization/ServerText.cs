@@ -401,7 +401,6 @@ public static partial class ServerText
         ["请等当前接收端空闲后再切换。"] = "Wait until the current receiver is idle before switching.",
         ["该接入 Token 已配对到另一安装实例。请在好友资料生成新的 Token。"] = "This access token is already paired to another installation. Generate a new token in the friend's profile.",
         ["接收端还没有有效的租约，请重新连接。"] = "The receiver does not have an active lease yet; reconnect and try again.",
-        ["分支专属好友暂不支持在独立旁问分支中接收消息。"] = "Branch-scoped friends do not support receiving messages in a separate side-question branch.",
         ["创建旁问请直接随首条消息提交，不再创建空旁问分支。"] = "Start a side question with its first message instead of creating an empty side-question branch.",
         ["旁问只能发给选定的好友。"] = "A side question can only be sent to the selected friend.",
         ["旁问只能发给当前私聊好友。"] = "A side question in a direct conversation can only be sent to that friend.",

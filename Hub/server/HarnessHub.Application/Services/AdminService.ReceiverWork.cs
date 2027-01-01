@@ -185,12 +185,10 @@ public sealed partial class AdminService
         };
     }
 
-    private static void RequireBranch(IDataSession session, Guid projectId, Guid branchId)
-    {
-        if (!session.QueryNoTracking<ConversationBranch>()
-                .Any(item => item.ProjectId == projectId && item.BranchId == branchId && item.DeletedAt == null))
-            throw Fail.NotFound("Branch");
-    }
+    private static ConversationBranch RequireBranch(IDataSession session, Guid projectId, Guid branchId) =>
+        session.QueryNoTracking<ConversationBranch>()
+            .SingleOrDefault(item => item.ProjectId == projectId && item.BranchId == branchId && item.DeletedAt == null)
+            ?? throw Fail.NotFound("Branch");
 
     /// <summary>The session_key of each route's current receiver_work row per branch.</summary>
     private static Dictionary<(Guid MembershipId, Guid BranchId), string> CurrentSessionKeys(IDataSession session, Guid projectId,
@@ -233,7 +231,7 @@ public sealed partial class AdminService
                 .ToDictionary(item => item.MembershipId);
             result.primaryBranchId = session.QueryNoTracking<Project>().Where(item => item.Id == projectId)
                 .Select(item => item.ActiveBranchId).Single();
-            result.branches = session.QueryNoTracking<BranchSession>().Where(item => item.ProjectId == projectId &&
+            result.branches = BranchScope.Sessions(session, session.QueryNoTracking<BranchSession>()).Where(item => item.ProjectId == projectId &&
                     membershipList.Contains(item.MembershipId) && branchIds.Contains(item.BranchId))
                 .ToDictionary(item => (item.MembershipId, item.BranchId));
             var agentIds = result.members.Values.Select(item => item.AgentId).Distinct().ToArray();
@@ -256,7 +254,7 @@ public sealed partial class AdminService
             if (!members.TryGetValue(membershipId, out var member) || !agents.TryGetValue(member.AgentId, out var agent)) return false;
             IRouteSession? route = BranchSessions.BranchOf(member, primaryBranchId) == branchId
                 ? member
-                : member.ScopeBranchId is null ? branches.GetValueOrDefault((membershipId, branchId)) : null;
+                : branches.GetValueOrDefault((membershipId, branchId));
             if (route is null || !BranchSessions.IsOpen(route) || route.SessionGeneration != generation) return false;
             if (route is BranchSession extra && extra.ConnectorId != connectorId) return false;
             var report = reports.GetValueOrDefault(membershipId);

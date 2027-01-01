@@ -3722,7 +3722,9 @@ export class Connector {
     const activitySourceConfirmed = this.usageSync.activitySnapshots && typeof data.turnId === 'string' &&
       sample.nativeTurnId === data.turnId && sourceEventId !== null &&
       activitySourceFor(route, data.threadId, data.turnId) === sourceEventId;
-    const branchId = [source?.item?.payload?.branch_id, route.binding.scopeBranchId, route.binding.workspace?.branch_id]
+    // A clone's home scope stays fixed when it answers a side question on an extra route.
+    const branchId = [source?.item?.payload?.branch_id, route.extraBranch ? route.binding.workspace?.branch_id : null,
+      route.binding.scopeBranchId, route.binding.workspace?.branch_id]
       .find(id => UUID.test(id ?? '') && id !== '00000000-0000-0000-0000-000000000000') ?? null;
     const sourceMessageId = UUID.test(source?.item?.payload?.message_id ?? '')
       ? source.item.payload.message_id : UUID.test(route.sourceMessage?.message_id ?? '') ? route.sourceMessage.message_id : null;

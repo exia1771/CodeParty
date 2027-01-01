@@ -3,6 +3,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Threading;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
@@ -64,6 +65,7 @@ public partial class BranchForm : UserControl
     {
         this.submit = submit;
         InitializeComponent();
+        Motion.AttachDialog(this, Card);
         CancelButton.Click += (_, _) => Cancel();
         SubmitButton.Click += async (_, _) =>
         {
