@@ -194,7 +194,7 @@ public partial class GroupRailDetails : UserControl
         return menuItem;
     }
 
-    private Task<bool> Confirm(ConfirmRequest request) => ConfirmWindow.AskAsync(Window.GetWindow(this), request);
+    private Task<bool> Confirm(ConfirmRequest request) => BranchForm.AskDeleteAsync(Window.GetWindow(this), request);
 
     private void OnRailRenameShown(object sender, DependencyPropertyChangedEventArgs e)
     {

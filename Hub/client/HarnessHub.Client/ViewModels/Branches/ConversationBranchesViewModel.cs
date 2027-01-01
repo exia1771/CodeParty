@@ -1316,10 +1316,12 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     /// them one by one (each with the current revision and its own version). A failure stops there, stays in the window with
     /// what was already deleted and why the next one was not, and the rest stay selected.
     /// </summary>
-    private async Task DeleteAsync(IReadOnlyList<ConversationBranchItemViewModel> requested)
+    internal async Task DeleteAsync(IReadOnlyList<ConversationBranchItemViewModel> requested,
+        Func<ConfirmRequest, Task<bool>>? confirm = null)
     {
         var targets = requested.Where(CanDelete).ToList();
-        if (targets.Count == 0 || Confirm is not { } confirm) return;
+        confirm ??= Confirm;
+        if (targets.Count == 0 || confirm is null) return;
         var messages = targets.Sum(item => item.MessageCount);
         var names = string.Join("、", targets.Take(5).Select(item => $"「{item.Title}」")) + (targets.Count > 5 ? Loc.F("Branch.0107", targets.Count) : string.Empty);
         var request = new ConfirmRequest(

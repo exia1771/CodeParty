@@ -2,16 +2,18 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Input;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
+using HarnessHub.Client.Views.Shell;
 using HarnessHub.Contracts.Branches;
 
 namespace HarnessHub.Client.Views.Chat;
 
-public partial class BranchForm : UserControl
+public partial class BranchForm : PopupSurface
 {
     private readonly TaskCompletionSource<bool> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Func<string?, Task<string?>> submit;
@@ -78,6 +80,23 @@ public partial class BranchForm : UserControl
             // Preserve server-generated titles when the suggestion was left untouched.
             await SubmitAsync(value == initialPlaceholder ? null : value);
         };
+    }
+
+    // The manager embeds this form in its own layer. The rail hosts it directly over its window.
+    internal static async Task<bool> AskDeleteAsync(Window? owner, ConfirmRequest request)
+    {
+        if (owner is not { IsLoaded: true } || Find<BranchForm>(owner) is not null) return false;
+        var form = new BranchForm(request);
+        form.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key != Key.Escape) return;
+            args.Handled = true;
+            form.Cancel();
+        };
+        form.Closed += (_, _) => form.Cancel(force: true);
+        form.ShowSurface(owner);
+        try { return await form.ShowAsync(); }
+        finally { form.Close(); }
     }
 
     internal Task<bool> ShowAsync()

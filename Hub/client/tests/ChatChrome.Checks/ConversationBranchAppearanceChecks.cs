@@ -10,9 +10,11 @@ using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
+using HarnessHub.Client.Views;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Shell;
 using HarnessHub.Contracts.Branches;
+using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Telemetry;
 
@@ -23,6 +25,7 @@ internal static partial class ConversationBranchChecks
     public static void CheckSurfaceModes(string? screenshots)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckRailDelete(screenshots);
         using var hub = new BranchHub();
         hub.ScopeClone("木木", hub.Agent("阿澈"), hub.B1);
         var group = new GroupViewModel("Synthetic branch surfaces", "Synthetic data", [Colors.CadetBlue, Colors.SteelBlue], [],
@@ -108,6 +111,72 @@ internal static partial class ConversationBranchChecks
         {
             if (menu is not null) menu.IsOpen = false;
             window.Close();
+        }
+    }
+
+    private static void CheckRailDelete(string? screenshots)
+    {
+        using var hub = new BranchHub();
+        var directory = System.IO.Directory.CreateTempSubdirectory("branch-delete-");
+        var shell = new MainWindowViewModel(new WindowInfo(), WrapBranchQueries(hub, "会话删除检查", 0),
+            hub.Commands, hub.Admin, hub.Events, new AvatarStore(directory.FullName));
+        var main = new MainWindow(shell) { Width = 1180, Height = 740, ShowInTaskbar = false };
+        var present = ConfirmWindow.Present;
+        try
+        {
+            ConfirmWindow.Present = _ => throw new InvalidOperationException("rail opened a separate confirmation window");
+            main.Show();
+            main.Activate();
+            shell.IsRailExpanded = true;
+            var rail = (GroupRailDetails)main.FindName("RailDetails");
+            Grid? Target() => Descendants<Grid>(rail).FirstOrDefault(g => g.Name == "BranchRow" && g.IsVisible
+                && g.DataContext is ConversationBranchItemViewModel item && item.BranchId == hub.B2);
+            WaitFor(() => shell.SelectedGroup?.Branches?.IsListLoaded == true && Target() != null, "rail branch to delete");
+            var branches = shell.SelectedGroup!.Branches!;
+            var candidate = Row(branches, hub.B2);
+            var menu = Target()!.ContextMenu!;
+            menu.PlacementTarget = Target();
+            menu.IsOpen = true;
+            Drain();
+            menu.Items.OfType<MenuItem>().Single(item => item.Icon is HubIcon { Kind: "Trash" })
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            menu.IsOpen = false;
+            BranchForm Form()
+            {
+                WaitFor(() => PopupSurface.Find<BranchForm>(main) is { IsVisible: true } form
+                    && form.CancelButton.IsKeyboardFocused, "rail delete confirmation with safe initial focus");
+                return PopupSurface.Find<BranchForm>(main)!;
+            }
+            var form = Form();
+            Assert(form.SubmitIcon.Kind == "Trash" && !form.SubmitButton.IsDefault && !form.TitleEditor.IsVisible
+                && form.Description.Text.Contains($"「{candidate.Title}」")
+                && form.Description.Text.Contains($"{candidate.MessageCount} 条聊天记录")
+                && PopupSurface.Find<ConversationBranchesWindow>(main) is null && hub.DeleteCalls.Count == 0,
+                "single delete should use the manager's form without opening the manager or deleting early");
+            PopupMotionChecks.WaitForRest(form, form.Card);
+            Save(main, screenshots, "rail-delete.png");
+            form.CancelButton.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(form)!,
+                Environment.TickCount, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            WaitFor(() => !form.IsOpen, "cancel rail delete");
+            Assert(hub.DeleteCalls.Count == 0 && branches.Branches.Contains(candidate), "Escape deleted the branch");
+
+            Invoke(Descendants<Button>(Target()!).Single(button => button.Content is HubIcon { Kind: "Trash" }));
+            form = Form();
+            hub.DeleteFailure = new HarnessHubBusinessException(BusinessErrorCodes.StorageBusy, "busy");
+            Invoke(form.SubmitButton);
+            WaitFor(() => form.Validation.IsVisible && form.SubmitButton.IsEnabled, "inline delete error");
+            Assert(hub.DeleteCalls.Count == 0 && !string.IsNullOrEmpty(form.Validation.Text), "failed deletion lost its error");
+            hub.DeleteFailure = null;
+            Invoke(form.SubmitButton);
+            WaitFor(() => !form.IsOpen && !branches.Branches.Contains(candidate), "retry rail delete");
+            Assert(hub.DeleteCalls.Count == 1 && branches.Confirm is null, "duplicate delete or stale confirmation host");
+            Console.WriteLine("PASS: rail menu and trash share branch confirmation, Escape cancels, failure and retry stay in place");
+        }
+        finally
+        {
+            ConfirmWindow.Present = present;
+            main.Close();
+            directory.Delete(recursive: true);
         }
     }
 

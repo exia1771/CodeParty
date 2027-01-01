@@ -255,19 +255,14 @@ public sealed partial class MainWindowViewModel
             return Task.CompletedTask;
         });
 
-    /// <param name="confirm">
-    /// The popup confirmation for this window. The branch list only had one while its own window was open, so the rail's trash
-    /// did nothing (2026-11-10 Exia：“会话删除按钮无效，点了不会删”); the rail now lends its own when none is set.
-    /// </param>
+    /// <param name="confirm">Use the invoking rail's window for this request only.</param>
     public void DeleteRailBranch(GroupViewModel group, ConversationBranchItemViewModel item, Func<ConfirmRequest, Task<bool>>? confirm = null) =>
         _ = WithRailBranchesAsync(group, branches =>
         {
-            if (branches.Confirm is null && confirm is not null) branches.Confirm = confirm;
             if (branches.Branches.FirstOrDefault(row => row.BranchId == item.BranchId) is not { } live) return Task.CompletedTask;
             // 有其他会话时先切换视图；最后一个会话可以直接删除。
             if (live.IsViewed && branches.OrdinaryBranches.Where(row => row != live).MaxBy(row => row.LastActiveAt) is { } other) branches.ViewFromRail(other);
-            if (branches.RequestDeleteCommand.CanExecute(live)) branches.RequestDeleteCommand.Execute(live);
-            return Task.CompletedTask;
+            return branches.DeleteAsync([live], confirm);
         });
 
     /// <summary>Opens the conversation if needed and runs <paramref name="action"/> once its branch list is read (gives up after ~6 s).</summary>
