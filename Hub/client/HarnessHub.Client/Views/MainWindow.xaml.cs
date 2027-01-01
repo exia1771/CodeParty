@@ -29,7 +29,6 @@ public partial class MainWindow : Window
     private readonly MainWindowViewModel viewModel;
     private readonly AppearanceManager appearance;
     private readonly Stack<IInputElement?> focusBeforeOverlays = new();
-    private IInputElement? focusBeforeMemberDetail;
     private AllSettingsWindow? allSettingsWindow;
     private Shell.UsageDashboardWindow? usageDashboardWindow;
     private bool isClosed;
@@ -40,7 +39,6 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, Shell.DialogHostWindow> dialogWindows = [];
     private readonly Dictionary<string, string> dialogTitleKeys = new(StringComparer.Ordinal)
     {
-        ["member-detail"] = "Shell.0119",
         ["invite"] = "Shell.0121",
         ["group-settings"] = "Shell.0122",
         ["access"] = "Shell.0123",
@@ -306,7 +304,7 @@ public partial class MainWindow : Window
             return;
         }
         var step = 32 * (chatWindows.Count % 6);
-        var window = new ChatWindow(context, appearance.ApplyTitleBar)
+        var window = new ChatWindow(context)
         {
             Left = (WindowState == WindowState.Maximized ? 0 : Left) + 120 + step,
             Top = (WindowState == WindowState.Maximized ? 0 : Top) + 60 + step
@@ -536,20 +534,7 @@ public partial class MainWindow : Window
         switch (eventArgs.PropertyName)
         {
             case nameof(MainWindowViewModel.IsMemberDetailOpen):
-                if (viewModel.IsMemberDetailOpen && !dialogWindows.ContainsKey("member-detail"))
-                {
-                    focusBeforeMemberDetail = Keyboard.FocusedElement is UIElement focused && IsAncestorOf(focused) ? focused : null;
-                }
-                SyncDialogWindow("member-detail", () => viewModel.IsMemberDetailOpen, Loc.T("Shell.0119"),
-                    () =>
-                    {
-                        var view = new Members.MemberDetailView();
-                        return (view, (Action)view.FocusFirst);
-                    },
-                    432, 640, 360, 380,
-                    modal: false,
-                    canClose: null,
-                    onUserClose: () => viewModel.DetailMember = null);
+                Members.MemberDetailSurface.Sync(this, viewModel.IsMemberDetailOpen, () => viewModel.DetailMember = null);
                 break;
             case nameof(MainWindowViewModel.IsSettingsOpen):
                 TrackOverlayFocus(viewModel.IsSettingsOpen, () => Settings.FocusClose());
@@ -836,21 +821,8 @@ public partial class MainWindow : Window
                 dialogWindows.Remove(key);
                 // Closing an owner also closes its owned windows, bypassing their Closing event.
                 if (key == "invite" && viewModel.IsInviteOpen) viewModel.IsInviteOpen = false;
-                if (key == "member-detail" && viewModel.IsMemberDetailOpen) viewModel.DetailMember = null;
                 if (key == "edit-friend" && viewModel.IsEditFriendOpen) viewModel.CloseEditFriendWithHost();
             }
-            if (key == "member-detail")
-            {
-                var target = focusBeforeMemberDetail;
-                focusBeforeMemberDetail = null;
-                Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
-                {
-                    if (isClosed || !IsActive) return;
-                    if (target is UIElement { IsVisible: true } element && IsAncestorOf(element)) element.Focus();
-                    else if (viewModel.IsChatSection) ChatView.FocusComposer();
-                });
-            }
-
         };
         return window;
     }
@@ -860,6 +832,7 @@ public partial class MainWindow : Window
         CreateGroupSurface is { } create ? create.FocusFirst :
         FriendSurface is { } popup ? popup.FocusFirst : viewModel.IsSettingsOpen ? Settings.FocusClose : null;
 
+    internal Members.MemberDetailSurface? MemberDetailSurface => Shell.PopupSurface.Find<Members.MemberDetailSurface>(this);
     internal Shell.CreateGroupDialog? CreateGroupSurface => CreateGroupLayer.Content as Shell.CreateGroupDialog;
     private IInputElement? beforeCreateGroup;
 

@@ -2,6 +2,8 @@
 
 [简体中文](README.md) ｜ **English** ｜ Back to Hub Docs: [../../README.en.md](../../README.en.md)
 
+On Windows, run `ChatChrome.Checks -- --member-detail-only` to verify that member-list and message avatars share a detail popup, restore its bounds across entry points, and reuse the live activity row. The check also exercises plan and tool flyouts and Escape focus return. Add `--screenshots <absolute folder>` for captures with synthetic data.
+
 Run `ChatChrome.Checks -- --live-activity-perf --scroll` to exercise bidirectional scrolling and typing while 12 synthetic members report status and tool progress over 720 messages and 360 historical activities. After five warm-up steps, the check measures 40 input-to-scroll latencies from input queueing until the outer viewer reports movement. WPF rendering callback intervals are reported separately. Measuring displayed frame rates requires a desktop capture. Use `--activity-timer-perf-only` for lease renewals and turn changes and `--navigator-only` for marker updates when the chat narrows and widens.
 
 Replace `--scroll` with `--wheel` (20 notches per second) or `--continuous` (1200 DIP per second) to update context and tools for 12 members every 100 ms. After one second of warm-up the test samples four seconds. `moving_fps` counts WPF frames with visible message displacement, `render_fps` counts distinct rendering timestamps, and `present_range` gives the performance counter interval for comparison with graphics submissions. Keep wheel settings, scaling and refresh rate constant and compare travel distance and frame gaps. `--navigator-only` covers wheel distance, reversal, cancellation and reduced motion. `--context-ring-only` checks the avatar ring.

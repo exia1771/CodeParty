@@ -68,6 +68,9 @@ public sealed partial class MemberDetailCardViewModel : ObservableObject
     public ObservableCollection<MemberDetailTurnViewModel> Turns { get; } = [];
     public bool HasTurns => Turns.Count > 0;
 
+    // Older receivers or cards without a group still use the compact running row.
+    internal bool HasLivePanel { get; set; }
+
     public void Refresh(MemberViewModel? nextMember, GroupViewModel? nextGroup, bool loadHistory = false)
     {
         var identityChanged = !ReferenceEquals(member, nextMember) || !ReferenceEquals(group, nextGroup);
@@ -188,9 +191,9 @@ public sealed partial class MemberDetailCardViewModel : ObservableObject
         var now = DateTimeOffset.Now;
         var list = new List<TurnSnapshot>(2);
 
-        // Pin active / in-progress live turn at the very top when running.
+        // Never duplicate live work in reported history.
         var isRunning = target.Receiver.IsLive && (target.Receiver.IsResponding || target.Receiver.ActiveTurn is not null);
-        if (isRunning)
+        if (isRunning && !HasLivePanel)
         {
             var activeTurn = target.Receiver.ActiveTurn;
             var startedAt = activeTurn?.StartedAt ?? target.Receiver.ActivitySince;

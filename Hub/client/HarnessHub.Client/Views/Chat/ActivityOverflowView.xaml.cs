@@ -294,8 +294,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
     public ICommand PopOutMemberCommand => popOutMemberCommand ??= new Mvvm.RelayCommand(member =>
     {
-        if (member is ViewModels.Members.MemberViewModel target)
-            memberDetailHost.ConsumeAnchorCloseSuppression(target);
         CloseMemberDetailPopup(restoreFocus: false);
         if (ResolvePopOutCommand() is { } command && command.CanExecute(member))
         {

@@ -8,7 +8,6 @@ using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
-using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -22,16 +21,13 @@ namespace HarnessHub.Client.Views.Chat;
 /// </summary>
 public partial class ChatWindow : Window
 {
-    private readonly Action<Window>? applyTitleBar;
     private HwndSource? frameSource;
     private bool frameUpdatePending;
     private bool isClosed;
-    private IInputElement? focusBeforeDetail;
 
-    public ChatWindow(ChatWindowViewModel viewModel, Action<Window>? applyTitleBar = null)
+    public ChatWindow(ChatWindowViewModel viewModel)
     {
         InitializeComponent();
-        this.applyTitleBar = applyTitleBar;
         ViewModel = viewModel;
         // 2026-11-24: focus inside hidden floating tiles goes back to the chat composer.
         OverviewPane.FocusStranded += (_, _) => Chat.FocusComposer();
@@ -92,7 +88,6 @@ public partial class ChatWindow : Window
             Chat.OpenSearchPalette();
             args.Handled = true;
         };
-        PreviewKeyDown += OnPreviewKeyDown;
         HubWindowChrome.EnableEscapeClose(this);
         ViewModel.PropertyChanged += OnViewModelChanged;
     }
@@ -178,10 +173,7 @@ public partial class ChatWindow : Window
     {
     }
 
-    private Shell.DialogHostWindow? memberDetailWindow;
-    private Members.MemberDetailView? memberDetailView;
-
-    internal Shell.DialogHostWindow? MemberDetailWindow => memberDetailWindow;
+    internal Members.MemberDetailSurface? MemberDetailSurface => Shell.PopupSurface.Find<Members.MemberDetailSurface>(this);
 
     private void OnViewModelChanged(object? sender, PropertyChangedEventArgs eventArgs)
     {
@@ -191,60 +183,8 @@ public partial class ChatWindow : Window
             return;
         }
 
-        if (eventArgs.PropertyName != nameof(ChatWindowViewModel.IsMemberDetailOpen)) return;
-        if (ViewModel.IsMemberDetailOpen)
-        {
-            if (memberDetailWindow is not null)
-            {
-                OwnedWindowFocus.ActivateAndFocus(memberDetailWindow, this,
-                    memberDetailView is { } existingView ? existingView.FocusFirst : null);
-                return;
-            }
-
-            focusBeforeDetail = Keyboard.FocusedElement is UIElement focused && IsAncestorOf(focused) ? focused : null;
-            var view = new Members.MemberDetailView();
-            var window = new Shell.DialogHostWindow(this, Loc.T("Shell.0119"), view, ViewModel, 432, 640, 360, 380,
-                canClose: null,
-                onUserClose: () => ViewModel.DetailMember = null,
-                focusInitial: view.FocusFirst);
-            window.SourceInitialized += (_, _) => applyTitleBar?.Invoke(window);
-            window.Closed += (_, _) =>
-            {
-                if (ReferenceEquals(memberDetailWindow, window))
-                {
-                    memberDetailWindow = null;
-                    memberDetailView = null;
-                }
-                if (ViewModel.IsMemberDetailOpen) ViewModel.DetailMember = null;
-                var target = focusBeforeDetail;
-                focusBeforeDetail = null;
-                Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
-                {
-                    if (isClosed || !IsActive) return;
-                    if (target is UIElement { IsVisible: true } element && IsAncestorOf(element)) element.Focus();
-                    else Chat.FocusComposer();
-                });
-            };
-            memberDetailWindow = window;
-            memberDetailView = view;
-            window.Show();
-            return;
-        }
-
-        if (memberDetailWindow is { } open)
-        {
-            memberDetailWindow = null;
-            memberDetailView = null;
-            open.ForceClose();
-        }
-    }
-
-    private void OnPreviewKeyDown(object sender, KeyEventArgs eventArgs)
-    {
-        if (PopupLayers.Children.Count != 0) return;
-        if (eventArgs.Key != Key.Escape || !ViewModel.IsMemberDetailOpen) return;
-        ViewModel.DetailMember = null;
-        eventArgs.Handled = true;
+        if (eventArgs.PropertyName == nameof(ChatWindowViewModel.IsMemberDetailOpen))
+            Members.MemberDetailSurface.Sync(this, ViewModel.IsMemberDetailOpen, () => ViewModel.DetailMember = null);
     }
 
     private void OnMinimizeClick(object sender, RoutedEventArgs args) => WindowState = WindowState.Minimized;

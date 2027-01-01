@@ -1,0 +1,155 @@
+<UserControl FontFamily="{DynamicResource Font.Menu}"
+             x:Class="HarnessHub.Client.Views.Chat.MemberActivityView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:local="clr-namespace:HarnessHub.Client.Views.Chat"
+             Focusable="False">
+    <StackPanel>
+        <!-- 第一行：名字、模型速度图标、工作中步骤/状态或空闲在线状态、右侧总耗时 -->
+        <DockPanel LastChildFill="True">
+            <TextBlock x:Name="OverflowElapsed" DockPanel.Dock="Right" Text="{Binding ElapsedText}"
+                       FontSize="{DynamicResource Size.MenuSub}" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
+                       Margin="6,0,0,0" VerticalAlignment="Center">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Visibility" Value="{Binding ShowsElapsedRow, Converter={StaticResource VisibleWhen}}" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+            <TextBlock x:Name="ResumePendingText" DockPanel.Dock="Right" Text="{loc:T Members.Turn.Resuming}"
+                       VerticalAlignment="Center" Margin="6,0,0,0">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+
+            <DockPanel LastChildFill="True" VerticalAlignment="Center">
+                <TextBlock x:Name="OverflowName" DockPanel.Dock="Left" Text="{Binding Name}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold"
+                           Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                           VerticalAlignment="Center">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="MaxWidth" Value="136" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsIdleSection}" Value="True">
+                                    <Setter Property="MaxWidth" Value="168" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <controls:HubIcon x:Name="OverflowModelSpeed" DockPanel.Dock="Left" Kind="{Binding ModelSpeedIcon}"
+                                  Width="12" Height="12" Margin="4,0,0,0" VerticalAlignment="Center"
+                                  Foreground="{DynamicResource Brush.AccentStrong}"
+                                  ToolTip="{Binding ModelSpeedName}" AutomationProperties.Name="{Binding ModelSpeedName}"
+                                  Visibility="{Binding HasModelSpeed, Converter={StaticResource VisibleWhen}}" />
+
+                <!-- 有步骤时：1/4 + 步骤目标（点击打开计划浮层，空闲时收起） -->
+                <Button x:Name="StepButton" Style="{StaticResource OverflowInlineLinkButton}" Margin="4,0,0,0"
+                        ToolTip="{Binding StepTip}"
+                        AutomationProperties.Name="{Binding StepTip}"
+                        Visibility="{Binding ShowsStepRow, Converter={StaticResource VisibleWhen}}">
+                    <DockPanel LastChildFill="True">
+                        <TextBlock x:Name="StepNumberText" DockPanel.Dock="Left" Text="{Binding StepFraction}"
+                                   FontSize="{DynamicResource Size.MenuSub}" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"
+                                   Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,0,6,0" VerticalAlignment="Center"
+                                   Visibility="{Binding HasStepFraction, Converter={StaticResource VisibleWhen}}" />
+                        <TextBlock x:Name="StepNameText" Text="{Binding StepText}" FontSize="{DynamicResource Size.MenuCaption}"
+                                   Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
+                                   TextWrapping="NoWrap" VerticalAlignment="Center" />
+                    </DockPanel>
+                </Button>
+
+                <!-- 工作中且无步骤时：显示简洁状态（工作中 / 已暂停等） -->
+                <TextBlock x:Name="OverflowStateFallback" Text="{Binding StateText}" FontSize="{DynamicResource Size.MenuSub}" Margin="8,0,0,0"
+                           Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
+                           TextWrapping="NoWrap" VerticalAlignment="Center">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="{Binding ShowsStateFallback, Converter={StaticResource VisibleWhen}}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+
+                <!-- 空闲时：显示在线/空闲状态 -->
+                <TextBlock x:Name="IdleStatus" Text="{Binding IdleStatusText}" FontSize="{DynamicResource Size.MenuSub}" Margin="8,0,0,0"
+                           Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
+                           TextWrapping="NoWrap" VerticalAlignment="Center"
+                           Visibility="{Binding IsIdleSection, Converter={StaticResource VisibleWhen}}" />
+            </DockPanel>
+        </DockPanel>
+
+        <!-- 第二行：当前命令（等宽单行截断）及其已运行时间，空闲时收起 -->
+        <Grid x:Name="CurrentSummary" Margin="0,5,0,0"
+              Visibility="{Binding ShowsActivityRow, Converter={StaticResource VisibleWhen}}">
+            <Button x:Name="CurrentSummaryButton" Style="{StaticResource OverflowInlineLinkButton}" Padding="2,2"
+                    ToolTip="{Binding ActivityTip}"
+                    AutomationProperties.Name="{Binding ActivityAccessibleName}"
+                    IsEnabled="{Binding CanLocateActivity}">
+                <DockPanel LastChildFill="True">
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding ActivityElapsedText}" FontSize="{DynamicResource Size.MenuCompact}"
+                               Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
+                               Margin="8,0,0,0" VerticalAlignment="Center"
+                               Visibility="{Binding HasActivityElapsed, Converter={StaticResource VisibleWhen}}" />
+                    <controls:HubIcon x:Name="OverflowActivityIcon" DockPanel.Dock="Left" Kind="{Binding InlineIcon}"
+                                      Width="13" Height="13" Margin="0,0,7,0" VerticalAlignment="Center"
+                                      Foreground="{DynamicResource Brush.Timeline.Background}" />
+                    <TextBlock x:Name="OverflowActivityText" Text="{Binding ActivityText}" FontSize="{DynamicResource Size.MenuCompact}"
+                               Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis"
+                                VerticalAlignment="Center">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding InlineIsCode}" Value="True">
+                                        <Setter Property="FontFamily" Value="{StaticResource Font.Code}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </DockPanel>
+            </Button>
+        </Grid>
+
+        <!-- 工作区阻塞提示行 -->
+        <TextBlock x:Name="WorkspaceWarningLine" Text="{Binding InlineText}" FontSize="{DynamicResource Size.MenuSub}" FontWeight="SemiBold"
+                   TextTrimming="CharacterEllipsis" Margin="0,4,0,0"
+                   Visibility="{Binding HasWorkspaceWarning, Converter={StaticResource VisibleWhen}}">
+            <TextBlock.Style>
+                <Style TargetType="TextBlock">
+                    <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding HasWorkspaceSelectionRequired}" Value="True">
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </TextBlock.Style>
+        </TextBlock>
+
+        <!-- 第三行 & 第四行：常驻底部状态栏（子代理数、工具分类计数、压缩次数、上下文/缓存/tok/s；工作时附带内联子代理行） -->
+        <local:FriendActivityBubbleView x:Name="MemberStatusBar" Margin="0,6,0,0"
+                                        DataContext="{Binding StatusBar}"
+                                        Visibility="{Binding HasStatusBarMetrics, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+    </StackPanel>
+</UserControl>

@@ -548,41 +548,38 @@ internal static partial class ChatWindowEditChecks
                 aliceAvatar.Focus();
                 Drain();
                 InvokeButton(aliceAvatar);
-                WaitUntil(() => popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailWindow is { IsVisible: true, IsActive: true });
-                var popDetail = popWindow.MemberDetailWindow!;
+                WaitUntil(() => popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailSurface is { IsVisible: true, IsOpen: true });
+                var popDetail = popWindow.MemberDetailSurface!;
                 Assert(ReferenceEquals(popDetail.Owner, popWindow), "pop-out member detail must be owned by popWindow");
                 Assert(ReferenceEquals(popWindow.ViewModel.DetailMember, alice), "pop-out member detail opened wrong member");
-                Assert(!vm.IsMemberDetailOpen && mainWindow.FindOpenDialogWindow("member-detail") is null,
+                Assert(!vm.IsMemberDetailOpen && mainWindow.MemberDetailSurface is null,
                     "pop-out avatar click leaked into MainWindow DetailMember");
                 Assert(mainActivatedCount == 0 && activateRequests == 0 && !mainWindow.IsActive,
                     $"pop-out avatar click activated MainWindow (activated={mainActivatedCount}, requested={activateRequests})");
                 WaitUntil(() => popDetail.IsKeyboardFocusWithin);
 
-                // 1b. Minimize detail and re-click the SAME avatar -> restores & activates popDetail without waking MainWindow.
-                popDetail.WindowState = WindowState.Minimized;
-                Drain();
-                popWindow.Activate();
-                WaitUntil(() => popWindow.IsActive);
+                // 1b. Reopening the same friend reuses the card in this chat, without another top-level window.
                 mainActivatedCount = 0;
                 InvokeButton(aliceAvatar);
-                WaitUntil(() => popDetail.WindowState == WindowState.Normal && popDetail.IsActive);
-                Assert(mainActivatedCount == 0 && !mainWindow.IsActive,
-                    "re-clicking same avatar in pop-out activated MainWindow");
+                WaitUntil(() => popDetail.IsKeyboardFocusWithin);
+                Assert(popWindow.MemberDetailSurface == popDetail && popWindow.IsActive && Window.GetWindow(popDetail) == popWindow
+                    && mainActivatedCount == 0 && !mainWindow.IsActive,
+                    "re-clicking the same avatar replaced the popup or activated MainWindow");
 
                 // 1c. Click RequesterAvatar on interaction card -> switches DetailMember in place on popWindow without waking MainWindow.
                 popWindow.Activate();
                 WaitUntil(() => popWindow.IsActive);
                 mainActivatedCount = 0;
                 InvokeButton(cardAvatar);
-                WaitUntil(() => ReferenceEquals(popWindow.ViewModel.DetailMember, bob) && popDetail.IsActive);
-                Assert(ReferenceEquals(popWindow.MemberDetailWindow, popDetail) && !vm.IsMemberDetailOpen
+                WaitUntil(() => ReferenceEquals(popWindow.ViewModel.DetailMember, bob) && popDetail.IsKeyboardFocusWithin);
+                Assert(ReferenceEquals(popWindow.MemberDetailSurface, popDetail) && !vm.IsMemberDetailOpen
                     && mainActivatedCount == 0 && !mainWindow.IsActive,
                     "interaction card avatar click in pop-out activated MainWindow or leaked to main detail");
 
                 // 1d. Esc inside popDetail closes it and returns activation & keyboard focus to popWindow (never MainWindow).
                 mainActivatedCount = 0;
                 PressEscape(popDetail);
-                WaitUntil(() => !popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailWindow is null && popWindow.IsActive);
+                WaitUntil(() => !popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailSurface is null && popWindow.IsActive);
                 Drain();
                 Assert(mainActivatedCount == 0 && !mainWindow.IsActive,
                     "closing pop-out member detail via Esc activated MainWindow");
@@ -598,9 +595,9 @@ internal static partial class ChatWindowEditChecks
                 bobAvatar.Focus();
                 Drain();
                 InvokeButton(bobAvatar);
-                WaitUntil(() => popWindow.MemberDetailWindow is { IsVisible: true, IsActive: true });
-                popWindow.MemberDetailWindow!.Close();
-                WaitUntil(() => !popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailWindow is null && popWindow.IsActive);
+                WaitUntil(() => popWindow.MemberDetailSurface is { IsVisible: true, IsOpen: true });
+                popWindow.MemberDetailSurface!.Close();
+                WaitUntil(() => !popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailSurface is null && popWindow.IsActive);
                 Drain();
                 Assert(mainWindow.WindowState == WindowState.Minimized && mainActivatedCount == 0 && !mainWindow.IsActive,
                     "pop-out detail open/close woke minimized MainWindow");
@@ -677,13 +674,13 @@ internal static partial class ChatWindowEditChecks
                 mainActivatedCount = 0;
                 activateRequests = 0;
                 InvokeButton(branchAvatar);
-                WaitUntil(() => branchWindow.ViewModel.IsMemberDetailOpen && branchWindow.MemberDetailWindow is { IsVisible: true, IsActive: true });
-                Assert(ReferenceEquals(branchWindow.MemberDetailWindow!.Owner, branchWindow)
-                    && !vm.IsMemberDetailOpen && mainWindow.FindOpenDialogWindow("member-detail") is null
+                WaitUntil(() => branchWindow.ViewModel.IsMemberDetailOpen && branchWindow.MemberDetailSurface is { IsVisible: true, IsOpen: true });
+                Assert(ReferenceEquals(branchWindow.MemberDetailSurface!.Owner, branchWindow)
+                    && !vm.IsMemberDetailOpen && mainWindow.MemberDetailSurface is null
                     && mainActivatedCount == 0 && activateRequests == 0 && !mainWindow.IsActive,
                     "branch ChatWindow avatar click activated MainWindow or opened detail on MainWindow");
-                PressEscape(branchWindow.MemberDetailWindow!);
-                WaitUntil(() => !branchWindow.ViewModel.IsMemberDetailOpen && branchWindow.MemberDetailWindow is null && branchWindow.IsActive);
+                PressEscape(branchWindow.MemberDetailSurface!);
+                WaitUntil(() => !branchWindow.ViewModel.IsMemberDetailOpen && branchWindow.MemberDetailSurface is null && branchWindow.IsActive);
                 Drain();
                 Assert(mainActivatedCount == 0 && !mainWindow.IsActive
                     && Keyboard.FocusedElement is DependencyObject branchFocused && branchWindow.IsAncestorOf(branchFocused),
@@ -692,11 +689,11 @@ internal static partial class ChatWindowEditChecks
                 // Direct fallback through branchGroup.OpenMemberCommand must also stay inside branchWindow.
                 mainActivatedCount = 0;
                 branchGroup.OpenMemberCommand.Execute(branchMember);
-                WaitUntil(() => branchWindow.ViewModel.IsMemberDetailOpen && branchWindow.MemberDetailWindow is { IsVisible: true, IsActive: true });
+                WaitUntil(() => branchWindow.ViewModel.IsMemberDetailOpen && branchWindow.MemberDetailSurface is { IsVisible: true, IsOpen: true });
                 Assert(!vm.IsMemberDetailOpen && mainActivatedCount == 0 && !mainWindow.IsActive,
                     "branchGroup.OpenMemberCommand leaked to MainWindow");
-                branchWindow.MemberDetailWindow!.Close();
-                WaitUntil(() => !branchWindow.ViewModel.IsMemberDetailOpen && branchWindow.MemberDetailWindow is null);
+                branchWindow.MemberDetailSurface!.Close();
+                WaitUntil(() => !branchWindow.ViewModel.IsMemberDetailOpen && branchWindow.MemberDetailSurface is null);
 
                 // 3. MainWindow own friend detail open/close & focus return without activating popWindow.
                 mainWindow.Activate();
@@ -710,15 +707,15 @@ internal static partial class ChatWindowEditChecks
                 mainAvatar.Focus();
                 Drain();
                 InvokeButton(mainAvatar);
-                WaitUntil(() => vm.IsMemberDetailOpen && mainWindow.FindOpenDialogWindow("member-detail") is { IsVisible: true, IsActive: true });
-                var mainDetail = mainWindow.FindOpenDialogWindow("member-detail")!;
+                WaitUntil(() => vm.IsMemberDetailOpen && mainWindow.MemberDetailSurface is { IsVisible: true, IsOpen: true });
+                var mainDetail = mainWindow.MemberDetailSurface!;
                 Assert(ReferenceEquals(mainDetail.Owner, mainWindow) && ReferenceEquals(vm.DetailMember, mainMember)
                     && popActivatedCount == 0 && !popWindow.IsActive,
                     "MainWindow avatar click did not open detail owned by MainWindow or activated popWindow");
                 WaitUntil(() => mainDetail.IsKeyboardFocusWithin);
 
                 PressEscape(mainDetail);
-                WaitUntil(() => !vm.IsMemberDetailOpen && mainWindow.FindOpenDialogWindow("member-detail") is null && mainWindow.IsActive);
+                WaitUntil(() => !vm.IsMemberDetailOpen && mainWindow.MemberDetailSurface is null && mainWindow.IsActive);
                 Drain();
                 Assert(popActivatedCount == 0 && !popWindow.IsActive
                     && Keyboard.FocusedElement is DependencyObject mainFocused && mainWindow.IsAncestorOf(mainFocused),
@@ -796,7 +793,7 @@ internal static partial class ChatWindowEditChecks
                     Assert(ReferenceEquals(vm.SelectedGroup, groupA), $"{source}: main window must keep its own conversation");
                     Assert(activateRequests == 0 && mainActivatedCount == 0 && !mainWindow.IsActive,
                         $"{source}: opening the editor must not activate the main window");
-                    Assert(!vm.IsMemberDetailOpen && mainWindow.FindOpenDialogWindow("member-detail") is null,
+                    Assert(!vm.IsMemberDetailOpen && mainWindow.MemberDetailSurface is null,
                         $"{source}: main window must not open its own member detail");
                 }
 
@@ -836,7 +833,7 @@ internal static partial class ChatWindowEditChecks
                     bobAvatar.Focus();
                     InvokeButton(bobAvatar);
                 }
-                WaitUntil(() => popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailWindow is { IsVisible: true, IsActive: true });
+                WaitUntil(() => popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailSurface is { IsVisible: true, IsOpen: true });
                 Assert(!tip.IsOpen, "avatar hint stayed open behind member details");
                 // Count openings: testing only IsOpen after the editor appears misses a single-frame flash.
                 var openings = 0;
@@ -844,19 +841,19 @@ internal static partial class ChatWindowEditChecks
                 if (mouse is not null)
                 {
                     // The pointer is still on the exact pixel that opened the detail window.
-                    var detail = popWindow.MemberDetailWindow!;
+                    var detail = popWindow.MemberDetailSurface!;
                     popWindow.Activate();
                     WaitUntilActive(popWindow, "detail focus away");
                     CheckMouse.Pump(450);
                     Assert(openings == 0, "restoring chat focus from member details reopened the avatar hint");
-                    detail.Activate();
-                    WaitUntilActive(detail, "return to member details");
+                    detail.Detail.FocusFirst();
+                    WaitUntil(() => detail.IsKeyboardFocusWithin);
                 }
-                var detailView = Child<HarnessHub.Client.Views.Members.MemberDetailView>(popWindow.MemberDetailWindow!);
+                var detailView = Child<HarnessHub.Client.Views.Members.MemberDetailView>(popWindow.MemberDetailSurface!);
                 Assert(detailView.FindName("EditFriendButton") is null, "pop-out member details exposed an edit shortcut");
                 popWindow.ViewModel.OpenContextFriendEditorCommand.Execute(bob);
                 AssertEditorInPopOut(bob, "pop-out editor command");
-                Assert(!popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailWindow is null,
+                Assert(!popWindow.ViewModel.IsMemberDetailOpen && popWindow.MemberDetailSurface is null,
                     "pop-out editor command: the pop-out member detail should close when the editor opens");
                 Assert(openings == 0, "avatar hint flashed during the handoff to the editor");
                 var friendEditor = mainWindow.FindOpenDialogWindow("edit-friend")!;
@@ -992,7 +989,7 @@ internal static partial class ChatWindowEditChecks
                 popB.Activate();
                 WaitUntil(() => popB.IsActive);
                 InvokeButton(FindMessageAvatar(historyB, bob));
-                WaitUntil(() => popB.ViewModel.IsMemberDetailOpen && popB.MemberDetailWindow is { IsVisible: true, IsActive: true });
+                WaitUntil(() => popB.ViewModel.IsMemberDetailOpen && popB.MemberDetailSurface is { IsVisible: true, IsOpen: true });
                 popB.ViewModel.OpenContextFriendEditorCommand.Execute(bob);
                 WaitUntil(() => vm.IsEditFriendOpen && mainWindow.FindOpenDialogWindow("edit-friend") is { IsVisible: true });
                 Drain();

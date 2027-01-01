@@ -194,45 +194,6 @@
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
-        <Style x:Key="OverflowInlineLinkButton" TargetType="Button">
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Focusable" Value="True" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderBrush" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Padding" Value="4,1" />
-            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Grid>
-                            <Border x:Name="Face" CornerRadius="6" Background="{TemplateBinding Background}"
-                                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
-                                    Padding="{TemplateBinding Padding}">
-                                <ContentPresenter VerticalAlignment="Center" />
-                            </Border>
-                            <Border x:Name="FocusBorder" CornerRadius="6" Background="Transparent"
-                                    BorderBrush="Transparent" BorderThickness="1.5" IsHitTestVisible="False"
-                                    Visibility="{Binding IsKeyboardNavigation, Source={x:Static behaviors:FocusCue.Current}, Converter={StaticResource VisibleWhen}}" />
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
-                            </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
-                                <Setter TargetName="FocusBorder" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
         <ContextMenu x:Key="OverflowMemberMenu" x:Shared="False" Opened="OnRowMenuOpened" />
 
         <!-- 分组标题（工作中 N / 空闲 N / 异常 N） -->
@@ -311,89 +272,8 @@
                     </Grid>
 
                     <!-- 主体区域：空闲时保留成员基本信息与底部状态栏，收起任务进度、当前活动与内联子代理 -->
-                    <StackPanel x:Name="MemberContentStack" VerticalAlignment="Top">
-                        <!-- 第一行：名字、模型速度图标、工作中步骤/状态或空闲在线状态、右侧总耗时 -->
-                        <DockPanel LastChildFill="True">
-                            <TextBlock x:Name="OverflowElapsed" DockPanel.Dock="Right" Text="{Binding ElapsedText}"
-                                       FontSize="{DynamicResource Size.MenuSub}" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
-                                       Margin="6,0,0,0" VerticalAlignment="Center"
-                                       Visibility="{Binding ShowsElapsedRow, Converter={StaticResource VisibleWhen}}" />
-                            <TextBlock x:Name="ResumePendingText" DockPanel.Dock="Right" Text="{loc:T Members.Turn.Resuming}"
-                                       Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="6,0,0,0"
-                                       Visibility="Collapsed" />
-
-                            <DockPanel LastChildFill="True" VerticalAlignment="Center">
-                                <TextBlock x:Name="OverflowName" DockPanel.Dock="Left" Text="{Binding Name}" FontSize="{DynamicResource Size.MenuBody}" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                           MaxWidth="136" VerticalAlignment="Center" />
-                                <controls:HubIcon x:Name="OverflowModelSpeed" DockPanel.Dock="Left" Kind="{Binding ModelSpeedIcon}"
-                                                  Width="12" Height="12" Margin="4,0,0,0" VerticalAlignment="Center"
-                                                  Foreground="{DynamicResource Brush.AccentStrong}"
-                                                  ToolTip="{Binding ModelSpeedName}" AutomationProperties.Name="{Binding ModelSpeedName}"
-                                                  Visibility="{Binding HasModelSpeed, Converter={StaticResource VisibleWhen}}" />
-
-                                <!-- 有步骤时：1/4 + 步骤目标（点击打开计划浮层，空闲时收起） -->
-                                <Button x:Name="StepButton" Style="{StaticResource OverflowInlineLinkButton}" Margin="4,0,0,0"
-                                        Click="OnStepClick" ToolTip="{Binding StepTip}"
-                                        AutomationProperties.Name="{Binding StepTip}"
-                                        Visibility="{Binding ShowsStepRow, Converter={StaticResource VisibleWhen}}">
-                                    <DockPanel LastChildFill="True">
-                                        <TextBlock x:Name="StepNumberText" DockPanel.Dock="Left" Text="{Binding StepFraction}"
-                                                   FontSize="{DynamicResource Size.MenuSub}" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"
-                                                   Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,0,6,0" VerticalAlignment="Center"
-                                                   Visibility="{Binding HasStepFraction, Converter={StaticResource VisibleWhen}}" />
-                                        <TextBlock x:Name="StepNameText" Text="{Binding StepText}" FontSize="{DynamicResource Size.MenuCaption}"
-                                                   Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
-                                                   TextWrapping="NoWrap" VerticalAlignment="Center" />
-                                    </DockPanel>
-                                </Button>
-
-                                <!-- 工作中且无步骤时：显示简洁状态（工作中 / 已暂停等） -->
-                                <TextBlock x:Name="OverflowStateFallback" Text="{Binding StateText}" FontSize="{DynamicResource Size.MenuSub}" Margin="8,0,0,0"
-                                           Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
-                                           TextWrapping="NoWrap" VerticalAlignment="Center"
-                                           Visibility="{Binding ShowsStateFallback, Converter={StaticResource VisibleWhen}}" />
-
-                                <!-- 空闲时：显示在线/空闲状态 -->
-                                <TextBlock x:Name="IdleStatus" Text="{Binding IdleStatusText}" FontSize="{DynamicResource Size.MenuSub}" Margin="8,0,0,0"
-                                           Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
-                                           TextWrapping="NoWrap" VerticalAlignment="Center"
-                                           Visibility="{Binding IsIdleSection, Converter={StaticResource VisibleWhen}}" />
-                            </DockPanel>
-                        </DockPanel>
-
-                        <!-- 第二行：当前命令（等宽单行截断）及其已运行时间，空闲时收起 -->
-                        <Grid x:Name="CurrentSummary" Margin="0,5,0,0"
-                              Visibility="{Binding ShowsActivityRow, Converter={StaticResource VisibleWhen}}">
-                            <Button x:Name="CurrentSummaryButton" Style="{StaticResource OverflowInlineLinkButton}" Padding="2,2"
-                                    Click="OnCurrentActivityClick" ToolTip="{Binding ActivityTip}"
-                                    AutomationProperties.Name="{Binding ActivityAccessibleName}"
-                                    IsEnabled="{Binding CanLocateActivity}">
-                                <DockPanel LastChildFill="True">
-                                    <TextBlock DockPanel.Dock="Right" Text="{Binding ActivityElapsedText}" FontSize="{DynamicResource Size.MenuCompact}"
-                                               Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextSubtle}"
-                                               Margin="8,0,0,0" VerticalAlignment="Center"
-                                               Visibility="{Binding HasActivityElapsed, Converter={StaticResource VisibleWhen}}" />
-                                    <controls:HubIcon x:Name="OverflowActivityIcon" DockPanel.Dock="Left" Kind="{Binding InlineIcon}"
-                                                      Width="13" Height="13" Margin="0,0,7,0" VerticalAlignment="Center"
-                                                      Foreground="{DynamicResource Brush.Timeline.Background}" />
-                                    <TextBlock x:Name="OverflowActivityText" Text="{Binding ActivityText}" FontSize="{DynamicResource Size.MenuCompact}"
-                                               Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis"
-                                               TextWrapping="NoWrap" VerticalAlignment="Center" />
-                                </DockPanel>
-                            </Button>
-                        </Grid>
-
-                        <!-- 工作区阻塞提示行 -->
-                        <TextBlock x:Name="WorkspaceWarningLine" Text="{Binding InlineText}" FontSize="{DynamicResource Size.MenuSub}" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource Brush.Danger}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"
-                                   Visibility="{Binding HasWorkspaceWarning, Converter={StaticResource VisibleWhen}}" />
-
-                        <!-- 第三行 & 第四行：常驻底部状态栏（子代理数、工具分类计数、压缩次数、上下文/缓存/tok/s；工作时附带内联子代理行） -->
-                        <local:FriendActivityBubbleView x:Name="MemberStatusBar" Margin="0,6,0,0"
-                                                        DataContext="{Binding StatusBar}"
-                                                        Visibility="{Binding HasStatusBarMetrics, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                    </StackPanel>
+                    <local:MemberActivityView x:Name="MemberContentStack" VerticalAlignment="Top"
+                                              StepClick="OnStepClick" ActivityClick="OnCurrentActivityClick" />
                 </DockPanel>
             </Border>
             <DataTemplate.Triggers>
@@ -401,22 +281,12 @@
                     <Setter TargetName="MemberSurface" Property="Padding" Value="10,8" />
                     <Setter TargetName="MemberSurface" Property="Margin" Value="2,3" />
                     <Setter TargetName="MemberContentStack" Property="VerticalAlignment" Value="Center" />
-                    <Setter TargetName="OverflowName" Property="MaxWidth" Value="168" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
-                    <Setter TargetName="ResumePendingText" Property="Visibility" Value="Visible" />
-                    <Setter TargetName="OverflowElapsed" Property="Visibility" Value="Collapsed" />
-                    <Setter TargetName="OverflowStateFallback" Property="Visibility" Value="Collapsed" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding InlineIsCode}" Value="True">
-                    <Setter TargetName="OverflowActivityText" Property="FontFamily" Value="{StaticResource Font.Code}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding HasWorkspaceWarning}" Value="True">
                     <Setter TargetName="MemberSurface" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding HasWorkspaceSelectionRequired}" Value="True">
                     <Setter TargetName="MemberSurface" Property="BorderBrush" Value="{DynamicResource Brush.Warning}" />
-                    <Setter TargetName="WorkspaceWarningLine" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>

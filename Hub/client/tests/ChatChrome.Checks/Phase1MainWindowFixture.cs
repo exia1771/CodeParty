@@ -125,7 +125,8 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         double width = 1400,
         double height = 1020,
         ThemeChoice theme = ThemeChoice.Light,
-        bool railExpanded = true)
+        bool railExpanded = true,
+        bool currentActivity = false)
     {
         var dataDir = Path.Combine(Path.GetTempPath(), $"phase1-mainwindow-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dataDir);
@@ -913,7 +914,19 @@ internal sealed class Phase1MainWindowFixture : IDisposable
                                         new ReceiverWorkItem { Id = "i1", Kind = ReceiverWorkItemKinds.Edit, Title = "更新 FriendActivityBubbleView.xaml", Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddMinutes(5), EndedAt = now.AddMinutes(6) },
                                         new ReceiverWorkItem { Id = "i2", Kind = ReceiverWorkItemKinds.Command, Title = "dotnet build Hub/HarnessHub.slnx -c Release", Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddMinutes(6), EndedAt = now.AddMinutes(6).AddSeconds(12) }
                                     ]
-                                }
+                                },
+                                .. (currentActivity ? new[]
+                                {
+                                    new ReceiverWorkStep
+                                    {
+                                        PlanEntryId = "p4",
+                                        Items = [new ReceiverWorkItem
+                                        {
+                                            Id = "timeline-p4", Kind = ReceiverWorkItemKinds.Thought,
+                                            Status = ReceiverWorkItemStatuses.Running, StartedAt = DateTimeOffset.UtcNow.AddSeconds(-2)
+                                        }]
+                                    }
+                                } : Array.Empty<ReceiverWorkStep>())
                             ]
                         }
                     }

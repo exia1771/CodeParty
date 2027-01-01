@@ -79,19 +79,21 @@ public partial class ActivityFlyoutView : UserControl
         Resources["FlyoutStep.MaxHeight"] = Math.Max(46.0, Math.Round((baseSize + 2.5) * 3.0));
     }
 
-    internal ActivityFlyoutView(ActivityFlyoutViewModel snapshot, double availableWidth) : this()
+    internal ActivityFlyoutView(ActivityFlyoutViewModel model, double availableWidth) : this()
     {
         // A nested flyout must not resize the live panel or open a live member menu.
-        FlyoutRoot.Width = Math.Clamp(availableWidth - 28, 320, 400);
+        // Leave space for the 14 DIP shadow on both sides and rounding at fractional DPI.
+        FlyoutRoot.MinWidth = Math.Clamp(availableWidth - 40, 200, 320);
+        FlyoutRoot.Width = Math.Clamp(availableWidth - 40, FlyoutRoot.MinWidth, 400);
         FlyoutRoot.Height = double.NaN;
-        if (snapshot.Records.Count > 0) FlyoutRoot.MinHeight = 0;
+        if (model.Records.Count > 0) FlyoutRoot.MinHeight = 0;
         FitActivityList();
         FlyoutHeader.PreviewMouseLeftButtonDown -= OnHeaderMouseDown;
         FlyoutIdentity.ContextMenu = null;
         ResizeEdges.Visibility = Visibility.Collapsed;
         // Saved commands have turn attribution only. Keep the plan nodes, without step drill-down.
-        PlanSteps.ItemTemplate = (DataTemplate)FindResource("FlyoutStepContent");
-        DataContext = snapshot;
+        if (model.IsTurnSnapshot) PlanSteps.ItemTemplate = (DataTemplate)FindResource("FlyoutStepContent");
+        DataContext = model;
     }
 
     /// <summary>The header's pop-out button: open this friend's details window.</summary>

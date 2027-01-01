@@ -84,13 +84,16 @@ internal sealed class MetricPopupHost
         if (content is ActivityFlyoutView flyout)
         {
             // Keep the card within the avatar view even for the last icon in a narrow row.
-            var origin = (placement ?? anchor).TranslatePoint(new Point(), owner).X;
+            var trigger = placement ?? anchor;
             popup.Placement = PlacementMode.Custom;
             popup.VerticalOffset = 0;
             popup.CustomPopupPlacementCallback = (size, target, _) =>
             {
-                var space = Math.Max(0, owner.ActualWidth - size.Width);
-                var inset = Math.Min(14, space / 2);
+                // CustomPopupPlacement uses device pixels, while layout returns DIPs.
+                var dpi = VisualTreeHelper.GetDpi(owner);
+                var origin = trigger.TranslatePoint(default, owner).X * dpi.DpiScaleX;
+                var space = Math.Max(0, owner.ActualWidth * dpi.DpiScaleX - size.Width);
+                var inset = Math.Min(14 * dpi.DpiScaleX, space / 2);
                 var left = Math.Clamp(origin, inset, space - inset) - origin;
                 return [
                     new CustomPopupPlacement(new Point(left, target.Height + 4), PopupPrimaryAxis.Horizontal),
@@ -178,7 +181,12 @@ internal sealed class MetricPopupHost
         if (popup?.Child?.IsKeyboardFocusWithin == true && metricAnchor is { IsVisible: true } anchor)
             anchor.Focus();
         ClearAnchor();
-        if (popup is not { IsOpen: true }) return;
+        if (popup is not { IsOpen: true })
+        {
+            // Cancelling before the deferred open skips Closed and its live subscriptions.
+            if (popup?.Child is ActivityFlyoutView { DataContext: IDisposable model }) model.Dispose();
+            return;
+        }
         closingMetricPopup = true;
         popup.IsOpen = false;
         closingMetricPopup = false;

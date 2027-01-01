@@ -200,7 +200,8 @@ internal static partial class ConversationBranchChecks
                     && (summary is null || !summary.IsVisible || summary.Text != title.Text), $"step label missing, duplicated or misplaced at {width}");
                 var turnFace = (Border)turn.Template.FindName("Face", turn);
                 Assert(avatar.Size == 36 && name.FontSize >= 13 && turn.IsVisible
-                    && turn.ActualWidth == 22 && turn.ActualHeight == 22 && turnFace.CornerRadius == new CornerRadius(11),
+                    && Math.Abs(turn.ActualWidth - 22) <= .5 && Math.Abs(turn.ActualHeight - 22) <= .5
+                    && turnFace.CornerRadius == new CornerRadius(11),
                     $"member activity did not show the compact round control at {width} (avatar={avatar.Size}, turn={turn.ActualWidth}x{turn.ActualHeight})");
                 Point Center(Rect bounds) => new(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
                 var avatarBounds = Bounds(avatar);
@@ -301,8 +302,7 @@ internal static partial class ConversationBranchChecks
             who.Focus();
             WaitFor(() => !panel.TaskDetailPopup.IsOpen, "subagent popup closes on focus loss");
 
-            // Verify member avatar UIA clicks open an in-place detail Popup (zero DialogHostWindow),
-            // have no close button, retarget cleanly, toggle on re-click, and auto-close on blur / Esc / deactivation.
+            // The list and message avatar use the same surface and task controls inside the invoking window.
             var bobRow = group.Activity.AllRows.Single(r => r.Member == fixture.Bob);
             var bobWho = Descendants<Button>(panel).Single(b => b.Name == "OverflowWho" && b.DataContext == bobRow);
             void AssertMemberDetailPopupOpen(MemberViewModel expectedMember, Button expectedAnchor, string context)
@@ -318,14 +318,16 @@ internal static partial class ConversationBranchChecks
                 var popupCard = panel.MemberDetailPopup.ContentElement!;
                 var memberNameText = (TextBlock)detailContent.FindName("MemberNameText");
                 Assert(memberNameText.Text == expectedMember.Name
-                    && !Descendants<Button>(popupCard).Any(b => b.Name is "CloseButton" or "MinimizeButton" or "DetailClose" or "DetailMinimize" or "OverflowClose" or "OverflowMinimize"),
-                    $"{context}: member detail popup had wrong title or unexpected close/minimize button");
+                    && fixture.Window.MemberDetailSurface?.Detail == detailContent
+                    && Window.GetWindow(popupCard) == fixture.Window
+                    && detailContent.CloseButton.IsVisible && detailContent.FindName("EditFriendButton") is null,
+                    $"{context}: avatar did not share the chat detail surface or exposed an editor");
             }
 
             Invoke(who);
             AssertMemberDetailPopupOpen(fixture.Alice, who, "UIA avatar single click");
             Phase1MainWindowFixture.Drain();
-            Phase1MainWindowFixture.SaveElement(panel.MemberDetailPopup.ContentElement!, output, "member-detail-popup-light.png");
+            Phase1MainWindowFixture.SaveElement(panel.MemberDetailPopup.DetailContent!, output, "member-detail-popup-light.png");
 
             // Retarget directly to another member's avatar without false blur dismissal.
             Invoke(bobWho);
@@ -383,25 +385,9 @@ internal static partial class ConversationBranchChecks
             }
 
             Invoke(who);
-            AssertMemberDetailPopupOpen(fixture.Alice, who, "open Alice popup for outside-focus blur check");
-            step.Focus();
-            WaitFor(() => !panel.MemberDetailPopup.IsOpen, "member detail popup closes on outside keyboard focus");
-
-            Invoke(who);
-            AssertMemberDetailPopupOpen(fixture.Alice, who, "open Alice popup for host deactivation check");
-            var external = new Window { Width = 180, Height = 120, ShowInTaskbar = false, Title = "Synthetic external focus" };
-            external.Show();
-            try
-            {
-                external.Activate();
-                WaitFor(() => !panel.MemberDetailPopup.IsOpen, "member detail popup closes when host window deactivates");
-            }
-            finally
-            {
-                external.Close();
-                fixture.Window.Activate();
-                Phase1MainWindowFixture.Drain();
-            }
+            AssertMemberDetailPopupOpen(fixture.Alice, who, "open Alice for header close");
+            Invoke(panel.MemberDetailPopup.DetailContent!.CloseButton);
+            WaitFor(() => !panel.MemberDetailPopup.IsOpen, "close the avatar card from the header");
 
             Invoke((Button)metric.FindName("ToolsCountButton"));
             WaitFor(() => chat.ActivityFlyoutModel is { IsActivityMode: true }, "current tools");
@@ -423,7 +409,7 @@ internal static partial class ConversationBranchChecks
             Invoke(darkWho);
             AssertMemberDetailPopupOpen(fixture.Alice, darkWho, "dark theme member detail popup");
             Phase1MainWindowFixture.Drain();
-            Phase1MainWindowFixture.SaveElement(panel.MemberDetailPopup.ContentElement!, output, "member-detail-popup-dark.png");
+            Phase1MainWindowFixture.SaveElement(panel.MemberDetailPopup.DetailContent!, output, "member-detail-popup-dark.png");
             panel.CloseMemberDetailPopup(restoreFocus: false);
             WaitFor(() => !panel.MemberDetailPopup.IsOpen, "close dark member detail popup");
             var pending = Descendants<Button>(panel).Single(b => b.Name == "PendingButton" && b.IsVisible);
@@ -889,7 +875,12 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => panel.MemberDetailPopup.IsOpen && panel.MemberDetailPopup.AnchorElement == avatar
                 && panel.MemberDetailPopup.Member == member, $"{label} avatar click");
             Phase1MainWindowFixture.Drain();
-            CheckPassiveHit(whitespace, "whitespace after opening");
+            // The modal scrim now owns the area outside the card, including the row's whitespace.
+            var layer = PopupSurface.Find<HarnessHub.Client.Views.Members.MemberDetailSurface>(host)!;
+            layer.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = UIElement.MouseLeftButtonDownEvent });
+            WaitFor(() => !panel.MemberDetailPopup.IsOpen, $"{label} outside click did not dismiss details");
+            CheckPassiveHit(whitespace, "whitespace after dismissal");
             Assert(avatar.Focus() && avatar.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous)),
                 $"{label} could not move to the preceding tab stop");
             SendKey((UIElement)Keyboard.FocusedElement, Key.Tab);
@@ -1849,7 +1840,7 @@ internal static partial class ConversationBranchChecks
                 "Remove button lost keyboard navigation focus border");
             FocusCue.Current.SetValue(FocusCue.IsKeyboardNavigationProperty, false);
             Phase1MainWindowFixture.Drain();
-            Phase1MainWindowFixture.SaveElement(panel.MemberDetailPopup.ContentElement!, output, "ui-v13-member-detail-header.png");
+            Phase1MainWindowFixture.SaveElement(panel.MemberDetailPopup.DetailContent!, output, "ui-v13-member-detail-header.png");
 
             // Re-invoking the same avatar toggles the popup closed.
             Invoke(whoA);

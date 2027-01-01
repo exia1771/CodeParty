@@ -54,6 +54,12 @@ internal static class Program
         PresentationTraceSources.DataBindingSource.Switch.Level = SourceLevels.Error;
         try
         {
+            if (args.Contains("--member-detail-only"))
+            {
+                ConversationBranchChecks.RunMemberDetail(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--member-activity-only"))
             {
                 ConversationBranchChecks.RunMemberActivity(output);

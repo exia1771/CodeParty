@@ -64,6 +64,7 @@ public partial class FriendActivityBubbleView : UserControl
 
     private readonly MetricPopupHost metrics;
     internal Popup? MetricPopup => metrics.Current;
+    internal bool DismissMetric() => metrics.DismissAndFocus();
 
     public FriendActivityBubbleView()
     {

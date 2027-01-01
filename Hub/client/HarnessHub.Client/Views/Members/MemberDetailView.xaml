@@ -1,7 +1,3 @@
-<!-- 点击头像的卡片（2026-12-22 改版）：
-     头部为头像、名字、状态及「编辑好友」「移出这个群」操作；
-     主体为三格汇总（累计费用、本会话 Token、轮次）、剩余额度细进度条与可展开的逐轮记录；
-     统计缺失时自动隐藏，无数据时仅保留头部与额度；外层单滚动条，全量使用语义动态画刷适配三主题。 -->
 <UserControl FontFamily="{DynamicResource Font.Menu}"
              x:Class="HarnessHub.Client.Views.Members.MemberDetailView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -9,10 +5,16 @@
              xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:chat="clr-namespace:HarnessHub.Client.Views.Chat"
              xmlns:members="clr-namespace:HarnessHub.Client.ViewModels.Members"
              behaviors:HubWindowChrome.TitleIcon="Person"
              x:Name="Root" Focusable="True" IsTabStop="False" FocusVisualStyle="{x:Null}">
     <UserControl.Resources>
+        <Style x:Key="DetailHeading" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="15" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        </Style>
         <Style x:Key="CardCaption" TargetType="TextBlock">
             <Setter Property="FontSize" Value="{DynamicResource Size.MenuCompact}" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
@@ -72,7 +74,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Face" Background="{TemplateBinding Background}" Padding="12,0" MinHeight="40" SnapsToDevicePixels="True">
+                        <Border x:Name="Face" CornerRadius="9" Margin="5,4" Background="{TemplateBinding Background}" Padding="10,0" MinHeight="40" SnapsToDevicePixels="True">
                             <ContentPresenter VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -236,8 +238,8 @@
                                                Typography.NumeralAlignment="Tabular" ToolTip="{loc:T Usage.0321}"
                                                Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}" />
                                 </WrapPanel>
-                                <DockPanel Grid.Column="2" VerticalAlignment="Center"
-                                           Visibility="{Binding HasCost, Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                <DockPanel VerticalAlignment="Center" Visibility="{Binding HasCost, Converter={StaticResource VisibleWhen}}">
                                     <TextBlock DockPanel.Dock="Right" Text="*" FontSize="{DynamicResource Size.MenuSub}" FontWeight="Bold" Margin="1,0,0,0"
                                                ToolTip="{loc:T Member.Card.PartialCostTip}"
                                                Foreground="{DynamicResource Brush.Data.Partial}"
@@ -246,6 +248,20 @@
                                                Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Text}"
                                                TextWrapping="Wrap" />
                                 </DockPanel>
+                                <controls:HubIcon Width="15" Height="15" Margin="6,0,0,0" Foreground="{DynamicResource Brush.TextSubtle}"
+                                                  Visibility="{Binding CanExpand, Converter={StaticResource VisibleWhen}}">
+                                    <controls:HubIcon.Style>
+                                        <Style TargetType="controls:HubIcon">
+                                            <Setter Property="Kind" Value="ChevronDown" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsExpanded}" Value="True">
+                                                    <Setter Property="Kind" Value="ChevronUp" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </controls:HubIcon.Style>
+                                </controls:HubIcon>
+                                </StackPanel>
                             </Grid>
                         </Button>
                         <Border Width="3" HorizontalAlignment="Left" Background="{DynamicResource Brush.Accent}" IsHitTestVisible="False"
@@ -320,18 +336,46 @@
         </DataTemplate>
     </UserControl.Resources>
 
-    <Border Style="{StaticResource Secondary.CanvasSurface}">
-        <ScrollViewer Style="{StaticResource DialogScrollViewer}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel Margin="14,16,14,16">
-                <!-- 头部：无渐变横幅；头像 56px + 名字 + 状态 + 移出群垃圾桶图标 -->
-                <Grid Margin="4,0,0,14">
+    <DockPanel>
+        <Border DockPanel.Dock="Top" Style="{StaticResource Friends.Header}" Padding="0">
+            <Grid>
+                <Thumb x:Name="HeaderMove" Style="{StaticResource Popup.MoveHandle}" Visibility="Collapsed" />
+                <Border Width="32" Height="3" CornerRadius="2" VerticalAlignment="Top" Margin="0,9,0,0"
+                        Visibility="{Binding Visibility, ElementName=HeaderMove}" Background="{DynamicResource Brush.TextSubtle}" Opacity=".48" IsHitTestVisible="False" />
+                <DockPanel Margin="22,0,17,0" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                        <Button x:Name="RemoveFromGroupButton" Style="{StaticResource ProfileDangerIconActionButton}" VerticalAlignment="Center"
+                                Command="{Binding RemoveFromGroupCommand}" CommandParameter="{Binding DetailMember}"
+                                ToolTip="{loc:T Member.0563}" AutomationProperties.Name="{loc:T Member.0562}"
+                                Visibility="{Binding CanRemoveDetailMember, Converter={StaticResource VisibleWhen}}">
+                            <controls:HubIcon Kind="Trash" Width="17" Height="17" />
+                        </Button>
+                        <Border Style="{StaticResource Friends.ActionDivider}" Visibility="{Binding Visibility, ElementName=RemoveFromGroupButton}" />
+                        <Button x:Name="CloseButton" TabIndex="0" Style="{StaticResource Friends.Icon}" Click="OnClose"
+                                ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}" AutomationProperties.AcceleratorKey="Esc">
+                            <controls:HubIcon Kind="Close" Width="21" Height="21" />
+                        </Button>
+                    </StackPanel>
+                    <controls:HubIcon Kind="Person" Width="21" Height="21" Margin="0,0,9,0"
+                                      Foreground="{DynamicResource Brush.AccentStrong}" IsHitTestVisible="False" />
+                    <TextBlock Text="{loc:T Shell.0119}" FontWeight="SemiBold" FontSize="18" VerticalAlignment="Center"
+                               Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
+                </DockPanel>
+            </Grid>
+        </Border>
+        <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DialogScrollViewer}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="Body" Margin="24,22,24,24">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-
-                    <controls:Avatar x:Name="MemberAvatar" Grid.Column="0" Size="56"
+                    <controls:Avatar x:Name="MemberAvatar" Grid.Column="0" Size="60"
                                      Initial="{Binding DetailMember.Initial}"
                                      StartColor="{Binding DetailMember.StartColor}"
                                      EndColor="{Binding DetailMember.EndColor}"
@@ -342,7 +386,7 @@
 
                     <StackPanel x:Name="MemberNameStatusGroup" Grid.Column="1" Margin="14,0,8,0" VerticalAlignment="Center">
                         <TextBlock x:Name="MemberNameText" Text="{Binding DetailMember.Name}"
-                                   FontFamily="{DynamicResource Font.MenuDisplay}" FontSize="{DynamicResource Size.MenuLarge}" FontWeight="SemiBold"
+                                   FontFamily="{DynamicResource Font.MenuDisplay}" FontSize="20" FontWeight="SemiBold"
                                    Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
                         <TextBlock x:Name="CompactStatusLineText" Text="{Binding DetailMember.CompactStatusLine}"
                                    FontSize="{DynamicResource Size.MenuSub}" Margin="0,2,0,0" Foreground="{DynamicResource Brush.TextSubtle}"
@@ -352,81 +396,23 @@
                                    Visibility="{Binding DetailMember.CompactStatusLine, Converter={StaticResource VisibleWhen}}" />
                     </StackPanel>
 
-                    <Button x:Name="RemoveFromGroupButton" Style="{StaticResource ProfileDangerIconActionButton}" Grid.Column="2" VerticalAlignment="Center"
-                            Command="{Binding RemoveFromGroupCommand}" CommandParameter="{Binding DetailMember}"
-                            ToolTip="{loc:T Member.0563}" AutomationProperties.Name="{loc:T Member.0562}"
-                            Visibility="{Binding CanRemoveDetailMember, Converter={StaticResource VisibleWhen}}">
-                        <controls:HubIcon Kind="Trash" Width="16" Height="16" />
-                    </Button>
-                </Grid>
-
-                <!-- 移除操作失败时的原位反馈 -->
-                <TextBlock x:Name="DetailErrorText" behaviors:LiveRegion.IsLive="True"
-                           Text="{Binding DetailError}" Style="{StaticResource Secondary.FieldError}"
-                           Margin="4,0,4,10"
-                           Visibility="{Binding DetailError, Converter={StaticResource VisibleWhen}}" />
-
-                <!-- 以下全部绑定到独立的 Card 视图模型 -->
-                <StackPanel DataContext="{Binding Card, ElementName=Root}">
                     <!-- 三格汇总：累计费用（部分带 *）、本会话 Token、轮次；缺失项自动隐藏 -->
-                    <Border x:Name="SummaryStatsCard" CornerRadius="12"
+                    <Border x:Name="SummaryStatsCard" Grid.Column="2" VerticalAlignment="Center" DataContext="{Binding Card, ElementName=Root}"
                             Background="{DynamicResource Brush.Surface.Card}"
-                            BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}" BorderThickness="1"
                             Visibility="{Binding HasSummaryStats, Converter={StaticResource VisibleWhen}}">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition>
-                                    <ColumnDefinition.Style>
-                                        <Style TargetType="ColumnDefinition">
-                                            <Setter Property="Width" Value="*" />
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding HasLifetimeCost}" Value="False">
-                                                    <Setter Property="Width" Value="0" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </ColumnDefinition.Style>
-                                </ColumnDefinition>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition>
-                                    <ColumnDefinition.Style>
-                                        <Style TargetType="ColumnDefinition">
-                                            <Setter Property="Width" Value="*" />
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding HasSessionTokens}" Value="False">
-                                                    <Setter Property="Width" Value="0" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </ColumnDefinition.Style>
-                                </ColumnDefinition>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition>
-                                    <ColumnDefinition.Style>
-                                        <Style TargetType="ColumnDefinition">
-                                            <Setter Property="Width" Value="*" />
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding HasTurnCount}" Value="False">
-                                                    <Setter Property="Width" Value="0" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </ColumnDefinition.Style>
-                                </ColumnDefinition>
-                            </Grid.ColumnDefinitions>
-
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                             <!-- 累计费用 -->
-                            <StackPanel Grid.Column="0" Margin="14,10"
+                            <StackPanel Margin="10,0"
                                         ToolTip="{Binding LifetimeCostToolTip}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
                                         Visibility="{Binding HasLifetimeCost, Converter={StaticResource VisibleWhen}}">
-                                <TextBlock Text="{loc:T Member.0499}" FontSize="{DynamicResource Size.MenuSmall}" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                <DockPanel HorizontalAlignment="Left" Margin="0,2,0,0">
-                                    <TextBlock x:Name="MemberLifetimeCostPartialStar" DockPanel.Dock="Right" Text="*" FontSize="{DynamicResource Size.MenuTitle}" FontWeight="Bold"
+                                <TextBlock HorizontalAlignment="Right" Text="{loc:T Member.0499}" FontSize="{DynamicResource Size.MenuSmall}" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                <DockPanel HorizontalAlignment="Right" Margin="0,2,0,0">
+                                    <TextBlock x:Name="MemberLifetimeCostPartialStar" DockPanel.Dock="Right" Text="*" FontSize="21" FontWeight="Bold"
                                                Margin="1,0,0,0" Foreground="{DynamicResource Brush.Data.Partial}"
                                                ToolTip="{loc:T Member.Card.PartialCostTip}"
                                                Visibility="{Binding IsLifetimeCostPartial, Converter={StaticResource VisibleWhen}}" />
                                     <TextBlock x:Name="MemberLifetimeCostValue" Text="{Binding LifetimeCostCompactText}"
-                                               FontFamily="{DynamicResource Font.MenuDisplay}" FontSize="{DynamicResource Size.MenuTitle}" FontWeight="SemiBold"
+                                               FontFamily="{DynamicResource Font.MenuDisplay}" FontSize="21" FontWeight="SemiBold"
                                                Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Text}"
                                                TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
                                                ToolTip="{Binding LifetimeCostToolTip}"
@@ -434,64 +420,81 @@
                                 </DockPanel>
                             </StackPanel>
 
-                            <Border Grid.Column="1" Width="1" Background="{DynamicResource Brush.BorderHairline}"
+                            <Border Width="1" Background="{DynamicResource Brush.BorderHairline}"
                                     Visibility="{Binding ShowDividerAfterCost, Converter={StaticResource VisibleWhen}}" />
 
                             <!-- 本会话 Token -->
-                            <StackPanel Grid.Column="2" Margin="14,10"
+                            <StackPanel Margin="12,0,0,0"
                                         ToolTip="{Binding SessionTokensToolTip}"
                                         Visibility="{Binding HasSessionTokens, Converter={StaticResource VisibleWhen}}">
-                                <TextBlock Text="{loc:T Member.Card.SessionTokens}" FontSize="{DynamicResource Size.MenuSmall}" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                <TextBlock x:Name="MemberSessionTokensValue" Text="{Binding SessionTokensCompactText}"
-                                           FontFamily="{DynamicResource Font.MenuDisplay}" FontSize="{DynamicResource Size.MenuTitle}" FontWeight="SemiBold"
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <controls:HubIcon Kind="Token" Width="14" Height="14" Margin="0,0,5,0" Foreground="{DynamicResource Brush.AccentStrong}" />
+                                    <TextBlock Text="{loc:T Member.Card.SessionTokens}" Style="{StaticResource CardCaption}" Foreground="{DynamicResource Brush.TextMuted}" />
+                                </StackPanel>
+                                <TextBlock x:Name="MemberSessionTokensValue" HorizontalAlignment="Right" Text="{Binding SessionTokensCompactText}"
+                                           FontFamily="{DynamicResource Font.MenuDisplay}" FontSize="21" FontWeight="SemiBold"
                                            Margin="0,2,0,0" Typography.NumeralAlignment="Tabular"
                                            Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
                             </StackPanel>
 
-                            <Border Grid.Column="3" Width="1" Background="{DynamicResource Brush.BorderHairline}"
+                            <Border Width="1" Background="{DynamicResource Brush.BorderHairline}"
                                     Visibility="{Binding ShowDividerAfterTokens, Converter={StaticResource VisibleWhen}}" />
 
                             <!-- 轮次 -->
-                            <StackPanel Grid.Column="4" Margin="14,10"
+                            <StackPanel Margin="10,0"
                                         ToolTip="{Binding TurnCountToolTip}"
                                         Visibility="{Binding HasTurnCount, Converter={StaticResource VisibleWhen}}">
                                 <TextBlock Text="{loc:T Member.Card.Turns}" FontSize="{DynamicResource Size.MenuSmall}" Foreground="{DynamicResource Brush.TextSubtle}" />
                                 <TextBlock x:Name="MemberTurnCountValue" Text="{Binding TurnCountText}"
-                                           FontFamily="{DynamicResource Font.MenuDisplay}" FontSize="{DynamicResource Size.MenuTitle}" FontWeight="SemiBold"
+                                           FontFamily="{DynamicResource Font.MenuDisplay}" FontSize="21" FontWeight="SemiBold"
                                            Margin="0,2,0,0" Typography.NumeralAlignment="Tabular"
                                            Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
                             </StackPanel>
-                        </Grid>
+                        </StackPanel>
                     </Border>
 
+                </Grid>
+
+                <!-- 移除操作失败时的原位反馈 -->
+                <TextBlock x:Name="DetailErrorText" behaviors:LiveRegion.IsLive="True"
+                           Text="{Binding DetailError}" Style="{StaticResource Secondary.FieldError}"
+                           Margin="0,10,0,0"
+                           Visibility="{Binding DetailError, Converter={StaticResource VisibleWhen}}" />
+
+                <Border x:Name="ActivityCard" CornerRadius="13" Margin="0,16,0,0" Padding="14,12"
+                        Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                        Visibility="Collapsed">
+                    <chat:MemberActivityView x:Name="LiveRow" DataContext="{x:Null}" StepClick="OnStepClick" ActivityClick="OnActivityClick" />
+                </Border>
+                <StackPanel DataContext="{Binding Card, ElementName=Root}">
                     <!-- 剩余额度：每项一行细进度条，重置时间用辅助色；无上报时整块隐藏 -->
-                    <StackPanel x:Name="MemberQuotaSection" Margin="0,16,0,0"
+                    <StackPanel x:Name="MemberQuotaSection" Margin="0,20,0,0"
                                 AutomationProperties.Name="{Binding QuotaAccessibleText}"
                                 Visibility="{Binding HasQuota, Converter={StaticResource VisibleWhen}}">
-                        <DockPanel Margin="4,0,4,8">
+                        <DockPanel Margin="0,0,0,9">
                             <TextBlock DockPanel.Dock="Right" Text="{Binding QuotaUpdatedText}" Style="{StaticResource CardCaption}"
                                        Typography.NumeralAlignment="Tabular"
                                        Visibility="{Binding QuotaUpdatedText, Converter={StaticResource VisibleWhen}}" />
-                            <TextBlock Text="{loc:T Member.0500}" Style="{StaticResource CardCaption}" />
+                            <TextBlock Text="{loc:T Member.0500}" Style="{StaticResource DetailHeading}" />
                         </DockPanel>
-                        <Border CornerRadius="12" Padding="14,6"
+                        <Border CornerRadius="14" Padding="16,7"
                                 Background="{DynamicResource Brush.Surface.Card}"
-                                BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}" BorderThickness="1">
+                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
                             <ItemsControl x:Name="MemberQuotaSources" ItemsSource="{Binding QuotaSources}"
                                           ItemTemplate="{StaticResource CompactQuotaSourceTemplate}" Focusable="False" />
                         </Border>
                     </StackPanel>
 
                     <!-- 当前分支的账本记录与上方原生会话 Token 分开统计。 -->
-                    <StackPanel x:Name="MemberTurnsSection" Margin="0,12,0,0"
+                    <StackPanel x:Name="MemberTurnsSection" Margin="0,20,0,0"
                                 Visibility="{Binding ShowTurnSection, Converter={StaticResource VisibleWhen}}">
-                        <TextBlock x:Name="TurnHistoryCaption" Text="{Binding HistoryCaption}" TextWrapping="Wrap" Margin="4,0,0,6"
-                                   Style="{StaticResource CardCaption}" ToolTip="{loc:T Member.Card.HistoryScope}" />
-                        <Border CornerRadius="12" ClipToBounds="True" Visibility="{Binding HasTurns, Converter={StaticResource VisibleWhen}}"
+                        <TextBlock x:Name="TurnHistoryCaption" Text="{Binding HistoryCaption}" TextWrapping="Wrap" Margin="0,0,0,9"
+                                   Style="{StaticResource DetailHeading}" ToolTip="{loc:T Member.Card.HistoryScope}" />
+                        <Border CornerRadius="14" ClipToBounds="True" Visibility="{Binding HasTurns, Converter={StaticResource VisibleWhen}}"
                                 Background="{DynamicResource Brush.Surface.Card}"
-                                BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}" BorderThickness="1">
+                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
                             <StackPanel>
-                                <Border Padding="12,9" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Brush.BorderHairline}"
+                                <Border Padding="15,12" CornerRadius="13,13,0,0" Background="{DynamicResource Brush.Surface.ReadingSolid}" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Brush.BorderHairline}"
                                         Visibility="{Binding HistorySummary, Converter={StaticResource VisibleWhen}}">
                                     <DockPanel ToolTip="{loc:T Member.Card.HistoryTotals}">
                                         <TextBlock Text="{Binding HistorySubtotalLabel}" Style="{StaticResource CardCaption}" Margin="0,0,12,0" />
@@ -537,5 +540,5 @@
                 </StackPanel>
             </StackPanel>
         </ScrollViewer>
-    </Border>
+    </DockPanel>
 </UserControl>
