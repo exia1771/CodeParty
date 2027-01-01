@@ -201,9 +201,11 @@ internal static class FriendReceiversChecks
             Assert(f.LastCopiedText == "SYNTHETIC_PAIRING_TOKEN_1" && pairing.CopyStatus == "Token 已复制",
                 "copy token command did not copy pairing token");
 
-            // Receiver connects on remote machine -> clicking refresh updates the friend's receiver list.
+            // Generating a new token still refreshes the friend's receiver list automatically.
             var newConn = f.AddExisting(f.Agent, "新连上的办公机", @"C:\Projects", isOnline: true, pathKind: "windows", browseRoots: [@"C:\Projects"]);
-            Wait(pairing.RefreshReceiversAsync());
+            ((IInvokeProvider)new ButtonAutomationPeer(window.PairingCard.RegenerateButton).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Until(() => f.PairingCalls.Count == 4 && !pairing.IsBusy);
+            Assert(f.PairingCalls[3].Key != f.PairingCalls[2].Key, "regeneration should request a fresh token");
             Assert(f.Model.Receivers.Any(item => item.ConnectorId == newConn && item.IsOnline),
                 "refreshing from pairing window did not update the friend's receiver list");
             Assert(f.ConnectorsChangedCount >= 1, "refreshing receivers did not notify downstream model settings");

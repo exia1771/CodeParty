@@ -13,17 +13,18 @@
                             Command="{x:Static SystemCommands.MinimizeWindowCommand}" Content="&#xE921;"
                             FontFamily="{DynamicResource Font.Icon}" FontSize="12"
                             AutomationProperties.Name="{loc:T Ui.0123}" ToolTip="{loc:T Ui.0123}" />
-                    <Button x:Name="RefreshReceiversButton" Style="{StaticResource Friends.Icon}" Margin="0,0,6,0"
-                            Command="{Binding RefreshReceiversCommand}" IsEnabled="{Binding CanRefresh}"
-                            ToolTip="{loc:T Member.0573}" AutomationProperties.Name="{loc:T Member.0574}">
-                        <controls:HubIcon Kind="Refresh" Width="17" Height="17" />
-                    </Button>
                     <Button x:Name="IssueTokenButton" Style="{StaticResource Friends.PrimaryIcon}"
                             Command="{Binding IssueCommand}" IsEnabled="{Binding CanIssue}"
                             Visibility="{Binding HasIssuedToken, Converter={StaticResource CollapsedWhen}}"
                             ToolTip="{Binding IssueButtonText}" AutomationProperties.Name="{Binding IssueButtonText}"
                             AutomationProperties.HelpText="{loc:T Member.0576}">
-                        <controls:HubIcon Kind="Check" Width="20" Height="20" />
+                        <controls:HubIcon Kind="Key" Width="20" Height="20" />
+                    </Button>
+                    <Button x:Name="RegenerateButton" Style="{StaticResource Friends.Icon}" Margin="0,0,6,0"
+                            Command="{Binding IssueCommand}" IsEnabled="{Binding CanIssue}"
+                            Visibility="{Binding HasIssuedToken, Converter={StaticResource VisibleWhen}}"
+                            ToolTip="{Binding IssueButtonText}" AutomationProperties.Name="{Binding IssueButtonText}">
+                        <controls:HubIcon Kind="Key" Width="17" Height="17" />
                     </Button>
                     <Button x:Name="CopyTokenButton" Style="{StaticResource Friends.PrimaryIcon}"
                             Command="{Binding CopyTokenCommand}" IsVisibleChanged="OnCopyVisible"
@@ -49,15 +50,8 @@
                 <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Secondary.Hint}"
                            Visibility="{Binding HasIssuedToken, Converter={StaticResource CollapsedWhen}}" />
                 <StackPanel x:Name="IssuedTokenCard" Visibility="{Binding HasIssuedToken, Converter={StaticResource VisibleWhen}}">
-                    <DockPanel Margin="0,0,0,6">
-                        <Button x:Name="RegenerateButton" DockPanel.Dock="Right" Style="{StaticResource Friends.Icon}"
-                                Command="{Binding IssueCommand}" IsEnabled="{Binding CanIssue}"
-                                ToolTip="{Binding IssueButtonText}" AutomationProperties.Name="{Binding IssueButtonText}">
-                            <controls:HubIcon Kind="Key" Width="17" Height="17" />
-                        </Button>
-                        <TextBlock Text="{Binding FriendName}" Style="{StaticResource Secondary.FieldLabel}"
-                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
-                    </DockPanel>
+                    <TextBlock Text="{Binding FriendName}" Style="{StaticResource Secondary.FieldLabel}"
+                               TextTrimming="CharacterEllipsis" Margin="0,0,8,6" />
                     <TextBox x:Name="IssuedTokenBox" Style="{StaticResource Secondary.ReadOnlyCodeBox}"
                              Text="{Binding IssuedToken, Mode=OneWay}" TextWrapping="Wrap" MinHeight="36"
                              AutomationProperties.Name="{loc:T Member.0578}" />

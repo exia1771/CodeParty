@@ -647,6 +647,10 @@ internal static class SecondaryWindowsChecks
             Drain();
             var before = list.TranslatePoint(default, main).Y;
             Save(main, screenshots, "friends-popup-light.png");
+            Assert(FindDescendants<HubIcon>(editor).Count(icon => icon.IsVisible && icon.Kind == "Refresh") == 1
+                && editor.RefreshButton.Command == shell.RefreshFriendProfileCommand
+                && editor.RefreshButton.TranslatePoint(default, editor.SaveButton).X < 0,
+                "friend editor should have a single refresh action to the left of save");
             CheckMoveHandle(popup.DirectoryMove, editor.SaveButton, screenshots);
             CheckMoveHandle(editor.ProfileMove, editor.CloseButton, screenshots);
             void Toggle(ToggleButton button)
@@ -692,9 +696,9 @@ internal static class SecondaryWindowsChecks
                 && add.IssueButton.IsDefault && add.IssueButton.Command == shell.Discover.IssueCommand && !add.AddButton.IsVisible,
                 "credential editor not isolated");
             PopupMotionChecks.WaitForRest(add, add.Card);
-            void CheckActions(Button primary, Button close, FrameworkElement surface, string screenshot)
+            void CheckActions(Button primary, Button close, FrameworkElement surface, string screenshot, string icon = "Check")
             {
-                Assert(primary.Content is HubIcon { Kind: "Check" } && close.Content is HubIcon { Kind: "Close" }
+                Assert(primary.Content is HubIcon action && action.Kind == icon && close.Content is HubIcon { Kind: "Close" }
                     && primary.Style == editor.SaveButton.Style && close.Style == editor.CloseButton.Style
                     && primary.ToolTip is not null && close.ToolTip is not null
                     && Math.Abs(primary.TranslatePoint(default, main).Y - close.TranslatePoint(default, main).Y) < 1,
@@ -772,6 +776,10 @@ internal static class SecondaryWindowsChecks
             Click(track.ModelSpeedButton);
             Assert(track.State?.SpeedIcon == "Lightning" && !track.IsSpeedFlowActive, "standard mode should have a static spectrum");
             CaptureEffort(4, "standard");
+            Click(editor.RefreshButton);
+            Until(() => !shell.FriendReceivers.IsLoading);
+            Assert(track.State?.SelectedIndex == 4 && shell.FriendModelSettings.HasDraft,
+                "refresh discarded the unsaved effort selection");
             Click(track.ModelSpeedButton);
             CaptureEffort(6, "fast");
             Click((Button)track.EffortStepsList.Children[2]);
@@ -794,7 +802,9 @@ internal static class SecondaryWindowsChecks
                 "the friend editor should open its own pairing popup without issuing a token");
             var pairing = (ReceiverPairingViewModel)pair.DataContext;
             PopupMotionChecks.WaitForRest(popup.PairingLayer, popup.PairingDialog);
-            CheckActions(pair.IssueTokenButton, pair.CloseButton, popup.PairingSurface, "friends-pairing.png");
+            CheckActions(pair.IssueTokenButton, pair.CloseButton, popup.PairingSurface, "friends-pairing.png", "Key");
+            Assert(!FindDescendants<HubIcon>(pair).Any(icon => icon.IsVisible && icon.Kind == "Refresh")
+                && pair.IssueTokenButton.Command == pairing.IssueCommand, "pairing must expose generation instead of refresh");
             Click(pair.IssueTokenButton);
             Until(() => pairing.HasIssuedToken && !pairing.IsBusy && pair.CopyTokenButton.IsEnabled);
             Assert(pair.IssuedTokenBox.IsReadOnly && pair.IssuedTokenBox.Text == pairing.IssuedToken
@@ -812,8 +822,8 @@ internal static class SecondaryWindowsChecks
                 shell.Settings.Theme = ThemeChoice.Light;
                 Drain();
             }
-            Click(pair.RefreshReceiversButton);
-            Until(() => pairing.Status == Loc.T("Member.0397"));
+            Click(pair.RegenerateButton);
+            Until(() => pairing.HasIssuedToken && !pairing.IsBusy && pairing.Status == Loc.T("Member.0395"));
             PressKey(Key.Escape);
             Assert(pairing.IsDisposed && !pairing.HasIssuedToken && pair.IssuedTokenBox.Text.Length == 0
                 && !pair.IsVisible && editor.IsVisible && popup.Workspace.IsEnabled, "Esc failed to clear only the pairing popup");
@@ -943,7 +953,7 @@ internal static class SecondaryWindowsChecks
             Save(main, screenshots, "friends-popup-narrow-editor.png");
             Click(editor.ReceiverSettings.OpenPairingButton);
             Assert(pair.IssueTokenButton.IsVisible && !pair.CopyTokenButton.IsVisible, "reopening retained the previous token");
-            CheckActions(pair.IssueTokenButton, pair.CloseButton, popup.PairingSurface, "friends-pairing-narrow.png");
+            CheckActions(pair.IssueTokenButton, pair.CloseButton, popup.PairingSurface, "friends-pairing-narrow.png", "Key");
             Click(pair.CloseButton);
             Assert(editor.IsVisible && !pair.IsVisible, "closing compact pairing dismissed the editor");
             PressKey(Key.Escape);

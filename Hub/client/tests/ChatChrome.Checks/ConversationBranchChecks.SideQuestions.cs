@@ -251,8 +251,9 @@ internal static partial class ConversationBranchChecks
             Assert(members.IsVisible && Math.Abs(offset.X - members.ActualWidth) < 1 && Math.Abs(offset.Y) < 1,
                 "side questions must appear immediately to the right of members");
             CheckLists();
-            first.Close();
-            WaitFor(() => main.FindOpenBranchWindow(hub.ProjectId, firstId) is null, "close first question");
+            main.Activate();
+            Invoke(header);
+            WaitFor(() => first.IsClosed && main.FindOpenBranchWindow(hub.ProjectId, firstId) is null, "toggle first question off");
             main.Activate();
             Invoke(header);
             Assert(header.ContextMenu is null, "header must open the question browser directly");
@@ -340,6 +341,13 @@ internal static partial class ConversationBranchChecks
                     "side question recipient after open");
                 Assert(recipientName.Text == group.Members.Single(member => member.AgentId == friendId).Name
                     && !((ToggleButton)view.FindName("BranchNotifyButton")).IsVisible, "wrong recipient or broadcast available");
+                // Inspect the rows synchronously before a focus change can dismiss the transient popup.
+                Assert(view.ModelButton.IsVisible && view.ModelButton.IsEnabled, "missing question model action");
+                view.ModelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert(view.ModelPickerPopupModel is { Members.Count: 1 } picker
+                    && picker.Members[0].Member.AgentId == friendId && picker.SelectedMember == picker.Members[0],
+                    $"question {expected} must show only its recipient, got {view.ModelPickerPopupModel?.Members.Count} rows");
+                view.CloseModelPickerPopup(restoreFocus: false);
                 ((TextBox)view.FindName("Composer")).Text = "普通追问";
                 Drain();
                 Invoke((Button)view.FindName("SendButton"));
@@ -375,6 +383,9 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => main.FindOpenBranchWindow(hub.ProjectId, firstId) == browser && main.OpenChatWindows.Count == 1,
                 "selecting a different recipient should reuse the same window");
             CheckTarget(browser, firstId, recipient, 4);
+            main.Activate();
+            Invoke(header);
+            WaitFor(() => browser.IsClosed && main.OpenChatWindows.Count == 0, "toggle off while viewing an earlier question");
             CheckLists();
             var manage = ConversationBranchesWindow.Open(branches, group.Name, main);
             Drain();
@@ -403,6 +414,7 @@ internal static partial class ConversationBranchChecks
             var cloneId = Commit(cloneIndex);
             var cloneQuestion = main.FindOpenBranchWindow(hub.ProjectId, cloneId)!;
             CheckTarget(cloneQuestion, cloneId, scopedMember.AgentId!.Value, 5);
+            Assert(group.GetRouteModelPickers().Count > 1, "question picker filtering leaked into the ordinary group");
             Assert(cloneQuestion.ViewModel.SelectedGroup.Members.Count(m => m.IsClone) == 1
                 && branches.ViewedBranchId == hub.B2 && group.Draft == "主窗口保留的草稿", "wrong clone scope or draft");
             CheckMemberQuestionAnchor(group, author, later.MessageId);

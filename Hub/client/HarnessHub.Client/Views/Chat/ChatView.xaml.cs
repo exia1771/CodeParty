@@ -165,7 +165,7 @@ public partial class ChatView : UserControl
     {
         if ((DataContext as IChatHost)?.IsBrowserUseEnabled == true
             && ObservedGroup is { ProjectId: { } projectId, Branches: { ViewedBranchId: { } branchId, SupportsBrowserPreviews: true } branches } group)
-            Preview.BrowserPreviewWindow.Open(
+            Preview.BrowserPreviewWindow.Toggle(
                 branches.BrowserPreviewGateway,
                 projectId,
                 branchId,
@@ -982,10 +982,24 @@ public partial class ChatView : UserControl
     internal Task NavigateReplyCueAsync(Guid messageId) => JumpToMessageByIdSafeAsync(messageId);
 
 
+    private static bool TryCloseSideQuestions(GroupViewModel group)
+    {
+        if (group.Branches?.ViewedBranchId is not { } source) return false;
+        var conversation = group.BranchViewSource ?? group;
+        var browser = Application.Current.Windows.OfType<ChatWindow>().LastOrDefault(window =>
+            !window.IsClosed && window.ViewModel.SelectedGroup is { QuestionSource: { } origin } selected
+            && origin == source && ReferenceEquals(selected.BranchViewSource, conversation));
+        if (browser is null) return false;
+        browser.Close();
+        return true;
+    }
+
     private void OnSideQuestionsClick(object sender, RoutedEventArgs args)
     {
-        if (sender is not ButtonBase button || ObservedGroup?.Branches is not { } branches) return;
+        if (sender is not ButtonBase button || ObservedGroup is not { Branches: { } branches } group) return;
         args.Handled = true;
+        // Message dividers navigate to their question even when the browser is already open.
+        if (button == SideQuestionsButton && TryCloseSideQuestions(group)) return;
         var anchor = (button.DataContext as FlatThreadBarViewModel)?.Root.MessageId;
         var targets = branches.SideQuestions.Where(item => anchor is null || item.SideQuestionSourceMessageId == anchor);
         var latest = targets.OrderByDescending(item => item.LastActiveAt).FirstOrDefault();

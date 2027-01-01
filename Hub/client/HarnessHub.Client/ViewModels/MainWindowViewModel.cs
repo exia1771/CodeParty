@@ -372,6 +372,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         OpenEditFriendCommand = new RelayCommand(OpenEditFriend, CanOpenEditFriend);
         OpenContextFriendEditorCommand = new RelayCommand(OpenContextFriendEditor,
             parameter => !EditFriend.IsBusy && !FriendReceivers.IsSubmitting && ResolveContextFriend(parameter) is not null);
+        RefreshFriendProfileCommand = new RelayCommand(() => _ = RefreshFriendProfileAsync(),
+            () => IsEditFriendOpen && !EditFriend.IsBusy && !FriendReceivers.IsBusy && !FriendModelSettings.IsSubmitting);
         CloseEditFriendCommand = new RelayCommand(() => IsEditFriendOpen = false,
             () => !EditFriend.IsBusy && !EditFriend.IsImporting && !FriendReceivers.IsSubmitting && !FriendModelSettings.IsSubmitting);
         OpenInviteCommand = new RelayCommand(
@@ -1242,6 +1244,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     /// <summary>Edits the friend identified by the right-clicked direct conversation or friend row.</summary>
     public ICommand OpenContextFriendEditorCommand { get; }
 
+    public ICommand RefreshFriendProfileCommand { get; }
     public ICommand CloseEditFriendCommand { get; }
 
     public ICommand CloseInviteCommand { get; }
@@ -2113,6 +2116,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             if (fallback is null || connector.LastSeenAt > fallback.LastSeenAt) fallback = connector;
         }
         return fallback;
+    }
+
+    private async Task RefreshFriendProfileAsync()
+    {
+        if (editFriendScope is not { } scope) return;
+        // RefreshAsync also reloads the conversation receiver and the model connector list.
+        await FriendReceivers.RefreshAsync();
+        if (ReferenceEquals(scope, editFriendScope) && IsDialogScopeCurrent(scope)
+            && FriendModelSettings.RefreshCommand.CanExecute(null))
+            FriendModelSettings.RefreshCommand.Execute(null);
     }
 
     private async Task RefreshAfterReceiverChangeAsync()

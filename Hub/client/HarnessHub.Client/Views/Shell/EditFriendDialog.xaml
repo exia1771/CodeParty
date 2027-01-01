@@ -7,6 +7,19 @@
              xmlns:members="clr-namespace:HarnessHub.Client.Views.Members"
              behaviors:HubWindowChrome.TitleIcon="Person" x:Name="Root" PreviewKeyDown="OnEditorKeyDown">
     <UserControl.Resources>
+        <Style x:Key="ProfileRefresh" TargetType="Button" BasedOn="{StaticResource Friends.Icon}">
+            <Setter Property="Command" Value="{Binding DataContext.RefreshFriendProfileCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+            <Setter Property="Margin" Value="0,0,6,0" />
+            <Setter Property="ToolTip" Value="{loc:T Member.ProfileRefresh}" />
+            <Setter Property="AutomationProperties.Name" Value="{loc:T Member.ProfileRefresh}" />
+            <Setter Property="ContentTemplate">
+                <Setter.Value>
+                    <DataTemplate>
+                        <controls:HubIcon Kind="Refresh" Width="17" Height="17" />
+                    </DataTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="ProfileLabel" TargetType="TextBlock" BasedOn="{StaticResource Secondary.Hint}">
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
@@ -45,6 +58,7 @@
                                       Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5"
                                       StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
                             </Button>
+                            <Button x:Name="RefreshButton" Style="{StaticResource ProfileRefresh}" />
                             <Button x:Name="SaveButton" Style="{StaticResource Friends.PrimaryIcon}"
                                     Command="{Binding SubmitCommand}" ToolTip="{Binding SaveText}"
                                     AutomationProperties.Name="{Binding SaveText}" AutomationProperties.AcceleratorKey="Ctrl+Enter">
@@ -87,6 +101,7 @@
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                     <Button Style="{StaticResource GhostButton}" Content="{loc:T Common.Cancel}" Margin="0,0,8,0"
                             Command="{Binding DataContext.CloseEditFriendCommand, ElementName=Root}" />
+                    <Button Style="{StaticResource ProfileRefresh}" />
                     <Button Style="{StaticResource CardPrimaryButton}" MinWidth="88"
                             Command="{Binding SubmitCommand}" AutomationProperties.Name="{Binding SaveText}">
                         <TextBlock>
@@ -203,10 +218,6 @@
                     <StackPanel DataContext="{Binding ConversationReceiver}" Margin="0,14,0,0"
                                 Visibility="{Binding Converter={StaticResource VisibleWhen}}">
                         <DockPanel Height="29" Margin="0,0,0,6">
-                            <Button DockPanel.Dock="Right" Style="{StaticResource Friends.Icon}" Width="29" Height="29"
-                                    Command="{Binding ReloadCommand}" ToolTip="{loc:T Member.0487}" AutomationProperties.Name="{loc:T Member.0487}">
-                                <controls:HubIcon Kind="Refresh" Width="17" Height="17" />
-                            </Button>
                             <TextBlock Text="{loc:T Member.0486}" FontSize="14" FontWeight="SemiBold"
                                        Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
                             <TextBlock Text="{Binding ConversationLabel}" Style="{StaticResource Secondary.Hint}" Margin="10,0,4,0"

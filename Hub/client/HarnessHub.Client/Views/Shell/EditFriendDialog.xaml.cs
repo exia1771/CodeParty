@@ -12,6 +12,8 @@ public partial class EditFriendDialog : UserControl
     public EditFriendDialog()
     {
         InitializeComponent();
+        ModelSettings.RefreshButton.Visibility = Visibility.Collapsed;
+        ReceiverSettings.RefreshReceiversButton.Visibility = Visibility.Collapsed;
     }
 
     public event EventHandler? BackRequested;

@@ -301,10 +301,13 @@ public partial class BrowserPreviewWindow : Window
 
     internal string EmptyTitleTextForTest => EmptyState.Visibility == Visibility.Visible ? EmptyTitleText.Text : string.Empty;
 
-    public static void Open(ServiceGateway gateway, Guid projectId, Guid branchId, string conversation, Window? owner) =>
-        Open(gateway, projectId, branchId, conversation, owner, fallbackSiteMembers: null);
+    public static void Open(ServiceGateway gateway, Guid projectId, Guid branchId, string conversation, Window? owner)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        OpenWithSource(new GatewayBrowserPreviewSource(gateway, owner: owner), projectId, branchId, conversation, owner);
+    }
 
-    internal static void Open(
+    internal static void Toggle(
         ServiceGateway gateway,
         Guid projectId,
         Guid branchId,
@@ -315,12 +318,14 @@ public partial class BrowserPreviewWindow : Window
         Action<string?>? openWebsiteSettings = null)
     {
         ArgumentNullException.ThrowIfNull(gateway);
-        _ = OpenWithSource(
-            new GatewayBrowserPreviewSource(gateway, fallbackSiteMembers, owner, canOpenWebsiteSettings, openWebsiteSettings),
-            projectId,
-            branchId,
-            conversation,
-            owner);
+        var source = new GatewayBrowserPreviewSource(gateway, fallbackSiteMembers, owner, canOpenWebsiteSettings, openWebsiteSettings);
+        if (FindExisting(source, projectId, branchId) is { } existing)
+        {
+            if (owner is { IsLoaded: true }) existing.FollowCaller(owner);
+            existing.Close();
+            return;
+        }
+        OpenWithSource(source, projectId, branchId, conversation, owner);
     }
 
     internal static BrowserPreviewWindow OpenAutoPopup(

@@ -22,7 +22,6 @@ public sealed class ReceiverPairingViewModel : ObservableObject, IDisposable
 
     private string issueKey = Guid.NewGuid().ToString("N");
     private bool isBusy;
-    private bool isRefreshing;
     private bool disposed;
     private string? issuedToken;
     private string? copyStatus;
@@ -45,7 +44,6 @@ public sealed class ReceiverPairingViewModel : ObservableObject, IDisposable
 
         IssueCommand = new RelayCommand(() => _ = IssueAsync(), () => CanIssue);
         CopyTokenCommand = new RelayCommand(CopyToken, () => HasIssuedToken);
-        RefreshReceiversCommand = new RelayCommand(() => _ = RefreshReceiversAsync(), () => CanRefresh);
     }
 
     public string FriendName { get; }
@@ -53,7 +51,6 @@ public sealed class ReceiverPairingViewModel : ObservableObject, IDisposable
 
     public ICommand IssueCommand { get; }
     public ICommand CopyTokenCommand { get; }
-    public ICommand RefreshReceiversCommand { get; }
 
     public bool IsBusy
     {
@@ -63,21 +60,7 @@ public sealed class ReceiverPairingViewModel : ObservableObject, IDisposable
             if (SetProperty(ref isBusy, value))
             {
                 OnPropertyChanged(nameof(CanIssue));
-                OnPropertyChanged(nameof(CanRefresh));
                 OnPropertyChanged(nameof(IssueButtonText));
-                CommandManager.InvalidateRequerySuggested();
-            }
-        }
-    }
-
-    public bool IsRefreshing
-    {
-        get => isRefreshing;
-        private set
-        {
-            if (SetProperty(ref isRefreshing, value))
-            {
-                OnPropertyChanged(nameof(CanRefresh));
                 CommandManager.InvalidateRequerySuggested();
             }
         }
@@ -86,7 +69,6 @@ public sealed class ReceiverPairingViewModel : ObservableObject, IDisposable
     internal bool IsDisposed => disposed;
     private bool IsCurrent => !disposed && generation == gateway.Generation;
     public bool CanIssue => IsCurrent && !isBusy;
-    public bool CanRefresh => IsCurrent && !isBusy && !isRefreshing && refreshReceivers is not null;
     public bool HasIssuedToken => !string.IsNullOrEmpty(issuedToken);
 
     public string IssueButtonText => isBusy
@@ -233,39 +215,6 @@ public sealed class ReceiverPairingViewModel : ObservableObject, IDisposable
         Error = ClipboardText.BusyMessage;
     }
 
-    public async Task RefreshReceiversAsync()
-    {
-        if (!CanRefresh || refreshReceivers is null)
-        {
-            return;
-        }
-
-        IsRefreshing = true;
-        Error = null;
-        try
-        {
-            await refreshReceivers();
-            if (!disposed)
-            {
-                Status = Loc.T("Member.0397");
-            }
-        }
-        catch (Exception exception)
-        {
-            if (!disposed)
-            {
-                Error = UiError.From(exception).Message;
-            }
-        }
-        finally
-        {
-            if (!disposed)
-            {
-                IsRefreshing = false;
-            }
-        }
-    }
-
     public void Dispose()
     {
         if (disposed)
@@ -280,6 +229,5 @@ public sealed class ReceiverPairingViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasIssuedToken));
         OnPropertyChanged(nameof(CopyStatus));
         OnPropertyChanged(nameof(CanIssue));
-        OnPropertyChanged(nameof(CanRefresh));
     }
 }

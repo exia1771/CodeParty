@@ -449,17 +449,37 @@ public sealed partial class GroupViewModel : ObservableObject
         return picker;
     }
 
-    /// <summary>True when this conversation has at least one friend or direct route eligible for model settings.</summary>
-    public bool HasModelPicker => Branches?.HasNoBranches != true && (IsDirect
-        ? ModelPicker is { HasRoute: true }
-          || (MemberModelPickerProvider is not null && Members.Any(member => member.IsClone && member.MembershipId is not null))
-        : (MemberModelPickerProvider is not null && Members.Any(member => member.MembershipId is not null))
-          || ModelPicker is { HasRoute: true });
+    private bool IsQuestionView => QuestionSource.HasValue || Branches?.ViewedBranch?.IsSideQuestion == true;
+
+    // Older direct questions have an implicit recipient. Never fall back to a different group member.
+    private MemberViewModel? QuestionModelRecipient =>
+        (SideQuestionRecipientId ?? (IsDirect ? DirectAgentId : null)) is { } id
+            ? Members.FirstOrDefault(member => member.AgentId == id)
+            : null;
+
+    public bool HasModelPicker
+    {
+        get
+        {
+            if (Branches?.HasNoBranches == true) return false;
+            if (IsQuestionView)
+                return QuestionModelRecipient?.MembershipId is { } membership && (MemberModelPickerProvider is not null
+                    || ModelPicker is { HasRoute: true } direct && direct.MembershipId == membership);
+            return ModelPicker is { HasRoute: true } || (MemberModelPickerProvider is not null
+                && Members.Any(member => member.MembershipId is not null && (!IsDirect || member.IsClone)));
+        }
+    }
 
     /// <summary>Returns all active friends with their current branch-scoped model pickers for the composer dialog.</summary>
     public IReadOnlyList<(MemberViewModel Member, RouteModelPickerViewModel Picker)> GetRouteModelPickers()
     {
         if (Branches?.HasNoBranches == true) return [];
+        if (IsQuestionView)
+        {
+            if (QuestionModelRecipient is not { } recipient || GetMemberModelPicker(recipient) is not { } picker)
+                return [];
+            return [(recipient, picker)];
+        }
         if (IsDirect)
         {
             var directRoutes = new List<(MemberViewModel, RouteModelPickerViewModel)>();
@@ -824,6 +844,7 @@ public sealed partial class GroupViewModel : ObservableObject
         OnPropertyChanged(nameof(CanChooseSideQuestionRecipient));
         OnPropertyChanged(nameof(SideQuestionFriends));
         OnPropertyChanged(nameof(SideQuestionRecipientId));
+        OnPropertyChanged(nameof(HasModelPicker));
         OnPropertyChanged(nameof(SideQuestionRecipientName));
         OnPropertyChanged(nameof(SendToolTip));
         sendCommand?.RaiseCanExecuteChanged();

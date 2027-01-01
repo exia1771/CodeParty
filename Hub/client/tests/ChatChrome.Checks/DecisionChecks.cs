@@ -286,6 +286,20 @@ internal static class DecisionChecks
                     f.ProjectId, f.BranchId, group1.HeaderTitle, mainHost, autoPoll: false);
                 Drain();
                 Assert(BrowserPreviewWindow.OpenCount == 1 && previewWin.IsVisible, "BrowserPreviewWindow failed to open when enabled");
+                var other = BrowserPreviewWindow.OpenWithSource(new GatewayBrowserPreviewSource(f.Main.GatewayForTest),
+                    f.ProjectId, Guid.NewGuid(), group1.HeaderTitle, mainHost, autoPoll: false);
+                Invoke(popBtn);
+                Assert(!previewWin.IsVisible && other.IsVisible && BrowserPreviewWindow.OpenCount == 1,
+                    "pop-out toggle should only close the matching branch preview");
+                Invoke(mainBtn);
+                previewWin = Application.Current.Windows.OfType<BrowserPreviewWindow>().Single(w => w != other);
+                Assert(previewWin.IsVisible, "main toggle did not reopen the preview");
+                Invoke(mainBtn);
+                Assert(!previewWin.IsVisible && other.IsVisible, "main toggle did not close just its own preview");
+                other.Close();
+                Invoke(popBtn);
+                previewWin = Application.Current.Windows.OfType<BrowserPreviewWindow>().Single();
+                Assert(previewWin.IsVisible, "pop-out toggle did not reopen the preview");
 
                 var htmlPath = Path.Combine(directory, "static-artifact.html");
                 var htmlBytes = System.Text.Encoding.UTF8.GetBytes("<!doctype html><html><body><h1>Static Artifact</h1></body></html>");
