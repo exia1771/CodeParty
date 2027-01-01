@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 
@@ -46,6 +47,19 @@ public sealed class ChatListRowTemplateSelector : DataTemplateSelector
         HistoryEdgeViewModel => HistoryEdgeTemplate,
         _ => null
     };
+}
+
+/// <summary>Keep the stored author for history, but use the viewed branch's member for the live card.</summary>
+public sealed class MessageHoverMemberConverter : IMultiValueConverter
+{
+    public object? Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
+    {
+        if (values[0] is not MessageItemViewModel { Author: { } author }) return null;
+        return values[1] is GroupViewModel group ? group.ResolveCurrentMember(author) : author;
+    }
+
+    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
 }
 
 /// <summary>Shows the @me chip only when the body really mentions the user's call name.</summary>

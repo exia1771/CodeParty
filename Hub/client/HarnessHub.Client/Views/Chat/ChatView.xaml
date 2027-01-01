@@ -413,13 +413,23 @@
         <!-- 药丸头像悬停：上下文组织结构（2026-11-10 Exia：“鼠标悬浮上去显示上下文组织结构”，“是头像部分”）。
              已用 / 窗口 + 占用条；系统 / 工具 / 消息三段构成条 + 图例数值；未上报时写原因，不画 0。 -->
 
+        <chatViews:MessageHoverMemberConverter x:Key="MessageHoverMember" />
         <DataTemplate x:Key="MessageRuntimeContent">
-            <!-- 与全景坞 / 成员活动头像共用同一份 MemberRuntimeCardViewModel / MemberRuntimeCardTemplate（Themes/HoverCards.xaml） -->
-            <ContentPresenter Content="{Binding Author.RuntimeCard}" ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
+            <ContentPresenter Content="{Binding RuntimeCard}" ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
         </DataTemplate>
         <ToolTip x:Key="RuntimeTip" x:Shared="False" Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0" MaxWidth="380"
                  Template="{StaticResource RuntimeCardTemplate}"
-                 Content="{Binding}" ContentTemplate="{StaticResource MessageRuntimeContent}" />
+                 DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}"
+                 ContentTemplate="{StaticResource MessageRuntimeContent}">
+            <ToolTip.Content>
+                <MultiBinding Converter="{StaticResource MessageHoverMember}">
+                    <Binding />
+                    <Binding Path="PlacementTarget.Tag" RelativeSource="{RelativeSource Self}" />
+                    <!-- 消息可能先于成员加载。成员列表补齐时，已打开的浮窗也要重新解析作者。 -->
+                    <Binding Path="PlacementTarget.Tag.Members" RelativeSource="{RelativeSource Self}" />
+                </MultiBinding>
+            </ToolTip.Content>
+        </ToolTip>
 
         <Style x:Key="AvatarButton" TargetType="Button">
             <Setter Property="Focusable" Value="False" />
@@ -590,6 +600,7 @@
                 <StackPanel x:Name="Body" Grid.Column="1" HorizontalAlignment="Stretch">
                     <!-- 好友气泡外元信息行：名字 + 接入端胶囊 + 时间 + 提及你 -->
                     <WrapPanel x:Name="Header" Orientation="Horizontal" Margin="0,0,0,5"
+                               Tag="{Binding DataContext.SelectedGroup, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                ToolTip="{StaticResource RuntimeTip}" ToolTipService.InitialShowDelay="250">
                         <TextBlock x:Name="AuthorText" Text="{Binding AuthorName}" FontSize="13" FontWeight="SemiBold" MaxWidth="220"
                                    TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" Margin="0,0,8,0" />

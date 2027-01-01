@@ -37,7 +37,6 @@ public partial class ChatView : UserControl
         if (!FocusCue.Current.IsKeyboardNavigation || args.OldFocus is not DependencyObject previous
             || Window.GetWindow(previous) != Window.GetWindow(button)) return;
         tip.PlacementTarget = button;
-        tip.DataContext = button.DataContext;
         tip.IsOpen = true;
     }
 

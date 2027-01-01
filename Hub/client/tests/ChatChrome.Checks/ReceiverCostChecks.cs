@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
@@ -757,8 +758,11 @@ internal static class ReceiverCostChecks
         var member = new MemberViewModel("固定头像好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
         { AgentId = Guid.NewGuid() };
         Update(member, Runtime(new ReceiverCostEstimates { LatestTurn = Estimate("complete", ("USD", "0.01")) }), live: true);
-        var group = new GroupViewModel("固定头像群", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [member], new Channel());
-        group.Items.Add(new MessageItemViewModel(member, "固定头像提示消息", DateTimeOffset.UtcNow));
+        var author = new MemberViewModel("历史作者", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        { AgentId = member.AgentId };
+        var group = new GroupViewModel("固定头像群", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [], new Channel());
+        var message = new MessageItemViewModel(author, "固定头像提示消息", DateTimeOffset.UtcNow);
+        group.Items.Add(message);
         var chat = new ChatView { DataContext = new ChatFixture(group) };
         var window = new Window
         {
@@ -771,12 +775,34 @@ internal static class ReceiverCostChecks
             Drain();
             var avatar = Descendants<Button>(chat).FirstOrDefault(button => button.Name == "Avatar" && button.IsVisible);
             Assert(avatar?.ToolTip is ToolTip, "the chat avatar kept its plain name tooltip");
-            var tip = (ToolTip)avatar!.ToolTip;
-            tip.PlacementTarget = avatar;
-            tip.IsOpen = true;
+            var header = Descendants<WrapPanel>(chat).Single(panel => panel.Name == "Header" && panel.DataContext == message);
+            var headerTip = (ToolTip)header.ToolTip;
+            headerTip.PlacementTarget = header;
+            headerTip.IsOpen = true;
             try
             {
                 Drain();
+                Assert(ReferenceEquals(headerTip.Content, author), "missing member lost the historical author");
+                group.Members = [member];
+                Drain();
+                Assert(ReferenceEquals(headerTip.Content, member) && ReferenceEquals(message.Author, author),
+                    "open message header missed the late member or rewrote history");
+                group.Members = [];
+                Drain();
+                Assert(ReferenceEquals(headerTip.Content, author), "departed member left live data on the message header");
+            }
+            finally { headerTip.IsOpen = false; }
+            group.Members = [member];
+            Drain();
+            var tip = (ToolTip)avatar!.ToolTip;
+            var previousCue = FocusCue.Current.IsKeyboardNavigation;
+            try
+            {
+                FocusCue.Current.SetCurrentValue(FocusCue.IsKeyboardNavigationProperty, true);
+                avatar.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, header, avatar)
+                    { RoutedEvent = Keyboard.GotKeyboardFocusEvent });
+                Drain();
+                Assert(tip.IsOpen && ReferenceEquals(tip.Content, member), "keyboard avatar card missed the current member");
                 var text = Descendants<TextBlock>(tip).Where(b => b.IsVisible).Select(block => block.Text).ToArray();
                 Assert(text.Contains("缓存命中") && text.Contains("40.0%")
                     && text.Contains("会话 Token") && text.Contains("120")
@@ -800,6 +826,7 @@ internal static class ReceiverCostChecks
                 Drain();
                 tip.IsOpen = true;
                 Drain();
+                Assert(ReferenceEquals(tip.Content, member), "reopened avatar card lost the current member");
                 var amount = Descendants<TextBlock>(tip).Single(block => block.IsVisible && block.Text == "$14.35");
                 var untrimmed = new TextBlock { Text = amount.Text, FontFamily = amount.FontFamily, FontSize = amount.FontSize, FontWeight = amount.FontWeight };
                 untrimmed.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -810,7 +837,11 @@ internal static class ReceiverCostChecks
                     $"the rounded session cost was clipped in the narrow chat avatar hover card (width={tip.ActualWidth}, content right={contentRight}, limit={tip.MaxWidth})");
                 Save(tip, screenshots, "chat-avatar-rounded-cost-narrow.png");
             }
-            finally { tip.IsOpen = false; }
+            finally
+            {
+                tip.IsOpen = false;
+                FocusCue.Current.SetCurrentValue(FocusCue.IsKeyboardNavigationProperty, previousCue);
+            }
         }
         finally { window.Close(); }
     }
