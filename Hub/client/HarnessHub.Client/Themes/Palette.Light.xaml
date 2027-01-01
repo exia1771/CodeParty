@@ -131,25 +131,6 @@
     <SolidColorBrush x:Key="Brush.Usage.CacheRead" Color="#5AAFD6" />
     <SolidColorBrush x:Key="Brush.Usage.CacheWrite" Color="#9C82D4" />
     <!-- “我”的实心渐变气泡里局部换色：正文 / 代码 / 表格 / 提及 / 链接都跟着反白（RichText 用 SetResourceReference 按元素树取色） -->
-    <ResourceDictionary x:Key="Palette.Usage">
-        <SolidColorBrush x:Key="Brush.Surface.ReadingSolid" Color="#F5F8F7" />
-        <SolidColorBrush x:Key="Brush.Surface.Card" Color="#FFFFFF" />
-        <SolidColorBrush x:Key="Brush.Surface.Sunken" Color="#F0F5F3" />
-        <SolidColorBrush x:Key="Brush.Border" Color="#DFE8E5" />
-        <SolidColorBrush x:Key="Brush.BorderHairline" Color="#E9EFED" />
-        <SolidColorBrush x:Key="Brush.Hover" Color="#F1F8F6" />
-        <SolidColorBrush x:Key="Brush.AccentStrong" Color="#007960" />
-        <SolidColorBrush x:Key="Brush.Accent" Color="#007960" />
-        <SolidColorBrush x:Key="Brush.AccentSoft" Color="#DEF4EB" />
-        <SolidColorBrush x:Key="Brush.Meter.Track" Color="#E9F0ED" />
-        <SolidColorBrush x:Key="Brush.Meter.Fill" Color="#389981" />
-        <SolidColorBrush x:Key="Brush.Text" Color="#1C2A29" />
-        <SolidColorBrush x:Key="Brush.TextMuted" Color="#617370" />
-        <SolidColorBrush x:Key="Brush.TextSubtle" Color="#788987" />
-        <SolidColorBrush x:Key="Brush.Usage.Input" Color="#389981" />
-        <SolidColorBrush x:Key="Brush.Usage.CacheRead" Color="#53B3E5" />
-    </ResourceDictionary>
-
     <ResourceDictionary x:Key="Palette.Mine">
         <SolidColorBrush x:Key="Brush.Text" Color="#FFFFFF" />
         <SolidColorBrush x:Key="Brush.TextMuted" Color="#D7EEE5" />

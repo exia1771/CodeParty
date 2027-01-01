@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
@@ -19,6 +20,12 @@ public partial class UsageDashboardWindow : Window
     {
         this.viewModel = viewModel;
         InitializeComponent();
+        // Bottom placement can right-align wide menus according to the Windows handedness setting.
+        DatePopup.CustomPopupPlacementCallback = static (size, target, _) =>
+        [
+            new(new Point(0, target.Height), PopupPrimaryAxis.Horizontal),
+            new(new Point(0, -size.Height), PopupPrimaryAxis.Horizontal)
+        ];
         HubWindowChrome.EnableEscapeClose(this);
         wideColumns = LedgerHeader.ColumnDefinitions.Select(column => column.Width).ToArray();
         DataContext = viewModel;
@@ -28,7 +35,11 @@ public partial class UsageDashboardWindow : Window
         MouseLeave += OnWindowMouseLeave;
         Deactivated += OnWindowDeactivated;
         PreviewMouseDown += (_, _) => ActivityView.ClosePopup();
-        LocationChanged += (_, _) => ActivityView.ClosePopup();
+        LocationChanged += (_, _) =>
+        {
+            ActivityView.ClosePopup();
+            DatePopup.IsOpen = false;
+        };
         PreviewGotKeyboardFocus += (_, _) => ActivityView.ClosePopup();
         if (applyTitleBar is not null)
             SourceInitialized += (_, _) => applyTitleBar(this);
@@ -46,11 +57,12 @@ public partial class UsageDashboardWindow : Window
             DashboardScroll.ScrollChanged -= OnDashboardScrollChanged;
             MouseLeave -= OnWindowMouseLeave;
             Deactivated -= OnWindowDeactivated;
-            if (viewModel.HasLedgerDay) viewModel.SelectLedgerDay(null);
+            DatePopup.IsOpen = false;
         };
         SizeChanged += (_, args) =>
         {
             HideOverlays();
+            DatePopup.IsOpen = false;
             ApplyResponsiveLayout(args.NewSize.Width);
         };
     }
@@ -115,13 +127,6 @@ public partial class UsageDashboardWindow : Window
             CloseDateRange();
             e.Handled = true;
         }
-        else if (viewModel.HasLedgerDay && Keyboard.FocusedElement is not ComboBox { IsDropDownOpen: true }
-            && !ModelSelector.IsDropDownOpen
-            && !FriendSelector.IsDropDownOpen && !CurrencySelector.IsDropDownOpen)
-        {
-            viewModel.SelectLedgerDay(null);
-            e.Handled = true;
-        }
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -170,8 +175,6 @@ public partial class UsageDashboardWindow : Window
         if (sender is Button { Tag: string key }) viewModel.SortLedger(key);
     }
 
-    private void OnClearDay(object sender, RoutedEventArgs e) => viewModel.SelectLedgerDay(null);
-
     private void SyncLedgerControls()
     {
         syncingMetric = true;
@@ -196,7 +199,8 @@ public partial class UsageDashboardWindow : Window
         var narrow = width < 860;
         RequestsViewHost.ApplyResponsiveMode(width < 900, width < 760);
         var inset = width < 750 ? 10 : Math.Clamp(width * .0225, 16, 34);
-        DashboardFilters.Margin = new Thickness(inset, 10, inset, 0);
+        // Inset the whole filter row so the joined calendar clears the cards' left border.
+        DashboardFilters.Margin = new Thickness(inset + 8, 10, inset, 0);
         ScrollContentHost.Margin = new Thickness(inset, 4, inset, 14);
         LedgerMetrics.Columns = width < 805 ? 2 : 4;
         MetricDividers.Visibility = width < 805 ? Visibility.Collapsed : Visibility.Visible;
@@ -226,13 +230,28 @@ public partial class UsageDashboardWindow : Window
         }
     }
 
+    private void OnDateKey(object sender, KeyEventArgs e)
+    {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key is not (Key.Down or Key.F4)) return;
+        e.Handled = true;
+        if (!e.IsRepeat) OnOpenDateRange(sender, e);
+    }
+
     private void OnOpenDateRange(object sender, RoutedEventArgs e)
     {
+        if (DatePopup.IsOpen) { CloseDateRange(); return; }
+        HideOverlays();
         DatePicker.Prepare(ActualWidth < 610);
         DatePopup.IsOpen = true;
     }
 
-    private void OnDatePopupOpened(object? sender, EventArgs e) => DatePicker.FocusCurrentDay();
+    private void OnDatePopupOpened(object? sender, EventArgs e)
+    {
+        PickerDropDown.Watch(TimePresetSelector, DatePopup, () => DatePopup.IsOpen = false);
+        DatePicker.Join(TimePresetSelector, OverviewCard, QuotaGrid, LedgerCard);
+        DatePicker.FocusCurrentDay();
+    }
 
     private void OnDateRangeDismissed(object? sender, EventArgs e) => CloseDateRange();
 

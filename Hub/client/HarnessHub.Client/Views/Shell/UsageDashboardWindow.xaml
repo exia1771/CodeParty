@@ -288,15 +288,74 @@
                 </Border>
             </Border>
 
-            <StackPanel x:Name="DashboardFilters" Grid.Row="1" Margin="18,10,18,0" behaviors:ScopedPalette.Key="Palette.Usage">
+            <StackPanel x:Name="DashboardFilters" Grid.Row="1" Margin="18,10,18,0">
                 <WrapPanel x:Name="FilterWrapPanel">
-                    <Button x:Name="TimePresetSelector" Width="202" Height="32" Margin="0,0,7,6" Padding="10,0"
-                            Style="{StaticResource CardSecondaryButton}" Click="OnOpenDateRange" BorderBrush="{DynamicResource Brush.Border}"
-                            ToolTip="{Binding TimeWindowBadge}" AutomationProperties.Name="{loc:T Usage.0276}"
-                            AutomationProperties.HelpText="{Binding TimeWindowBadge}">
-                        <DockPanel Width="182">
-                            <controls:HubIcon DockPanel.Dock="Right" Kind="ChevronDown" Width="13" Height="13" Margin="6,0,0,0" />
-                            <TextBlock Text="{Binding TimeWindowBadge}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    <Button x:Name="TimePresetSelector" Width="220" Height="32" Margin="0,0,7,6" Click="OnOpenDateRange"
+                            Tag="{Binding IsOpen, ElementName=DatePopup}" Foreground="{DynamicResource Brush.Text}" Cursor="Hand" FocusVisualStyle="{StaticResource FocusRing}"
+                            ToolTip="{Binding Text, ElementName=DateLabel}" AutomationProperties.Name="{loc:T Usage.0276}"
+                            AutomationProperties.HelpText="{Binding Text, ElementName=DateLabel}" PreviewKeyDown="OnDateKey">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Grid>
+                                    <Border x:Name="Frame" CornerRadius="8" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}"
+                                            Background="{DynamicResource Brush.Surface.Card}">
+                                        <DockPanel Margin="9,0">
+                                            <controls:HubIcon Kind="Calendar" Width="16" Height="16" Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,0,8,0" />
+                                            <ContentPresenter VerticalAlignment="Center" />
+                                        </DockPanel>
+                                    </Border>
+                                    <Border x:Name="FieldDivider" Style="{StaticResource Picker.FieldDivider}" />
+                                </Grid>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                                    </Trigger>
+                                    <Trigger Property="IsKeyboardFocused" Value="True">
+                                        <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                    </Trigger>
+                                    <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                                        <Setter Property="IsHitTestVisible" Value="False" />
+                                        <Setter TargetName="FieldDivider" Property="Visibility" Value="Visible" />
+                                        <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                        <Setter TargetName="Frame" Property="CornerRadius" Value="8,8,0,0" />
+                                    </DataTrigger>
+                                    <Trigger Property="controls:PickerDropDown.IsAbove" Value="True">
+                                        <Setter TargetName="Frame" Property="CornerRadius" Value="0,0,8,8" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <DockPanel>
+                            <controls:HubIcon DockPanel.Dock="Right" Width="14" Height="14" Margin="5,0,0,0" Foreground="{DynamicResource Brush.TextMuted}">
+                                <controls:HubIcon.Style>
+                                    <Style TargetType="controls:HubIcon">
+                                        <Setter Property="Kind" Value="ChevronDown" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsOpen, ElementName=DatePopup}" Value="True">
+                                                <Setter Property="Kind" Value="ChevronUp" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </controls:HubIcon.Style>
+                            </controls:HubIcon>
+                            <TextBlock x:Name="DateLabel" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="13">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Text" Value="{Binding TimeWindowBadge}" />
+                                        <Style.Triggers>
+                                            <MultiDataTrigger>
+                                                <MultiDataTrigger.Conditions>
+                                                    <Condition Binding="{Binding HasLedgerDay}" Value="True" />
+                                                    <Condition Binding="{Binding IsOpen, ElementName=DatePopup}" Value="False" />
+                                                </MultiDataTrigger.Conditions>
+                                                <Setter Property="Text" Value="{Binding LedgerDayText}" />
+                                                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                                <Setter Property="FontWeight" Value="SemiBold" />
+                                            </MultiDataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
                         </DockPanel>
                     </Button>
                     <ComboBox x:Name="FriendSelector" Width="145" Margin="0,0,7,6" Style="{StaticResource DashboardFilter}"
@@ -312,26 +371,18 @@
                               controls:ComboBoxFilter.SearchHint="{loc:T Usage.Search.Currency}"
                               ItemsSource="{Binding DisplayCurrencyOptions, Converter={StaticResource PickerListView}}" SelectedItem="{Binding SelectedDisplayCurrency, Mode=TwoWay}"
                               AutomationProperties.Name="{loc:T Usage.0287}" ToolTip="{Binding ExchangeRateTooltip}" />
-                    <Button x:Name="ClearLedgerDay" Margin="0,0,0,6" Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Click="OnClearDay"
-                            Background="{DynamicResource Brush.AccentSoft}" Foreground="{DynamicResource Brush.AccentStrong}"
-                            Padding="10,4" AutomationProperties.Name="{loc:T Usage.Ledger.DayClear}"
-                            Visibility="{Binding HasLedgerDay, Converter={StaticResource VisibleWhen}}">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="{Binding LedgerDayText}" FontSize="12" VerticalAlignment="Center"/>
-                            <controls:HubIcon Kind="Close" Width="14" Height="14" Margin="8,0,0,0"/>
-                        </StackPanel>
-                    </Button>
                 </WrapPanel>
                 <Popup x:Name="DatePopup" StaysOpen="False" PlacementTarget="{Binding ElementName=TimePresetSelector}"
-                       Placement="Bottom" VerticalOffset="4" AllowsTransparency="True" Opened="OnDatePopupOpened">
+                       Placement="Custom" AllowsTransparency="True" PopupAnimation="None" Opened="OnDatePopupOpened">
                     <shell:UsageDateRangePicker x:Name="DatePicker" Dismissed="OnDateRangeDismissed" />
                 </Popup>
                 <!-- 当前生效的非默认筛选状态提示（默认态完全折叠，零干扰） -->
                 <DockPanel x:Name="ActiveFilterBar" Margin="0,3,0,6"
                            Visibility="{Binding HasActiveFilterSummary, Converter={StaticResource VisibleWhen}}">
-                    <Button x:Name="ResetFiltersButton" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="{loc:T Usage.0283}" FontSize="12"
-                            Padding="6,1" MinHeight="20" Command="{Binding ResetFiltersCommand}"
-                            Foreground="{DynamicResource Brush.AccentStrong}" AutomationProperties.Name="{loc:T Usage.0284}" />
+                    <Button x:Name="ResetFiltersButton" DockPanel.Dock="Right" Style="{StaticResource Friends.Icon}" Height="26" Width="28"
+                            Command="{Binding ResetFiltersCommand}" ToolTip="{loc:T Usage.0284}" AutomationProperties.Name="{loc:T Usage.0284}">
+                        <controls:HubIcon Kind="Undo" Width="16" Height="16" />
+                    </Button>
                     <DockPanel LastChildFill="True" VerticalAlignment="Center">
                         <TextBlock DockPanel.Dock="Left" Text="{loc:T Usage.0285}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
                         <TextBlock Text="{Binding ActiveFilterSummaryText}" FontSize="12" TextTrimming="CharacterEllipsis"
@@ -340,7 +391,7 @@
                 </DockPanel>
             </StackPanel>
 
-            <ScrollViewer x:Name="DashboardScroll" Grid.Row="2" behaviors:ScopedPalette.Key="Palette.Usage"
+            <ScrollViewer x:Name="DashboardScroll" Grid.Row="2"
                           Background="{DynamicResource Brush.Surface.ReadingSolid}" Foreground="{DynamicResource Brush.Text}" Style="{StaticResource PageScrollViewer}"
                           VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                           Visibility="{Binding IsRequestsTab, Converter={StaticResource CollapsedWhen}}">

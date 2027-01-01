@@ -444,6 +444,21 @@
         </Setter>
     </Style>
 
+    <!-- Keep the separator neutral while the outer edges show focus. -->
+    <Style x:Key="Picker.FieldDivider" TargetType="Border">
+        <Setter Property="Height" Value="1" />
+        <Setter Property="Margin" Value="1,0" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Border}" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+        <Setter Property="VerticalAlignment" Value="Bottom" />
+        <Setter Property="Visibility" Value="Collapsed" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding Path=(controls:PickerDropDown.IsAbove), RelativeSource={RelativeSource TemplatedParent}}" Value="True">
+                <Setter Property="VerticalAlignment" Value="Top" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
     <!-- 主题感知非编辑式下拉选择框（仅适用于 IsEditable=False 的下拉，无弹出动画以遵循减少动态效果，完整保留键盘与 UIA 支持） -->
     <Style x:Key="Secondary.ComboBox" TargetType="ComboBox">
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
@@ -481,9 +496,6 @@
                                         </Grid>
                                     </Border>
                                     <ControlTemplate.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
-                                        </Trigger>
                                         <MultiDataTrigger>
                                             <MultiDataTrigger.Conditions>
                                                 <Condition Binding="{Binding IsChecked, RelativeSource={RelativeSource Self}}" Value="True" />
@@ -491,7 +503,6 @@
                                             </MultiDataTrigger.Conditions>
                                             <Setter TargetName="DropChevron" Property="Text" Value="&#xE70E;" />
                                             <Setter TargetName="Frame" Property="CornerRadius" Value="8,8,0,0" />
-                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
                                         </MultiDataTrigger>
                                         <DataTrigger Binding="{Binding Path=(controls:PickerDropDown.IsAbove), RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="True">
                                             <Setter TargetName="Frame" Property="CornerRadius" Value="0,0,8,8" />
@@ -500,6 +511,7 @@
                                 </ControlTemplate>
                             </ToggleButton.Template>
                         </ToggleButton>
+                        <Border x:Name="FieldDivider" Style="{StaticResource Picker.FieldDivider}" />
                         <DockPanel x:Name="FaceContent" Margin="{TemplateBinding Padding}" VerticalAlignment="Center">
                             <TextBlock x:Name="FontPickerIcon" DockPanel.Dock="Left" Text="Aa" Visibility="Collapsed"
                                        Margin="0,0,8,0" VerticalAlignment="Center" IsHitTestVisible="False"
@@ -551,7 +563,7 @@
                             <Setter TargetName="DropDownFrame" Property="Width" Value="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" />
                             <Setter TargetName="DropDownFrame" Property="Margin" Value="0" />
                             <Setter TargetName="DropDownFrame" Property="CornerRadius" Value="0,0,8,8" />
-                            <Setter TargetName="DropDownFrame" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                            <Setter TargetName="DropDownFrame" Property="BorderBrush" Value="{Binding BorderBrush, RelativeSource={RelativeSource TemplatedParent}}" />
                             <Setter TargetName="DropDownFrame" Property="BorderThickness" Value="1,0,1,1" />
                         </Trigger>
                         <Trigger Property="controls:PickerDropDown.IsAbove" Value="True">
@@ -561,9 +573,20 @@
                         <Trigger Property="controls:ComboBoxFilter.HasNoMatches" Value="True">
                             <Setter TargetName="FilterNoMatches" Property="Visibility" Value="Visible" />
                         </Trigger>
+                        <Trigger SourceName="DropToggle" Property="IsMouseOver" Value="True">
+                            <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                        </Trigger>
                         <Trigger Property="IsKeyboardFocusWithin" Value="True">
                             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
                         </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="controls:PickerDropDown.IsJoined" Value="True" />
+                                <Condition Property="IsDropDownOpen" Value="True" />
+                            </MultiTrigger.Conditions>
+                            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                            <Setter TargetName="FieldDivider" Property="Visibility" Value="Visible" />
+                        </MultiTrigger>
                         <MultiTrigger>
                             <MultiTrigger.Conditions>
                                 <Condition Property="controls:ComboBoxFilter.IsFilterEnabled" Value="True" />
@@ -573,7 +596,6 @@
                             <Setter TargetName="InlineFilter" Property="Visibility" Value="Visible" />
                             <Setter TargetName="FaceContent" Property="VerticalAlignment" Value="Stretch" />
                             <Setter Property="IsTextSearchEnabled" Value="False" />
-                            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
                             <Setter Property="Cursor" Value="Arrow" />
                         </MultiTrigger>
                         <!-- 保留字体预览的行高，搜索时换成界面字体也不挤动下一行。 -->

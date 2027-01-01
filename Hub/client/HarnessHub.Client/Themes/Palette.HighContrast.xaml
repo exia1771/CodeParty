@@ -113,7 +113,6 @@
     <x:Static x:Key="Brush.Usage.Output" Member="SystemColors.WindowTextBrush" />
     <x:Static x:Key="Brush.Usage.CacheRead" Member="SystemColors.HotTrackBrush" />
     <x:Static x:Key="Brush.Usage.CacheWrite" Member="SystemColors.GrayTextBrush" />
-    <ResourceDictionary x:Key="Palette.Usage" />
 
     <ResourceDictionary x:Key="Palette.Mine" />
 

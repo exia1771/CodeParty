@@ -102,7 +102,7 @@ internal static partial class UsageDashboardChecks
             CheckCenteredMetrics();
             var bars = (UniformGrid)activity.FindName("Bars");
             var calendar = (UniformGrid)activity.FindName("Calendar");
-            Assert(bars.Children.Count == 30 && calendar.Children.OfType<ToggleButton>().Count(b => b.IsEnabled) == 30,
+            Assert(bars.Children.Count == 30 && calendar.Children.OfType<Button>().Count(b => b.IsEnabled) == 30,
                 "Trend and calendar must display the same 30 local days");
             CaptureThemes(window, screenshots);
 
@@ -141,50 +141,73 @@ internal static partial class UsageDashboardChecks
             var range = vm.LedgerRange;
             var end = queries[0].To!.Value;
             var lastDay = DateOnly.FromDateTime(end.AddTicks(-1).LocalDateTime);
-            var lastTile = calendar.Children.OfType<ToggleButton>().Last(b => b.IsEnabled);
-            var lastBar = bars.Children.OfType<ToggleButton>().Last();
-            ((IToggleProvider)new ToggleButtonAutomationPeer(lastTile).GetPattern(PatternInterface.Toggle)!).Toggle();
-            WaitFor(() => vm.LedgerDay == lastDay && !vm.LedgerDayLoading, "calendar day selection");
-            Drain();
-            UsageOverviewChecks.AssertDayPopupGap((Popup)activity.FindName("DayPopup"), lastTile);
+            var enabled = calendar.Children.OfType<Button>().Where(b => b.IsEnabled).ToArray();
+            var lastTile = enabled[^1];
+            var lastBar = bars.Children.OfType<Button>().Last();
+            var popup = (Popup)activity.FindName("DayPopup");
+            var timeButton = Find<Button>("TimePresetSelector");
+            var dateLabel = Find<TextBlock>("DateLabel");
+            var picker = Find<UsageDateRangePicker>("DatePicker");
+            void Invoke(Button button)
+            {
+                Assert(button.IsVisible && button.IsEnabled, $"{button.Name} unavailable");
+                ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+                Drain();
+            }
+            void Pick(int offset, ModifierKeys keys)
+            {
+                Invoke(timeButton);
+                picker.PickDay(lastDay.AddDays(-offset), keys);
+                Invoke((Button)picker.FindName("ApplySelection"));
+                WaitFor(() => !vm.LedgerDayLoading && !Find<Popup>("DatePopup").IsOpen, "date picker selection");
+                Assert(vm.LedgerDayError is null && dateLabel.Text == vm.LedgerDayText && enabled.Select(Selector.GetIsSelected)
+                    .SequenceEqual(bars.Children.OfType<Button>().Select(Selector.GetIsSelected)), "Calendar and trend diverged");
+            }
+            void ClearDays()
+            {
+                var selected = vm.DaySelection;
+                Invoke(timeButton);
+                Invoke((Button)picker.FindName("ClearSelection"));
+                Assert(vm.DaySelection == selected, "Clearing the picker draft changed the dashboard before applying");
+                Invoke((Button)picker.FindName("ApplySelection"));
+                WaitFor(() => !vm.LedgerDayLoading && !vm.HasLedgerDay && !Find<Popup>("DatePopup").IsOpen, "clear day action");
+            }
+
+            var quotaReads = samples.Reads;
+            Invoke(lastTile);
+            UsageOverviewChecks.AssertDayPopupGap(popup, lastTile);
+            Assert(queries.Count == queryCount && samples.Reads == quotaReads && !vm.HasLedgerDay
+                && vm.LedgerTotal?.TurnsText == "3,700" && vm.LedgerRange == range,
+                "Calendar details changed the period, queried usage or refreshed quotas");
+            PopupEscapeChecks.Press(lastTile);
+            Pick(0, ModifierKeys.Control);
             Assert(queries.Count == queryCount + 1 && queries[^1].From == UsageDashboardViewModel.UsageDayStart(lastDay, TimeZoneInfo.Local) && queries[^1].To == end
-                && lastBar.IsChecked == true && lastTile.IsChecked == true && vm.IsLast30Days && vm.LedgerRange == range
+                && vm.LedgerDay == lastDay && Selector.GetIsSelected(lastBar) && Selector.GetIsSelected(lastTile) && vm.IsLast30Days && vm.LedgerRange == range
                 && vm.LedgerTotal is { Tokens: 620_128_500, TurnsText: "111" }
                 && vm.LedgerRows[0].Tokens == 306_105_000 && vm.LedgerTurns?.Value == "111",
                 "Day selection must query a single local day and update the cards and ledger without shrinking the charts");
             CheckCenteredMetrics();
             if (screenshots is not null) SaveWindow(window, screenshots, "usage-dashboard-day.png");
-            ((IToggleProvider)new ToggleButtonAutomationPeer(lastBar).GetPattern(PatternInterface.Toggle)!).Toggle();
-            Drain();
-            Assert(vm.LedgerDay is null && lastTile.IsChecked == false && lastBar.IsChecked == false
+            Invoke(lastBar);
+            Assert(popup.IsOpen && popup.PlacementTarget == lastBar && vm.LedgerDay == lastDay
+                && Selector.GetIsSelected(lastTile) && Selector.GetIsSelected(lastBar)
+                && vm.LedgerTotal?.TurnsText == "111" && queries.Count == queryCount + 1,
+                "Inspecting an already selected bar toggled its date or queried the ledger");
+            PopupEscapeChecks.Press(lastBar);
+            ClearDays();
+            Assert(!Selector.GetIsSelected(lastTile) && !Selector.GetIsSelected(lastBar) && dateLabel.Text == vm.TimeWindowBadge
                 && vm.LedgerTotal?.TurnsText == "3,700" && queries.Count == queryCount + 1,
-                "Selecting the same day from the bar must restore the period without a new query");
+                "Clearing the date picker must restore the period without a new query");
 
-            var enabled = calendar.Children.OfType<ToggleButton>().Where(b => b.IsEnabled).ToArray();
-            void Pick(int offset, ModifierKeys keys)
-            {
-                activity.ChooseDay(enabled[^(offset + 1)], keys);
-                WaitFor(() => !vm.LedgerDayLoading, "multi-day selection");
-                Drain();
-                Assert(vm.LedgerDayError is null && enabled.Select(b => b.IsChecked)
-                    .SequenceEqual(bars.Children.OfType<ToggleButton>().Select(b => b.IsChecked)), "Calendar and trend diverged");
-            }
-            Pick(0, ModifierKeys.None);
+            Pick(0, ModifierKeys.Control);
             Pick(2, ModifierKeys.Control);
             Assert(queries[^1].SelectedDates?.SequenceEqual([lastDay.AddDays(-2), lastDay]) == true
                 && vm.LedgerTotal?.Tokens == 2_067_095_000L && vm.LedgerRows[0].Tokens == 1_020_350_000L
-                && enabled[^2].IsChecked == false && vm.LedgerRange == range,
+                && !Selector.GetIsSelected(enabled[^2]) && vm.LedgerRange == range,
                 "Disjoint selection must exclude the gap from totals and model attribution");
-            var timeButton = Find<Button>("TimePresetSelector");
-            var picker = Find<UsageDateRangePicker>("DatePicker");
-            void Invoke(Button button)
-            {
-                ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
-                Drain();
-            }
             Invoke(timeButton);
             Button DateButton(int offset) => Descendants<Button>(picker).Single(b => Equals(b.DataContext, lastDay.AddDays(-offset)));
-            Assert(Equals(DateButton(0).Tag, "single") && Equals(DateButton(2).Tag, "single") && DateButton(1).Tag is null,
+            Assert(!picker.ApplySelection.IsVisible && Equals(DateButton(0).Tag, "single") && Equals(DateButton(2).Tag, "single") && DateButton(1).Tag is null,
                 "Date picker lost the gap between selected days");
             var beforeDraft = queries.Count;
             picker.PickDay(lastDay.AddDays(-4), ModifierKeys.Control);
@@ -198,10 +221,11 @@ internal static partial class UsageDashboardChecks
             picker.PickDay(lastDay.AddDays(-4), ModifierKeys.Control);
             Invoke((Button)picker.FindName("ApplySelection"));
             WaitFor(() => !vm.LedgerDayLoading && vm.DaySelection.Dates.Length == 3, "apply selected days");
-            Assert(queries.Count == beforeDraft + 1 && enabled[^5].IsChecked == true, "Applying the picker must synchronize the chart once");
+            Assert(queries.Count == beforeDraft + 1 && Selector.GetIsSelected(enabled[^5]), "Applying the picker must synchronize the chart once");
             Pick(4, ModifierKeys.Control);
-            Assert(vm.DaySelection.Dates.Length == 2 && enabled[^5].IsChecked == false, "Ctrl did not remove a date");
-            Pick(0, ModifierKeys.None);
+            Assert(vm.DaySelection.Dates.Length == 2 && !Selector.GetIsSelected(enabled[^5]), "Ctrl did not remove a date");
+            ClearDays();
+            Pick(0, ModifierKeys.Control);
             Pick(5, ModifierKeys.Shift);
             Assert(vm.DaySelection.Dates.Length == 6 && queries[^1].SelectedDates is null && queries[^1].To == end,
                 "Reverse Shift must select an inclusive contiguous range without a new wire field");
@@ -209,11 +233,19 @@ internal static partial class UsageDashboardChecks
             Assert(vm.DaySelection.Dates.Length == 3 && vm.DaySelection.Contains(lastDay), "Repeated Shift lost its anchor");
             Pick(6, ModifierKeys.Control);
             Pick(5, ModifierKeys.Control | ModifierKeys.Shift);
-            Assert(vm.DaySelection.Dates.Length == 5 && enabled[^5].IsChecked == false, "Ctrl+Shift did not add an interval");
+            Assert(vm.DaySelection.Dates.Length == 5 && !Selector.GetIsSelected(enabled[^5]), "Ctrl+Shift did not add an interval");
+            var selectedDays = vm.DaySelection;
+            var selectedTotal = vm.LedgerTotal;
+            var selectedQueryCount = queries.Count;
+            Invoke(enabled[^5]);
+            Assert(popup.IsOpen && popup.DataContext is UsageActivityDay detail && detail.Date == lastDay.AddDays(-4)
+                && vm.DaySelection == selectedDays && !Selector.GetIsSelected(enabled[^5])
+                && ReferenceEquals(vm.LedgerTotal, selectedTotal) && queries.Count == selectedQueryCount,
+                "Inspecting a gap in the selected dates changed the selection or the aggregate");
             if (screenshots is not null)
             {
                 SaveWindow(window, screenshots, "usage-heatmap-multi.png");
-                UsageOverviewChecks.SaveWindow(window, screenshots, "usage-multi-detail.png", (Popup)activity.FindName("DayPopup"));
+                UsageOverviewChecks.SaveWindow(window, screenshots, "usage-multi-detail.png", popup);
             }
             activity.ClosePopup();
             // Keep the selected totals, day controls and scroll anchor during both legs of a delayed refresh.
@@ -270,10 +302,8 @@ internal static partial class UsageDashboardChecks
             Assert(Find<Border>("LedgerCard").ActualHeight >= cardHeight - 1, "Waiting for a different day collapsed the ledger");
             Assert(vm.LedgerDayLoading && vm.LedgerTotal is null && table.Items.Count == 0,
                 "A pending day must not show the period totals under the day label");
-            var clear = Find<Button>("ClearLedgerDay");
-            AssertHitTarget(window, clear);
-            ((IInvokeProvider)new ButtonAutomationPeer(clear).GetPattern(PatternInterface.Invoke)!).Invoke();
-            WaitFor(() => !vm.LedgerDayLoading && !vm.HasLedgerDay, "clear day action");
+            AssertHitTarget(window, timeButton);
+            ClearDays();
             delayed.SetResult(LedgerSample(hub.TeamId, agents, queries[^1]));
             Drain();
             Assert(vm.LedgerDay is null && vm.LedgerTotal?.Tokens == 20_670_950_000L && vm.LedgerDayError is null,
@@ -285,10 +315,9 @@ internal static partial class UsageDashboardChecks
             Drain();
             foreach (var name in new[] { "TimePresetSelector", "FriendSelector", "ModelSelector", "CurrencySelector" })
                 AssertHitTarget(window, Find<FrameworkElement>(name));
-            var rangeButton = Find<Button>("TimePresetSelector");
             var filterRow = Find<WrapPanel>("FilterWrapPanel");
             Assert(Find<ComboBox>("CurrencySelector").TranslatePoint(new Point(), filterRow).Y
-                > rangeButton.TranslatePoint(new Point(), filterRow).Y,
+                > timeButton.TranslatePoint(new Point(), filterRow).Y,
                 "The four filters must wrap in a 420 DIP window");
             Assert(metrics.Columns == 2 && scroll.ScrollableWidth == 0 && scroll.ScrollableHeight > 0,
                 "The compact dashboard must scroll vertically without overflowing horizontally");
@@ -311,9 +340,8 @@ internal static partial class UsageDashboardChecks
                 Assert(box.SelectedIndex >= 0 && !string.IsNullOrWhiteSpace(label.Text) && label.Text == box.SelectedItem.ToString(),
                     $"Language switch left {name} without a selection");
             }
-            var dateRange = Find<Button>("TimePresetSelector");
-            AssertHitTarget(window, dateRange);
-            Assert(((TextBlock)((DockPanel)dateRange.Content).Children[1]).Text == vm.TimeWindowBadge,
+            AssertHitTarget(window, timeButton);
+            Assert(dateLabel.Text == vm.TimeWindowBadge,
                 "Language switch failed to refresh the date-range label");
             Assert(vm.LedgerTotal?.Name == "Total" && vm.LedgerEstimate?.Value == "CNY 25809.1",
                 "Changing language failed to relabel the ledger or changed the selected currency");

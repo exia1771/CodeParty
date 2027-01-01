@@ -45,7 +45,7 @@ public sealed record UsageLedgerRow(
     };
 }
 
-// Both the date picker draft and the live charts use a stable Shift anchor.
+// The date picker keeps a stable Shift anchor across successive selections.
 internal sealed record UsageDaySelection(DateOnly[] Dates, DateOnly? Anchor, DateOnly? Active)
 {
     public static readonly UsageDaySelection Empty = new([], null, null);
@@ -233,7 +233,8 @@ public sealed partial class UsageDashboardViewModel
     internal bool TryApplyPickedDays(UsageDaySelection selection)
     {
         var days = selection.Dates;
-        if (days.Length == 0 || GetActivityPage(0) is { } page && days[0] >= page.Start && days[^1] <= page.End)
+        var range = CurrentView is { } view ? ActivityRange(view) : default;
+        if (days.Length == 0 || days[0] >= range.Start && days[^1] <= range.End)
         {
             ApplyLedgerDays(selection);
             return true;

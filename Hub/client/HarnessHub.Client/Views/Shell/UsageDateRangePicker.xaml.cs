@@ -4,7 +4,9 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using HarnessHub.Client.Localization;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
 
 namespace HarnessHub.Client.Views.Shell;
@@ -19,15 +21,94 @@ public partial class UsageDateRangePicker : UserControl
     private UsageDaySelection? picked;
     private bool compact;
     private bool settingFields;
+    private (string From, string To) appliedRange;
 
-    public UsageDateRangePicker() => InitializeComponent();
+    private const double FilterGap = 6;
+    private double fieldLeft;
+    private double fieldWidth;
+
+    public UsageDateRangePicker()
+    {
+        InitializeComponent();
+        SizeChanged += (_, _) => DrawOutline();
+    }
 
     public event EventHandler? Dismissed;
+
+    internal void Join(FrameworkElement field, params FrameworkElement[] cards)
+    {
+        var above = PickerDropDown.GetIsAbove(field);
+        var origin = PointFromScreen(field.PointToScreen(new Point()));
+        fieldWidth = field.ActualWidth;
+        // A monitor edge can move the popup horizontally. On the normal path the left
+        // stroke runs straight down from the field, without an offset or a curve.
+        fieldLeft = origin.X > 1 && origin.X + fieldWidth <= ActualWidth + 1
+            ? Math.Min(origin.X, ActualWidth - fieldWidth) : 0;
+
+        // Pick the clearance once, on opening. Focus and individual day hovers
+        // must not change the measured size or the placement of the popup.
+        var edge = above ? 0 : ActualHeight;
+        var borders = cards.Where(card => card.IsVisible && card.ActualHeight > 0)
+            .SelectMany(card => new[] { card.PointToScreen(new Point()), card.PointToScreen(new Point(0, card.ActualHeight)) })
+            .Select(point => PointFromScreen(point).Y).ToArray();
+        var extra = new[] { 0, 6, 10, 14, 18 }.FirstOrDefault(
+            step => borders.All(y => Math.Abs(y - (edge + (above ? -step : step))) >= 6), 18);
+        CalendarSurface.Margin = above ? new Thickness(0, extra, 0, FilterGap) : new Thickness(0, FilterGap, 0, extra);
+        OutlineCanvas.RenderTransform = above ? new ScaleTransform(1, -1) : Transform.Identity;
+        DrawOutline();
+    }
+
+    private void DrawOutline()
+    {
+        if (fieldWidth == 0 || ActualHeight < 40) return;
+        var scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        Outline.StrokeThickness = Math.Max(1, Math.Round(scale)) / scale;
+        var half = Outline.StrokeThickness / 2;
+        var left = fieldLeft + half;
+        var right = fieldLeft + fieldWidth - half;
+        var top = FilterGap + half;
+        var bottom = ActualHeight - half;
+        var outer = ActualWidth - half;
+        const double radius = 12;
+        var outline = new StreamGeometry();
+        using (var path = outline.Open())
+        {
+            // Fill across the field opening but leave it unstroked. Both end caps
+            // meet the input's vertical strokes, including at fractional DPI.
+            path.BeginFigure(new Point(right, 0), true, false);
+            if (outer > right)
+            {
+                var innerArc = Math.Min(top, (outer - right) / 2);
+                var outerArc = Math.Min(radius, outer - right - innerArc);
+                path.QuadraticBezierTo(new Point(right, top), new Point(right + innerArc, top), true, false);
+                path.LineTo(new Point(outer - outerArc, top), true, false);
+                path.QuadraticBezierTo(new Point(outer, top), new Point(outer, top + outerArc), true, false);
+            }
+            path.LineTo(new Point(outer, bottom - radius), true, false);
+            path.QuadraticBezierTo(new Point(outer, bottom), new Point(outer - radius, bottom), true, false);
+            path.LineTo(new Point(half + radius, bottom), true, false);
+            path.QuadraticBezierTo(new Point(half, bottom), new Point(half, bottom - radius), true, false);
+            if (fieldLeft > 0)
+            {
+                var innerArc = Math.Min(top, fieldLeft / 2);
+                var outerArc = Math.Min(radius, fieldLeft - innerArc);
+                path.LineTo(new Point(half, top + outerArc), true, false);
+                path.QuadraticBezierTo(new Point(half, top), new Point(half + outerArc, top), true, false);
+                path.LineTo(new Point(left - innerArc, top), true, false);
+                path.QuadraticBezierTo(new Point(left, top), new Point(left, 0), true, false);
+            }
+            else path.LineTo(new Point(half, 0), true, false);
+        }
+        outline.Freeze();
+        Outline.Data = outline;
+    }
 
     internal void Prepare(bool compact)
     {
         this.compact = compact;
-        Width = compact ? 380 : 558;
+        fieldWidth = 0;
+        CalendarSurface.Margin = new Thickness(0, FilterGap, 0, 0);
+        Width = compact ? 380 : 552;
         SecondMonthColumn.Width = compact ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         SecondMonth.Visibility = SecondMonthTitle.Visibility = MonthDivider.Visibility =
             compact ? Visibility.Collapsed : Visibility.Visible;
@@ -38,16 +119,21 @@ public partial class UsageDateRangePicker : UserControl
         QuickDateRanges.Children.Clear();
         foreach (var preset in Model.QuickTimePresetOptions)
         {
-            var button = new Button { Content = preset.Label, Tag = preset.Value, Style = (Style)FindResource("Preset") };
+            var button = new Button
+            {
+                Content = preset.Label, Tag = preset.Value, Style = (Style)FindResource("Preset"),
+                FontSize = compact ? 12 : 13
+            };
+            AutomationProperties.SetName(button, preset.Label);
             QuickDateRanges.Children.Add(button);
         }
         anchor = null;
         picked = Model.HasLedgerDay ? Model.DaySelection : null;
         MarkPreset(picked is null ? Model.TimePreset : UsageDashboardTimePreset.CustomRange);
         RangeError.Visibility = Visibility.Collapsed;
-        var (from, to) = Model.GetDateRangeDraft();
-        SetFields(from, to);
-        focusDate = picked?.Active ?? ParseDate(to) ?? DateOnly.FromDateTime(DateTime.Today);
+        appliedRange = Model.GetDateRangeDraft();
+        SetFields(appliedRange.From, appliedRange.To);
+        focusDate = picked?.Active ?? ParseDate(appliedRange.To) ?? DateOnly.FromDateTime(DateTime.Today);
         var endMonth = new DateOnly(focusDate.Year, focusDate.Month, 1);
         // Keep a selection spanning adjacent months visible even after selecting backwards.
         if (!compact && picked is { Dates.Length: > 1 } && endMonth < new DateOnly(9999, 12, 1))
@@ -65,7 +151,8 @@ public partial class UsageDateRangePicker : UserControl
         foreach (Button button in QuickDateRanges.Children)
         {
             var active = Equals(button.Tag, preset);
-            button.SetResourceReference(BackgroundProperty, active ? "Brush.AccentSoft" : "Brush.Surface.Card");
+            if (active) button.SetResourceReference(BackgroundProperty, "Brush.AccentSoft");
+            else button.ClearValue(BackgroundProperty);
             button.SetResourceReference(ForegroundProperty, active ? "Brush.AccentStrong" : "Brush.Text");
             button.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         }
@@ -151,11 +238,34 @@ public partial class UsageDateRangePicker : UserControl
         RangeError.Visibility = Visibility.Collapsed;
         MarkPreset(UsageDashboardTimePreset.CustomRange);
         ShowSelection();
-        if (!anchor.HasValue) RangeSummary.Text = Loc.T("Usage.Range.Enter");
     }
 
-    private void SelectDay(object sender, RoutedEventArgs e) =>
-        PickDay((DateOnly)((Button)sender).DataContext, Keyboard.Modifiers);
+    private void ToggleMultiple(object sender, RoutedEventArgs e)
+    {
+        if (MultipleDays.IsChecked == (picked is not null)) return;
+        MultipleDays.Focus();
+        RangeError.Visibility = Visibility.Collapsed;
+        if (MultipleDays.IsChecked == true)
+        {
+            picked = anchor is { } day ? UsageDaySelection.Single(day) : UsageDaySelection.Empty;
+            MarkPreset(UsageDashboardTimePreset.CustomRange);
+        }
+        else
+        {
+            picked = null;
+            SetFields(appliedRange.From, appliedRange.To);
+            MarkPreset(Model.TimePreset);
+        }
+        anchor = null;
+        ShowSelection();
+    }
+
+    private void SelectDay(object sender, RoutedEventArgs e)
+    {
+        var modifiers = Keyboard.Modifiers;
+        if (MultipleDays.IsChecked == true && modifiers == ModifierKeys.None) modifiers = ModifierKeys.Control;
+        PickDay((DateOnly)((Button)sender).DataContext, modifiers);
+    }
 
     internal void PickDay(DateOnly date, ModifierKeys modifiers)
     {
@@ -202,10 +312,22 @@ public partial class UsageDateRangePicker : UserControl
         ShowSelection();
     }
 
+    private bool HasDraft => picked is not null
+        ? !picked.Dates.SequenceEqual(Model.DaySelection.Dates)
+        : (CustomFromBox.Text, CustomToBox.Text) != appliedRange;
+
     private void Commit()
     {
+        // A single click followed by the check mark applies just that day.
+        // A second date still finishes and applies the interval immediately.
+        var end = anchor.HasValue && CustomToBox.Text.Length == 0 ? CustomFromBox.Text : CustomToBox.Text;
+        if (!HasDraft && picked is not null)
+        {
+            Dismissed?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         if (picked is not null ? Model.TryApplyPickedDays(picked)
-            : Model.TryApplyCustomRange(CustomFromBox.Text, CustomToBox.Text))
+            : Model.TryApplyCustomRange(CustomFromBox.Text, end))
             Dismissed?.Invoke(this, EventArgs.Empty);
         else
         {
@@ -226,11 +348,23 @@ public partial class UsageDateRangePicker : UserControl
 
     private void ShowSelection(DateOnly? preview = null)
     {
+        // Do not let a disappearing field take keyboard focus out of the popup.
+        if ((picked is not null && RangeFields.IsKeyboardFocusWithin)
+            || (picked is null && PickedActions.IsKeyboardFocusWithin)
+            || (picked is { Dates.Length: 0 } && ClearSelection.IsKeyboardFocused))
+            FocusCurrentDay();
+        MultipleDays.IsChecked = picked is not null;
+        ApplySelection.Visibility = HasDraft && (picked is not null || CustomFromBox.Text.Length > 0)
+            ? Visibility.Visible : Visibility.Hidden;
+        ClearSelection.IsEnabled = picked is { Dates.Length: > 0 };
         RangeFields.Visibility = picked is null ? Visibility.Visible : Visibility.Collapsed;
         PickedActions.Visibility = picked is null ? Visibility.Collapsed : Visibility.Visible;
         if (picked is not null)
         {
-            PickedCount.Text = Loc.F("Usage.Range.Selected", picked.Dates.Length);
+            PickedDates.Text = picked.Dates.Length == 0 ? string.Empty
+                : picked.Dates.Length > 1 && picked.IsContinuous
+                    ? $"{FormatDate(picked.Dates[0])} – {FormatDate(picked.Dates[^1])}"
+                    : string.Join(" · ", picked.Dates.Select(FormatDate));
             foreach (var button in dayButtons)
             {
                 var day = (DateOnly)button.DataContext;
@@ -258,13 +392,6 @@ public partial class UsageDateRangePicker : UserControl
                 : date == end ? "end"
                 : date > start && date < end ? "middle" : null;
         }
-
-        if (anchor.HasValue && preview is null && string.IsNullOrWhiteSpace(CustomToBox.Text))
-            RangeSummary.Text = Loc.T("Usage.Range.PickEnd");
-        else if (start is { } from && end is { } to)
-            RangeSummary.Text = from == to ? Loc.T("Usage.Range.OneDay") : Loc.F("Usage.Range.Days", to.DayNumber - from.DayNumber + 1);
-        else
-            RangeSummary.Text = Model.IsAllHistory ? Loc.T("Usage.0068") : string.Empty;
     }
 
     private void SetTabStop(DateOnly date)

@@ -672,10 +672,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             var parts = new List<string>();
             if (IsSingleFriendSelected) parts.Add(SelectedFriend.DisplayName);
             if (HasActiveModelFilter && !string.IsNullOrWhiteSpace(activeModelLabel)) parts.Add(activeModelLabel);
-            if (TimePreset == UsageDashboardTimePreset.Today) parts.Add(Loc.T("Usage.TimeTodaySummary"));
-            else if (TimePreset == UsageDashboardTimePreset.Last7Days) parts.Add(Loc.T("Usage.0070"));
-            else if (TimePreset == UsageDashboardTimePreset.AllHistory) parts.Add(Loc.T("Usage.0068"));
-            else if (IsCustomRange && appliedDates is { } dates) parts.Add(Loc.F("Usage.0083", dates.From, dates.To));
             if (IncludeArchived) parts.Add(Loc.T("Usage.0071"));
             if (!string.Equals(SelectedDisplayCurrency, "CNY", StringComparison.Ordinal)) parts.Add(SelectedDisplayCurrency);
             return string.Join(" · ", parts);
@@ -1976,7 +1972,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             SelectedModelOption = ModelOptions[0];
             OnPropertyChanged(nameof(HasActiveModelFilter));
             OnPropertyChanged(nameof(ActiveModelFilterLabel));
-            TimePreset = UsageDashboardTimePreset.Last30Days;
+            // The date picker owns the period and any nonconsecutive day selection.
             ValidationError = null;
             selectedDrilldownKey = null;
             IsMoreFiltersOpen = false;
@@ -1989,7 +1985,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         {
             suppressFilterReload = false;
         }
-        return RefreshScopeAsync(UsageDaySelection.Empty);
+        return RefreshAsync();
     }
 
     public Task SetModelFilterAsync(string? provider, string? modelId, string? displayLabel)

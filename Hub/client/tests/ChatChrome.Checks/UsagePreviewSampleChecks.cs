@@ -55,6 +55,8 @@ internal static partial class UsageDashboardChecks
             var popup = (Popup)window.FindName("DatePopup");
             ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
             WaitFor(() => popup.IsOpen && popup.Child is FrameworkElement { IsVisible: true, ActualWidth: > 0 }, "date range popup");
+            Assert(Equals(((TextBlock)window.FindName("DateLabel")).Foreground, window.FindResource("Brush.Text")),
+                $"The date selector did not inherit the {name} theme foreground");
             SaveWindow(window, screenshots, $"usage-date-picker-{name}.png", button);
             popup.IsOpen = false;
             Drain();
@@ -163,14 +165,21 @@ internal static partial class UsageDashboardChecks
             Capture("dark");
             CaptureDatePicker("dark");
             SetPalette("Light");
-            var peak = (ToggleButton)bars.Children[27];
-            var toggle = (IToggleProvider)new ToggleButtonAutomationPeer(peak).GetPattern(PatternInterface.Toggle)!;
-            toggle.Toggle();
+            var peak = (Button)bars.Children[27];
+            var details = (Popup)activity.FindName("DayPopup");
+            ((IInvokeProvider)new ButtonAutomationPeer(peak).GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitFor(() => details.IsOpen, "preview peak details");
+            Assert(details.PlacementTarget == peak && details.DataContext is UsageActivityDay { Value: 1_355_481_178m } day
+                && day.Facts[2].Value == "178" && !vm.HasLedgerDay && vm.LedgerTotal?.Tokens == 20_538_000_000,
+                "Peak details did not preserve the full preview month");
+            if (screenshots != null) UsageOverviewChecks.SaveWindow(window, screenshots, "usage-preview-detail.png", details);
+            PopupEscapeChecks.Press(peak);
+            vm.SelectLedgerDay(vm.GetActivityPage(0)!.Start.AddDays(27));
             WaitFor(() => vm.HasLedgerDay && !vm.LedgerDayLoading, "preview peak day");
             Assert(vm.LedgerTotal is { Tokens: 1_355_481_178, TurnsText: "178" } && vm.QuotaPools.Count == 6,
                 "peak day differs from the 30-day time series");
             Capture("day");
-            toggle.Toggle();
+            vm.SelectLedgerDay(null);
             WaitFor(() => !vm.HasLedgerDay && vm.LedgerTotal?.Tokens == 20_538_000_000, "restore preview month");
             scroll.ScrollToEnd();
             Capture("ledger");

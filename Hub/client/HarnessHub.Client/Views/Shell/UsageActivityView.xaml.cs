@@ -12,11 +12,11 @@ namespace HarnessHub.Client.Views.Shell;
 
 public partial class UsageActivityView : UserControl
 {
-    private sealed record Tile(UsageActivityDay Day, string Label, double Height, bool Peak, double Tint);
+    private sealed record Tile(UsageActivityDay Day, string Label, double Height, bool Peak, double Tint, string HelpText);
 
-    private bool synchronizing;
     private UsageDashboardViewModel? model;
     private UsageActivityPage? page;
+    private bool daily;
 
     public UsageActivityView()
     {
@@ -56,6 +56,13 @@ public partial class UsageActivityView : UserControl
     private void ChangePage(object sender, RoutedEventArgs e) =>
         Refresh((page?.Index ?? 0) + (sender == Earlier ? 1 : -1));
 
+    private void ToggleScale(object sender, RoutedEventArgs args)
+    {
+        daily = !daily;
+        Refresh(0);
+        ChangeScale.Focus();
+    }
+
     private void ShowTurnTrend(object sender, RoutedEventArgs e)
     {
         if (model is not null) model.LedgerMetric = "turns";
@@ -63,10 +70,14 @@ public partial class UsageActivityView : UserControl
 
     private void Refresh(int index)
     {
-        var next = model?.GetActivityPage(index);
-        if (index > 0 && next is not null && (page?.Start != next.Start || page.End != next.End))
-            next = model?.GetActivityPage(0);
-        var samePage = next is not null && page?.Index == next.Index && page.Start == next.Start && page.End == next.End;
+        var next = model?.GetActivityPage(index, daily);
+        if (next is null || page?.Start != next.Start || page.End != next.End)
+        {
+            if (daily || index != 0) next = model?.GetActivityPage(0);
+            daily = false;
+        }
+        var samePage = next is not null && page?.Index == next.Index && page.Start == next.Start
+            && page.End == next.End && page.Unit == next.Unit;
         if (!samePage)
         {
             ClosePopup();
@@ -76,6 +87,15 @@ public partial class UsageActivityView : UserControl
         }
         page = next;
         if (model is null || page is null) return;
+        ChangeScale.Visibility = page.Aggregated || page.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        ChangeScale.ToolTip = Loc.T(page.Aggregated ? "Usage.Activity.ShowDays" : "Usage.Activity.Automatic");
+        ScaleIcon.Kind = page.Aggregated ? "Calendar" : "BarChart";
+        UnitLabel.Text = page.Aggregated ? Loc.T("Usage.Activity." + page.Unit) : string.Empty;
+        Weekdays.Visibility = page.Aggregated ? Visibility.Collapsed : Visibility.Visible;
+        Grid.SetRow(Calendar, page.Aggregated ? 1 : 2);
+        Grid.SetRowSpan(Calendar, page.Aggregated ? 2 : 1);
+        Calendar.Margin = new Thickness(-1.5, page.Aggregated ? 5 : 0, -1.5, -1.5);
+        Calendar.Columns = page.Aggregated ? (page.Days.Length <= 16 ? 4 : 5) : 7;
         Pager.Visibility = page.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         if (page.Count <= 1) PageRange.Text = string.Empty;
 
@@ -128,20 +148,34 @@ public partial class UsageActivityView : UserControl
         var markers = Enumerable.Range(0, markerCount)
             .Select(i => (int)Math.Round(i * (days.Length - 1) / (double)Math.Max(1, markerCount - 1)))
             .ToHashSet();
+        var help = Loc.T(page.Aggregated ? "Usage.Activity.PeriodDetails" : "Usage.0331");
         var cellIndex = 0;
         var barIndex = 0;
         foreach (var day in page.Days)
         {
             var date = day.Date;
-            var label = date.Day == 1 || day == page.Days[0] ? date.ToString("M/d", CultureInfo.InvariantCulture)
-                : date.Day.ToString(CultureInfo.InvariantCulture);
+            var axis = page.Unit switch
+            {
+                UsageActivityUnit.Year => date.Year.ToString(CultureInfo.InvariantCulture),
+                UsageActivityUnit.Quarter => $"{date.Year} Q{(date.Month - 1) / 3 + 1}",
+                UsageActivityUnit.Month => date.ToString("yyyy/M", CultureInfo.InvariantCulture),
+                _ => date.ToString("M/d", CultureInfo.InvariantCulture)
+            };
+            var label = page.Unit switch
+            {
+                UsageActivityUnit.Day when date.Day != 1 && cellIndex > 0 => date.Day.ToString(CultureInfo.InvariantCulture),
+                UsageActivityUnit.Week when date != day.End => axis + "–" +
+                    day.End.ToString(date.Month == day.End.Month ? "%d" : "M/d", CultureInfo.InvariantCulture),
+                UsageActivityUnit.Year when date.Year != day.End.Year => $"{date.Year}–{day.End.Year}",
+                _ => axis
+            };
             var intensity = day.Value > 0 && max > 0 ? (double)(day.Value.Value / max.Value) : 0d;
             var height = day.Value > 0 && limit > 0 ? Math.Max(1, (double)(day.Value.Value / limit) * 96) : 0;
-            var tile = new Tile(day, label, height, day == peak, day.Value is null ? 0.03 : Math.Round(intensity * 5) switch { 0 or 1 => 0.07, 2 => 0.14, 3 => 0.20, 4 => 0.35, _ => 0.55 });
+            var tile = new Tile(day, label, height, day == peak, day.Value is null ? 0.03 : Math.Round(intensity * 5) switch { 0 or 1 => 0.07, 2 => 0.14, 3 => 0.20, 4 => 0.35, _ => 0.55 }, help);
             SetDay(Calendar, cellIndex++, tile, "CalendarDay");
             if (!day.InRange || max is null) continue;
             SetDay(Bars, barIndex, tile, "DayBar");
-            SetAxis(Markers, barIndex, markers.Contains(barIndex) ? date.ToString("M/d", CultureInfo.InvariantCulture) : "");
+            SetAxis(Markers, barIndex, markers.Contains(barIndex) ? axis : "");
             barIndex++;
         }
         UpdateSelection();
@@ -162,13 +196,13 @@ public partial class UsageActivityView : UserControl
     {
         if (index == grid.Children.Count)
         {
-            grid.Children.Add(new ToggleButton
+            grid.Children.Add(new Button
             {
                 DataContext = tile, Style = (Style)FindResource(style), IsEnabled = tile.Day.InRange
             });
             return;
         }
-        var button = (ToggleButton)grid.Children[index];
+        var button = (Button)grid.Children[index];
         var old = (Tile)button.DataContext;
         if (old.Height == tile.Height && old.Peak == tile.Peak && old.Tint == tile.Tint
             && old.Label == tile.Label && old.Day.AccessibleText == tile.Day.AccessibleText) return;
@@ -178,35 +212,30 @@ public partial class UsageActivityView : UserControl
 
     private void UpdateSelection()
     {
-        synchronizing = true;
-        try
+        foreach (var grid in new[] { Bars, Calendar })
         {
-            foreach (var grid in new[] { Bars, Calendar })
+            var buttons = grid.Children.OfType<Button>().Where(b => b.IsEnabled).ToArray();
+            var tabStop = buttons.FirstOrDefault(b => model?.LedgerDay is { } date && ((Tile)b.DataContext).Day.Contains(date))
+                ?? buttons.LastOrDefault();
+            foreach (var button in buttons)
             {
-                var buttons = grid.Children.OfType<ToggleButton>().Where(b => b.IsEnabled).ToArray();
-                var tabStop = buttons.FirstOrDefault(b => ((Tile)b.DataContext).Day.Date == model?.LedgerDay)
-                    ?? buttons.LastOrDefault();
-                foreach (var button in buttons)
-                {
-                    button.IsChecked = model?.DaySelection.Contains(((Tile)button.DataContext).Day.Date) == true;
-                    button.IsTabStop = button == tabStop;
-                }
+                var day = ((Tile)button.DataContext).Day;
+                Selector.SetIsSelected(button, model?.DaySelection.Dates.Any(day.Contains) == true);
+                button.IsTabStop = button == tabStop;
             }
         }
-        finally { synchronizing = false; }
     }
 
-    private void SelectDay(object sender, RoutedEventArgs e)
+    private static void SetTabStop(UniformGrid grid, Button target)
     {
-        if (!synchronizing) ChooseDay((ToggleButton)sender, Keyboard.Modifiers);
+        foreach (Button button in grid.Children) button.IsTabStop = button == target;
     }
 
-    internal void ChooseDay(ToggleButton button, ModifierKeys modifiers)
+    private void ShowDay(object sender, RoutedEventArgs e)
     {
-        if (model is null || !button.IsEnabled || button.DataContext is not Tile tile) return;
-        ClosePopup();
-        model.SelectLedgerDay(tile.Day.Date, modifiers);
-        if (model.DaySelection.Contains(tile.Day.Date)) OpenDay(button, tile.Day);
+        if (sender is not Button { IsEnabled: true, Parent: UniformGrid grid, DataContext: Tile tile } button) return;
+        SetTabStop(grid, button);
+        OpenDay(button, tile.Day);
     }
 
     private void ShowUndated(object sender, RoutedEventArgs e)
@@ -254,18 +283,23 @@ public partial class UsageActivityView : UserControl
 
     private void NavigateDays(object sender, KeyEventArgs e)
     {
-        if (sender is not ToggleButton { Parent: UniformGrid grid, DataContext: Tile tile } button
-            || model is null || page is null) return;
-        if (e.Key == Key.Enter)
+        if (sender is not Button { Parent: UniformGrid grid, DataContext: Tile tile } || page is null) return;
+        if (page.Aggregated)
         {
+            var delta = e.Key switch
+            {
+                Key.Left => -1, Key.Right => 1,
+                Key.Up => grid == Calendar ? -Calendar.Columns : -1,
+                Key.Down => grid == Calendar ? Calendar.Columns : 1,
+                _ => 0
+            };
+            if (delta == 0) return;
             e.Handled = true;
-            ChooseDay(button, Keyboard.Modifiers);
-            return;
-        }
-        if (e.Key == Key.Escape && model.LedgerDay.HasValue)
-        {
-            e.Handled = true;
-            model.SelectLedgerDay(null);
+            var index = Math.Clamp(grid.Children.IndexOf((Button)sender) + delta, 0, grid.Children.Count - 1);
+            var targetButton = (Button)grid.Children[index];
+            ClosePopup();
+            SetTabStop(grid, targetButton);
+            targetButton.Focus();
             return;
         }
         var step = e.Key switch
@@ -282,18 +316,16 @@ public partial class UsageActivityView : UserControl
         if (target < page.Days[0].Date.DayNumber) Refresh(page.Index + 1);
         else if (target > page.Days[^1].Date.DayNumber) Refresh(page.Index - 1);
         if (grid == Bars && Bars.Children.Count == 0) grid = Calendar;
-        var next = grid.Children.OfType<ToggleButton>().FirstOrDefault(b => ((Tile)b.DataContext).Day.Date.DayNumber == target);
+        var next = grid.Children.OfType<Button>().FirstOrDefault(b => ((Tile)b.DataContext).Day.Date.DayNumber == target);
         if (next is null) return;
         ClosePopup();
-        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
-            model.SelectLedgerDay(((Tile)next.DataContext).Day.Date, Keyboard.Modifiers);
-        foreach (var dayButton in grid.Children.OfType<ToggleButton>()) dayButton.IsTabStop = dayButton == next;
+        SetTabStop(grid, next);
         next.Focus();
     }
 
     private void HighlightDay(object sender, RoutedEventArgs e)
     {
-        if (sender is ToggleButton { DataContext: Tile tile })
+        if (sender is Button { DataContext: Tile tile })
             SetHighlight(tile);
     }
 
@@ -301,7 +333,7 @@ public partial class UsageActivityView : UserControl
 
     private void SetHighlight(Tile? tile)
     {
-        foreach (var button in Bars.Children.OfType<ToggleButton>().Concat(Calendar.Children.OfType<ToggleButton>()))
+        foreach (var button in Bars.Children.OfType<Button>().Concat(Calendar.Children.OfType<Button>()))
             button.Tag = tile is not null && ((Tile)button.DataContext).Day.Date == tile.Day.Date ? "linked" : null;
     }
 }

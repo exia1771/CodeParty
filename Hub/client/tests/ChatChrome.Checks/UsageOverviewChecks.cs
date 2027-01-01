@@ -76,12 +76,26 @@ internal static class UsageOverviewChecks
                 Drain();
             }
 
-            static ToggleButton Day(UniformGrid grid, DateOnly date) => grid.Children.OfType<ToggleButton>().Single(button =>
+            static Button Day(UniformGrid grid, DateOnly date) => grid.Children.OfType<Button>().Single(button =>
                 button.IsEnabled && AutomationProperties.GetName(button).StartsWith($"{date:yyyy-MM-dd}", StringComparison.Ordinal));
 
-            void ToggleDay(ToggleButton button, DateOnly? expected)
+            static void PressDay(Button button, Key key)
             {
-                ((IToggleProvider)new ToggleButtonAutomationPeer(button).GetPattern(PatternInterface.Toggle)!).Toggle();
+                var source = PresentationSource.FromVisual(button)!;
+                var args = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                button.RaiseEvent(args);
+                if (!args.Handled)
+                {
+                    args.RoutedEvent = Keyboard.KeyDownEvent;
+                    button.RaiseEvent(args);
+                }
+                button.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, key) { RoutedEvent = Keyboard.KeyUpEvent });
+                Drain();
+            }
+
+            void ApplyDay(DateOnly? expected)
+            {
+                vm.SelectLedgerDay(expected);
                 WaitFor(() => !vm.LedgerDayLoading && vm.LedgerDay == expected, "day filter change");
                 Assert(vm.LedgerDayError is null, "The selected day failed to load");
             }
@@ -105,14 +119,15 @@ internal static class UsageOverviewChecks
             var bar = Day(bars, peak);
             var initial = vm.GetActivityPage(0)!;
             Assert(!pager.IsVisible && calendar.Columns == 7 && calendar.Children.Count % 7 == 0 && bars.Children.Count == 30
-                && calendar.Children.OfType<ToggleButton>().Count(button => button.IsEnabled) == 30
+                && calendar.Children.OfType<Button>().Count(button => button.IsEnabled) == 30
                 && calendar.Children.IndexOf(cell) % 7 == ((int)peak.DayOfWeek + 6) % 7,
                 "Calendar columns must start on Monday and align with the 30 local bars");
             Assert(initial.Days.Single(d => d.Date == peak.AddDays(2)) is { Value: 0m, HasRecord: true }
                 && initial.Days.First(d => d.InRange) is { Value: null, HasRecord: false },
                 "A missing date was filled with a reported zero or a recorded zero was discarded");
             var tip = AutomationProperties.GetName(cell);
-            Assert(cell.ToolTip is null && bar.ToolTip is null && tip.Contains("1,240,000,000", StringComparison.Ordinal)
+            Assert(cell.ToolTip is null && bar.ToolTip is null && AutomationProperties.GetHelpText(cell) == Loc.T("Usage.0331")
+                && tip.Contains("1,240,000,000", StringComparison.Ordinal)
                 && tip.Contains("98.0%", StringComparison.Ordinal) && tip == AutomationProperties.GetName(bar),
                 "Trend and calendar should show the same exact daily values");
             cell.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
@@ -131,8 +146,9 @@ internal static class UsageOverviewChecks
                 Drain();
             }
 
-            ToggleDay(Day(calendar, peak), peak);
-            Drain();
+            var requests = hub.DashboardRequests;
+            var periodTotal = vm.LedgerTotal;
+            Invoke(cell);
             Assert(popup.IsOpen && ReferenceEquals(popup.PlacementTarget, cell)
                 && popup.DataContext is UsageActivityDay { Facts.Length: 4 } detail
                 && detail.Facts.Select(f => f.Icon).Distinct().Count() == 4
@@ -144,22 +160,37 @@ internal static class UsageOverviewChecks
                 SaveWindow((FrameworkElement)popup.Child, screenshots, "usage-day-popup.png");
                 SaveWindow(window, screenshots, "usage-day-selection.png", popup);
             }
-            PopupEscapeChecks.Press(cell);
+            Invoke(Day(bars, initial.Start));
+            Assert(popup.IsOpen && popup.PlacementTarget == Day(bars, initial.Start)
+                && popup.DataContext is UsageActivityDay { HasRecord: false } empty && empty.Note == Loc.T("Usage.0135"),
+                "An empty date should show the missing-data note on the new target");
+            Invoke(bar);
+            AssertDayPopupGap(popup, bar);
+            PressDay(bar, Key.Left);
+            var previous = Day(bars, peak.AddDays(-1));
+            Assert(!popup.IsOpen && previous.IsTabStop && !bar.IsTabStop, "Arrow navigation did not move the chart tab stop");
+            PressDay(previous, Key.Enter);
+            Assert(popup.IsOpen && popup.PlacementTarget == previous && popup.DataContext is UsageActivityDay prior
+                && prior.Date == peak.AddDays(-1), "Enter failed to reveal the previous bar's details");
+            PopupEscapeChecks.Press(previous);
             Drain();
-            Assert(!popup.IsOpen && vm.LedgerDay == peak && window.IsVisible, "Escape must dismiss the popup before the selection");
-            Assert(Day(bars, peak).IsChecked == true && Day(calendar, peak).IsTabStop
+            Assert(!popup.IsOpen && window.IsVisible && !vm.HasLedgerDay && hub.DashboardRequests == requests
+                && ReferenceEquals(vm.LedgerTotal, periodTotal) && !Selector.GetIsSelected(bar) && !Selector.GetIsSelected(cell),
+                "Opening, navigating or dismissing day details changed the scope or reloaded the period");
+            ApplyDay(peak);
+            Assert(Selector.GetIsSelected(bar) && cell.IsTabStop
                 && vm.LedgerTotal is { Tokens: 1_240_000_000L, TurnsText: "168" } && vm.IsLast30Days,
-                "The calendar did not select the matching bar, query its day and retain the original scope");
+                "The selected day did not mark the matching bar and retain the original chart scope");
             foreach (var (key, value) in new[] { ("cost", 892.8m), ("turns", 168m), ("rate", 98m), ("tokens", 1_240_000_000m) })
             {
                 Metric(key);
                 Assert(vm.GetActivityPage(0)!.Days.Single(d => d.Date == peak).Value == value
-                    && Day(bars, peak).IsChecked == true && Day(calendar, peak).IsChecked == true,
+                    && Selector.GetIsSelected(Day(bars, peak)) && Selector.GetIsSelected(Day(calendar, peak)),
                     $"The {key} chart lost either the selected date or its daily value");
             }
-            ToggleDay(Day(bars, peak), null);
-            Assert(Day(calendar, peak).IsChecked == false && vm.LedgerTotal?.Tokens == 14_530_000_000L,
-                "Toggling the same bar did not restore all days");
+            ApplyDay(null);
+            Assert(!Selector.GetIsSelected(cell) && vm.LedgerTotal?.Tokens == 14_530_000_000L,
+                "Clearing the selected day did not restore all days");
 
             var friend = (ComboBox)window.FindName("FriendSelector");
             friend.SetCurrentValue(ComboBox.SelectedItemProperty, vm.FriendOptions.Single(o => o.AgentId == hub.FriendAId));
@@ -185,9 +216,57 @@ internal static class UsageOverviewChecks
             hub.WithoutCacheSamples = false;
             Metric("tokens");
 
+            var scale = Chart<Button>("ChangeScale");
+            var height = activity.ActualHeight;
+            var weekStart = hub.PeakDay.AddDays(-86);
+            Assert(vm.TryApplyCustomRange(weekStart.ToString("yyyy-MM-dd"), weekStart.AddDays(89).ToString("yyyy-MM-dd")),
+                "90-day range was rejected");
+            WaitFor(() => !vm.IsLoading && scale.IsVisible && vm.GetActivityPage(0)?.Unit == UsageActivityUnit.Week, "weekly aggregation");
+            Drain();
+            var weekly = vm.GetActivityPage(0)!;
+            Assert(!pager.IsVisible && weekly.Days.Length is 13 or 14 && calendar.Children.Count == weekly.Days.Length
+                && bars.Children.Count == weekly.Days.Length && weekly.Days[0].Date == weekStart
+                && weekly.Days[^1].End == weekStart.AddDays(89)
+                && weekly.Days.Skip(1).All(d => d.Date.DayOfWeek == DayOfWeek.Monday)
+                && weekly.Days.Zip(weekly.Days.Skip(1)).All(pair => pair.First.End.AddDays(1) == pair.Second.Date)
+                && weekly.Days.Sum(d => d.Value) == vm.CurrentView!.TotalTokens.Value
+                && Math.Abs(activity.ActualHeight - height) < 1, "weekly bins changed height, omitted data or crossed the query boundary");
+            requests = hub.DashboardRequests;
+            if (screenshots is not null) SaveWindow(window, screenshots, "usage-activity-week-grid.png");
+            const int weekIndex = 9;
+            var weekButton = (Button)calendar.Children[weekIndex];
+            Invoke(weekButton);
+            Assert(popup.IsOpen && popup.DataContext is UsageActivityDay week && week.Date == weekly.Days[weekIndex].Date
+                && week.End == weekly.Days[weekIndex].End && week.Title.Contains(week.End.ToString("yyyy-MM-dd"))
+                && hub.DashboardRequests == requests && !vm.HasLedgerDay, "weekly details queried another date or omitted their range");
+            if (screenshots is not null) SaveWindow(window, screenshots, "usage-activity-week.png", popup);
+            PressDay(weekButton, Key.Right);
+            Assert(!popup.IsOpen && ((Button)calendar.Children[weekIndex + 1]).IsTabStop && hub.DashboardRequests == requests,
+                "keyboard navigation must move one aggregate at a time");
+            CheckActivityPeriods(vm, Metric);
+            Metric("tokens");
             vm.IsAllHistory = true;
-            WaitFor(() => !vm.IsLoading && vm.GetActivityPage(0) is { Count: > 10 } && pager.IsVisible, "long range");
-            var latest = vm.GetActivityPage(0)!;
+            WaitFor(() => !vm.IsLoading && vm.GetActivityPage(0)?.Unit == UsageActivityUnit.Month && !pager.IsVisible, "full history overview");
+            Drain();
+            var monthly = vm.GetActivityPage(0)!;
+            requests = hub.DashboardRequests;
+            Assert(monthly.Days.Length is >= 15 and <= 18 && monthly.Days[0].Date == monthly.Start && monthly.Days[^1].End == monthly.End
+                && monthly.Days.Skip(1).All(d => d.Date.Day == 1)
+                && monthly.Days.Sum(d => d.Value) + monthly.Undated?.Value == vm.CurrentView!.TotalTokens.Value
+                && Math.Abs(activity.ActualHeight - height) < 1 && undated.IsVisible,
+                "monthly history duplicated undated data, changed height or lost a partial month");
+            if (screenshots is not null) SaveWindow(window, screenshots, "usage-activity-month.png");
+            var inMonth = monthly.Start.AddDays(4);
+            ApplyDay(inMonth);
+            var bucket = Array.FindIndex(monthly.Days, d => d.Contains(inMonth));
+            Assert(Selector.GetIsSelected(calendar.Children[bucket]) && Selector.GetIsSelected(bars.Children[bucket]),
+                "a date inside a month must mark both matching cells");
+            ApplyDay(null);
+            requests = hub.DashboardRequests;
+            Invoke(scale);
+            var latest = vm.GetActivityPage(0, daily: true)!;
+            Assert(latest.Count > 10 && pager.IsVisible && hub.DashboardRequests == requests
+                && Math.Abs(activity.ActualHeight - height) < 1, "local daily inspection changed height or queried the server");
             var recentRange = pageRange.Text;
             Assert(earlier.IsEnabled && !later.IsEnabled && !string.IsNullOrEmpty(recentRange)
                 && Day(calendar, latest.End).IsVisible && undated.IsVisible && undated.ToolTip is null && AutomationProperties.GetName(undated) is string details
@@ -202,23 +281,32 @@ internal static class UsageOverviewChecks
             Assert(!earlier.IsEnabled && later.IsEnabled && oldestRange != recentRange
                 && latest.End.DayNumber - latest.Start.DayNumber > 450 && Day(calendar, latest.Start).IsVisible,
                 "The full history must be reachable from the paging buttons");
-            ToggleDay(Day(calendar, latest.Start), latest.Start);
+            ApplyDay(latest.Start);
             Metric("turns");
-            Assert(pageRange.Text == oldestRange && Day(bars, latest.Start).IsChecked == true
+            Assert(pageRange.Text == oldestRange && Selector.GetIsSelected(Day(bars, latest.Start))
                 && vm.LedgerTotal?.Tokens == 220_000_000L, "Day selection or metric change jumped to recent history");
             if (screenshots is not null) SaveWindow(window, screenshots, "usage-overview-longrange.png");
             Invoke(later);
             Assert(pageRange.Text != oldestRange && vm.LedgerDay == latest.Start, "Paging changed the selected date");
             Invoke(earlier);
-            Assert(Day(calendar, latest.Start).IsChecked == true, "Returning to the selected day lost its highlight");
-            PopupEscapeChecks.Press(Day(calendar, latest.Start));
+            var oldest = Day(calendar, latest.Start);
+            Assert(Selector.GetIsSelected(oldest), "Returning to the selected day lost its highlight");
+            requests = hub.DashboardRequests;
+            Invoke(oldest);
+            Assert(popup.IsOpen, "The selected date must still offer daily details");
+            PopupEscapeChecks.Press(oldest);
             Drain();
-            Assert(window.IsVisible && !vm.HasLedgerDay && pageRange.Text == oldestRange, "Escape must clear just the selected day");
+            Assert(window.IsVisible && !popup.IsOpen && vm.LedgerDay == latest.Start && hub.DashboardRequests == requests
+                && pageRange.Text == oldestRange, "Escape must dismiss only the detail popup");
 
             vm.IsLast30Days = true;
             WaitFor(() => !vm.IsLoading && !pager.IsVisible && !undated.IsVisible, "bounded range");
             vm.IsAllHistory = true;
-            WaitFor(() => !vm.IsLoading && pager.IsVisible && pageRange.Text == recentRange, "history opens on latest page");
+            WaitFor(() => !vm.IsLoading && !pager.IsVisible && scale.IsVisible, "history reopens grouped");
+            Invoke(scale);
+            Assert(pager.IsVisible && pageRange.Text == recentRange, "daily inspection must reopen on latest page");
+            Invoke(scale);
+            Assert(!pager.IsVisible && calendar.Children.Count == monthly.Days.Length, "overview did not restore grouped history");
             vm.IsLast30Days = true;
             WaitFor(() => !vm.IsLoading && !pager.IsVisible, "restore 30 days");
             Metric("tokens");
@@ -229,7 +317,7 @@ internal static class UsageOverviewChecks
             Drain();
             var scroll = (ScrollViewer)window.FindName("DashboardScroll");
             Assert(metrics.Columns == 2 && Grid.GetColumn(calendarPanel) == 0 && Grid.GetRow(calendarPanel) == 1
-                && scroll.ScrollableWidth == 0 && calendar.Children.OfType<ToggleButton>().All(button =>
+                && scroll.ScrollableWidth == 0 && calendar.Children.OfType<Button>().All(button =>
                 {
                     var corner = button.TranslatePoint(new Point(button.ActualWidth, button.ActualHeight), activity);
                     return button.ActualWidth > 0 && button.ActualHeight > 0
@@ -249,6 +337,41 @@ internal static class UsageOverviewChecks
             SetPalette("Light");
             SynchronizationContext.SetSynchronizationContext(previousContext);
         }
+    }
+
+    private static void CheckActivityPeriods(UsageDashboardViewModel vm, Action<string> metric)
+    {
+        var first = new DateOnly(2024, 1, 1);
+        Assert(UsageDashboardViewModel.ActivityUnit(first, first.AddDays(41)) == UsageActivityUnit.Day
+            && UsageDashboardViewModel.ActivityUnit(first, first.AddDays(42)) == UsageActivityUnit.Week
+            && UsageDashboardViewModel.ActivityUnit(first, first.AddMonths(8)) == UsageActivityUnit.Month
+            && UsageDashboardViewModel.ActivityUnit(first, first.AddYears(3)) == UsageActivityUnit.Quarter
+            && UsageDashboardViewModel.ActivityUnit(first, first.AddYears(8)) == UsageActivityUnit.Year,
+            "natural week/month/quarter/year cutoffs");
+        var day = vm.CurrentView!.ByDay.First(d => d.CacheHits != null);
+        var a = day with { Date = first, CacheHits = day.CacheHits! with
+            { InputTokens = "10", CachedInputTokens = "9", Quality = "estimated" } };
+        var b = day with { Date = first.AddDays(1), CacheHits = day.CacheHits! with
+            { InputTokens = "90", CachedInputTokens = "0" } };
+        UsageActivityDay Aggregate(params UsageDashboardDayView[] days) => vm.ActivityPeriod(first, first.AddDays(6), days);
+        metric("rate");
+        var rate = Aggregate(a, b);
+        Assert(rate.Value == 9m && rate.Facts[3].Value == "≈9.0%" && Aggregate(a, b with { CacheHits = null }).Partial,
+            "cache rate must weight paired counts and retain estimated/partial qualifiers");
+        metric("turns");
+        Assert(Aggregate(a, b).Value == a.TurnCount + b.TurnCount, "turns must use all records");
+        metric("cost");
+        var cost = day.CostByCurrency[0];
+        Assert(Aggregate(a with { CostByCurrency = [cost with { Currency = "CNY", Amount = "2" }] },
+            b with { CostByCurrency = [cost with { Currency = "USD", Amount = "1.1" }] }).Value == 9.34m,
+            "period cost did not convert each currency");
+        metric("tokens");
+        var missing = day with { TotalTokens = day.TotalTokens with { Value = null, Quality = "unknown" } };
+        Assert(Aggregate() is { Value: null, HasRecord: false }
+            && Aggregate(missing, missing) is { Value: null, HasRecord: true }
+            && Aggregate(day, missing) is { Partial: true } partial && partial.Value == day.TotalTokens.Value
+            && Aggregate(day with { TotalTokens = day.TotalTokens with { Value = 0 } }).Value == 0,
+            "empty, unknown, partial and zero bins must remain distinct");
     }
 
     private sealed class FixedExchangeRateProvider(ExchangeRateSnapshot? snapshot) : IExchangeRateProvider
@@ -271,6 +394,7 @@ internal static class UsageOverviewChecks
         public DateOnly PeakDay { get; } = DateOnly.FromDateTime(DateTime.Today).AddDays(-3);
         public bool ForceCompleteSummary { get; set; }
         public bool WithoutCacheSamples { get; set; }
+        public int DashboardRequests { get; private set; }
         private IReadOnlyList<UsageDashboardDayView> periodDays = [];
         public ServiceGateway Gateway { get; }
 
@@ -316,6 +440,7 @@ internal static class UsageOverviewChecks
 
         private UsageDashboardView BuildView(UsageDashboardQuery query)
         {
+            DashboardRequests++;
             if (query.From is { } from && query.To?.LocalDateTime.Date == from.LocalDateTime.Date.AddDays(1))
             {
                 // A day query has its own totals. Keep the period response for paging and cancellation.
@@ -459,15 +584,27 @@ internal static class UsageOverviewChecks
             };
 
             var days = new List<UsageDashboardDayView>();
+            // Distribute the long-range fixture totals across uneven days without losing remainders.
+            void AddSeries(DateOnly start, int step, int count, long tokens, long turns, Func<int, int> weight)
+            {
+                var remaining = Enumerable.Range(0, count).Sum(weight);
+                for (var i = 0; i < count; i++)
+                {
+                    var w = weight(i);
+                    var dayTokens = tokens * w / remaining;
+                    var dayTurns = turns * w / remaining;
+                    days.Add(MakeDay(start.AddDays(i * step), dayTokens, dayTurns, i % 17 == 9 && !ForceCompleteSummary));
+                    tokens -= dayTokens;
+                    turns -= dayTurns;
+                    remaining -= w;
+                }
+            }
+
             if (isAllHistory)
             {
                 // Keep a sparse history spanning over 65 weeks, plus a non-dated bucket.
-                for (var offset = 470; offset >= 0; offset -= 4)
-                {
-                    var d = today.AddDays(-offset);
-                    var scale = (offset % 16) switch { 0 => 4, 4 => 3, 8 => 2, _ => 1 };
-                    days.Add(MakeDay(d, scale * 220_000_000L, scale * 32, scale % 2 == 0 && !ForceCompleteSummary));
-                }
+                days.Add(MakeDay(today.AddDays(-470), 220_000_000L, 32, false));
+                AddSeries(today.AddDays(-466), 4, 117, 14_210_000_000L, 3167, i => 1 + i / 8 * 5 % 9);
                 days.Add(new UsageDashboardDayView
                 {
                     Date = null,
@@ -481,6 +618,11 @@ internal static class UsageOverviewChecks
                     Sources = ["receiver_usage_ledger"],
                     CostByCurrency = [Cost("CNY", "42.5", "partial")]
                 });
+            }
+            else if (query.From is { } begin && query.To is { } until && (until - begin).TotalDays > 80)
+            {
+                var start = DateOnly.FromDateTime(begin.LocalDateTime);
+                AddSeries(start, 1, 90, 14_530_000_000L, 3218, i => (1 + i * 3 % 11) * (1 + i / 21));
             }
             else
             {
