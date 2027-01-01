@@ -87,6 +87,12 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     /// <summary>Reverts the draft back to the current effective selection.</summary>
     public ICommand ResetDraftCommand { get; }
 
+    // A first-message draft has no branch yet. Never submit its choices to the active route.
+    internal Action? NewBranchSelectionChanged { get; init; }
+    internal bool IsNewBranch => NewBranchSelectionChanged is not null;
+    internal RequestRouteModelOverrideCommand? NewBranchModel { get; private set; }
+    private RouteModelSettingsView? newBranchPreview;
+
     public RouteModelSettingsView? Settings => view;
     public Guid? MembershipId => membershipId;
     public Guid? BranchId => branchId;
@@ -462,6 +468,8 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
             return new(null, problem);
         }
 
+        if (IsNewBranch) return await ApplyDraftAsync(draft, waitForIdle: false);
+
         var owner = epoch;
         var connection = gateway.Generation;
         var cancelling = IsCancellingPendingSwitch;
@@ -559,6 +567,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
             if (view is null) return IsLoading ? Loc.T("Common.Loading") : Loc.T("Chat.0389");
             var offline = view.Online ? string.Empty : Loc.T("Chat.0349");
             if (IsWaitingForIdle) return offline + Loc.T("Chat.0450");
+            if (IsNewBranch && view.Override is not null) return offline + Loc.T("Chat.NewBranchSelected");
             if (SessionInactive && EffectiveReceipt?.State != "failed")
             {
                 if (branchSession.HasStarted) return offline + Loc.T("Chat.0353");
@@ -599,7 +608,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         ? receipt : null;
 
     public bool IsPending => Tone == "pending";
-    internal bool SessionInactive => (view?.SessionActive ?? branchSession.Active) == false;
+    internal bool SessionInactive => IsNewBranch || (view?.SessionActive ?? branchSession.Active) == false;
     private bool HasQueuedSwitch => view is { ConnectorId: { } connector } current && queuedSwitch is { } queued
         && queued.Connector == connector && (current.RouteRevision == queued.Revision ||
             IsSubmitting && current.RouteRevision == queued.Revision - 1);
@@ -783,12 +792,16 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
                 // not a freshness flag retained by the previous popup.
                 if (!batch.ForceCatalog)
                 {
-                    var saved = await admin.GetRouteModelSettingsAsync(projectId, membership, branch, cancellation.Token);
+                    var saved = IsNewBranch
+                        ? await admin.GetNewBranchModelSettingsAsync(projectId, membership, false, cancellation.Token)
+                        : await admin.GetRouteModelSettingsAsync(projectId, membership, branch, cancellation.Token);
                     if (!batch.RefreshCatalog || saved is { Online: true, CatalogFresh: true, Catalog: not null })
                         return saved;
                     cancellation.Token.ThrowIfCancellationRequested();
                 }
-                return await admin.RefreshRouteModelCatalogAsync(projectId, membership, branch, cancellation.Token);
+                return IsNewBranch
+                    ? await admin.GetNewBranchModelSettingsAsync(projectId, membership, true, cancellation.Token)
+                    : await admin.RefreshRouteModelCatalogAsync(projectId, membership, branch, cancellation.Token);
             });
             if (!Current(owner) || cancellation.IsCancellationRequested || serial != readSerial || gateway.Generation != connection) return;
             Apply(read);
@@ -847,6 +860,18 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         var receiverGeneration = connectorGeneration;
         var branch = branchId;
         var catalogVersion = current.Catalog?.Version ?? string.Empty;
+        if (NewBranchSelectionChanged is { } changed)
+        {
+            NewBranchModel = modelId is null ? null : new RequestRouteModelOverrideCommand
+            {
+                MembershipId = membership, ExpectedConnectorId = connector, ExpectedCatalogVersion = catalogVersion,
+                ExpectedRouteRevision = 0, Provider = provider, ModelId = modelId, ReasoningEffort = effort, ServiceTier = serviceTier
+            };
+            changed();
+            Error = null;
+            Apply(newBranchPreview!);
+            return new(view!.RouteRevision, null);
+        }
         var intent = new RouteRequestIdentity(membership, branch, connector, catalogVersion, current.RouteRevision,
             provider, modelId, effort, serviceTier);
         if (attempt is not { } previous || previous.Intent != intent) attempt = (intent, $"route-model-{Guid.NewGuid():N}");
@@ -922,6 +947,28 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     {
         if (read.ProjectId != projectId || read.MembershipId != membershipId ||
             branchId is { } selectedBranch && read.BranchId is { } returnedBranch && returnedBranch != selectedBranch) return;
+        if (IsNewBranch)
+        {
+            newBranchPreview = read;
+            if (NewBranchModel is { } model && model.ExpectedConnectorId == read.ConnectorId
+                && model.ExpectedCatalogVersion == read.Catalog?.Version)
+            {
+                read = read with
+                {
+                    Override = new RouteModelOverrideView
+                    {
+                        ProjectId = projectId, MembershipId = model.MembershipId, Revision = 0,
+                        Provider = model.Provider, ModelId = model.ModelId, ReasoningEffort = model.ReasoningEffort,
+                        ServiceTier = model.ServiceTier
+                    },
+                    Effective = new RouteModelEffectiveSelection
+                    {
+                        Source = RouteModelSources.Override, Provider = model.Provider, ModelId = model.ModelId,
+                        ReasoningEffort = model.ReasoningEffort, ServiceTier = model.ServiceTier
+                    }
+                };
+            }
+        }
         if (view is { } known && read.ConnectorId == known.ConnectorId && read.RouteRevision < known.RouteRevision) return;
         if (view is { } previous && previous.ConnectorId != read.ConnectorId)
         {

@@ -97,6 +97,7 @@ public sealed class ModelPickerPopupHost : IDisposable
 
         if (sessionActive) Close(restoreFocus: false);
         this.group = group;
+        group.ModelPickerScopeChanging += OnScopeChanging;
         hostWindow = host;
         this.anchor = anchor;
         this.anchorToggles = anchorToggles;
@@ -415,6 +416,8 @@ public sealed class ModelPickerPopupHost : IDisposable
         if (sessionActive) CleanupActive();
     }
 
+    private void OnScopeChanging() => Close(restoreFocus: false);
+
     private void CleanupActive(bool saveChanges = true)
     {
         if (!sessionActive) return;
@@ -430,6 +433,7 @@ public sealed class ModelPickerPopupHost : IDisposable
         var model = viewModel;
         viewModel = null;
         content.DataContext = null;
+        if (group is not null) group.ModelPickerScopeChanging -= OnScopeChanging;
         group = null;
         hostWindow = null;
         anchor = null;

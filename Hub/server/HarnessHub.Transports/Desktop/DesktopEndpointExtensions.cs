@@ -319,6 +319,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { SideQuestions = false, SideQuestionStart = false } };
         if (context.Request.Headers[DesktopProtocol.NewBranchStartHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { NewBranchStart = false } };
+        if (context.Request.Headers[DesktopProtocol.NewBranchModelsHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { NewBranchModels = false } };
         if (!SupportsConversationFeatures(context))
             meta = meta with { Entries = meta.Entries with
             {

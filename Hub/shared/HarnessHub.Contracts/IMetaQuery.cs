@@ -226,6 +226,9 @@ public sealed record MetaEntriesView
     [JsonPropertyName("new_branch_start")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool NewBranchStart { get; init; }
+    [JsonPropertyName("new_branch_models")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NewBranchModels { get; init; }
     /// <summary>session_tasks.set and plan-based task inference are served (session-tasks.md §2).</summary>
     [JsonPropertyName("session_tasks")]
     public bool SessionTasks { get; init; }

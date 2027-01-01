@@ -1,4 +1,5 @@
 using HarnessHub.Application.Abstractions;
+using HarnessHub.Application.Commands;
 using HarnessHub.Application.Errors;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
@@ -10,6 +11,48 @@ namespace HarnessHub.Application.Services;
 /// <summary>Desktop-only conversation model picker (docs/contracts/receiver-route-model-settings.md §4).</summary>
 public sealed partial class AdminService
 {
+    public async Task<RouteModelSettingsView> GetNewBranchModelSettingsAsync(Guid projectId, Guid membershipId,
+        bool refreshCatalog = false, CancellationToken cancellationToken = default)
+    {
+        RequireDesktopAdmin();
+        var preview = await ReadPreviewAsync();
+        if (!refreshCatalog) return preview;
+        if (preview.ConnectorId is not { } connectorId)
+            throw CatalogRefreshFailure("offline", "This friend has no selected receiver.");
+        await RefreshReceiverModelCatalogAsync(connectorId, cancellationToken);
+        var refreshed = await ReadPreviewAsync();
+        if (refreshed.ConnectorId != connectorId)
+            throw new BusinessException(BusinessErrorCodes.ParticipationConflict, "The selected receiver changed during refresh.");
+        return refreshed;
+
+        async Task<RouteModelSettingsView> ReadPreviewAsync()
+        {
+            await using var session = await sessions.BeginReadAsync(cancellationToken);
+            LoadLiveProject(session, projectId);
+            var project = session.Query<Project>().Single(item => item.Id == projectId);
+            var member = LoadRoute(session, projectId, membershipId);
+            if (member.ScopeBranchId is not null || project.DirectAgentId is { } direct && member.AgentId != direct)
+                throw Fail.NotFound("Membership");
+            var now = clock.UtcNow;
+            var connector = ConversationReceivers.NewBranchConnector(session, project, member, now);
+            var row = connector is { } id
+                ? session.QueryNoTracking<ReceiverModelSettings>().SingleOrDefault(item => item.ConnectorId == id) : null;
+            var lease = row is null ? null : session.QueryNoTracking<ReceiverLease>().SingleOrDefault(item => item.ConnectorId == row.ConnectorId);
+            var desired = ReceiverModelSettingsRules.Read<ReceiverModelSelection>(row?.DesiredJson);
+            var online = ReceiverModelSettingsRules.IsOnline(session, row, now);
+            return new RouteModelSettingsView
+            {
+                ProjectId = projectId, MembershipId = membershipId, AgentId = member.AgentId, ConnectorId = connector,
+                Supported = row is { SupportsRouteOverrides: true } && lease?.ReceiverInstanceId == row.ReceiverInstanceId
+                    && lease.InstallationId == row.InstallationId,
+                Online = online, CatalogFresh = online && modelCatalogRefresh.IsFresh(row, now),
+                Catalog = ReceiverModelSettingsRules.Read<ReceiverModelCatalog>(row?.CatalogJson),
+                ConnectorDesired = desired, Effective = RouteModelSettingsRules.Effective(null, desired),
+                RouteRevision = 0, SessionActive = false
+            };
+        }
+    }
+
     public async Task<RouteModelSettingsView> GetRouteModelSettingsAsync(Guid projectId, Guid membershipId,
         Guid? branchId = null, CancellationToken cancellationToken = default)
     {
@@ -86,18 +129,7 @@ public sealed partial class AdminService
             }
             else
             {
-                if (row is null || !online)
-                    throw RouteModelSettingsRules.Busy();
-                if (!row.SupportsRouteOverrides || lease?.ReceiverInstanceId != row.ReceiverInstanceId)
-                    throw new BusinessException(BusinessErrorCodes.UnsupportedCapability,
-                        "The friend's receiver does not support conversation-only model settings.");
-                if (command.ExpectedCatalogVersion != row.CatalogVersion || command.ExpectedRouteRevision != revision)
-                    throw new BusinessException(BusinessErrorCodes.VersionConflict, "The model catalog or conversation setting changed; refresh before choosing.");
-                ReceiverModelSettingsRules.ValidateSelection(catalog!, command.Provider, command.ModelId, command.ReasoningEffort);
-                if (command.ServiceTier is { } tier && !ReceiverModelSettingsRules.SupportsServiceTier(catalog, command.Provider, command.ModelId, tier))
-                    throw Fail.Validation("The service tier is unavailable for the selected model.", "service_tier");
-                nextOverride = new RouteModelSettingsRules.StoredOverride
-                    { Provider = command.Provider, ModelId = command.ModelId, ReasoningEffort = command.ReasoningEffort, ServiceTier = command.ServiceTier };
+                nextOverride = ValidateModelOverride(command, row, catalog, online, revision);
                 overrideJson = ReceiverModelSettingsRules.Json(nextOverride);
             }
 
@@ -159,6 +191,51 @@ public sealed partial class AdminService
                 new { membership_id = member.MembershipId, branch_id = branch.BranchId, revision = setting.Revision });
             return Task.FromResult(RouteModelSettingsRules.View(context.Session, member, branch.BranchId, context.Now, setting));
         }, cancellationToken: cancellationToken);
+
+    private static RouteModelSettingsRules.StoredOverride ValidateModelOverride(RequestRouteModelOverrideCommand command,
+        ReceiverModelSettings? row, ReceiverModelCatalog? catalog, bool online, long revision)
+    {
+        if (row is null || !online || catalog is null) throw RouteModelSettingsRules.Busy();
+        if (!row.SupportsRouteOverrides)
+            throw new BusinessException(BusinessErrorCodes.UnsupportedCapability,
+                "The friend's receiver does not support conversation-only model settings.");
+        if (command.ExpectedCatalogVersion != row.CatalogVersion || command.ExpectedRouteRevision != revision)
+            throw new BusinessException(BusinessErrorCodes.VersionConflict, "The model catalog or conversation setting changed; refresh before choosing.");
+        if (command.ModelId is not { } modelId)
+            throw Fail.Validation("Choose a model for the new conversation.", "model_id");
+        ReceiverModelSettingsRules.ValidateSelection(catalog, command.Provider, modelId, command.ReasoningEffort);
+        if (command.ServiceTier is { } tier && !ReceiverModelSettingsRules.SupportsServiceTier(catalog, command.Provider, modelId, tier))
+            throw Fail.Validation("The service tier is unavailable for the selected model.", "service_tier");
+        return new RouteModelSettingsRules.StoredOverride
+            { Provider = command.Provider, ModelId = modelId, ReasoningEffort = command.ReasoningEffort, ServiceTier = command.ServiceTier };
+    }
+
+    // PrepareDelivery may rebind automatic receivers. Check the tracked member after routing and
+    // store the override in the first message transaction, before any receiver can see the delivery.
+    internal static void ApplyNewBranchModels(CommandContext context, Project project, Guid branchId,
+        IReadOnlyList<RequestRouteModelOverrideCommand> choices)
+    {
+        context.RequireAdmin();
+        var seen = new HashSet<Guid>();
+        foreach (var choice in choices)
+        {
+            if (choice is null || choice.BranchId is not null || !seen.Add(choice.MembershipId))
+                throw Fail.Validation("Specify one model per member without a branch ID.", "new_branch_models");
+            var member = LoadRoute(context.Session, project.Id, choice.MembershipId);
+            if (member.ScopeBranchId is not null || project.DirectAgentId is { } direct && member.AgentId != direct)
+                throw Fail.NotFound("Membership");
+            if (member.ParticipationConnectorId is not { } connector || connector != choice.ExpectedConnectorId)
+                throw new BusinessException(BusinessErrorCodes.ParticipationConflict, "The selected receiver changed. Refresh the model picker.");
+            var row = context.Session.QueryNoTracking<ReceiverModelSettings>().SingleOrDefault(item => item.ConnectorId == connector);
+            var catalog = ReceiverModelSettingsRules.Read<ReceiverModelCatalog>(row?.CatalogJson);
+            var selection = ValidateModelOverride(choice, row, catalog, ReceiverModelSettingsRules.IsOnline(context.Session, row, context.Now), 0);
+            var setting = BranchRouteModelSetting.Create(project.Id, member.MembershipId, branchId, connector);
+            setting.Request(ReceiverModelSettingsRules.Json(selection));
+            context.Session.Add(setting);
+            context.Emit("receiver.model_override_requested", member.AgentId, null,
+                new { membership_id = member.MembershipId, branch_id = branchId, revision = setting.Revision });
+        }
+    }
 
     private static ProjectMember LoadRoute(IDataSession session, Guid projectId, Guid membershipId)
     {

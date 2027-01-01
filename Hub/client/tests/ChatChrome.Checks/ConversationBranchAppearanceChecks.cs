@@ -29,6 +29,7 @@ internal static partial class ConversationBranchChecks
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckRailActions(screenshots);
+        CheckDraftModelScope();
         using var hub = new BranchHub();
         hub.ScopeClone("木木", hub.Agent("阿澈"), hub.B1);
         var group = new GroupViewModel("Synthetic branch surfaces", "Synthetic data", [Colors.CadetBlue, Colors.SteelBlue], [],
@@ -114,6 +115,61 @@ internal static partial class ConversationBranchChecks
         {
             if (menu is not null) menu.IsOpen = false;
             window.Close();
+        }
+    }
+
+    private static void CheckDraftModelScope()
+    {
+        foreach (var supported in new[] { false, true })
+        {
+            using var hub = new BranchHub(entries: new MetaEntriesView
+            {
+                Http = true, Mcp = true, A2a = false, EventStream = true, ConversationBranches = true,
+                NewBranchStart = true, NewBranchModels = supported
+            });
+            hub.Active = Guid.Empty;
+            hub.Branches.Clear();
+            var member = new HarnessHub.Client.ViewModels.Members.MemberViewModel("小岚", "", default, default, default, "", [])
+                { AgentId = hub.Agent("小岚"), MembershipId = hub.Membership("小岚") };
+            var group = new GroupViewModel("空列表", "", [], [member], new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
+                { ProjectId = hub.ProjectId };
+            using var branches = new ConversationBranchesViewModel(hub.Gateway, hub.ProjectId, group);
+            group.SetBranches(branches);
+            branches.ApplyProject(Guid.Empty, hub.Revision);
+            WaitFor(() => branches.IsListLoaded, "empty branch list");
+            group.BeginNewConversation(branches);
+            Assert(group.IsNewConversation && group.CanEditComposer && group.HasModelPicker == supported,
+                "draft model capability depended on an existing branch or bypassed negotiation");
+            if (!supported)
+            {
+                Assert(group.GetRouteModelPickers().Count == 0, "legacy Hub exposed a draft picker");
+                continue;
+            }
+
+            var catalog = new ReceiverModelCatalog
+            {
+                Version = "initial", Models = [new ReceiverModelOption { ModelId = "local", ReasoningEfforts = ["high"] }]
+            };
+            var membership = member.MembershipId!.Value;
+            hub.SetRouteModelCatalog(membership, catalog);
+            group.ComposerText = "保留正文";
+            foreach (var remove in new[] { false, true })
+            {
+                var picker = group.GetRouteModelPickers().Single().Picker;
+                WaitFor(() => picker.CanPick, "empty-list model catalog");
+                Pump(picker.SelectAsync("local", "high"));
+                Assert(picker.NewBranchModel is not null, "draft choice missing");
+                if (remove) group.Members = [];
+                else
+                {
+                    hub.SetRouteModelCatalog(membership, catalog with { Version = "updated" });
+                    Pump(picker.RefreshAsync());
+                }
+                group.SendCommand.Execute(null);
+                Assert(group.ActiveComposer.HasNotice && group.ComposerText == "保留正文" && hub.Sends.Count == 0
+                    && hub.RouteModelRequests.Count == 0, "stale selection sent after catalog or member change");
+            }
+            group.CancelReplyCommand.Execute(null);
         }
     }
 
@@ -209,6 +265,30 @@ internal static partial class ConversationBranchChecks
             Drain();
             Assert(hub.CreateCalls.Count == 0 && hub.Sends.Count == 0 && branches.ViewedBranchId == original,
                 "clicking + twice created an empty conversation");
+            var membership = hub.Membership("小岚");
+            hub.SetRouteModelCatalog(membership, new ReceiverModelCatalog
+            {
+                Version = "draft-catalog",
+                Models = [new ReceiverModelOption { Provider = "openai", ModelId = "draft-model", ReasoningEfforts = ["low", "high"] }]
+            }, "low");
+            ModelPickerPopupViewModel OpenDraftModels()
+            {
+                Invoke(chat.ModelButton);
+                WaitFor(() => chat.IsModelPickerOpen, "draft model popup");
+                var popup = chat.ModelPickerPopupModel!;
+                popup.SelectedMember = popup.Members.Single(item => item.Picker.MembershipId == membership);
+                WaitFor(() => popup.ActivePicker?.CanPick == true && popup.HasEfforts, "draft catalog");
+                Assert(popup.ActivePicker is { IsNewBranch: true, BranchId: null, SessionInactive: true }
+                    && popup.Members.All(item => !item.Member.IsClone), "draft reused an existing branch or included a clone");
+                return popup;
+            }
+            var models = OpenDraftModels();
+            models.EffortSteps.Single(step => step.Value == "high").SelectCommand.Execute(null);
+            Assert(models.HasDraft, "draft effort was not editable");
+            Save(chat.ModelPickerView!, screenshots, "rail-new-draft-models.png");
+            chat.CloseModelPickerPopup(false);
+            Assert(hub.RouteModelRequests.Count == 0 && hub.Sends.Count == 0 && list.Items.Count == before,
+                "choosing a model wrote to the source or created a conversation");
             Save(main, screenshots, "rail-new-draft.png");
             Button Existing() => Descendants<Button>(rail).Single(b => b.Name == "BranchMain"
                 && b.DataContext is ConversationBranchItemViewModel entry && entry.BranchId == original);
@@ -218,7 +298,13 @@ internal static partial class ConversationBranchChecks
             group.Draft = "";
             Invoke(create);
             WaitFor(() => composer.Text == "继续编辑", "resume unsent new chat");
-            Invoke(chat.CancelNewConversation);
+            Assert(chat.FindName("CancelNewConversation") is null && chat.ModelButton.IsVisible
+                && !chat.SessionPermissionsButton.IsVisible, "wrong actions on the draft page");
+            Assert(OpenDraftModels().ActivePicker?.NewBranchModel?.ReasoningEffort == "high", "switch lost the saved choice");
+            chat.CloseModelPickerPopup(false);
+            composer.Focus();
+            composer.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(composer)!,
+                Environment.TickCount, Key.Escape) { RoutedEvent = Keyboard.KeyDownEvent });
             WaitFor(() => !group.IsNewConversation && list.Items.Count == before, "dismiss draft");
             Invoke(create);
             WaitFor(() => group.IsNewConversation && composer.Text.Length == 0, "new empty draft after cancellation");
@@ -231,6 +317,11 @@ internal static partial class ConversationBranchChecks
                 && group.AddExtensionReference(ExtensionReferenceViewModel.BuiltinCandidates().First()),
                 "new conversation could not reference the source or an extension");
             composer.Text = "@小岚 检查第一条消息";
+            models = OpenDraftModels();
+            Assert(models.ActivePicker?.NewBranchModel is null, "cancelled draft leaked its selection");
+            models.ProviderGroups.SelectMany(item => item.Models).Single().SelectCommand.Execute(null);
+            models.EffortSteps.Single(step => step.Value == "high").SelectCommand.Execute(null);
+            chat.CloseModelPickerPopup(false);
             hub.NextSendFailure = new HarnessHubBusinessException(BusinessErrorCodes.StorageBusy, "busy");
             Invoke(chat.SendButton);
             WaitFor(() => group.ActiveComposer.HasNotice && chat.SendButton.IsEnabled, "first send rejected");
@@ -240,6 +331,10 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => !group.IsNewConversation && branches.ViewedBranchId == hub.Created && !group.IsHistoryLoading
                 && list.Items.Count == before + 1 && group.Items.OfType<MessageItemViewModel>().Any(m => m.Body.Contains("第一条")),
                 "first accepted message opens the new conversation");
+            Assert(hub.RouteModelRequests.Count == 0 && hub.Sends.All(command => command.NewBranchModels is
+                [{ ModelId: "draft-model", ReasoningEffort: "high", Provider: "openai", BranchId: null,
+                    ExpectedRouteRevision: 0, ExpectedCatalogVersion: "draft-catalog" } selected] && selected.MembershipId == membership),
+                "first send or retry did not carry only the chosen draft model");
             Assert(hub.Sends.Count == 2 && hub.SendKeys[0] == hub.SendKeys[1] && hub.Sends[1] is
                 { StartNewBranch: true, Attachments.Count: 1, Mentions.Count: 1, ExtensionMentions.Count: 1,
                     ContextBranchIds: [var context] } && context == original && !group.HasExtensionReferences
@@ -260,12 +355,14 @@ internal static partial class ConversationBranchChecks
             composer.Text = "后台首发";
             Invoke(chat.SendButton);
             WaitFor(() => held && !chat.SendButton.IsEnabled, "first send in flight");
-            Assert(list.Items.Count == before + 1, "pending send published an empty row");
+            Assert(list.Items.Count == before + 1 && !chat.ModelButton.IsEnabled,
+                "pending send published an empty row or left the model editable");
             Invoke(Existing());
             WaitFor(() => branches.ViewedBranchId == original && !group.IsNewConversation, "leave while sending");
             release.SetResult();
             WaitFor(() => list.Items.Count == before + 2, "background receipt published");
             Assert(branches.ViewedBranchId == original && hub.Sends.Count == 3, "late receipt stole selection");
+            Assert(hub.Sends.Last().NewBranchModels is null, "a new draft inherited the previous selection");
             Console.WriteLine("PASS: draft, cancel, switch, first send, retry, late receipt and keyboard focus");
         }
         finally

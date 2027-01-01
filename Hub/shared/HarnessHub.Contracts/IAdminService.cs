@@ -121,7 +121,10 @@ public interface IAdminService
     /// <summary>Requests a fresh native session for every selected receiver in one branch.</summary>
     Task<CommandResult<ConversationBranchesView>> ReopenConversationBranchSessionsAsync(Guid projectId, Guid branchId, CommandOptions options, CancellationToken cancellationToken = default);
 
-    /// <summary>receiver-route-model-settings.md §4: the composer picker's state for one conversation route.</summary>
+    /// <summary>Preview the friend defaults and catalog without creating or reading a branch.</summary>
+    Task<RouteModelSettingsView> GetNewBranchModelSettingsAsync(Guid projectId, Guid membershipId,
+        bool refreshCatalog = false, CancellationToken cancellationToken = default);
+
     Task<RouteModelSettingsView> GetRouteModelSettingsAsync(Guid projectId, Guid membershipId, Guid? branchId = null, CancellationToken cancellationToken = default);
 
     Task<RouteModelSettingsView> RefreshRouteModelCatalogAsync(Guid projectId, Guid membershipId, Guid? branchId = null, CancellationToken cancellationToken = default);

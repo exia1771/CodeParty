@@ -1724,14 +1724,6 @@
                                        Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
                                        ToolTip="{Binding SelectedGroup.HeaderTitle}" />
                         </StackPanel>
-                        <Grid WindowChrome.IsHitTestVisibleInChrome="True">
-                        <Button x:Name="CancelNewConversation" Style="{StaticResource IconButton}" Width="34" Height="34" Margin="0,0,0,4"
-                                HorizontalAlignment="Right" Command="{Binding SelectedGroup.CancelReplyCommand}"
-                                IsEnabled="{Binding SelectedGroup.CanCancelFirstMessage}" ToolTip="{loc:T Common.Cancel}"
-                                AutomationProperties.Name="{loc:T Common.Cancel}" AutomationProperties.AcceleratorKey="Esc"
-                                Visibility="{Binding SelectedGroup.IsNewConversation, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                            <controls:HubIcon Kind="Close" Width="18" Height="18" />
-                        </Button>
                         <WrapPanel x:Name="HeaderTools" Visibility="{Binding SelectedGroup.IsNewConversation, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}" Margin="0,0,0,4" WindowChrome.IsHitTestVisibleInChrome="True">
                             <Button x:Name="MembersAndTasksButton" Style="{StaticResource IconButton}" Width="34" Height="34"
                                     Click="OnMembersAndTasksClick" ToolTip="{loc:T Chat.Header.MembersAndTasks}"
@@ -1756,7 +1748,6 @@
                                 <controls:HubIcon Kind="Globe" Width="16" Height="16" />
                             </Button>
                         </WrapPanel>
-                        </Grid>
                     </chatViews:ChatHeaderPanel>
                 </StackPanel>
             </Border>
@@ -2658,14 +2649,13 @@
                                     </Border>
                                 </StackPanel>
                                 <StackPanel x:Name="ComposerLeftSlot" Orientation="Horizontal" VerticalAlignment="Center" Margin="0">
-                                    <StackPanel Orientation="Horizontal" Visibility="{Binding SelectedGroup.IsNewConversation, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}">
                                     <Button x:Name="ModelButton" Margin="0,0,6,0" VerticalAlignment="Center" Click="OnModelButtonClick"
                                             Visibility="{Binding SelectedGroup.HasModelPicker, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
-                                            AutomationProperties.Name="{loc:T Chat.0345}"
-                                            AutomationProperties.HelpText="{loc:T Chat.0697}"
-                                            ToolTip="{loc:T Chat.0698}">
+                                            AutomationProperties.Name="{loc:T Chat.0345}">
                                         <Button.Style>
                                             <Style TargetType="Button">
+                                                <Setter Property="AutomationProperties.HelpText" Value="{loc:T Chat.0697}" />
+                                                <Setter Property="ToolTip" Value="{loc:T Chat.0698}" />
                                                 <Setter Property="Height" Value="28" />
                                                 <Setter Property="Padding" Value="10,0,10,0" />
                                                 <Setter Property="Cursor" Value="Hand" />
@@ -2698,6 +2688,13 @@
                                                         </ControlTemplate>
                                                     </Setter.Value>
                                                 </Setter>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding SelectedGroup.IsNewConversation}" Value="True">
+                                                        <Setter Property="IsEnabled" Value="{Binding SelectedGroup.CanEditComposer}" />
+                                                        <Setter Property="ToolTip" Value="{loc:T Chat.NewBranchModel}" />
+                                                        <Setter Property="AutomationProperties.HelpText" Value="{loc:T Chat.NewBranchModel}" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
                                             </Style>
                                         </Button.Style>
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -2705,6 +2702,7 @@
                                             <TextBlock Text="{loc:T Chat.0433}" FontSize="12" FontWeight="Medium" Margin="5,0,0,0" VerticalAlignment="Center" />
                                         </StackPanel>
                                     </Button>
+                                    <StackPanel Orientation="Horizontal" Visibility="{Binding SelectedGroup.IsNewConversation, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}">
                                     <Button x:Name="SessionPermissionsButton" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="0,0,4,0"
                                             Click="OnOpenSessionPermissions" ToolTip="{loc:T Settings.0243}" AutomationProperties.Name="{loc:T Settings.0243}"
                                             Visibility="{Binding SelectedGroup.Branches.IsSupported, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">

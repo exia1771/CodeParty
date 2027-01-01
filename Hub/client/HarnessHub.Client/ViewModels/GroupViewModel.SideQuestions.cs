@@ -7,6 +7,7 @@ using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Errors;
+using HarnessHub.Contracts.Receivers;
 using HarnessHub.Remote;
 
 namespace HarnessHub.Client.ViewModels;
@@ -16,6 +17,18 @@ public sealed partial class GroupViewModel
     // The shared editor keeps unsent first messages out of the source timeline and draft store.
     private FirstMessageDraft? firstMessage;
     private FirstMessageDraft? newConversation;
+    internal event Action? ModelPickerScopeChanging;
+
+    private IEnumerable<MemberViewModel> NewBranchModelMembers => ComposerMembers.Where(member =>
+        member.MembershipId is { } id && id != Guid.Empty && (!IsDirect || member.AgentId == DirectAgentId));
+
+    private void DiscardNewConversation()
+    {
+        if (newConversation is not { } draft) return;
+        newConversation = null;
+        foreach (var picker in draft.Pickers.Values) picker.Dispose();
+    }
+
     public bool IsStartingConversation => firstMessage is not null;
     public bool IsAsking => firstMessage?.Start is not null;
     public bool IsNewConversation => firstMessage is { Start: null };
@@ -131,12 +144,14 @@ public sealed partial class GroupViewModel
         if (IsAsking && firstMessage?.Request is { CanCancelAttachmentUpload: true } upload)
             upload.CancelAttachmentUploadCommand.Execute(null);
         var wasNew = IsNewConversation;
+        if (wasNew || next is { Start: null }) ModelPickerScopeChanging?.Invoke();
         firstMessage = next;
         if (wasNew != IsNewConversation)
         {
             OnPropertyChanged(nameof(BranchReferences));
             OnPropertyChanged(nameof(HasBranchReferences));
             OnPropertyChanged(nameof(ExtensionReferences));
+            OnPropertyChanged(nameof(HasModelPicker));
             OnPropertyChanged(nameof(HasExtensionReferences));
             ReconcileBranchReferences();
             UpdateExtensionSelectionNotice();
@@ -160,8 +175,9 @@ public sealed partial class GroupViewModel
     {
         if (firstMessage is not { Sending: true } pending)
         {
-            if (IsNewConversation) newConversation = null;
+            var discard = IsNewConversation;
             SetFirstMessage(null);
+            if (discard) DiscardNewConversation();
         }
         else if (pending.Request is { CanCancelAttachmentUpload: true } upload)
             upload.CancelAttachmentUploadCommand.Execute(null);
@@ -170,6 +186,7 @@ public sealed partial class GroupViewModel
     private async Task SendFirstMessageAsync(FirstMessageDraft pending)
     {
         if (!pending.CanSend || !CanSend) return;
+        if (pending.Start is null) ModelPickerScopeChanging?.Invoke();
         var tray = pending.Attachments;
         var body = pending.Text.Trim();
         if (KeyVaultShortcutText.ContainsCommand(body)) { tray.Notice = Loc.T("Chat.0808"); return; }
@@ -184,9 +201,15 @@ public sealed partial class GroupViewModel
             tray.Notice = Loc.T("Chat.SideQuestion.OnlyRecipient");
             return;
         }
+        if (!pending.Locked && pending.Pickers.Count > 0 && pending.DiscardInvalidModels(NewBranchModelMembers))
+        {
+            tray.Notice = Loc.T("Chat.NewBranchModelChanged");
+            return;
+        }
         // A lost acknowledgement must replay the exact command, including its attachment snapshot.
         var message = pending.Request ??= new MessageItemViewModel(null, body, DateTimeOffset.Now, SendState.Pending)
         {
+            NewBranchModels = pending.ModelChoices(),
             MentionIds = pending.Start is null ? mentions : [],
             ContextBranchReferences = pending.Branches.ToArray(),
             ExtensionReferences = pending.Extensions.ToArray(),
@@ -213,7 +236,7 @@ public sealed partial class GroupViewModel
                 tray.Notice = Loc.T(pending.Start is null ? "Branch.Draft.Unconfirmed" : "Chat.SideQuestion.Unconfirmed");
                 return;
             }
-            if (newConversation == pending) newConversation = null;
+            if (newConversation == pending) DiscardNewConversation();
             if (firstMessage != pending) return;
             SetFirstMessage(null);
             if (pending.Start is not null) pending.Owner.OpenSentSideQuestion(id);
@@ -262,6 +285,35 @@ public sealed partial class GroupViewModel
         internal string? Preview { get; } = preview;
         internal ObservableCollection<BranchReferenceViewModel> Branches { get; } = [];
         internal ObservableCollection<ExtensionReferenceViewModel> Extensions { get; } = [];
+        internal Dictionary<Guid, RouteModelPickerViewModel> Pickers { get; } = [];
+
+        internal RouteModelPickerViewModel PickerFor(MemberViewModel member)
+        {
+            var id = member.MembershipId!.Value;
+            if (!Pickers.TryGetValue(id, out var picker))
+                Pickers[id] = picker = Owner.CreateDraftPicker(member, () => Request = null);
+            return picker;
+        }
+
+        internal IReadOnlyList<RequestRouteModelOverrideCommand>? ModelChoices() =>
+            Pickers.Values.Select(picker => picker.NewBranchModel).OfType<RequestRouteModelOverrideCommand>()
+                .OrderBy(model => model.MembershipId).ToArray() is { Length: > 0 } models ? models : null;
+
+        internal bool DiscardInvalidModels(IEnumerable<MemberViewModel> members)
+        {
+            var active = members.Select(member => member.MembershipId).ToHashSet();
+            var invalid = Pickers.Where(pair => pair.Value.NewBranchModel is not null
+                && (!active.Contains(pair.Key) || pair.Value.Settings?.Override is null)).ToArray();
+            if (invalid.Length == 0) return false;
+            foreach (var (id, picker) in invalid)
+            {
+                Pickers.Remove(id);
+                picker.Dispose();
+            }
+            Request = null;
+            return true;
+        }
+
         internal string Text { get; set; } = "";
         internal ComposerAttachmentsViewModel Attachments { get; } = new(restore);
         internal MessageItemViewModel? Request { get; set; }

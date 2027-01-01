@@ -1108,7 +1108,7 @@ public sealed class RouteModelOverrideTests(ServerTestFixture fixture) : IClassF
         void Part(string value) => text.Append(Encoding.UTF8.GetByteCount(value).ToString(CultureInfo.InvariantCulture)).Append(':').Append(value);
     }
 
-    private static ReceiverModelCatalog SpeedCatalog()
+    internal static ReceiverModelCatalog SpeedCatalog()
     {
         // Keep this literal independent of the implementation to verify the cross-language wire hash.
         const string canonical = "receiver-model-settings-v3\n7:chatgpt2:0:11:fixed-model2:4:high3:low2:4:fast9:ultrafast7:default0:11:other-model0:0:0:";

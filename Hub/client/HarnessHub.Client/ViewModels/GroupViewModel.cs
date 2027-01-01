@@ -462,6 +462,7 @@ public sealed partial class GroupViewModel : ObservableObject
     {
         get
         {
+            if (IsNewConversation) return firstMessage!.Owner.SupportsNewBranchModels && NewBranchModelMembers.Any();
             if (Branches?.HasNoBranches == true) return false;
             if (IsQuestionView)
                 return QuestionModelRecipient?.MembershipId is { } membership && (MemberModelPickerProvider is not null
@@ -474,6 +475,9 @@ public sealed partial class GroupViewModel : ObservableObject
     /// <summary>Returns all active friends with their current branch-scoped model pickers for the composer dialog.</summary>
     public IReadOnlyList<(MemberViewModel Member, RouteModelPickerViewModel Picker)> GetRouteModelPickers()
     {
+        if (firstMessage is { Start: null } draft)
+            return draft.Owner.SupportsNewBranchModels
+                ? NewBranchModelMembers.Select(member => (member, draft.PickerFor(member))).ToArray() : [];
         if (Branches?.HasNoBranches == true) return [];
         if (IsQuestionView)
         {
@@ -1990,8 +1994,8 @@ public sealed partial class GroupViewModel : ObservableObject
     public void SetBranches(ConversationBranchesViewModel? value)
     {
         if (ReferenceEquals(branches, value)) return;
-        newConversation = null;
         SetFirstMessage(null);
+        DiscardNewConversation();
         branches?.Dispose();
         if (branches is not null)
         {

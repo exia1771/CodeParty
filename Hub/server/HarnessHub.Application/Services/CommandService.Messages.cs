@@ -6,6 +6,7 @@ using HarnessHub.Application.Attachments;
 using HarnessHub.Application.Commands;
 using HarnessHub.Application.Errors;
 using HarnessHub.Application.Membership;
+using HarnessHub.Application.Serialization;
 using HarnessHub.Application.Validation;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Attachments;
@@ -56,6 +57,8 @@ public sealed partial class CommandService
                 EnsureParticipationRoute(context, projectId, command.MembershipId);
                 var startSideQuestion = command.SideQuestion;
                 var startNewBranch = command.StartNewBranch == true;
+                if (command.NewBranchModels is { } models && (!startNewBranch || models.Count == 0))
+                    throw Fail.Validation("Model choices require a new conversation.", "new_branch_models");
                 var createsBranch = startNewBranch || startSideQuestion is not null;
                 if (startNewBranch)
                 {
@@ -288,7 +291,7 @@ public sealed partial class CommandService
                     {
                         var created = context.Session.Query<EventRecord>().FirstOrDefault(item => item.ProjectId == projectId &&
                             item.Type == "message.created" && item.EntityId == existing.Id);
-                        if (desktopSteer != ReceiverTurnSteering.IsRequested(created) || startNewBranch != StartedNewBranch(created))
+                        if (desktopSteer != ReceiverTurnSteering.IsRequested(created) || !MatchesBranchStart(created, command))
                             throw Application.Errors.Fail.IdempotencyConflict();
                     }
 
@@ -405,6 +408,8 @@ public sealed partial class CommandService
                     ? (context.Principal.IsAdmin ? mentions : Array.Empty<Guid>())
                     : ResolveMessageRecipients(context, project, branch.BranchId, replyTarget, threadId, mentions, effectiveTaskId);
                 ConversationReceivers.PrepareDelivery(context, project, branch, recipients);
+                if (command.NewBranchModels is { } selections)
+                    AdminService.ApplyNewBranchModels(context, project, targetBranch, selections);
 
                 // Bytes go to the content-addressed store before any row: an orphan file after a
                 // rollback is harmless, a row without its file is not.
@@ -456,6 +461,7 @@ public sealed partial class CommandService
                 };
                 // Preserve the creation intent for client_message_id replays under a different command key.
                 if (startNewBranch) payload["start_new_branch"] = true;
+                if (command.NewBranchModels is not null) payload["new_branch_models_hash"] = ModelSelectionHash(command);
                 // Mark desktop attachments here so clients can retry the same request across Hub versions.
                 var autoSteer = !context.Principal.IsAdmin || (hasAttachments && command.SteerActiveTurn is null);
                 if (desktopSteer || (autoSteer && !createsBranch && effectiveContextBranchIds is null && resolvedExtensionMentions is null && recipients.Count > 0))
@@ -493,11 +499,16 @@ public sealed partial class CommandService
             requestIdentity: requestIdentity);
     }
 
-    private static bool StartedNewBranch(EventRecord? created)
+    private static string? ModelSelectionHash(SendMessageCommand command) => command.NewBranchModels is null
+        ? null : CanonicalJson.Sha256(CanonicalJson.Serialize(command.NewBranchModels));
+
+    private static bool MatchesBranchStart(EventRecord? created, SendMessageCommand command)
     {
-        if (created is null) return false;
+        if (created is null) return command.StartNewBranch != true;
         using var payload = JsonDocument.Parse(created.PayloadJson);
-        return payload.RootElement.TryGetProperty("start_new_branch", out var flag) && flag.ValueKind == JsonValueKind.True;
+        var started = payload.RootElement.TryGetProperty("start_new_branch", out var flag) && flag.ValueKind == JsonValueKind.True;
+        var hash = payload.RootElement.TryGetProperty("new_branch_models_hash", out var value) ? value.GetString() : null;
+        return started == (command.StartNewBranch == true) && hash == ModelSelectionHash(command);
     }
 
     private static IReadOnlyList<Guid> SideQuestionMentions(CommandContext context, ConversationBranch branch, IReadOnlyList<Guid> mentions)

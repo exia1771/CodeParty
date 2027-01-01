@@ -62,8 +62,10 @@ internal static class ConversationReceivers
         .Where(connector => connector.AgentId == agentId && connector.RevokedAt == null).ToList();
 
     public static Match Resolve(Project project, ConversationBranch branch, IReadOnlyList<Connector> candidates, IReadOnlySet<Guid> online)
+        => ResolveFolder(branch.WorkspacePath ?? project.Repository, candidates, online);
+
+    private static Match ResolveFolder(string? folder, IReadOnlyList<Connector> candidates, IReadOnlySet<Guid> online)
     {
-        var folder = branch.WorkspacePath ?? project.Repository;
         if (string.IsNullOrWhiteSpace(folder) || !WorkspaceBindings.IsAbsolutePath(folder)) return new(null, "workspace_required");
         var path = NormalizeWindowsPath(folder);
         if (path is null) return new(null, "no_match");
@@ -79,6 +81,14 @@ internal static class ConversationReceivers
             1 => new(live[0], null),
             _ => new(null, "ambiguous")
         };
+    }
+
+    internal static Guid? NewBranchConnector(IDataSession session, Project project, ProjectMember member, DateTimeOffset now)
+    {
+        if (project.ReceiversLocked || !member.ReceiverRoutingAutomatic) return member.ParticipationConnectorId;
+        var candidates = Candidates(session, member.AgentId);
+        return ResolveFolder(project.Repository, candidates,
+            OnlineConnectors(session, candidates.Select(item => item.Id).ToArray(), now)).Connector?.Id;
     }
 
     public static Match Resolve(CommandContext context, Project project, ProjectMember member, ConversationBranch branch)

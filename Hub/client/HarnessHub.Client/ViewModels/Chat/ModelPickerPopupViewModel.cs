@@ -946,7 +946,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             var picker = item.Picker;
             var draft = picker.CaptureDraft();
             if (draft is not null) item.BeginSaving(draft);
-            group.ObserveModelChange(picker, item.Name);
+            if (!picker.IsNewBranch) group.ObserveModelChange(picker, item.Name);
             var result = await picker.SavePopupDraftAsync(draft, item.Member.IsBusy);
             if (disposed || !trackedItems.Contains(item)) return;
             if (draft is not null && result.Saved && picker.MatchesTarget(draft))
@@ -1083,7 +1083,7 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable, IMode
     public string MemberToolTip => $"{Name} · {Subtitle}\n" +
         (HasInvalidatedDraft ? EditHint : Picker.ModelChangeProblem ??
             (ModelPickerPopupViewModel.HasRuntimeMismatch(Picker, CurrentRuntimeModel, out _, out _) ? ModelStatus + "\n" : string.Empty)
-            + Loc.T("Chat.ModelAutoSave"));
+            + Loc.T(Picker.IsNewBranch ? "Chat.NewBranchModel" : "Chat.ModelAutoSave"));
 
     private string ModelStatus => Picker switch
     {

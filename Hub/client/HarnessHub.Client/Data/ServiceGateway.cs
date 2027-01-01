@@ -190,6 +190,9 @@ public sealed class ServiceGateway
     public bool SupportsNewBranchStart => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries)?.NewBranchStart == true;
 
+    public bool SupportsNewBranchModels => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries) is { NewBranchStart: true, NewBranchModels: true };
+
     public bool SupportsSideQuestionStart => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries)?.SideQuestionStart == true;
 

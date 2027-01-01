@@ -2739,6 +2739,7 @@ internal static partial class ConversationBranchChecks
                 nameof(IAdminService.GetBranchSessionsAsync) => ReadSessions(),
                 nameof(IAdminService.RequestReceiverTurnStopAsync) => Task.FromResult(Stop((RequestReceiverTurnStopCommand)args![1]!)),
                 nameof(IAdminService.SetForegroundBranchesAsync) => RecordForeground((IReadOnlyList<Guid>)args![1]!),
+                nameof(IAdminService.GetNewBranchModelSettingsAsync) => ReadRouteModelSettings((Guid)args![1]!, null),
                 nameof(IAdminService.GetRouteModelSettingsAsync) => ReadRouteModelSettings((Guid)args![1]!, (Guid?)args[2]),
                 nameof(IAdminService.RequestRouteModelOverrideAsync) => WriteRouteModelSettings((RequestRouteModelOverrideCommand)args![1]!),
                 _ => throw new NotSupportedException(method.Name)

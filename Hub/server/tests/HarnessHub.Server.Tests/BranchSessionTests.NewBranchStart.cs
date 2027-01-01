@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Http.Json;
+using HarnessHub.Contracts.Receivers;
 using System.Security.Cryptography;
 using System.Text.Json;
 using HarnessHub.Application.Abstractions;
@@ -18,6 +20,68 @@ namespace HarnessHub.Server.Tests;
 
 public sealed partial class BranchSessionTests
 {
+    [Fact]
+    public async Task New_branch_start_commits_selected_model_with_delivery_and_replays_original_intent()
+    {
+        var route = await RouteAsync(branchSessions: true);
+        var project = route.ProjectId;
+        var catalog = RouteModelOverrideTests.SpeedCatalog();
+        async Task<ReceiverModelSettingsView> Sync()
+        {
+            using var response = await route.World.Developer.Client.PostAsJsonAsync("/api/v1/receiver-model-settings/sync",
+                new ReceiverModelSettingsSync
+                {
+                    ReceiverInstanceId = route.InstanceId, Catalog = catalog, SupportsRouteOverrides = true,
+                    SupportsBranchOverrides = true, SupportsServiceTiers = true
+                }, HarnessJson.Options);
+            response.EnsureSuccessStatusCode();
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            return json.RootElement.GetProperty("data").Deserialize<ReceiverModelSettingsView>(HarnessJson.Options)!;
+        }
+        await Sync();
+        await using var remote = new RemoteServiceFactory(
+            new DesktopConnectionOptions { ServerUrl = fixture.Client.BaseAddress!.ToString(), AccessToken = ServerTestFixture.DesktopToken },
+            fixture.App.GetTestClient());
+        Assert.True((await remote.ProbeAsync()).Meta.Entries.NewBranchModels);
+        var choice = new RequestRouteModelOverrideCommand
+        {
+            MembershipId = route.MembershipId, ExpectedConnectorId = route.World.Developer.Connector.ConnectorId,
+            ExpectedCatalogVersion = catalog.Version, ExpectedRouteRevision = 0, ModelId = "fixed-model",
+            ReasoningEffort = "high", ServiceTier = "fast"
+        };
+        await Admin.RequestRouteModelOverrideAsync(project, choice with
+            { ModelId = "other-model", ReasoningEffort = null, ServiceTier = null }, fixture.Options());
+        var preview = await remote.Create<IAdminService>().GetNewBranchModelSettingsAsync(project, route.MembershipId);
+        Assert.True(preview is { Online: true, Supported: true, SessionActive: false, BranchId: null, Override: null,
+            RouteRevision: 0, Effective.Source: RouteModelSources.NativeDefault });
+        Assert.Equal(catalog.Version, preview.Catalog!.Version);
+        var send = new SendMessageCommand
+        {
+            StartNewBranch = true, Body = "First message", ClientMessageId = Guid.NewGuid().ToString("N"),
+            Mentions = [route.World.Developer.Agent.AgentId], NewBranchModels = [choice]
+        };
+        await ErrorAsync(BusinessErrorCodes.ValidationError, () =>
+            Commands.SendMessageAsync(project, send with { StartNewBranch = null }, fixture.Options()));
+        await ErrorAsync(BusinessErrorCodes.VersionConflict, () => Commands.SendMessageAsync(project,
+            send with { NewBranchModels = [choice with { ExpectedCatalogVersion = "old" }] }, fixture.Options()));
+        await ErrorAsync(BusinessErrorCodes.ParticipationConflict, () => Commands.SendMessageAsync(project,
+            send with { NewBranchModels = [choice with { ExpectedConnectorId = Guid.NewGuid() }] }, fixture.Options()));
+        await ErrorAsync(BusinessErrorCodes.ValidationError, () =>
+            Commands.SendMessageAsync(project, send with { NewBranchModels = [choice, choice] }, fixture.Options()));
+        Assert.Single((await Queries.GetConversationBranchesAsync(project)).Branches);
+        Assert.Single((await Sync()).RouteOverrides!);
+
+        var sent = (await remote.Create<ICommandService>().SendMessageAsync(project, send, fixture.Options())).Data;
+        Assert.Equal(sent.BranchId, await InboxBranchAsync(route, sent.MessageId));
+        var saved = Assert.Single((await Sync()).RouteOverrides!, row => row.BranchId == sent.BranchId);
+        Assert.True(saved is { ModelId: "fixed-model", ReasoningEffort: "high", ServiceTier: "fast", Revision: 1 });
+        Assert.Equal("other-model", (await Admin.GetRouteModelSettingsAsync(project, route.MembershipId)).Effective.ModelId);
+        Assert.Equal(sent.MessageId, (await Commands.SendMessageAsync(project, send, fixture.Options())).Data.MessageId);
+        await ErrorAsync(BusinessErrorCodes.IdempotencyConflict, () => Commands.SendMessageAsync(project,
+            send with { NewBranchModels = [choice with { ReasoningEffort = "low" }] }, fixture.Options()));
+        Assert.Equal(2, (await Queries.GetConversationBranchesAsync(project)).Branches.Count);
+    }
+
     [Fact]
     public async Task New_branch_start_delivers_first_message_once_and_preserves_primary()
     {

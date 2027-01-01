@@ -460,6 +460,7 @@ public sealed class SideQuestionBranchTests(ServerTestFixture fixture) : IClassF
         Assert.False(entries.GetProperty("side_questions").GetBoolean());
         Assert.False(entries.TryGetProperty("side_question_start", out _));
         Assert.False(entries.TryGetProperty("new_branch_start", out _));
+        Assert.False(entries.TryGetProperty("new_branch_models", out _));
     }
 
     private async Task<Guid> Send(Guid project, Guid branch, string body = "synthetic branch message") =>

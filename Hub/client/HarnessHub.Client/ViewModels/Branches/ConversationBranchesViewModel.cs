@@ -1186,6 +1186,18 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     }
 
     internal bool SupportsNewBranchStart => gateway.SupportsNewBranchStart;
+    internal bool SupportsNewBranchModels => gateway.SupportsNewBranchModels;
+
+    internal RouteModelPickerViewModel CreateDraftPicker(MemberViewModel member, Action changed)
+    {
+        var picker = new RouteModelPickerViewModel(gateway, projectId, routeMemberName: member.Name)
+        {
+            NewBranchSelectionChanged = changed
+        };
+        picker.SetRoute(member.MembershipId);
+        return picker;
+    }
+
 
     internal async Task<Guid?> SendNewBranchAsync(MessageItemViewModel message, long generation)
     {

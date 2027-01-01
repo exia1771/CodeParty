@@ -46,6 +46,7 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
             ExtensionMentions = extensionMentions.Count > 0 ? extensionMentions.Select(e => e.ToInput()).ToArray() : null,
             SideQuestion = sideQuestion,
             StartNewBranch = startNewBranch ? true : null,
+            NewBranchModels = startNewBranch ? message.NewBranchModels : null,
             SteerActiveTurn = !starting && outgoing.Count == 0 && contextBranches.Count == 0
                 && extensionMentions.Count == 0 && !string.IsNullOrWhiteSpace(message.Body) ? true : null,
             BranchId = starting ? null : message.ExpectedBranchId
@@ -55,6 +56,8 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
         {
             // An older Hub could ignore start_new_branch and route to the current conversation.
             if (startNewBranch && !(meta?.Entries.NewBranchStart ?? gateway.SupportsNewBranchStart))
+                throw new ComposerAttachmentException(Loc.T("Branch.Draft.UpdateHub"));
+            if (command.NewBranchModels is not null && !(meta?.Entries.NewBranchModels ?? gateway.SupportsNewBranchModels))
                 throw new ComposerAttachmentException(Loc.T("Branch.Draft.UpdateHub"));
             var supportsLocalMentions = meta is null
                 ? gateway.SupportsLocalExtensionMentions

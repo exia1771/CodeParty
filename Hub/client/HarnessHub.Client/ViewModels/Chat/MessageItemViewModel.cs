@@ -1,5 +1,6 @@
 using System.Windows.Input;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Contracts.Receivers;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Localization;
 
@@ -219,6 +220,8 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     public bool IsStored => MessageId is not null;
 
     /// <summary>Members mentioned with @name, resolved when the message was written.</summary>
+    internal IReadOnlyList<RequestRouteModelOverrideCommand>? NewBranchModels { get; init; }
+
     public IReadOnlyList<Guid> MentionIds { get; init; } = [];
 
     public string Body { get; }

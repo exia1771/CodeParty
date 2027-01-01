@@ -137,6 +137,11 @@ public sealed record SendMessageCommand
     [JsonPropertyName("start_new_branch")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? StartNewBranch { get; init; }
+
+    /// <summary>Desktop only. Per-member overrides for the new branch, committed with its first message.</summary>
+    [JsonPropertyName("new_branch_models")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<RequestRouteModelOverrideCommand>? NewBranchModels { get; init; }
 }
 
 /// <summary>

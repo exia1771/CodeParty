@@ -73,6 +73,7 @@ public sealed class MetaQuery : IMetaQuery
                 SideQuestions = true,
                 SideQuestionStart = true,
                 NewBranchStart = true,
+                NewBranchModels = true,
                 ReceiverModelSettings = true,
                 ReceiverModelSettingsIntentRead = true,
                 // receiver-route-model-settings.md §3 and conversation-branches.md §2.
