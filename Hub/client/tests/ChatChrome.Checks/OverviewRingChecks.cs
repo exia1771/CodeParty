@@ -268,27 +268,25 @@ public static class OverviewRingChecks
             var dock = MemberProgress(panel);
             Assert(panel.FindName("MemberDock") is null, "the retired member dock returned to the overview");
             var members = (ItemsControl)dock.FindName("OverflowItems");
-            Assert(members.Items.Count == 2, "the all-member progress view lost idle group members");
-            var memberButton = AvatarButtons(panel).First(button => ReferenceEquals(button.CommandParameter, a));
+            Assert(members.Items.OfType<ActivityRowViewModel>().Count() == 2, "the all-member progress view lost idle group members");
+            var memberButton = AvatarButtons(panel).First(button => button.DataContext is ActivityRowViewModel row && ReferenceEquals(row.Member, a));
             Assert(memberButton.IsVisible && memberButton.ToolTip is ToolTip
                 && AutomationProperties.GetName(memberButton).Contains(a.Name, StringComparison.Ordinal),
                 "progress avatar lost its hover card or accessible summary");
             var avatarFill = (Border)memberButton.Template.FindName("Fill", memberButton);
-            Assert(avatarFill.CornerRadius.TopLeft <= 8 && avatarFill.CornerRadius.BottomRight <= 8,
-                "member hover highlight is still circular instead of a rounded rectangle");
-            ((IInvokeProvider)new ButtonAutomationPeer(memberButton).GetPattern(PatternInterface.Invoke)!).Invoke(); Drain();
-            WaitFor(() => fixture.Opened == a);
-            Assert(fixture.Opened == a, "existing friend-avatar action no longer opens the member");
-            var secondAvatar = AvatarButtons(panel).Single(button => ReferenceEquals(button.CommandParameter, b));
-            ((IInvokeProvider)new ButtonAutomationPeer(secondAvatar).GetPattern(PatternInterface.Invoke)!).Invoke(); Drain();
+            Assert(avatarFill.CornerRadius.TopLeft == memberButton.Width / 2 && memberButton.Width == memberButton.Height,
+                "avatar highlight no longer follows the circular context ring");
+            CheckAvatarDetail(dock, memberButton, a);
+            dock.CloseMemberDetailPopup(restoreFocus: false);
+            var secondAvatar = AvatarButtons(panel).Single(button => button.DataContext is ActivityRowViewModel row && ReferenceEquals(row.Member, b));
+            CheckAvatarDetail(dock, secondAvatar, b);
             var doubleClick = HarnessHub.Client.Behaviors.DoubleClick.GetCommand(secondAvatar);
             Assert(doubleClick?.CanExecute(b) == true
                 && ReferenceEquals(HarnessHub.Client.Behaviors.DoubleClick.GetParameter(secondAvatar), b),
                 "the progress avatar lost its member-scoped pop-out action");
             doubleClick!.Execute(b);
-            Pause((int)GetDoubleClickTime() + 100);
-            Assert(fixture.Popped == b && fixture.Opened == a,
-                "double-click did not pop out the intended member or also ran its pending profile click");
+            Assert(fixture.Popped == b && !dock.MemberDetailPopup.IsOpen && fixture.Opened is null,
+                "double-click must open the intended chat and dismiss the inline member details");
             var invite = Descendants<Button>(dock).First(button => AutomationProperties.GetName(button) == "邀请好友");
             Assert(invite.IsVisible && IsInside(invite, dock, dock), "invite button left the member progress view");
             invite.Command!.Execute(null); Assert(fixture.Invites == 1, "existing invite action was lost");
@@ -326,7 +324,7 @@ public static class OverviewRingChecks
                 var tipTexts = Descendants<TextBlock>(tip).Select(block => block.Text).ToArray();
                 Assert(tipTexts.Contains(a.Name) && tipTexts.Contains("$0.12"), "hover card did not render the friend's rounded session cost");
                 // 2026-11-07 user: the card's right side was cut off — the tooltip's MaxWidth was narrower than card + padding + chrome.
-                var hoverBody = Descendants<StackPanel>(tip).First(panelElement => panelElement.Width == 300);
+                var hoverBody = Descendants<StackPanel>(tip).Single(element => element.Name == "RuntimeCardRoot");
                 var cardHost = (FrameworkElement)VisualTreeHelper.GetParent(hoverBody);
                 Assert(cardHost.ActualWidth >= hoverBody.ActualWidth - .5 && LayoutInformation.GetLayoutClip(hoverBody) is null,
                     $"hover card is clipped on the right (card {hoverBody.ActualWidth:0.#}, room {cardHost.ActualWidth:0.#}, tip {tip.ActualWidth:0.#})");
@@ -378,7 +376,7 @@ public static class OverviewRingChecks
             var dock = MemberProgress(panel);
             var members = (ItemsControl)dock.FindName("OverflowItems");
             var scroll = (ScrollViewer)dock.FindName("OverflowScroll");
-            Assert(members.Items.Count == friends.Length && scroll.ScrollableHeight > 0,
+            Assert(members.Items.OfType<ActivityRowViewModel>().Count() == friends.Length && scroll.ScrollableHeight > 0,
                 "a tall friend list must remain reachable through the vertical scroll viewer");
             var avatars = AvatarButtons(panel).ToArray();
             Assert(avatars.Length == friends.Length && avatars.Select(button => ((ActivityRowViewModel)button.DataContext).Member).ToHashSet().SetEquals(friends),
@@ -388,9 +386,9 @@ public static class OverviewRingChecks
             var last = avatars.Last();
             Assert(last.TranslatePoint(new Point(0, last.ActualHeight), scroll).Y <= scroll.ViewportHeight + 1,
                 "scrolling does not reveal the last friend");
-            ((IInvokeProvider)new ButtonAutomationPeer(last).GetPattern(PatternInterface.Invoke)!).Invoke(); Drain();
-            WaitFor(() => fixture.Opened == ((ActivityRowViewModel)last.DataContext).Member);
-            Assert(fixture.Opened == ((ActivityRowViewModel)last.DataContext).Member, "the scrolled friend action targets the wrong member");
+            CheckAvatarDetail(dock, last, ((ActivityRowViewModel)last.DataContext).Member
+                ?? throw new InvalidOperationException("last avatar lost its member"));
+            dock.CloseMemberDetailPopup(restoreFocus: false);
             Save(dock, screenshots, "chat-members-progress.png");
 
         }
@@ -438,8 +436,8 @@ public static class OverviewRingChecks
             Assert(!waitingRestart.IsEnabled && ToolTipService.GetShowOnDisabled(waitingRestart)
                 && AutomationProperties.GetHelpText(waitingRestart).Contains("正在处理", StringComparison.Ordinal),
                 "busy friend's reset was enabled or lost its reason");
-            Assert(waiting.Items.OfType<MenuItem>().Any(item => item.Header is TextBlock { Text: var status } && status.StartsWith("会话状态：", StringComparison.Ordinal)),
-                "the honest session status is not reachable from the avatar menu");
+            Assert(waitingRestart.ToolTip is string reason && reason == AutomationProperties.GetHelpText(waitingRestart),
+                "the restart tooltip and screen-reader description must explain the same busy state");
             Pause(600);
             if (PresentationSource.FromVisual(waiting)?.RootVisual is FrameworkElement waitingRoot) Save(waitingRoot, screenshots, "overview-avatar-menu-busy.png");
             waiting.IsOpen = false; Drain();
@@ -455,10 +453,7 @@ public static class OverviewRingChecks
             restart.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             menu.IsOpen = false;
             var readyAvatar = AvatarButtons(panel).First(item => item.DataContext is ActivityRowViewModel r && ReferenceEquals(r.Member, ready));
-            ((IInvokeProvider)new ButtonAutomationPeer(readyAvatar).GetPattern(PatternInterface.Invoke)!).Invoke();
-            Drain();
-            Assert(MemberProgress(panel).MemberDetailPopup.IsOpen && ReferenceEquals(MemberProgress(panel).MemberDetailPopup.Member, ready),
-                "single-clicking the member avatar did not open the ready friend's detail popup");
+            CheckAvatarDetail(MemberProgress(panel), readyAvatar, ready);
             MemberProgress(panel).CloseMemberDetailPopup(restoreFocus: false);
             WaitFor(() => !workspace.IsBusy && requests.Count == 1);
             Assert(requests.Count == 1 && requests[0].MembershipId == ready.MembershipId && !requests[0].ChangeWorkspace,
@@ -466,7 +461,7 @@ public static class OverviewRingChecks
             Assert(workspace.SelectedMember?.MembershipId == ready.MembershipId && workspace.Error is null,
                 $"reset did not select the friend whose avatar was used (selected={workspace.SelectedMember?.MembershipId}, expected={ready.MembershipId}, error='{workspace.Error}')");
             var feedback = (TextBlock)MemberProgress(panel).FindName("SessionFeedback");
-            Assert(feedback.IsVisible && new TextRange(feedback).Contains("等待接入端确认"), "reset gave no honest status feedback");
+            Assert(feedback.IsVisible && feedback.Text == workspace.ActionableFeedbackText && feedback.Text.Contains("等待接入端确认", StringComparison.Ordinal), "reset gave no honest status feedback");
             Save(MemberProgress(panel), screenshots, "overview-session-feedback.png");
             var again = MemberSessionAction.For(group, ready);
             Assert(!again.CanRestart && !again.Restart() && requests.Count == 1, "a pending reset could be sent twice");
@@ -828,7 +823,7 @@ public static class OverviewRingChecks
 
     private static ContextMenu OpenMenu(OverviewPanel panel, MemberViewModel member)
     {
-        var button = AvatarButtons(panel).First(item => ReferenceEquals(item.CommandParameter, member));
+        var button = AvatarButtons(panel).First(item => item.DataContext is ActivityRowViewModel row && ReferenceEquals(row.Member, member));
         Assert(button.ContextMenu is not null, "avatar has no context menu (right-click / Shift+F10)");
         button.ContextMenu!.PlacementTarget = button;
         button.ContextMenu.IsOpen = true;
@@ -839,9 +834,16 @@ public static class OverviewRingChecks
     /// <summary>The right panel's docked friend list (2026-11-24; the all-member card without its close button).</summary>
     private static ActivityOverflowView MemberProgress(OverviewPanel panel) => (ActivityOverflowView)panel.FindName("FriendsList");
 
+    private static void CheckAvatarDetail(ActivityOverflowView dock, Button avatar, MemberViewModel expected)
+    {
+        ((IInvokeProvider)new ButtonAutomationPeer(avatar).GetPattern(PatternInterface.Invoke)!).Invoke();
+        WaitFor(() => dock.MemberDetailPopup.IsOpen && ReferenceEquals(dock.MemberDetailPopup.Member, expected));
+        Assert(dock.MemberDetailPopup.AnchorElement == avatar, "member detail opened at the wrong avatar");
+    }
+
     private static IEnumerable<Button> AvatarButtons(OverviewPanel panel) =>
         Descendants<Button>((DependencyObject)MemberProgress(panel).FindName("OverflowItems"))
-            .Where(button => button.Name == "OverflowWho" && button.CommandParameter is MemberViewModel);
+            .Where(button => button.Name == "OverflowWho" && button.DataContext is ActivityRowViewModel);
 
     private static MemberView SessionMember(MemberViewModel member, string activity) => new()
     {
@@ -924,13 +926,7 @@ public static class OverviewRingChecks
     private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
     { for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++) { var child = VisualTreeHelper.GetChild(parent, index); if (child is T value) yield return value; foreach (var nested in Descendants<T>(child)) yield return nested; } }
     private static void Assert(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
-    private sealed class TextRange(TextBlock block)
-    {
-        public bool Contains(string value) => string.Concat(block.Inlines.OfType<System.Windows.Documents.Run>().Select(run => run.Text)).Contains(value, StringComparison.Ordinal);
-    }
     private sealed class Channel : IMessageChannel { public Task<SendOutcome> SendAsync(MessageItemViewModel message) => Task.FromResult(new SendOutcome(SendState.Received)); }
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern uint GetDoubleClickTime();
     public sealed class ShellFixture(GroupViewModel group) : ObservableObject, IChatHost
     {
         private GroupViewModel selectedGroup = group;

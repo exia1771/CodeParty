@@ -30,9 +30,7 @@ public partial class UsageDashboardWindow : Window
         wideColumns = LedgerHeader.ColumnDefinitions.Select(column => column.Width).ToArray();
         DataContext = viewModel;
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
-        ChartHover.AddHoverChangedHandler(RootLayoutGrid, OnChartHoverChanged);
         DashboardScroll.ScrollChanged += OnDashboardScrollChanged;
-        MouseLeave += OnWindowMouseLeave;
         Deactivated += OnWindowDeactivated;
         PreviewMouseDown += (_, _) => ActivityView.ClosePopup();
         LocationChanged += (_, _) =>
@@ -53,9 +51,7 @@ public partial class UsageDashboardWindow : Window
         Closed += (_, _) =>
         {
             viewModel.PropertyChanged -= OnViewModelPropertyChanged;
-            ChartHover.RemoveHoverChangedHandler(RootLayoutGrid, OnChartHoverChanged);
             DashboardScroll.ScrollChanged -= OnDashboardScrollChanged;
-            MouseLeave -= OnWindowMouseLeave;
             Deactivated -= OnWindowDeactivated;
             DatePopup.IsOpen = false;
         };
@@ -73,29 +69,16 @@ public partial class UsageDashboardWindow : Window
         if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
     }
 
-    private void OnChartHoverChanged(object? sender, ChartHoverEventArgs e)
-    {
-        if (e.Tooltip is null)
-        {
-            ChartTooltipOverlay.Hide(e.AnchorElement);
-            return;
-        }
-        var topSafe = DashboardScroll.TranslatePoint(new Point(), RootLayoutGrid).Y + 6d;
-        ChartTooltipOverlay.Show(e.Tooltip, e.AnchorElement, e.Anchor, TooltipOverlayCanvas, topSafe, e.Placement);
-    }
-
     private void OnDashboardScrollChanged(object sender, ScrollChangedEventArgs e)
     {
         if (Math.Abs(e.VerticalChange) > 0.1 || Math.Abs(e.HorizontalChange) > 0.1)
             HideOverlays();
     }
 
-    private void OnWindowMouseLeave(object sender, MouseEventArgs e) => ChartTooltipOverlay.Hide();
     private void OnWindowDeactivated(object? sender, EventArgs e) => HideOverlays();
 
     private void HideOverlays()
     {
-        ChartTooltipOverlay.Hide();
         ActivityView.ClosePopup();
         QuotaGrid.ClosePopup();
     }

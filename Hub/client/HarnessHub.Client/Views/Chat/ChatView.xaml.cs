@@ -189,27 +189,6 @@ public partial class ChatView : UserControl
         menu.IsOpen = true;
     }
 
-    /// <summary>Header branch button: this conversation's branch window (one per conversation, owned by this window).</summary>
-    private void OnOpenBranches(object sender, RoutedEventArgs args) => OpenBranches();
-
-    /// <summary>
-    /// The pill's ⌄ half (2026-11-06): a quick list of this conversation's branches with their session state. Choosing one
-    /// shows it in this window (a branch window opens it in its own window instead); nothing moves a friend's session.
-    /// </summary>
-    private async void OnOpenBranchMenu(object sender, RoutedEventArgs args)
-    {
-        if ((DataContext as IChatHost)?.SelectedGroup is not { Branches: { IsSupported: true } branches } || sender is not Button arrow) return;
-        try { await branches.EnsureListAsync(); }
-        catch (Exception) { } // the list read reports its own failure in the branch window; the menu shows what is known
-        if (!arrow.IsVisible || !ReferenceEquals((DataContext as IChatHost)?.SelectedGroup?.Branches, branches)) return;
-        var menu = BuildBranchMenu(branches);
-        menu.PlacementTarget = ConversationHeading;
-        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
-        menu.VerticalOffset = 4;
-        menu.Closed += (_, _) => { if (arrow.IsVisible) arrow.Focus(); };
-        menu.IsOpen = true;
-    }
-
     public ContextMenu BuildBranchMenu(ViewModels.Branches.ConversationBranchesViewModel branches)
     {
         var menu = new ContextMenu();

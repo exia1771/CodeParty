@@ -155,7 +155,7 @@
                 <TextBox x:Name="RenameBox" Grid.Column="0" Grid.ColumnSpan="2" Margin="1,1,1,1" Padding="8,4" FontSize="13" VerticalContentAlignment="Center"
                          Text="{Binding EditTitle, UpdateSourceTrigger=PropertyChanged}" MaxLength="80"
                          Background="{DynamicResource Brush.Composer.Fill}" Foreground="{DynamicResource Brush.Text}"
-                         BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1" behaviors:RailTree.IsAction="True"
+                         BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1"
                          ToolTip="{Binding RenameError}" AutomationProperties.Name="{loc:F Shell.0192, Path=Title}"
                          KeyDown="OnRailRenameKeyDown" LostKeyboardFocus="OnRailRenameLostFocus" IsVisibleChanged="OnRailRenameShown"
                          Visibility="{Binding IsEditing, Converter={StaticResource VisibleWhen}}" />

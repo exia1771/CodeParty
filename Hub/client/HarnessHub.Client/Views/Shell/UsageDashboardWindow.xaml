@@ -22,17 +22,6 @@
     <Window.Resources>
         <Style TargetType="ScrollViewer" BasedOn="{StaticResource AutoHideScrollViewer}" />
 
-        <Style x:Key="SideResizeStrip" TargetType="Border">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="False" />
-            <Setter Property="Visibility" Value="Collapsed" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Normal">
-                    <Setter Property="Visibility" Value="Visible" />
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
-
         <!-- Unified clean surface panel (flat border, zero heavy shadows, zero nested cards) -->
         <Style x:Key="SurfacePanel" TargetType="Border">
             <Setter Property="CornerRadius" Value="16" />
@@ -237,7 +226,7 @@
 
     <Border x:Name="WindowSurface" Background="{DynamicResource Brush.Surface.ReadingSolid}"
             Padding="{Binding (behaviors:HubWindowChrome.FrameMargin), RelativeSource={RelativeSource AncestorType=Window}}">
-        <Grid x:Name="RootLayoutGrid" controls:ChartHover.IsOverlayHost="True">
+        <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -503,10 +492,6 @@
                          Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}"
                          IsIndeterminate="{Binding IsLoading}" Foreground="{DynamicResource Brush.AccentStrong}"
                          Background="Transparent" BorderThickness="0" />
-            <Canvas x:Name="TooltipOverlayCanvas" Grid.RowSpan="3" Panel.ZIndex="100" IsHitTestVisible="False" ClipToBounds="True">
-                <controls:ChartTooltipOverlay x:Name="ChartTooltipOverlay" />
-            </Canvas>
-
             <Border Grid.RowSpan="3" Style="{StaticResource SideResizeStrip}" HorizontalAlignment="Left"
                     Width="{Binding Path=(WindowChrome.WindowChrome).ResizeBorderThickness.Left, RelativeSource={RelativeSource AncestorType=Window}}" />
             <Border Grid.RowSpan="3" Style="{StaticResource SideResizeStrip}" HorizontalAlignment="Right" Margin="0,40,0,0"

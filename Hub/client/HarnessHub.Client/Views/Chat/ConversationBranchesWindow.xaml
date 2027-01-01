@@ -615,25 +615,28 @@
                                                 </StackPanel>
                                             </Button>
                                         </StackPanel>
-                                        <TextBlock DockPanel.Dock="Right" Text="{Binding ReadySummary}" Style="{StaticResource Text.Caption}"
-                                                   Visibility="{Binding HasProgress, Converter={StaticResource CollapsedWhen}}" VerticalAlignment="Center" />
-                                        <TextBlock x:Name="ProgressText" DockPanel.Dock="Right" MaxWidth="165" Text="{Binding ProgressText}" FontSize="12.5" Margin="10,0,0,0" TextWrapping="Wrap" VerticalAlignment="Center"
-                                                   behaviors:LiveRegion.IsLive="True" Visibility="{Binding HasProgress, Converter={StaticResource VisibleWhen}}">
+                                        <DockPanel DockPanel.Dock="Left">
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding Items.Count, ElementName=MemberList}" Style="{StaticResource Count}" />
+                                            <TextBlock x:Name="MembersHeading" Text="{loc:T Branch.Manager.Members}" ToolTip="{Binding MembersHeading}"
+                                                       FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        </DockPanel>
+                                        <TextBlock x:Name="ProgressText" Margin="10,0,0,0" VerticalAlignment="Center"
+                                                   TextAlignment="Right" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" behaviors:LiveRegion.IsLive="True">
                                             <TextBlock.Style>
-                                                <Style TargetType="TextBlock">
-                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                                <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+                                                    <Setter Property="Text" Value="{Binding ReadySummary}" />
                                                     <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding HasProgress}" Value="True">
+                                                            <Setter Property="Text" Value="{Binding ProgressText}" />
+                                                            <Setter Property="FontSize" Value="12.5" />
+                                                        </DataTrigger>
                                                         <DataTrigger Binding="{Binding ProgressTone}" Value="pending"><Setter Property="Foreground" Value="{DynamicResource Brush.Info}" /></DataTrigger>
                                                         <DataTrigger Binding="{Binding ProgressTone}" Value="warn"><Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" /></DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
                                             </TextBlock.Style>
                                         </TextBlock>
-                                        <DockPanel HorizontalAlignment="Left">
-                                            <TextBlock DockPanel.Dock="Right" Text="{Binding Items.Count, ElementName=MemberList}" Style="{StaticResource Count}" />
-                                            <TextBlock x:Name="MembersHeading" Text="{loc:T Branch.Manager.Members}" ToolTip="{Binding MembersHeading}"
-                                                       FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                        </DockPanel>
                                     </DockPanel>
                                     <Border CornerRadius="14" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}" Padding="6,0">
                                         <ItemsControl x:Name="MemberList" ItemsSource="{Binding PreviewMembers}" ItemTemplate="{StaticResource MemberTemplate}"

@@ -8,16 +8,6 @@ using HarnessHub.Client.ViewModels.Members;
 
 namespace HarnessHub.Client.Views;
 
-/// <summary>Half of a control's measured height, for a circular border that follows a compact button.</summary>
-public sealed class HalfCornerRadiusConverter : IValueConverter
-{
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        value is double height && height > 0 ? new CornerRadius(height / 2) : new CornerRadius(0);
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
-}
-
 /// <summary>Visible when the value is true, a non-empty string, a positive number or any other non-null object.</summary>
 public sealed class VisibleWhenConverter : IValueConverter
 {
@@ -197,19 +187,6 @@ public sealed class FriendBubbleTintConverter : IMultiValueConverter
         hash ^= hash >> 16;
         return hash;
     }
-}
-
-/// <summary>
-/// The chat header's right-hand tools sit below the window caption buttons when the header reaches the window corner
-/// (2026-11-10 第四轮：“右对齐，并与上下有间距”): a caption inset &gt; 0 becomes a top spacer of the caption height.
-/// </summary>
-public sealed class CaptionSpacerConverter : IValueConverter
-{
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        value is double inset && inset > 0 ? 30d : 0d;
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        throw new NotSupportedException();
 }
 
 /// <summary>A friend's own color as a thin outline (the activity bar's per-friend pills); neutral without a color or in high contrast.</summary>

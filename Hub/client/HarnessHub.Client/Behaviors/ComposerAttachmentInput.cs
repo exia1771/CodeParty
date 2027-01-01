@@ -99,13 +99,6 @@ public static class ComposerAttachmentInput
         catch (Exception exception) when (exception is ExternalException or COMException) { }
     }
 
-    /// <summary>Same attachment rule as Ctrl+V on the composer; 0 leaves ordinary text paste to the editor.</summary>
-    public static int PasteFromClipboard(ComposerAttachmentsViewModel target, SettingsViewModel? settings = null)
-    {
-        var clip = ReadClipboard();
-        return clip.Data is null ? 0 : PasteData(target, clip.Data, settings);
-    }
-
     private static bool Accepts(TextBox box) =>
         box.IsEnabled && !box.IsReadOnly && GetCanAttach(box) && !ChatInput.GetIsComposing(box);
 

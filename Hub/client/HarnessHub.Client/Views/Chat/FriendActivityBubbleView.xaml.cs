@@ -148,9 +148,6 @@ public partial class FriendActivityBubbleView : UserControl
         menu.IsOpen = true;
     }
 
-    private void OnElapsedClick(object sender, RoutedEventArgs args) => metrics.Open(sender, args, "Clock", Loc.T("Chat.Activity.Elapsed"),
-        [("Clock", Loc.T("Chat.Activity.Elapsed"), Bubble?.ElapsedText ?? string.Empty)]);
-
     private void OnContextClick(object sender, RoutedEventArgs args) => metrics.Open(sender, args, "Token", Loc.T("Chat.Activity.ContextLabel"),
         [("Token", Loc.T("Chat.Activity.ContextLabel"), Bubble?.LiveContextText ?? string.Empty),
          ("Info", Loc.T("Chat.Activity.DetailLabel"), Bubble?.LiveContextDetail ?? string.Empty)]);

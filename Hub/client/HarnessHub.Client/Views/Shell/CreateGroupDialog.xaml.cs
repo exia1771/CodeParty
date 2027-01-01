@@ -6,7 +6,6 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Data;
@@ -18,6 +17,7 @@ namespace HarnessHub.Client.Views.Shell;
 
 public partial class CreateGroupDialog : UserControl
 {
+    private readonly PopupSearch search;
     internal static readonly PopupCardLayout CardLayout = new(
         new Size(355, 335), () => new Size(948, 586),
         () => ShellLayoutStore.Shared?.Current.CreateGroupBounds is { } saved
@@ -39,6 +39,7 @@ public partial class CreateGroupDialog : UserControl
     public CreateGroupDialog()
     {
         InitializeComponent();
+        search = new PopupSearch(SearchSlot, Heading, SearchFrame, SearchBox, Find);
         paneSplit = new PopupPaneSplit(Panes, "create_group", .35, 224, 396);
         FormPane.SizeChanged += (_, _) => UpdateFormSpacing();
         Motion.AttachDialog(ConfirmPanel, ConfirmDialog);
@@ -173,28 +174,12 @@ public partial class CreateGroupDialog : UserControl
     {
         if (Form is not { IsBusy: false, HasPendingOutsideRootConfirmation: false }) return;
         if (compact && !choosing) OnChooseCompact(this, new RoutedEventArgs());
-        if (!SearchFrame.IsVisible)
-        {
-            Heading.Visibility = Visibility.Hidden;
-            SearchFrame.Visibility = Visibility.Visible;
-            if (!Motion.IsReduced && SearchSlot.ActualWidth > 32)
-                SearchFrame.BeginAnimation(WidthProperty, new DoubleAnimation(32, SearchSlot.ActualWidth, Motion.Expand)
-                    { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop });
-        }
-        SearchBox.Focus();
-        SearchBox.SelectAll();
+        search.Open();
     }
 
     private void OnClearSearch(object sender, RoutedEventArgs e) => EndSearch();
 
-    private void EndSearch()
-    {
-        SearchBox.Clear();
-        SearchFrame.BeginAnimation(WidthProperty, null);
-        SearchFrame.Visibility = Visibility.Collapsed;
-        Heading.Visibility = Visibility.Visible;
-        Find.Focus();
-    }
+    private void EndSearch() => search.Close();
 
     private void OnFilter(object sender, FilterEventArgs e)
     {

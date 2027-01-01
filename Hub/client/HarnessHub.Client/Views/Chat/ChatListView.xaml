@@ -9,7 +9,6 @@
              TextOptions.TextFormattingMode="Ideal" UseLayoutRounding="True"
              x:Name="Root">
     <UserControl.Resources>
-        <chatViews:MentionsSelfVisibilityConverter x:Key="MentionsSelfVisibility" />
         <chatViews:InvolvesSelfVisibilityConverter x:Key="InvolvesSelfVisibility" />
         <chatViews:TrueToVisibilityConverter x:Key="VisibleWhenTrue" />
         <chatViews:NarrowRowConverter x:Key="NarrowRow" />

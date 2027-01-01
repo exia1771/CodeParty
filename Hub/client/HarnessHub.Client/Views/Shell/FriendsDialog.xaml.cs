@@ -3,8 +3,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
-using System.Windows.Media.Animation;
-using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
@@ -14,6 +12,7 @@ namespace HarnessHub.Client.Views.Shell;
 
 public partial class FriendsDialog : UserControl
 {
+    private readonly PopupSearch search;
     public static readonly DependencyProperty EditingIdProperty = DependencyProperty.Register(
         nameof(EditingId), typeof(Guid?), typeof(FriendsDialog));
     public static readonly DependencyProperty ShowRevokedProperty = DependencyProperty.Register(
@@ -30,6 +29,7 @@ public partial class FriendsDialog : UserControl
         SelectCommand = new RelayCommand(member => Edit(member, false), CanEdit);
         EditCommand = new RelayCommand(member => Edit(member, true), CanEdit);
         InitializeComponent();
+        search = new PopupSearch(SearchSlot, Heading, SearchField, SearchText, Find);
     }
 
     private bool CanEdit(object? member) => DataContext is MainWindowViewModel shell
@@ -65,32 +65,12 @@ public partial class FriendsDialog : UserControl
 
     internal void StartSearch()
     {
-        if (!SearchField.IsVisible)
-        {
-            Heading.Visibility = Visibility.Hidden;
-            SearchField.Visibility = Visibility.Visible;
-            if (!Motion.IsReduced && SearchSlot.ActualWidth > 32)
-            {
-                SearchField.BeginAnimation(WidthProperty, new DoubleAnimation(32, SearchSlot.ActualWidth, Motion.Expand)
-                    { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop });
-            }
-        }
-        SearchText.Focus();
-        SearchText.SelectAll();
+        search.Open();
     }
 
     private void OnClear(object sender, RoutedEventArgs e) => EndSearch();
 
-    internal bool EndSearch()
-    {
-        if (!SearchField.IsVisible) return false;
-        SearchField.BeginAnimation(WidthProperty, null);
-        SearchText.Clear();
-        SearchField.Visibility = Visibility.Collapsed;
-        Heading.Visibility = Visibility.Visible;
-        Find.Focus();
-        return true;
-    }
+    internal bool EndSearch() => SearchField.IsVisible && search.Close();
 
     private async void OnRefresh(object sender, RoutedEventArgs args)
     {

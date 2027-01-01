@@ -2127,11 +2127,6 @@ internal static class ChatListModeChecks
             {
                 var frame = Descendants<Grid>(container).First(g => g.Name == "DetailFrame");
                 var copyBtn = Descendants<Button>(frame).Single(b => b.Name == "CopyDetailButton");
-                Assert(!copyBtn.IsVisible, $"{label}: hover copy button was visible before hovering detail");
-
-                frame.UpdateLayout();
-                var bodyWidthBefore = bodyControl?.ActualWidth ?? 0;
-
                 var hoverKey = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey",
                     System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
                 var previousHover = frame.IsMouseOver;
@@ -2140,6 +2135,12 @@ internal static class ChatListModeChecks
                 surface.CopyTextWriter = text => { capturedCopy = text; return true; };
                 try
                 {
+                    // The real pointer may already be over this row when the window opens.
+                    frame.SetValue(hoverKey, false);
+                    frame.UpdateLayout();
+                    Assert(!copyBtn.IsVisible, $"{label}: hover copy button was visible before hovering detail");
+                    var bodyWidthBefore = bodyControl?.ActualWidth ?? 0;
+
                     frame.SetValue(hoverKey, true);
                     Drain();
                     frame.UpdateLayout();
@@ -2164,6 +2165,9 @@ internal static class ChatListModeChecks
                     Assert(string.Equals(capturedCopy, expectedText, StringComparison.Ordinal),
                         $"{label}: copy-all button copied wrong text (len={capturedCopy?.Length ?? -1} vs expected={expectedText.Length})");
                     Assert(Equals(copyBtn.Tag, "Copied"), $"{label}: copy-all button did not show copied feedback");
+                    frame.SetValue(hoverKey, false);
+                    frame.UpdateLayout();
+                    Assert(!copyBtn.IsVisible, $"{label}: hover copy button stayed visible after hover ended");
                 }
                 finally
                 {
@@ -2171,8 +2175,6 @@ internal static class ChatListModeChecks
                     frame.SetValue(hoverKey, previousHover);
                     Drain();
                 }
-
-                Assert(!copyBtn.IsVisible, $"{label}: hover copy button stayed visible after hover ended");
             }
 
             void CheckShortDetail(object row, Action<bool> setExpanded, Func<FrameworkElement, IInputElement> wheelTarget,

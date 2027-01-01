@@ -88,6 +88,12 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     private bool sessionsRefreshing;
     private bool sessionsAgain;
     private BranchSessionListView? sessions;
+    private ILookup<Guid, BranchSessionView>? sessionsByMember;
+    private HashSet<Guid> unsupportedMembers = [];
+
+    private BranchSessionView? FindSession(Guid membershipId, Guid? branchId) =>
+        sessionsByMember?[membershipId].FirstOrDefault(item => item.BranchId == branchId);
+
     private (string Intent, string Key)? attempt;
     private IReadOnlyList<MemberView> lastMembers = [];
     private IReadOnlyList<MemberView> branchRoster = [];
@@ -154,7 +160,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         // The visible row may already contain a newer accepted request than the last list read.
         // For a late result on another branch, use that branch's cached session instead.
         return Members.FirstOrDefault(item => item.MembershipId == membershipId && item.BranchId == branchId)?.WorkspaceView
-            ?? sessions?.Items.FirstOrDefault(item => item.MembershipId == membershipId && item.BranchId == branchId)?.Workspace;
+            ?? FindSession(membershipId, branchId)?.Workspace;
     }
 
     public BranchPermissionSettingsViewModel PermissionSettings { get; }
@@ -344,16 +350,16 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     }
 
     /// <summary>Some friend's receiver cannot run several branches: the primary branch matters, "设为主分支" is offered.</summary>
-    public bool HasUnsupportedMembers => sessions is { UnsupportedMembershipIds.Count: > 0 } list
-        && lastMembers.Any(member => !member.Archived && list.UnsupportedMembershipIds.Contains(member.MembershipId));
+    public bool HasUnsupportedMembers => unsupportedMembers.Count > 0
+        && lastMembers.Any(member => !member.Archived && unsupportedMembers.Contains(member.MembershipId));
 
     public string UnsupportedNote => HasUnsupportedMembers
         ? Loc.F("Branch.0081", Join(UnsupportedNames()), PrimaryTitle)
         : string.Empty;
 
-    private IReadOnlyList<string> UnsupportedNames() => sessions is { } list
-        ? lastMembers.Where(member => !member.Archived && list.UnsupportedMembershipIds.Contains(member.MembershipId)).Select(member => member.Name).ToList()
-        : [];
+    private IReadOnlyList<string> UnsupportedNames() => lastMembers
+        .Where(member => !member.Archived && unsupportedMembers.Contains(member.MembershipId))
+        .Select(member => member.Name).ToList();
 
     public bool IsLoading
     {
@@ -677,7 +683,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     internal (bool? Active, bool HasStarted) ModelSessionStatus(Guid? branchId, Guid? membershipId)
     {
         if (sessions is null || branchId is null || membershipId is null) return default;
-        var session = sessions.Items.FirstOrDefault(item => item.BranchId == branchId && item.MembershipId == membershipId);
+        var session = FindSession(membershipId.Value, branchId);
         if (session is null or { State: "closed" }) return (false, false);
         if (session.Session == ReceiverSessionStates.Ready) return (true, true);
 
@@ -702,7 +708,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         if (member.Receiver is not { Status: ReceiverStatuses.Live, ReceiverInstanceId: { } instance, ExpiresAt: { } expires } || expires <= DateTimeOffset.UtcNow
             || member.ParticipationConnectorId is not { } connector) return Loc.T("Settings.0220");
         if (!group.CanManageConversation) return Loc.T("Settings.0216");
-        var session = sessions?.Items.FirstOrDefault(item => item.BranchId == branchId && item.MembershipId == member.MembershipId);
+        var session = FindSession(member.MembershipId, branchId);
         if (session is null || member.Workspace is not { } workspace) return Loc.T("Branch.0097");
         if (workspace.BranchId != branchId || workspace.Generation != session.Workspace.Generation || workspace.RequestId != session.Workspace.RequestId)
             return Loc.T("Settings.0239");
@@ -967,17 +973,16 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         else RebuildMembers();
         // A snapshot may observe an accepted receiver report before the session list does: the shown state keeps the
         // list's last report (no blank in between) and the out-of-date list is re-read.
-        if (SessionReadError is not null || SessionsBehindSnapshot(sessions, members, ViewedBranchId))
+        if (SessionReadError is not null || SessionsBehindSnapshot(members, ViewedBranchId))
             _ = RefreshSessionsAsync();
     }
 
-    private static bool SessionsBehindSnapshot(BranchSessionListView? currentSessions, IReadOnlyList<MemberView> members, Guid? viewedBranchId)
+    private bool SessionsBehindSnapshot(IReadOnlyList<MemberView> members, Guid? viewedBranchId)
     {
-        if (currentSessions is null) return false;
-        foreach (var session in currentSessions.Items)
+        if (sessionsByMember is null) return false;
+        foreach (var member in members)
+        foreach (var session in sessionsByMember[member.MembershipId])
         {
-            var member = members.FirstOrDefault(candidate => candidate.MembershipId == session.MembershipId);
-            if (member is null) continue;
             if (session.ReportedAt is not null && member.Receiver is not { Status: ReceiverStatuses.Live })
                 return true;
             if (member.Receiver is not { Status: ReceiverStatuses.Live } receiver) continue;
@@ -1002,7 +1007,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
                 if (member.MembershipId == Guid.Empty || member.Workspace?.BranchId != viewed
                     || member.Receiver is not { Status: ReceiverStatuses.Live, ReportedAt: not null })
                     continue;
-                if (!currentSessions.Items.Any(session => session.MembershipId == member.MembershipId && session.BranchId == viewed))
+                if (FindSession(member.MembershipId, viewed) is null)
                     return true;
             }
         }
@@ -1084,6 +1089,9 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
                 var serial = ++sessionSerial;
                 var view = await gateway.AdminAsync(admin => admin.GetBranchSessionsAsync(projectId, lifetime.Token));
                 if (lifetime.IsCancellationRequested || serial != sessionSerial || view.ProjectId != projectId) return;
+                // A session list is replaced as a whole. Share its index across runtime ticks and previews.
+                sessionsByMember = view.Items.ToLookup(item => item.MembershipId);
+                unsupportedMembers = view.UnsupportedMembershipIds.ToHashSet();
                 sessions = view;
                 SessionReadError = null;
                 ApplySessions();
@@ -1733,24 +1741,36 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         Guid? branchId, bool empty)
     {
         var now = DateTimeOffset.UtcNow;
+        var primaryTitle = PrimaryTitle;
+        var profiles = new Dictionary<Guid, MemberViewModel>(group.Members.Count);
+        foreach (var profile in group.Members)
+            if (profile.MembershipId is { } id) profiles.TryAdd(id, profile);
+
         var eligible = members.Where(IsEligible).ToList();
-        foreach (var stale in rows.Where(row => eligible.All(member => member.MembershipId != row.MembershipId)).ToList()) rows.Remove(stale);
+        var active = eligible.Select(member => member.MembershipId).ToHashSet();
+        for (var i = rows.Count - 1; i >= 0; i--)
+            if (!active.Contains(rows[i].MembershipId)) rows.RemoveAt(i);
+        var byId = rows.ToDictionary(row => row.MembershipId);
         foreach (var member in eligible)
         {
-            var unsupported = sessions?.UnsupportedMembershipIds.Contains(member.MembershipId) == true;
-            var own = sessions?.Items.Where(item => item.MembershipId == member.MembershipId).ToList() ?? [];
-            var here = own.FirstOrDefault(item => item.BranchId == branchId);
-            // A route without branch sessions only works in its base branch (BS-9); elsewhere it is "不支持".
-            var unsupportedHere = unsupported && branchId is not null && own.FirstOrDefault(item => item.IsBase)?.BranchId is { } baseBranch && baseBranch != branchId;
-            var input = new BranchMemberInput(member, here, sessions is not null, unsupportedHere, PrimaryTitle, group.IdleCloseMinutes)
+            var id = member.MembershipId;
+            var here = FindSession(id, branchId);
+            // A route without branch sessions only works in its base branch (BS-9).
+            var unsupportedHere = unsupportedMembers.Contains(id) && branchId is not null
+                && sessionsByMember?[id].FirstOrDefault(item => item.IsBase)?.BranchId is { } baseBranch && baseBranch != branchId;
+            var input = new BranchMemberInput(member, here, sessions is not null, unsupportedHere, primaryTitle, group.IdleCloseMinutes)
             {
                 TargetBranchId = branchId,
-                Profile = FindMember(member.MembershipId) ?? (rows == previewRows
+                Profile = profiles.GetValueOrDefault(id) ?? (rows == previewRows
                     ? ContractMapping.ToMember(BranchReceiverProjection.Member(member, sessions, branchId, now), []) : null)
             };
-            var row = rows.FirstOrDefault(item => item.MembershipId == member.MembershipId);
-            if (row is null) rows.Add(new BranchMemberStatusViewModel(input, now, RetryAsync));
-            else row.Update(input, now);
+            if (byId.TryGetValue(id, out var row)) row.Update(input, now);
+            else
+            {
+                row = new BranchMemberStatusViewModel(input, now, RetryAsync);
+                byId.Add(id, row);
+                rows.Add(row);
+            }
         }
         foreach (var member in rows) member.SetEmptyBranch(empty);
     }
@@ -1776,7 +1796,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     {
         if (sessions is not { } list) return Loc.T("Work.0019");
         var names = list.Items.Where(item => item.BranchId == target.BranchId && !item.IsBase && item.State == "open"
-                && !list.UnsupportedMembershipIds.Contains(item.MembershipId))
+                && !unsupportedMembers.Contains(item.MembershipId))
             .Select(item => item.AgentName).Distinct().ToList();
         return names.Count == 0 ? null : Loc.F("Branch.0128", Join(names), target.Title);
     }
@@ -1793,29 +1813,43 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     {
         string? text = null;
         var tone = "ok";
-        var tracked = PreviewMembers.Where(member => member.IsTracked).ToList();
-        if (tracked.Count > 0)
+        int tracked = 0, ready = 0, offline = 0, caveats = 0;
+        var pending = false;
+        List<string>? failed = null;
+        foreach (var member in PreviewMembers)
         {
-            var ready = tracked.Count(member => member.Phase == BranchMemberPhase.Ready);
-            var failed = tracked.Where(member => member.Phase == BranchMemberPhase.Failed).ToList();
-            var pending = tracked.Where(member => member.Phase == BranchMemberPhase.Pending).ToList();
-            var caveats = tracked.Where(member => member.Phase == BranchMemberPhase.Ready && member.IsCaveat).ToList();
-            if (failed.Count > 0)
+            if (!member.IsTracked) continue;
+            tracked++;
+            switch (member.Phase)
             {
-                text = Loc.F("Branch.0129", Join(failed.Select(member => member.Name).ToList()));
-                tone = "warn";
+                case BranchMemberPhase.Ready:
+                    ready++;
+                    if (member.IsCaveat) caveats++;
+                    break;
+                case BranchMemberPhase.Failed:
+                    (failed ??= []).Add(member.Name);
+                    break;
+                case BranchMemberPhase.Pending:
+                    pending = true;
+                    if (!member.IsOnline) offline++;
+                    break;
             }
-            else if (pending.Count > 0)
-            {
-                var offline = pending.Count(member => !member.IsOnline);
-                text = Loc.F("Branch.0130", ready, tracked.Count) + (offline > 0 ? Loc.F("Branch.0131", offline) : Loc.T("Branch.0132"));
-                tone = "pending";
-            }
-            else
-            {
-                text = Loc.F("Branch.0133", ready) + (caveats.Count > 0 ? Loc.F("Branch.0134", caveats.Count) : string.Empty);
-                tone = caveats.Count > 0 ? "warn" : "ok";
-            }
+        }
+
+        if (failed is not null)
+        {
+            text = Loc.F("Branch.0129", Join(failed));
+            tone = "warn";
+        }
+        else if (pending)
+        {
+            text = Loc.F("Branch.0130", ready, tracked) + (offline > 0 ? Loc.F("Branch.0131", offline) : Loc.T("Branch.0132"));
+            tone = "pending";
+        }
+        else if (tracked > 0)
+        {
+            text = Loc.F("Branch.0133", ready) + (caveats > 0 ? Loc.F("Branch.0134", caveats) : string.Empty);
+            tone = caveats > 0 ? "warn" : "ok";
         }
 
         ProgressText = text;

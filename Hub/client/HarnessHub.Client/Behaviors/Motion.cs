@@ -81,47 +81,6 @@ public static class Motion
         target.BeginAnimation(property, animation, HandoffBehavior.SnapshotAndReplace);
     }
 
-    internal static void PanOverflow(TranslateTransform target, double overflow)
-    {
-        target.BeginAnimation(TranslateTransform.XProperty, null);
-        if (overflow <= 0.5 || IsReduced) return;
-        var pause = TimeSpan.FromSeconds(1.2);
-        var travel = TimeSpan.FromSeconds(Math.Max(0.5, overflow / 32));
-        var animation = new DoubleAnimationUsingKeyFrames
-        {
-            AutoReverse = true,
-            RepeatBehavior = RepeatBehavior.Forever,
-            KeyFrames =
-            [
-                new DiscreteDoubleKeyFrame(0, KeyTime.FromTimeSpan(pause)),
-                new LinearDoubleKeyFrame(-overflow, KeyTime.FromTimeSpan(pause + travel)),
-                new DiscreteDoubleKeyFrame(-overflow, KeyTime.FromTimeSpan(pause + travel + pause))
-            ]
-        };
-        Timeline.SetDesiredFrameRate(animation, 36);
-        animation.Freeze();
-        target.BeginAnimation(TranslateTransform.XProperty, animation, HandoffBehavior.SnapshotAndReplace);
-    }
-
-    /// <summary>Loops a short leftward travel for ambient flow indicators such as accelerated effort nodes.</summary>
-    internal static void FlowLeft(TranslateTransform target, double distance, TimeSpan period)
-    {
-        target.BeginAnimation(TranslateTransform.XProperty, null);
-        if (distance <= 0 || period <= TimeSpan.Zero || IsReduced)
-        {
-            target.X = 0;
-            return;
-        }
-
-        var animation = new DoubleAnimation(0, -distance, period)
-        {
-            RepeatBehavior = RepeatBehavior.Forever
-        };
-        Timeline.SetDesiredFrameRate(animation, 36);
-        animation.Freeze();
-        target.BeginAnimation(TranslateTransform.XProperty, animation, HandoffBehavior.SnapshotAndReplace);
-    }
-
     public static void ColorTo(GradientStop stop, Color to, TimeSpan duration)
     {
         if (IsReduced)

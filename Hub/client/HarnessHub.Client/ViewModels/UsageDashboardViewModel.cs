@@ -20,12 +20,6 @@ public enum UsageDashboardViewTab
     Quotas
 }
 
-public enum UsageTrendChartStyle
-{
-    Line,
-    Stacked
-}
-
 public enum UsageDashboardDimension
 {
     ByFriend,
@@ -48,11 +42,8 @@ public enum UsageDashboardTimePreset
     CustomRange
 }
 
-public enum UsageDailyBarMetric
-{
-    TurnCount,
-    RunCount
-}
+public sealed record UsageTrendPoint(DateOnly Date, DateOnly? RangeEndDate, long? PrimaryValue, long? SecondaryValue,
+    long? TotalTokens, long TurnCount, long RunCount);
 
 public enum UsageTableScope
 {
@@ -207,40 +198,13 @@ public sealed class UsageBarItem : ObservableObject
     }
 }
 
-public sealed class UsageHeatmapCell : ObservableObject
+public sealed record UsageHeatmapCell(DateOnly? Date, bool InRange, UsageDashboardDayView? DayData)
 {
-    private bool isSelected;
-
-    public required string Key { get; init; }
-    public DateOnly? Date { get; init; }
-    public bool DateUnknown { get; init; }
-    public bool InRange { get; init; }
-    public bool HasData { get; init; }
-    public int Level { get; init; }
-    public double FillOpacity => Level switch
-    {
-        1 => 0.25,
-        2 => 0.48,
-        3 => 0.72,
-        4 => 1.0,
-        _ => 0.0
-    };
-    public bool IsPartial { get; init; }
-    public bool IsUnknown { get; init; }
-    public bool IsCostUnknown { get; init; }
-    public string ShortLabel { get; init; } = string.Empty;
-    public required string TooltipText { get; init; }
-    public ChartTooltipModel? RichTooltip { get; init; }
-    public UsageDashboardDayView? DayData { get; init; }
-
-    public bool IsSelected
-    {
-        get => isSelected;
-        set => SetProperty(ref isSelected, value);
-    }
+    public string Key => Date is { } date ? $"day:{date:yyyy-MM-dd}" : "day:unknown";
+    public bool HasData => DayData is not null;
 }
 
-public sealed record UsageHeatmapWeekColumn(string MonthLabel, IReadOnlyList<UsageHeatmapCell> Days);
+public sealed record UsageHeatmapWeekColumn(IReadOnlyList<UsageHeatmapCell> Days);
 
 public sealed record UsageDrilldownDetail(
     string ScopeBadge,
@@ -281,7 +245,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     private IReadOnlyList<UsageModelFilterOption> modelOptions = [new UsageModelFilterOption(null, null, false, Loc.T("Usage.0055"))];
     private UsageModelFilterOption selectedModelOption;
     private UsageDashboardViewTab activeTab = UsageDashboardViewTab.Overview;
-    private UsageTrendChartStyle trendChartStyle = UsageTrendChartStyle.Line;
     private bool includeArchived;
     private UsageDashboardDimension dimension = UsageDashboardDimension.ByFriend;
     private UsageDashboardBarMetric barMetric = UsageDashboardBarMetric.TotalTokens;
@@ -304,26 +267,11 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     private string? selectedDrilldownKey;
     private UsageDrilldownDetail? selectedDetail;
     private IReadOnlyList<UsageBarItem> barItems = [];
-    private IReadOnlyList<UsageTrendPoint> trendPoints = [];
-    private bool trendShowSplitSeries = true;
-    private IReadOnlyList<UsageColumnPoint> dailyActivityColumns = [];
-    private IReadOnlyList<UsageColumnPoint> dailyStackedColumns = [];
-    private string chartRangeTooltip = string.Empty;
-    private bool isTrendAggregatedByWeek;
-    private UsageDailyBarMetric dailyBarMetric = UsageDailyBarMetric.TurnCount;
-    private IReadOnlyList<double> tokenSparkline = [];
-    private IReadOnlyList<double> turnSparkline = [];
-    private IReadOnlyList<double> runSparkline = [];
-    private IReadOnlyList<UsageSparklinePoint> tokenSparklinePoints = [];
-    private IReadOnlyList<UsageSparklinePoint> turnSparklinePoints = [];
-    private IReadOnlyList<UsageSparklinePoint> runSparklinePoints = [];
-    private ChartTooltipModel? donutInputTooltip;
-    private ChartTooltipModel? donutOutputTooltip;
-    private ChartTooltipModel? donutSummaryTooltip;
+    private IReadOnlyList<UsageTrendPoint>? trendPoints;
+
     private IReadOnlyList<UsageFlatIndicatorRow> flatIndicators = [];
-    private IReadOnlyList<UsageHeatmapWeekColumn> heatmapWeeks = [];
-    private IReadOnlyList<UsageHeatmapWeek> heatmapChartWeeks = [];
-    private UsageHeatmapCell? dateUnknownCell;
+    private IReadOnlyList<UsageHeatmapWeekColumn>? heatmapWeeks;
+
     private UsageTableScope tableScope = UsageTableScope.Friends;
     private UsageTableSortColumn tableSortColumn = UsageTableSortColumn.TotalTokens;
     private bool tableSortDescending = true;
@@ -377,10 +325,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         ClearModelFilterCommand = new RelayCommand(() => _ = SetModelFilterAsync(null, null, null));
         ToggleMoreFiltersCommand = new RelayCommand(() => IsMoreFiltersOpen = !IsMoreFiltersOpen);
         SelectBarCommand = new RelayCommand(p => { if (p is UsageBarItem bar) SelectBar(bar); });
-        SelectHeatmapCellCommand = new RelayCommand(p => { if (p is UsageHeatmapCell cell && (cell.InRange || cell.DateUnknown || cell.HasData)) SelectHeatmapCell(cell); });
-        SelectHeatmapTileCommand = new RelayCommand(p => { if (p is UsageHeatmapTile tile) SelectHeatmapTile(tile); });
+        SelectHeatmapCellCommand = new RelayCommand(p => { if (p is UsageHeatmapCell cell && (cell.InRange || cell.HasData)) SelectHeatmapCell(cell); });
         SelectTrendPointCommand = new RelayCommand(p => { if (p is UsageTrendPoint pt) SelectTrendPoint(pt); });
-        SelectColumnPointCommand = new RelayCommand(p => { if (p is UsageColumnPoint pt) SelectColumnPoint(pt); });
         SortTableCommand = new RelayCommand(p =>
         {
             if (p is UsageTableSortColumn col) ToggleTableSort(col);
@@ -402,9 +348,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     public ICommand ToggleMoreFiltersCommand { get; }
     public ICommand SelectBarCommand { get; }
     public ICommand SelectHeatmapCellCommand { get; }
-    public ICommand SelectHeatmapTileCommand { get; }
     public ICommand SelectTrendPointCommand { get; }
-    public ICommand SelectColumnPointCommand { get; }
     public ICommand SortTableCommand { get; }
     public ICommand SelectTableRowCommand { get; }
     public ICommand ApplyQuickFilterCommand { get; }
@@ -486,39 +430,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         set { if (value) ActiveTab = UsageDashboardViewTab.Details; }
     }
 
-    public UsageTrendChartStyle TrendChartStyle
-    {
-        get => trendChartStyle;
-        set
-        {
-            if (SetProperty(ref trendChartStyle, value))
-            {
-                OnPropertyChanged(nameof(IsTrendLineStyle));
-                OnPropertyChanged(nameof(IsTrendStackedStyle));
-                OnPropertyChanged(nameof(ShowSplitLegend));
-                OnPropertyChanged(nameof(TrendChartHeaderTitle));
-            }
-        }
-    }
-
-    public bool IsTrendLineStyle
-    {
-        get => TrendChartStyle == UsageTrendChartStyle.Line;
-        set { if (value) TrendChartStyle = UsageTrendChartStyle.Line; }
-    }
-
-    public bool IsTrendStackedStyle
-    {
-        get => TrendChartStyle == UsageTrendChartStyle.Stacked;
-        set { if (value) TrendChartStyle = UsageTrendChartStyle.Stacked; }
-    }
-
-    public bool ShowSplitLegend => IsTrendStackedStyle || TrendShowSplitSeries;
-
-    public string TrendChartHeaderTitle => IsTrendStackedStyle
-        ? Loc.T(IsTrendAggregatedByWeek ? "Usage.0319" : "Usage.0059")
-        : TrendSectionTitle;
-
     public ExchangeRateSnapshot? ExchangeRateSnapshot
     {
         get => exchangeRateSnapshot;
@@ -578,8 +489,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         OnPropertyChanged(nameof(MetricOptions));
         OnPropertyChanged(nameof(SelectedMetricOption));
         OnPropertyChanged(nameof(TrendSectionTitle));
-        OnPropertyChanged(nameof(TrendChartHeaderTitle));
-        OnPropertyChanged(nameof(DailyActivityChartTitle));
         OnPropertyChanged(nameof(PeriodLabel));
         OnPropertyChanged(nameof(TimePresetOptions));
         OnPropertyChanged(nameof(QuickTimePresetOptions));
@@ -871,11 +780,11 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         {
             if (SetProperty(ref barMetric, value))
             {
+                ResetTrendSeries();
                 OnPropertyChanged(nameof(IsMetricTokens));
                 OnPropertyChanged(nameof(IsMetricTurns));
                 OnPropertyChanged(nameof(SelectedMetricOption));
                 OnPropertyChanged(nameof(TrendSectionTitle));
-                OnPropertyChanged(nameof(TrendChartHeaderTitle));
                 RebuildVisuals();
             }
         }
@@ -1412,103 +1321,23 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
     public bool HasBars => BarItems.Count > 0;
 
-    public IReadOnlyList<UsageTrendPoint> TrendPoints
-    {
-        get => trendPoints;
-        private set
-        {
-            if (SetProperty(ref trendPoints, value)) OnPropertyChanged(nameof(HasTrendPoints));
-        }
-    }
+    // The calendar renders its own periods. Only materialize the daily/weekly drill-down series on demand.
+    public IReadOnlyList<UsageTrendPoint> TrendPoints => trendPoints ??= BuildTrendSeries();
+    public bool TrendShowSplitSeries => IsMetricTokens && currentView?.ByDay.Any(day =>
+        !day.DateUnknown && day.Date.HasValue && (day.InputTokens.Value.HasValue || day.OutputTokens.Value.HasValue)) == true;
 
-    public bool HasTrendPoints => TrendPoints.Count > 0;
-
-    public bool TrendShowSplitSeries
-    {
-        get => trendShowSplitSeries;
-        private set
-        {
-            if (SetProperty(ref trendShowSplitSeries, value)) OnPropertyChanged(nameof(ShowSplitLegend));
-        }
-    }
-
-    public UsageDailyBarMetric DailyBarMetric
-    {
-        get => dailyBarMetric;
-        set
-        {
-            if (SetProperty(ref dailyBarMetric, value))
-            {
-                OnPropertyChanged(nameof(IsDailyMetricTurns));
-                OnPropertyChanged(nameof(IsDailyMetricRuns));
-                OnPropertyChanged(nameof(DailyActivityChartTitle));
-                if (currentView is not null) BuildDailyColumns(currentView);
-            }
-        }
-    }
-
-    public bool IsDailyMetricTurns
-    {
-        get => DailyBarMetric == UsageDailyBarMetric.TurnCount;
-        set { if (value) DailyBarMetric = UsageDailyBarMetric.TurnCount; }
-    }
-
-    public bool IsDailyMetricRuns
-    {
-        get => DailyBarMetric == UsageDailyBarMetric.RunCount;
-        set { if (value) DailyBarMetric = UsageDailyBarMetric.RunCount; }
-    }
-
-    public string DailyActivityChartTitle => IsTrendAggregatedByWeek
-        ? $"{Loc.T("Usage.0181")} · {Loc.T(IsDailyMetricRuns ? "Usage.0188" : "Usage.0100")}"
-        : Loc.T(IsDailyMetricRuns ? "Usage.0118" : "Usage.0119");
-
-    public IReadOnlyList<UsageColumnPoint> DailyActivityColumns
-    {
-        get => dailyActivityColumns;
-        private set
-        {
-            if (SetProperty(ref dailyActivityColumns, value)) OnPropertyChanged(nameof(HasDailyColumns));
-        }
-    }
-
-    public IReadOnlyList<UsageColumnPoint> DailyStackedColumns
-    {
-        get => dailyStackedColumns;
-        private set
-        {
-            if (SetProperty(ref dailyStackedColumns, value)) OnPropertyChanged(nameof(HasDailyColumns));
-        }
-    }
-
-    public bool HasDailyColumns => DailyActivityColumns.Count > 0 || DailyStackedColumns.Count > 0;
+    private const int MaxDailyChartDays = 120;
+    public bool IsTrendAggregatedByWeek => currentView is { } view && TrendRange(view).Days > MaxDailyChartDays;
 
     public string ChartRangeTooltip
     {
-        get => chartRangeTooltip;
-        private set => SetProperty(ref chartRangeTooltip, value);
-    }
-
-    public bool IsTrendAggregatedByWeek
-    {
-        get => isTrendAggregatedByWeek;
-        private set
+        get
         {
-            if (!SetProperty(ref isTrendAggregatedByWeek, value)) return;
-            OnPropertyChanged(nameof(DailyActivityChartTitle));
-            OnPropertyChanged(nameof(TrendChartHeaderTitle));
+            if (currentView is not { } view) return string.Empty;
+            var (start, end, days) = TrendRange(view);
+            return days == 0 ? string.Empty : Loc.F(days > MaxDailyChartDays ? "Usage.0163" : "Usage.0164", start, end, days);
         }
     }
-
-    public IReadOnlyList<double> TokenSparkline { get => tokenSparkline; private set => SetProperty(ref tokenSparkline, value); }
-    public IReadOnlyList<double> TurnSparkline { get => turnSparkline; private set => SetProperty(ref turnSparkline, value); }
-    public IReadOnlyList<double> RunSparkline { get => runSparkline; private set => SetProperty(ref runSparkline, value); }
-    public IReadOnlyList<UsageSparklinePoint> TokenSparklinePoints { get => tokenSparklinePoints; private set => SetProperty(ref tokenSparklinePoints, value); }
-    public IReadOnlyList<UsageSparklinePoint> TurnSparklinePoints { get => turnSparklinePoints; private set => SetProperty(ref turnSparklinePoints, value); }
-    public IReadOnlyList<UsageSparklinePoint> RunSparklinePoints { get => runSparklinePoints; private set => SetProperty(ref runSparklinePoints, value); }
-    public ChartTooltipModel? DonutInputTooltip { get => donutInputTooltip; private set => SetProperty(ref donutInputTooltip, value); }
-    public ChartTooltipModel? DonutOutputTooltip { get => donutOutputTooltip; private set => SetProperty(ref donutOutputTooltip, value); }
-    public ChartTooltipModel? DonutSummaryTooltip { get => donutSummaryTooltip; private set => SetProperty(ref donutSummaryTooltip, value); }
 
     public IReadOnlyList<UsageFlatIndicatorRow> FlatIndicators
     {
@@ -1521,33 +1350,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
     public bool HasFlatIndicators => FlatIndicators.Count > 0;
 
-    public IReadOnlyList<UsageHeatmapWeekColumn> HeatmapWeeks
-    {
-        get => heatmapWeeks;
-        private set
-        {
-            if (SetProperty(ref heatmapWeeks, value)) OnPropertyChanged(nameof(HasHeatmap));
-        }
-    }
-
-    public IReadOnlyList<UsageHeatmapWeek> HeatmapChartWeeks
-    {
-        get => heatmapChartWeeks;
-        private set => SetProperty(ref heatmapChartWeeks, value);
-    }
-
-    public bool HasHeatmap => HeatmapWeeks.Count > 0 || DateUnknownCell is not null;
-
-    public UsageHeatmapCell? DateUnknownCell
-    {
-        get => dateUnknownCell;
-        private set
-        {
-            if (SetProperty(ref dateUnknownCell, value)) OnPropertyChanged(nameof(HasDateUnknownBucket));
-        }
-    }
-
-    public bool HasDateUnknownBucket => DateUnknownCell is not null;
+    public IReadOnlyList<UsageHeatmapWeekColumn> HeatmapWeeks => heatmapWeeks ??= BuildHeatmapWeeks();
+    public UsageHeatmapCell? DateUnknownCell { get; private set; }
 
     public UsageTableScope TableScope
     {
@@ -1683,9 +1487,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         UpdateSummaryConvertedCosts(currentView);
         RefreshLedger();
         BarItems = BuildBarsForCurrentDimension(currentView);
-        BuildHeatmap(currentView);
-        BuildTrendSeries(currentView);
-        BuildDailyColumns(currentView);
         RebuildTableRows();
         UpdateSelectionFlags();
     }
@@ -1902,7 +1703,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
                 || prior.IncludeArchived != query.IncludeArchived || !((prior.AgentIds ?? []).SequenceEqual(query.AgentIds ?? []))))
                 ledgerDayView = null;
             ledgerQuery = query;
-            currentView = view;
+            SetCurrentView(view);
             ApplyView();
             if (seq != querySequence) return;
             if (pickedDays is { Dates.Length: > 0 })
@@ -1914,28 +1715,11 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         {
             if (seq != querySequence) return;
             IsUnsupported = true;
-            currentView = null;
+            SetCurrentView(null);
             ledgerQuery = null;
             RefreshLedger();
             BarItems = [];
-            TrendPoints = [];
-            DailyActivityColumns = [];
-            DailyStackedColumns = [];
-            ChartRangeTooltip = string.Empty;
-            IsTrendAggregatedByWeek = false;
-            TokenSparkline = [];
-            TurnSparkline = [];
-            RunSparkline = [];
-            TokenSparklinePoints = [];
-            TurnSparklinePoints = [];
-            RunSparklinePoints = [];
-            DonutInputTooltip = null;
-            DonutOutputTooltip = null;
-            DonutSummaryTooltip = null;
             FlatIndicators = [];
-            HeatmapWeeks = [];
-            HeatmapChartWeeks = [];
-            DateUnknownCell = null;
             TableRows = [];
             SelectedTableRow = null;
             SelectedDetail = null;
@@ -2243,7 +2027,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         SummaryCosts = BuildCurrencyChips(v.CostByCurrency);
         SummaryLifetimeCosts = BuildCurrencyChips(v.LifetimeCostByCurrency);
         UpdateSummaryConvertedCosts(v);
-        BuildDonutTooltips(v);
 
         OnPropertyChanged(nameof(HasLoadedView));
         OnPropertyChanged(nameof(ShowEmptyState));
@@ -2310,9 +2093,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
         var bars = BuildBarsForCurrentDimension(currentView);
         BarItems = bars;
-        BuildHeatmap(currentView);
-        BuildTrendSeries(currentView);
-        BuildDailyColumns(currentView);
         RebuildTableRows();
 
         if (IsDetailsTab && SelectedTableRow is { } selected)
@@ -2335,10 +2115,13 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             return;
         }
 
-        var matchedDay = selectedDrilldownKey is not null
-            ? HeatmapWeeks.SelectMany(w => w.Days).FirstOrDefault(c => c.Key == selectedDrilldownKey)
-                ?? (DateUnknownCell?.Key == selectedDrilldownKey ? DateUnknownCell : null)
-            : null;
+        var matchedDay = selectedDrilldownKey switch
+        {
+            "day:unknown" => DateUnknownCell,
+            { } key when key.StartsWith("day:", StringComparison.Ordinal) =>
+                HeatmapWeeks.SelectMany(w => w.Days).FirstOrDefault(c => c.Key == key),
+            _ => null
+        };
         if (matchedDay is not null)
         {
             var period = SelectedPeriod;
@@ -2527,185 +2310,23 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         return converted.IsPartial ? Loc.F("Usage.0134", converted.DisplayWithCurrencyText) : converted.DisplayWithCurrencyText;
     }
 
-    private void BuildHeatmap(UsageDashboardView view)
+    private IReadOnlyList<UsageHeatmapWeekColumn> BuildHeatmapWeeks()
     {
-        var dated = view.ByDay.Where(d => !d.DateUnknown && d.Date is not null).ToDictionary(d => d.Date!.Value, d => d);
-        var unknownBucket = view.ByDay.FirstOrDefault(d => d.DateUnknown);
-
-        DateOnly endDate;
-        DateOnly startDate;
-        if (view.From is { } vf && view.To is { } vt)
+        if (currentView is not { } view) return [];
+        var dated = view.ByDay.Where(day => !day.DateUnknown && day.Date.HasValue).ToDictionary(day => day.Date!.Value);
+        var (start, end) = ActivityRange(view);
+        var weeks = new List<UsageHeatmapWeekColumn>();
+        for (var monday = start.DayNumber - start.DayNumber % 7; monday <= end.DayNumber; monday += 7)
         {
-            startDate = DateOnly.FromDateTime(vf.LocalDateTime.Date);
-            var inclusiveEnd = DateOnly.FromDateTime(vt.AddTicks(-1).LocalDateTime.Date);
-            endDate = inclusiveEnd < startDate ? startDate : inclusiveEnd;
-        }
-        else if (dated.Count > 0)
-        {
-            endDate = dated.Keys.Max();
-            startDate = dated.Keys.Min();
-        }
-        else
-        {
-            var today = DateOnly.FromDateTime(DateTime.Now.Date);
-            endDate = today;
-            startDate = today.AddDays(-27);
-        }
-
-        // Align to Monday..Sunday weeks for the full selected/history date range (never truncated at 182 days).
-        var startDelta = ((int)startDate.DayOfWeek + 6) % 7;
-        var gridStart = startDate.AddDays(-startDelta);
-        var endDelta = (7 - (((int)endDate.DayOfWeek + 6) % 7 + 1));
-        var gridEnd = endDate.AddDays(endDelta);
-        var spansMultipleYears = startDate.Year != endDate.Year;
-
-        long maxMetric = dated.Values
-            .Select(d => BarMetric == UsageDashboardBarMetric.TurnCount ? d.TurnCount : (d.TotalTokens.Value ?? 0))
-            .Where(v => v > 0)
-            .DefaultIfEmpty(0)
-            .Max();
-
-        var columns = new List<UsageHeatmapWeekColumn>();
-        var chartWeeks = new List<UsageHeatmapWeek>();
-        var cursor = gridStart;
-        int? lastLabeledMonth = null;
-        int? lastLabeledYear = null;
-        var lastLabeledCol = -10;
-        while (cursor <= gridEnd)
-        {
-            var days = new List<UsageHeatmapCell>(7);
-            var tiles = new List<UsageHeatmapTile>(7);
-            var monthLabel = string.Empty;
-            var weekStartLabel = cursor.ToString("MM-dd", CultureInfo.InvariantCulture);
-            for (var i = 0; i < 7; i++)
+            var days = new UsageHeatmapCell[Math.Min(7, DateOnly.MaxValue.DayNumber - monday + 1)];
+            for (var i = 0; i < days.Length; i++)
             {
-                var date = cursor.AddDays(i);
-                var inRange = date >= startDate && date <= endDate;
-                if (i == 0 && (columns.Count == 0 || ((lastLabeledMonth != date.Month || lastLabeledYear != date.Year) && columns.Count - lastLabeledCol >= 3)))
-                {
-                    monthLabel = spansMultipleYears && (columns.Count == 0 || lastLabeledYear != date.Year)
-                        ? date.ToString("yyyy-MM", CultureInfo.InvariantCulture)
-                        : date.ToString("MM-dd", CultureInfo.InvariantCulture);
-                    lastLabeledMonth = date.Month;
-                    lastLabeledYear = date.Year;
-                    lastLabeledCol = columns.Count;
-                }
-
-                dated.TryGetValue(date, out var dayView);
-                var cell = CreateHeatmapCell($"day:{date:yyyy-MM-dd}", date, false, inRange, dayView, maxMetric);
-                days.Add(cell);
-                var dayLabel = date.Day == 1
-                    ? $"{date.Month}/1"
-                    : date.Day.ToString(CultureInfo.InvariantCulture);
-                tiles.Add(new UsageHeatmapTile(
-                    cell.Key,
-                    cell.Date,
-                    cell.InRange,
-                    cell.HasData,
-                    cell.Level,
-                    cell.IsPartial,
-                    cell.Key == selectedDrilldownKey,
-                    dayLabel,
-                    cell.TooltipText,
-                    cell.RichTooltip));
+                var date = DateOnly.FromDayNumber(monday + i);
+                days[i] = new(date, date >= start && date <= end, dated.GetValueOrDefault(date));
             }
-            columns.Add(new UsageHeatmapWeekColumn(monthLabel, days));
-            chartWeeks.Add(new UsageHeatmapWeek(weekStartLabel, monthLabel, tiles));
-            cursor = cursor.AddDays(7);
+            weeks.Add(new(days));
         }
-
-        HeatmapWeeks = columns;
-        HeatmapChartWeeks = chartWeeks;
-        DateUnknownCell = unknownBucket is not null
-            ? CreateHeatmapCell("day:unknown", null, true, true, unknownBucket, maxMetric)
-            : null;
-    }
-
-    private UsageHeatmapCell CreateHeatmapCell(string key, DateOnly? date, bool dateUnknown, bool inRange, UsageDashboardDayView? day, long maxMetric)
-    {
-        if (day is null)
-        {
-            var emptyTitle = date is not null ? $"{date:yyyy-MM-dd}" : Loc.T("Usage.0132");
-            var emptyRich = new ChartTooltipModel(
-                emptyTitle,
-                inRange ? Loc.T("Usage.0135") : Loc.T("Usage.0136"),
-                [
-                    new ChartTooltipEntry(Loc.T("Usage.0137"), Loc.T("Usage.0138"), ChartSwatchRole.HeatmapEmpty, IsMuted: true),
-                    new ChartTooltipEntry(Loc.T("Usage.0056"), Loc.T("Usage.0135"), ChartSwatchRole.Neutral, IsMuted: true)
-                ],
-                inRange ? Loc.T("Usage.0139") : Loc.T("Usage.0140"));
-
-            return new UsageHeatmapCell
-            {
-                Key = key,
-                Date = date,
-                DateUnknown = dateUnknown,
-                InRange = inRange,
-                HasData = false,
-                Level = 0,
-                ShortLabel = dateUnknown ? Loc.T("Usage.0132") : date?.ToString("dd", CultureInfo.InvariantCulture) ?? "",
-                TooltipText = date is not null ? Loc.F("Usage.0141", date) : Loc.T("Usage.0142"),
-                RichTooltip = emptyRich
-            };
-        }
-
-        var rawVal = BarMetric == UsageDashboardBarMetric.TurnCount ? day.TurnCount : (day.TotalTokens.Value ?? 0);
-        var isUnknownTokens = BarMetric == UsageDashboardBarMetric.TotalTokens && day.TotalTokens.Value is null;
-        var level = (rawVal <= 0 || maxMetric <= 0)
-            ? (day.TurnCount > 0 || day.CostByCurrency.Count > 0 || isUnknownTokens ? 1 : 0)
-            : (int)Math.Ceiling(Math.Clamp((double)rawVal / maxMetric, 0.01, 1.0) * 4.0);
-        if (rawVal > 0 && level < 1) level = 1;
-        if (level > 4) level = 4;
-
-        var zero = IsExplicitZeroUsage(day);
-        var tokenSummary = FormatTokenMetric(Loc.T("Usage.0056"), day.TotalTokens, day.TurnCount, day.RunCount, day.Completeness).PrimaryText;
-        var convertedCost = ExchangeRateConverter.ConvertCosts(day.CostByCurrency, zero, day.Completeness, SelectedDisplayCurrency, ExchangeRateSnapshot);
-        var costSummary = FormatBarCostLine(convertedCost);
-        var header = dateUnknown ? Loc.T("Usage.0143") : $"{date:yyyy-MM-dd}";
-        var partialHint = day.Completeness == "partial" ? Loc.T("Usage.0144") : string.Empty;
-
-        var levelSwatch = level switch
-        {
-            1 => ChartSwatchRole.HeatmapLevel1,
-            2 => ChartSwatchRole.HeatmapLevel2,
-            3 => ChartSwatchRole.HeatmapLevel3,
-            4 => ChartSwatchRole.HeatmapLevel4,
-            _ => ChartSwatchRole.HeatmapEmpty
-        };
-        var badge = zero ? Loc.T("Usage.0108") : day.Completeness == "partial" ? Loc.T("Usage.0106") : day.Completeness == "unknown" ? Loc.T("Update.0057") : Loc.F("Usage.0145", level);
-        var entries = new List<ChartTooltipEntry>
-        {
-            new(Loc.T("Usage.0137"), Loc.F("Usage.0146", level), levelSwatch, BarMetric == UsageDashboardBarMetric.TurnCount ? Loc.T("Usage.0147") : Loc.T("Usage.0148"))
-        };
-        AppendTokenEntries(entries, day.InputTokens.Value, day.OutputTokens.Value, day.TotalTokens.Value,
-            IsIncomplete(day.InputTokens), IsIncomplete(day.OutputTokens), IsIncomplete(day.TotalTokens), zero);
-        entries.Add(new(Loc.T("Usage.0149"), $"{day.TurnCount:N0} / {day.RunCount:N0}", ChartSwatchRole.AccentStrong, Loc.T("Usage.0150")));
-        if (TryGetCacheHits(day) is { } dayCache)
-        {
-            var cacheDisp = UsageCacheHitPresentation.FormatSummary(dayCache);
-            entries.Add(new(Loc.T("Usage.CacheHit.Title"), cacheDisp.PrimaryText, ChartSwatchRole.CacheRead, cacheDisp.ExactRatioText, IsMuted: !cacheDisp.IsKnown));
-        }
-        entries.Add(new(Loc.F("Usage.0057", SelectedDisplayCurrency), costSummary, ChartSwatchRole.Cost, IsMuted: convertedCost.Amount is null && !zero));
-
-        var footer = BuildCostFooter(day.CostByCurrency, convertedCost)
-            ?? (dateUnknown ? Loc.T("Usage.0151") : Loc.T("Usage.0152"));
-
-        return new UsageHeatmapCell
-        {
-            Key = key,
-            Date = date,
-            DateUnknown = dateUnknown,
-            InRange = inRange,
-            HasData = true,
-            Level = level,
-            IsPartial = day.Completeness == "partial",
-            IsUnknown = isUnknownTokens,
-            IsCostUnknown = day.CostByCurrency.Count == 0 && !zero,
-            ShortLabel = dateUnknown ? Loc.T("Usage.0132") : date!.Value.Day.ToString(CultureInfo.InvariantCulture),
-            TooltipText = Loc.F("Usage.0153", header, partialHint, tokenSummary, day.TurnCount, costSummary),
-            RichTooltip = new ChartTooltipModel(header, badge, entries, footer, IsWarningBadge: day.Completeness == "partial"),
-            DayData = day
-        };
+        return weeks;
     }
 
     private void SelectBar(UsageBarItem bar)
@@ -2744,7 +2365,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     };
 
     private void SelectTrendPoint(UsageTrendPoint point) => SelectPeriod(point.Date, point.RangeEndDate);
-    private void SelectColumnPoint(UsageColumnPoint point) => SelectPeriod(point.Date, point.RangeEndDate);
 
     private void SelectPeriod(DateOnly start, DateOnly? end)
     {
@@ -2784,12 +2404,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
     private void SelectDateDrilldown(DateOnly date)
     {
-        var cell = HeatmapWeeks.SelectMany(w => w.Days).FirstOrDefault(c => c.Date == date);
-        if (cell is not null)
-        {
-            SelectHeatmapCell(cell);
-            return;
-        }
         SelectedPeriod = new(date, null);
         var dayData = currentView?.ByDay.FirstOrDefault(d => !d.DateUnknown && d.Date == date);
         selectedDrilldownKey = $"day:{date:yyyy-MM-dd}";
@@ -2797,13 +2411,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         SelectedDetail = dayData is not null
             ? BuildDayDetail(dayData)
             : BuildEmptyDayDetail(date);
-    }
-
-    private void SelectHeatmapTile(UsageHeatmapTile tile)
-    {
-        var cell = HeatmapWeeks.SelectMany(w => w.Days).FirstOrDefault(c => c.Key == tile.Key);
-        if (cell is not null && (cell.InRange || cell.DateUnknown || cell.HasData))
-            SelectHeatmapCell(cell);
     }
 
     private void SelectHeatmapCell(UsageHeatmapCell cell)
@@ -2869,34 +2476,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     private void UpdateSelectionFlags()
     {
         foreach (var bar in BarItems) bar.IsSelected = bar.Key == selectedDrilldownKey;
-        foreach (var week in HeatmapWeeks)
-        foreach (var day in week.Days)
-            day.IsSelected = day.Key == selectedDrilldownKey;
-        if (DateUnknownCell is not null) DateUnknownCell.IsSelected = DateUnknownCell.Key == selectedDrilldownKey;
-        if (HeatmapChartWeeks.Count > 0)
-        {
-            HeatmapChartWeeks = HeatmapChartWeeks
-                .Select(w => w with { Days = w.Days.Select(t => t with { IsSelected = t.Key == selectedDrilldownKey }).ToArray() })
-                .ToArray();
-        }
-        if (TrendPoints.Count > 0)
-        {
-            TrendPoints = TrendPoints
-                .Select(p => p with { IsSelected = IsKeyInBucket(selectedDrilldownKey, p.Date, p.RangeEndDate) })
-                .ToArray();
-        }
-        if (DailyActivityColumns.Count > 0)
-        {
-            DailyActivityColumns = DailyActivityColumns
-                .Select(p => p with { IsSelected = IsKeyInBucket(selectedDrilldownKey, p.Date, p.RangeEndDate) })
-                .ToArray();
-        }
-        if (DailyStackedColumns.Count > 0)
-        {
-            DailyStackedColumns = DailyStackedColumns
-                .Select(p => p with { IsSelected = IsKeyInBucket(selectedDrilldownKey, p.Date, p.RangeEndDate) })
-                .ToArray();
-        }
         syncingTableSelection = true;
         try
         {
@@ -2906,152 +2485,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         {
             syncingTableSelection = false;
         }
-    }
-
-    private static bool IsKeyInBucket(string? key, DateOnly start, DateOnly? end)
-    {
-        if (key is null || !key.StartsWith("day:", StringComparison.Ordinal) || key == "day:unknown")
-            return false;
-        if (!DateOnly.TryParseExact(key.AsSpan(4), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
-            return false;
-        var last = end ?? start;
-        return d >= start && d <= last;
-    }
-
-    private sealed record ChartTimeBucket(
-        DateOnly Start,
-        DateOnly End,
-        bool IsAggregated,
-        bool HasAnyRecord,
-        long? InputTokens,
-        long? OutputTokens,
-        long? TotalTokens,
-        bool HasMissingInput,
-        bool HasMissingOutput,
-        bool HasMissingTotal,
-        bool HasPartial,
-        long TurnCount,
-        long RunCount,
-        UsageDashboardDayView? SingleDay,
-        IReadOnlyList<UsageDashboardCostSummary> Costs,
-        bool IsExplicitZero);
-
-    private const int MaxDailyChartDays = 120;
-
-    private static (List<ChartTimeBucket> Buckets, DateOnly RangeStart, DateOnly RangeEnd, bool IsAggregatedByWeek, string RangeTooltip)
-        BuildTimeBuckets(UsageDashboardView view, Dictionary<DateOnly, UsageDashboardDayView> dated)
-    {
-        DateOnly startDate;
-        DateOnly endDate;
-        if (view.From is { } vf && view.To is { } vt)
-        {
-            startDate = DateOnly.FromDateTime(vf.LocalDateTime.Date);
-            var inclusiveEnd = DateOnly.FromDateTime(vt.AddTicks(-1).LocalDateTime.Date);
-            endDate = inclusiveEnd < startDate ? startDate : inclusiveEnd;
-        }
-        else
-        {
-            endDate = dated.Keys.Max();
-            startDate = dated.Keys.Min();
-        }
-
-        var totalDays = endDate.DayNumber - startDate.DayNumber + 1;
-        var aggregateByWeek = totalDays > MaxDailyChartDays;
-        var rangeTooltip = aggregateByWeek
-            ? Loc.F("Usage.0163", startDate, endDate, totalDays)
-            : Loc.F("Usage.0164", startDate, endDate, totalDays);
-
-        var buckets = new List<ChartTimeBucket>();
-        if (!aggregateByWeek)
-        {
-            for (var d = startDate; d <= endDate; d = d.AddDays(1))
-            {
-                dated.TryGetValue(d, out var day);
-                if (day is null)
-                {
-                    buckets.Add(new ChartTimeBucket(d, d, false, false, 0, 0, 0, false, false, false, false, 0, 0, null, [], false));
-                }
-                else
-                {
-                    buckets.Add(new ChartTimeBucket(
-                        d,
-                        d,
-                        false,
-                        true,
-                        day.InputTokens.Value,
-                        day.OutputTokens.Value,
-                        day.TotalTokens.Value,
-                        IsIncomplete(day.InputTokens),
-                        IsIncomplete(day.OutputTokens),
-                        IsIncomplete(day.TotalTokens),
-                        day.Completeness == "partial",
-                        day.TurnCount,
-                        day.RunCount,
-                        day,
-                        day.CostByCurrency,
-                        IsExplicitZeroUsage(day)));
-                }
-            }
-            return (buckets, startDate, endDate, false, rangeTooltip);
-        }
-
-        // Long spans (>120d): aggregate across the FULL range by Monday..Sunday weeks without truncating any history.
-        var startDelta = ((int)startDate.DayOfWeek + 6) % 7;
-        var cursor = startDate.AddDays(-startDelta);
-        while (cursor <= endDate)
-        {
-            var bStart = cursor < startDate ? startDate : cursor;
-            var weekEnd = cursor.AddDays(6);
-            var bEnd = weekEnd > endDate ? endDate : weekEnd;
-
-            long inSum = 0, outSum = 0, totSum = 0, turns = 0, runs = 0;
-            bool hasRecord = false, hasKnownIn = false, hasKnownOut = false, hasKnownTot = false;
-            bool missingIn = false, missingOut = false, missingTotal = false, partial = false;
-            bool allExplicitZero = true;
-            var weekCosts = new List<UsageDashboardCostSummary>();
-
-            for (var d = bStart; d <= bEnd; d = d.AddDays(1))
-            {
-                if (!dated.TryGetValue(d, out var day)) continue;
-                hasRecord = true;
-                turns += day.TurnCount;
-                runs += day.RunCount;
-                if (day.Completeness == "partial") partial = true;
-                if (!IsExplicitZeroUsage(day)) allExplicitZero = false;
-                if (day.CostByCurrency.Count > 0) weekCosts.AddRange(day.CostByCurrency);
-
-                missingIn |= IsIncomplete(day.InputTokens);
-                missingOut |= IsIncomplete(day.OutputTokens);
-                missingTotal |= IsIncomplete(day.TotalTokens);
-                if (day.InputTokens.Value is { } iv) { inSum += iv; hasKnownIn = true; }
-
-                if (day.OutputTokens.Value is { } ov) { outSum += ov; hasKnownOut = true; }
-
-                if (day.TotalTokens.Value is { } tv) { totSum += tv; hasKnownTot = true; }
-            }
-
-            buckets.Add(new ChartTimeBucket(
-                bStart,
-                bEnd,
-                true,
-                hasRecord,
-                hasRecord ? (hasKnownIn ? inSum : null) : 0,
-                hasRecord ? (hasKnownOut ? outSum : null) : 0,
-                hasRecord ? (hasKnownTot ? totSum : null) : 0,
-                hasRecord && missingIn,
-                hasRecord && missingOut,
-                hasRecord && missingTotal,
-                partial || (hasRecord && (missingIn || missingOut || missingTotal)),
-                turns,
-                runs,
-                null,
-                MergeBucketCosts(weekCosts),
-                hasRecord && allExplicitZero));
-
-            cursor = cursor.AddDays(7);
-        }
-
-        return (buckets, startDate, endDate, true, rangeTooltip);
     }
 
     private static IReadOnlyList<UsageDashboardCostSummary> MergeBucketCosts(List<UsageDashboardCostSummary> costs)
@@ -3085,99 +2518,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             });
         }
         return merged;
-    }
-
-    private static string FormatSplitSummaryLines(ChartTimeBucket b, string rangeTooltip)
-    {
-        var header = b.IsAggregated
-            ? Loc.F("Usage.0165", b.Start, b.End)
-            : $"{b.Start:yyyy-MM-dd}";
-        var rangeSuffix = b.IsAggregated ? $"\n{rangeTooltip}" : string.Empty;
-
-        if (!b.HasAnyRecord)
-            return Loc.F("Usage.0166", header, rangeSuffix);
-
-        var inText = b.InputTokens is { } iv
-            ? MetricText.Readable(iv) + (b.HasMissingInput ? Loc.T("Member.0003") : string.Empty)
-            : Loc.T("Update.0057");
-        var outText = b.OutputTokens is { } ov
-            ? MetricText.Readable(ov) + (b.HasMissingOutput ? Loc.T("Member.0003") : string.Empty)
-            : Loc.T("Update.0057");
-
-        var pct = string.Empty;
-        if (b.InputTokens is { } fullIn && b.OutputTokens is { } fullOut && !b.HasMissingInput && !b.HasMissingOutput && (double)fullIn + fullOut > 0)
-        {
-            var sum = (double)fullIn + fullOut;
-            pct = $" ({fullIn * 100d / sum:0.0}% / {fullOut * 100d / sum:0.0}%)";
-        }
-
-        var totalText = b.TotalTokens is { } tv
-            ? FormatTooltipToken(tv, b.HasMissingTotal)
-            : (b.SingleDay is not null
-                ? FormatTokenMetric(Loc.T("Usage.0056"), b.SingleDay.TotalTokens, b.TurnCount, b.RunCount, b.SingleDay.Completeness).PrimaryText
-                : Loc.T("Update.0057"));
-        var unsplitNote = b.InputTokens is null && b.OutputTokens is null && b.TotalTokens is > 0
-            ? Loc.T("Usage.0167")
-            : string.Empty;
-
-        return Loc.F("Usage.0168", header, inText, outText, pct, totalText, unsplitNote, rangeSuffix);
-    }
-
-    private void BuildDailyColumns(UsageDashboardView view)
-    {
-        var dated = view.ByDay.Where(d => !d.DateUnknown && d.Date is not null).ToDictionary(d => d.Date!.Value, d => d);
-        if (dated.Count == 0)
-        {
-            DailyActivityColumns = [];
-            DailyStackedColumns = [];
-            ChartRangeTooltip = string.Empty;
-            IsTrendAggregatedByWeek = false;
-            return;
-        }
-
-        var (buckets, _, _, aggregated, rangeTooltip) = BuildTimeBuckets(view, dated);
-        ChartRangeTooltip = rangeTooltip;
-        IsTrendAggregatedByWeek = aggregated;
-
-        var activity = new List<UsageColumnPoint>(buckets.Count);
-        var stacked = new List<UsageColumnPoint>(buckets.Count);
-        var showRuns = DailyBarMetric == UsageDailyBarMetric.RunCount;
-
-        foreach (var b in buckets)
-        {
-            var endOpt = b.IsAggregated ? b.End : (DateOnly?)null;
-            var selected = IsKeyInBucket(selectedDrilldownKey, b.Start, endOpt);
-            var header = b.IsAggregated
-                ? Loc.F("Usage.0165", b.Start, b.End)
-                : $"{b.Start:yyyy-MM-dd}";
-            var rangeSuffix = b.IsAggregated ? $"\n{rangeTooltip}" : string.Empty;
-
-            var actVal = showRuns ? (double)b.RunCount : (double)b.TurnCount;
-            var actTip = Loc.F("Usage.0169", header, b.TurnCount, b.RunCount, rangeSuffix);
-            var actRich = BuildActivityRichTooltip(b, showRuns, rangeTooltip);
-            activity.Add(new UsageColumnPoint(b.Start, actVal, null, b.HasPartial, selected, actTip, endOpt, RichTooltip: actRich));
-
-            // Keep known Input/Output sides strictly honest: never draw unsplit totals as Input and never display missing sides as 0.
-            double? stackPrimary = b.HasAnyRecord ? (b.InputTokens is { } iv ? Math.Max(0L, iv) : null) : 0d;
-            double? stackSecondary = b.HasAnyRecord ? (b.OutputTokens is { } ov ? Math.Max(0L, ov) : null) : 0d;
-            var hasUnattributedTotal = b.HasAnyRecord && stackPrimary is null && stackSecondary is null && b.TotalTokens is > 0;
-            var stackTip = FormatSplitSummaryLines(b, rangeTooltip);
-            var stackRich = BuildSplitRichTooltip(b, rangeTooltip);
-
-            stacked.Add(new UsageColumnPoint(
-                b.Start,
-                stackPrimary,
-                stackSecondary,
-                b.HasPartial,
-                selected,
-                stackTip,
-                endOpt,
-                hasUnattributedTotal,
-                stackRich));
-        }
-
-        DailyActivityColumns = activity;
-        DailyStackedColumns = stacked;
     }
 
     private void RebuildTableRows()
@@ -3484,241 +2824,66 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         return rows;
     }
 
-    private void BuildTrendSeries(UsageDashboardView view)
+    private void SetCurrentView(UsageDashboardView? view)
     {
-        var dated = view.ByDay.Where(d => !d.DateUnknown && d.Date is not null).ToDictionary(d => d.Date!.Value, d => d);
-        if (dated.Count == 0)
-        {
-            TrendPoints = [];
-            TokenSparkline = [];
-            TurnSparkline = [];
-            RunSparkline = [];
-            TokenSparklinePoints = [];
-            TurnSparklinePoints = [];
-            RunSparklinePoints = [];
-            ChartRangeTooltip = string.Empty;
-            IsTrendAggregatedByWeek = false;
-            return;
-        }
-
-        var (buckets, _, _, aggregated, rangeTooltip) = BuildTimeBuckets(view, dated);
-        ChartRangeTooltip = rangeTooltip;
-        IsTrendAggregatedByWeek = aggregated;
-
-        var useTurns = BarMetric == UsageDashboardBarMetric.TurnCount;
-        var hasSplitTokens = !useTurns && dated.Values.Any(d => d.InputTokens.Value is not null || d.OutputTokens.Value is not null);
-        TrendShowSplitSeries = hasSplitTokens;
-
-        var points = new List<UsageTrendPoint>(buckets.Count);
-        var tokSpark = new List<double>(buckets.Count);
-        var turnSpark = new List<double>(buckets.Count);
-        var runSpark = new List<double>(buckets.Count);
-        var tokSparkPts = new List<UsageSparklinePoint>(buckets.Count);
-        var turnSparkPts = new List<UsageSparklinePoint>(buckets.Count);
-        var runSparkPts = new List<UsageSparklinePoint>(buckets.Count);
-
-        foreach (var b in buckets)
-        {
-            var endOpt = b.IsAggregated ? b.End : (DateOnly?)null;
-            double? primary;
-            double? secondary;
-            if (useTurns)
-            {
-                primary = b.TurnCount;
-                secondary = null;
-            }
-            else if (hasSplitTokens)
-            {
-                // Keep split series strictly honest: never backfill TotalTokens into Input or coerce missing sides to 0.
-                primary = b.HasAnyRecord ? (b.InputTokens is { } iv ? Math.Max(0L, iv) : null) : 0d;
-                secondary = b.HasAnyRecord ? (b.OutputTokens is { } ov ? Math.Max(0L, ov) : null) : 0d;
-            }
-            else
-            {
-                primary = b.HasAnyRecord ? (b.TotalTokens is { } tv ? Math.Max(0L, tv) : null) : 0d;
-                secondary = null;
-            }
-
-            var splitSummary = FormatSplitSummaryLines(b, rangeTooltip);
-            var tip = Loc.F("Usage.0180", splitSummary, b.TurnCount, b.RunCount);
-            var rich = useTurns
-                ? BuildActivityRichTooltip(b, showRuns: false, rangeTooltip)
-                : BuildSplitRichTooltip(b, rangeTooltip);
-
-            points.Add(new UsageTrendPoint(
-                b.Start,
-                primary,
-                secondary,
-                b.TurnCount,
-                b.RunCount,
-                b.HasPartial,
-                IsKeyInBucket(selectedDrilldownKey, b.Start, endOpt),
-                tip,
-                endOpt,
-                rich));
-
-            var sparkTitle = b.IsAggregated
-                ? $"{b.Start:yyyy-MM-dd} ~ {b.End:yyyy-MM-dd}"
-                : $"{b.Start:yyyy-MM-dd}";
-            var sparkBadge = b.IsAggregated ? Loc.T("Usage.0181") : null;
-            var tokVal = b.TotalTokens ?? double.NaN;
-            tokSpark.Add(tokVal);
-            turnSpark.Add(b.TurnCount);
-            runSpark.Add(b.RunCount);
-
-            var tokText = FormatTooltipToken(b.TotalTokens, b.HasMissingTotal);
-            var tokDetail = b.HasAnyRecord && b.TotalTokens is { } tv3 ? tv3.ToString("N0", CultureInfo.InvariantCulture) : null;
-            tokSparkPts.Add(new UsageSparklinePoint(
-                tokVal,
-                new ChartTooltipModel(
-                    sparkTitle,
-                    sparkBadge,
-                    [new ChartTooltipEntry(Loc.T("Usage.0056"), tokText, ChartSwatchRole.Input, tokDetail, IsMuted: b.HasAnyRecord && b.TotalTokens is null, IsEmphasized: true)])));
-
-            turnSparkPts.Add(new UsageSparklinePoint(
-                b.TurnCount,
-                new ChartTooltipModel(
-                    sparkTitle,
-                    sparkBadge,
-                    [new ChartTooltipEntry(Loc.T("Usage.0182"), b.TurnCount.ToString("N0", CultureInfo.InvariantCulture), ChartSwatchRole.AccentStrong, Loc.T("Usage.0100"), IsEmphasized: true)])));
-
-            runSparkPts.Add(new UsageSparklinePoint(
-                b.RunCount,
-                new ChartTooltipModel(
-                    sparkTitle,
-                    sparkBadge,
-                    [new ChartTooltipEntry(Loc.T("Usage.0183"), b.RunCount.ToString("N0", CultureInfo.InvariantCulture), ChartSwatchRole.Accent, Loc.T("Usage.0150"), IsEmphasized: true)])));
-        }
-
-        TrendPoints = points;
-        var hasTokSpark = points.Count >= 2 && tokSpark.Any(v => v > 0);
-        var hasTurnSpark = points.Count >= 2 && turnSpark.Any(v => v > 0);
-        var hasRunSpark = points.Count >= 2 && runSpark.Any(v => v > 0);
-        TokenSparkline = hasTokSpark ? tokSpark : [];
-        TurnSparkline = hasTurnSpark ? turnSpark : [];
-        RunSparkline = hasRunSpark ? runSpark : [];
-        TokenSparklinePoints = hasTokSpark ? tokSparkPts : [];
-        TurnSparklinePoints = hasTurnSpark ? turnSparkPts : [];
-        RunSparklinePoints = hasRunSpark ? runSparkPts : [];
+        currentView = view;
+        heatmapWeeks = null;
+        DateUnknownCell = view?.ByDay.FirstOrDefault(day => day.DateUnknown) is { } unknown
+            ? new UsageHeatmapCell(null, true, unknown) : null;
+        OnPropertyChanged(nameof(HeatmapWeeks));
+        OnPropertyChanged(nameof(DateUnknownCell));
+        ResetTrendSeries();
     }
 
-    private void BuildDonutTooltips(UsageDashboardView v)
+    private void ResetTrendSeries()
     {
-        var hasCompleteSplit = SummaryHasSplit && !IsIncomplete(v.InputTokens) && !IsIncomplete(v.OutputTokens);
-        var zero = IsExplicitZeroUsage(v);
-        var badge = zero ? Loc.T("Usage.0108") : v.Completeness == "partial" ? Loc.T("Usage.0106") : v.Completeness == "complete" ? Loc.T("Usage.0110") : Loc.T("Usage.0109");
-
-        var inText = FormatTooltipToken(v.InputTokens.Value, IsIncomplete(v.InputTokens), zero);
-        var inExact = v.InputTokens.Value is { } iv2 ? iv2.ToString("N0", CultureInfo.InvariantCulture) : null;
-        var outText = FormatTooltipToken(v.OutputTokens.Value, IsIncomplete(v.OutputTokens), zero);
-        var outExact = v.OutputTokens.Value is { } ov2 ? ov2.ToString("N0", CultureInfo.InvariantCulture) : null;
-        var totText = FormatTooltipToken(v.TotalTokens.Value, IsIncomplete(v.TotalTokens), zero);
-        var totExact = v.TotalTokens.Value is { } tv2 ? tv2.ToString("N0", CultureInfo.InvariantCulture) : null;
-
-        var inPct = hasCompleteSplit ? SummaryInputPercentText : null;
-        var outPct = hasCompleteSplit ? SummaryOutputPercentText : null;
-
-        DonutInputTooltip = new ChartTooltipModel(
-            Loc.T("Usage.0008"),
-            inPct ?? badge,
-            [
-                new ChartTooltipEntry(Loc.T("Usage.0002"), inText, ChartSwatchRole.Input, inExact, IsMuted: v.InputTokens.Value is null, IsEmphasized: true),
-                new ChartTooltipEntry(Loc.T("Usage.0003"), outText, ChartSwatchRole.Output, outPct, IsMuted: v.OutputTokens.Value is null),
-                new ChartTooltipEntry(Loc.T("Usage.0006"), totText, ChartSwatchRole.Neutral, totExact, IsMuted: v.TotalTokens.Value is null)
-            ],
-            SummaryInputTokens.TooltipText);
-
-        DonutOutputTooltip = new ChartTooltipModel(
-            Loc.T("Usage.0009"),
-            outPct ?? badge,
-            [
-                new ChartTooltipEntry(Loc.T("Usage.0003"), outText, ChartSwatchRole.Output, outExact, IsMuted: v.OutputTokens.Value is null, IsEmphasized: true),
-                new ChartTooltipEntry(Loc.T("Usage.0002"), inText, ChartSwatchRole.Input, inPct, IsMuted: v.InputTokens.Value is null),
-                new ChartTooltipEntry(Loc.T("Usage.0006"), totText, ChartSwatchRole.Neutral, totExact, IsMuted: v.TotalTokens.Value is null)
-            ],
-            SummaryOutputTokens.TooltipText);
-
-        DonutSummaryTooltip = new ChartTooltipModel(
-            Loc.T("Usage.0007"),
-            badge,
-            [
-                new ChartTooltipEntry(Loc.T("Usage.0002"), inText, ChartSwatchRole.Input, inPct ?? inExact, IsMuted: v.InputTokens.Value is null),
-                new ChartTooltipEntry(Loc.T("Usage.0003"), outText, ChartSwatchRole.Output, outPct ?? outExact, IsMuted: v.OutputTokens.Value is null),
-                new ChartTooltipEntry(Loc.T("Usage.0006"), totText, ChartSwatchRole.Neutral, totExact, IsMuted: v.TotalTokens.Value is null, IsEmphasized: true)
-            ],
-            hasCompleteSplit ? Loc.F("Usage.0184", SummaryInputTokens.ExactText, SummaryOutputTokens.ExactText) : null,
-            IsWarningBadge: v.Completeness == "partial");
+        trendPoints = null;
+        OnPropertyChanged(nameof(TrendPoints));
+        OnPropertyChanged(nameof(TrendShowSplitSeries));
+        OnPropertyChanged(nameof(IsTrendAggregatedByWeek));
+        OnPropertyChanged(nameof(ChartRangeTooltip));
     }
 
-    private ChartTooltipModel BuildSplitRichTooltip(ChartTimeBucket b, string rangeTooltip)
+    private static (DateOnly Start, DateOnly End, int Days) TrendRange(UsageDashboardView view)
     {
-        var title = b.IsAggregated
-            ? $"{b.Start:yyyy-MM-dd} ~ {b.End:yyyy-MM-dd}"
-            : $"{b.Start:yyyy-MM-dd}";
-        var unsplit = b.HasAnyRecord && b.InputTokens is null && b.OutputTokens is null && b.TotalTokens is > 0;
-        var unknown = b.HasAnyRecord && b.InputTokens is null && b.OutputTokens is null && b.TotalTokens is null;
-        var badge = b.IsAggregated
-            ? Loc.T("Usage.0185")
-            : !b.HasAnyRecord
-                ? Loc.T("Usage.0135")
-                : b.IsExplicitZero
-                    ? Loc.T("Usage.0108")
-                    : unsplit
-                        ? Loc.T("Usage.0186")
-                        : unknown ? Loc.T("Update.0057") : b.HasPartial ? Loc.T("Usage.0106") : Loc.T("Usage.0177");
-
-        var entries = new List<ChartTooltipEntry>();
-        var converted = b.HasAnyRecord && (b.Costs.Count > 0 || b.IsExplicitZero)
-            ? ExchangeRateConverter.ConvertCosts(b.Costs, b.IsExplicitZero, b.HasPartial ? "partial" : "complete", SelectedDisplayCurrency, ExchangeRateSnapshot)
-            : null;
-        if (!b.HasAnyRecord)
-        {
-            entries.Add(new ChartTooltipEntry(Loc.T("Usage.0002"), "0", ChartSwatchRole.Input, IsMuted: true));
-            entries.Add(new ChartTooltipEntry(Loc.T("Usage.0003"), "0", ChartSwatchRole.Output, IsMuted: true));
-            entries.Add(new ChartTooltipEntry(Loc.T("Usage.0006"), Loc.T("Usage.0135"), ChartSwatchRole.Neutral, IsMuted: true));
-        }
-        else
-        {
-            AppendTokenEntries(entries, b.InputTokens, b.OutputTokens, b.TotalTokens,
-                b.HasMissingInput, b.HasMissingOutput, b.HasMissingTotal, b.IsExplicitZero);
-            entries.Add(new ChartTooltipEntry(Loc.T("Usage.0149"), $"{b.TurnCount:N0} / {b.RunCount:N0}", ChartSwatchRole.AccentStrong, Loc.T("Usage.0150")));
-            if (converted is { } conv)
-                entries.Add(new ChartTooltipEntry(Loc.F("Usage.0057", SelectedDisplayCurrency), FormatBarCostLine(conv), ChartSwatchRole.Cost, IsMuted: conv.Amount is null && !b.IsExplicitZero));
-        }
-
-        var footerParts = new List<string>();
-        if (b.IsAggregated) footerParts.Add(rangeTooltip);
-        if (unsplit) footerParts.Add(Loc.T("Usage.0187"));
-        if (converted is { } cost && BuildCostFooter(b.Costs, cost) is { } cf) footerParts.Add(cf);
-        if (footerParts.Count == 0 && b.HasAnyRecord)
-            footerParts.Add(Loc.T("Usage.0152"));
-
-        return new ChartTooltipModel(title, badge, entries, footerParts.Count > 0 ? string.Join(Environment.NewLine, footerParts) : null, IsWarningBadge: b.HasPartial || unsplit);
+        if (!view.ByDay.Any(day => !day.DateUnknown && day.Date.HasValue)) return default;
+        var (start, end) = ActivityRange(view);
+        return (start, end, end.DayNumber - start.DayNumber + 1);
     }
 
-    private ChartTooltipModel BuildActivityRichTooltip(ChartTimeBucket b, bool showRuns, string rangeTooltip)
+    private IReadOnlyList<UsageTrendPoint> BuildTrendSeries()
     {
-        var title = b.IsAggregated
-            ? $"{b.Start:yyyy-MM-dd} ~ {b.End:yyyy-MM-dd}"
-            : $"{b.Start:yyyy-MM-dd}";
-        var badge = b.IsAggregated ? Loc.T("Usage.0185") : !b.HasAnyRecord ? Loc.T("Usage.0135") : b.HasPartial ? Loc.T("Usage.0106") : (showRuns ? Loc.T("Usage.0188") : Loc.T("Usage.0100"));
-
-        var entries = new List<ChartTooltipEntry>
+        if (currentView is not { } view) return [];
+        var (start, end, days) = TrendRange(view);
+        if (days == 0) return [];
+        var dated = view.ByDay.Where(day => !day.DateUnknown && day.Date.HasValue).ToDictionary(day => day.Date!.Value);
+        var weekly = days > MaxDailyChartDays;
+        var split = TrendShowSplitSeries;
+        var points = new List<UsageTrendPoint>();
+        for (var first = start.DayNumber; first <= end.DayNumber;)
         {
-            new(Loc.T("Usage.0182"), b.TurnCount.ToString("N0", CultureInfo.InvariantCulture), showRuns ? ChartSwatchRole.Neutral : ChartSwatchRole.AccentStrong,
-                Loc.T("Usage.0100"), IsMuted: b.TurnCount == 0 && !b.HasAnyRecord, IsEmphasized: !showRuns),
-            new(Loc.T("Usage.0183"), b.RunCount.ToString("N0", CultureInfo.InvariantCulture), showRuns ? ChartSwatchRole.AccentStrong : ChartSwatchRole.Neutral,
-                Loc.T("Usage.0150"), IsMuted: b.RunCount == 0 && !b.HasAnyRecord, IsEmphasized: showRuns)
-        };
-        if (b.HasAnyRecord)
-        {
-            var totText = FormatTooltipToken(b.TotalTokens, b.HasMissingTotal);
-            var totDetail = b.TotalTokens is { } tv2 ? tv2.ToString("N0", CultureInfo.InvariantCulture) : null;
-            entries.Add(new(Loc.T("Usage.0056"), totText, ChartSwatchRole.Input, totDetail, IsMuted: b.TotalTokens is null));
+            // Day zero is Monday. Clip the first and last week to the requested range.
+            var last = weekly ? Math.Min(end.DayNumber, first + 6 - first % 7) : first;
+            long turns = 0, runs = 0;
+            long? input = null, output = null, total = null;
+            var empty = true;
+            for (var i = first; i <= last; i++)
+            {
+                if (!dated.TryGetValue(DateOnly.FromDayNumber(i), out var day)) continue;
+                empty = false;
+                turns += day.TurnCount;
+                runs += day.RunCount;
+                if (day.InputTokens.Value is { } iv) input = (input ?? 0) + iv;
+                if (day.OutputTokens.Value is { } ov) output = (output ?? 0) + ov;
+                if (day.TotalTokens.Value is { } tv) total = (total ?? 0) + tv;
+            }
+            // Empty intervals have zero usage. A reported total with no split has unknown sides.
+            long? Value(long? value) => empty ? 0 : value is { } n ? Math.Max(0, n) : null;
+            points.Add(new UsageTrendPoint(DateOnly.FromDayNumber(first), weekly ? DateOnly.FromDayNumber(last) : null,
+                IsMetricTurns ? turns : Value(split ? input : total), split ? Value(output) : null, Value(total), turns, runs));
+            first = last + 1;
         }
-
-        var footer = b.IsAggregated ? rangeTooltip : b.HasAnyRecord ? Loc.T("Usage.0152") : Loc.T("Usage.0189");
-        return new ChartTooltipModel(title, badge, entries, footer, IsWarningBadge: b.HasPartial);
+        return points;
     }
 
     private ChartTooltipModel BuildRankingRichTooltip(
@@ -4103,22 +3268,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
     private static bool IsExplicitZeroUsage(UsageDashboardTotals totals) =>
         totals.TotalTokens.Value == 0 && totals.Completeness == "complete" && totals.CostByCurrency.Count == 0;
-
-    private static string FormatCostInline(IReadOnlyList<UsageDashboardCostSummary> costs, bool explicitZero, string completeness)
-    {
-        if (costs.Count == 0)
-            return explicitZero ? Loc.T("Usage.0108") : Loc.T("Usage.0256");
-        var formatted = string.Join(" · ", costs.OrderBy(c => c.Currency, StringComparer.Ordinal)
-            .Select(c => ReceiverCostText.CostValue(c.Currency, c.Amount)));
-        return completeness == "partial" ? Loc.F("Usage.0134", formatted) : formatted;
-    }
-
-    private static string FormatLifetimeInline(IReadOnlyList<UsageDashboardCostSummary> costs)
-    {
-        if (costs.Count == 0) return Loc.T("Update.0057");
-        return string.Join(" · ", costs.OrderBy(c => c.Currency, StringComparer.Ordinal)
-            .Select(c => ReceiverCostText.CostValue(c.Currency, c.Amount)));
-    }
 
     private static string? BuildStatusTag(
         string completeness,

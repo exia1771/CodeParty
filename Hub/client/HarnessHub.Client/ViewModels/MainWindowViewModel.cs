@@ -2487,16 +2487,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         if (error is null) DetailMember = null;
     }
 
-    /// <summary>Brings friends in and lets their connectors see the group (membership and access are separate on the service).</summary>
-    private async Task GrantAccessAsync(Guid projectId, IEnumerable<Guid> agentIds, string key)
-    {
-        foreach (var agentId in agentIds)
-        {
-            await gateway.AdminAsync(admin => admin.SetAgentProjectAccessAsync(projectId, agentId,
-                new SetAgentProjectAccessCommand { Granted = true }, new CommandOptions { IdempotencyKey = $"grant-{key}-{agentId:N}" }));
-        }
-    }
-
     // A null host denotes the group editor. Capture the opener before loading choices asynchronously.
     internal event Action<IChatHost?>? InviteRequested;
 

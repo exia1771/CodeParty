@@ -3056,18 +3056,14 @@ public sealed partial class ProjectConnection : IDisposable
 
         lastSnapshot = snapshot;
         lastSnapshotReadOrder = snapshotReadOrder;
-        group.SetOverviewScopes(ScopesOf(snapshot, current));
+        if (group.OverviewScopes is not [{ IsWholeGroup: true }])
+            group.SetOverviewScopes([OverviewScope.WholeGroup]);
         ApplyShownSessionActivity(scoped);
 
-        _ = LoadRunTotalsAsync(snapshot.ActiveRuns.Select(run => run.RunId).ToList());
+        // A transition to idle must still clear totals, including a read already in flight.
+        if (snapshot.ActiveRuns.Count != 0 || totalsRunning || runTotals.Count != 0)
+            _ = LoadRunTotalsAsync(snapshot.ActiveRuns.Select(run => run.RunId).ToArray());
     }
-
-    /// <summary>
-    /// 2026-11-05: 全景 always totals the whole group (a direct chat is its one friend); one friend's numbers live in the
-    /// dock avatar's hover card instead of a scope picker, so no friend scopes are offered.
-    /// </summary>
-    private static List<OverviewScope> ScopesOf(ProjectSnapshotView snapshot, IReadOnlyList<MemberViewModel> current) =>
-        [OverviewScope.WholeGroup];
 
     /// <summary>Rebuild directly from current member snapshots; switching a friend never starts an old-ledger query.</summary>
     private void ShowOverview()

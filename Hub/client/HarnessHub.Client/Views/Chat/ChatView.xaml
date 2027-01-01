@@ -15,8 +15,6 @@
              x:Name="Root">
     <UserControl.Resources>
         <chatViews:NarrowRowConverter x:Key="NarrowComposer" />
-        <views:HalfCornerRadiusConverter x:Key="HalfCornerRadius" />
-
         <!-- 轨迹卷帘梯形把手主开关：点击开合、向下拖开 / 向上拖关 -->
         <Style x:Key="TraceShadeHandleToggle" TargetType="ToggleButton">
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
@@ -227,63 +225,6 @@
             <MenuItem Header="{loc:T Chat.0064}" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}" />
         </ContextMenu>
 
-        <!-- 会话胶囊共用边框，每段各自响应悬停、按下和聚焦。最右段保留外侧圆角。 -->
-        <Style x:Key="BranchPillButton" TargetType="ButtonBase">
-            <Setter Property="Tag"><Setter.Value><CornerRadius>14</CornerRadius></Setter.Value></Setter>
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-            <Setter Property="Height" Value="28" />
-            <Setter Property="MinWidth" Value="34" />
-            <Setter Property="Padding" Value="10,0,10,0" />
-            <Setter Property="HorizontalContentAlignment" Value="Left" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-            <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ButtonBase">
-                        <Grid>
-                            <Border x:Name="Face" CornerRadius="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Background="{TemplateBinding Background}" />
-                            <Border x:Name="Fill" CornerRadius="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Background="{DynamicResource Brush.Hover}" Opacity="0" />
-                            <Border x:Name="Edge" CornerRadius="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" BorderThickness="{TemplateBinding BorderThickness}"
-                                    BorderBrush="{TemplateBinding BorderBrush}" />
-                            <ContentPresenter x:Name="PillContent" Margin="{TemplateBinding Padding}"
-                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" />
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Fill" Property="Opacity" Value="1" />
-                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="PillContent" Property="Opacity" Value="0.55" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <!-- 胶囊左半：状态点 + 分支名，点击打开会话分支窗口 -->
-        <Style x:Key="BranchPillMainButton" TargetType="Button" BasedOn="{StaticResource BranchPillButton}">
-            <!-- 2026-11-10 一期：分支列表与菜单迁到左侧分支树，这里只是一枚完整圆角的状态标签（不再可点） -->
-            <Setter Property="Tag"><Setter.Value><CornerRadius>14</CornerRadius></Setter.Value></Setter>
-            <Setter Property="Padding" Value="10,0,10,0" />
-        </Style>
-
-        <!-- 下拉箭头收住胶囊右端。 -->
-        <Style x:Key="BranchPillArrowButton" TargetType="Button" BasedOn="{StaticResource BranchPillButton}">
-            <Setter Property="Tag"><Setter.Value><CornerRadius>0,14,14,0</CornerRadius></Setter.Value></Setter>
-            <Setter Property="BorderThickness" Value="0,1,1,1" />
-            <Setter Property="MinWidth" Value="28" />
-            <Setter Property="Padding" Value="8,0,10,0" />
-        </Style>
-
         <!-- 输入区广播开关：紧凑 30×30 圆角方钮，开=强调色浅底+描边，关=透明静音态 -->
         <Style x:Key="ComposerBroadcastToggle" TargetType="ToggleButton">
             <Setter Property="Width" Value="30" />
@@ -313,59 +254,6 @@
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Icon" Property="Opacity" Value="0.32" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <Style x:Key="BranchNotifyButtonStyle" TargetType="ToggleButton" BasedOn="{StaticResource BranchPillButton}">
-            <Setter Property="Tag"><Setter.Value><CornerRadius>0</CornerRadius></Setter.Value></Setter>
-            <Setter Property="BorderThickness" Value="0,1,1,1" />
-            <Setter Property="MinWidth" Value="30" />
-            <Setter Property="Padding" Value="0" />
-            <Setter Property="HorizontalContentAlignment" Value="Center" />
-            <Style.Triggers>
-                <Trigger Property="IsChecked" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                    <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-                </Trigger>
-            </Style.Triggers>
-        </Style>
-
-        <!-- 标题行的“启动会话”与同类小操作：强调色浅底 + 强调色细边的 26 px 胶囊；不可用时退成下沉底 + 浅字（原因在悬停说明 / 读屏帮助里）。 -->
-        <Style x:Key="ActivatePillButton" TargetType="Button">
-            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-            <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-            <Setter Property="BorderBrush" Value="Transparent" />
-            <Setter Property="FontSize" Value="12" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="Height" Value="26" />
-            <Setter Property="Padding" Value="11,0,12,0" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-            <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Grid>
-                            <Border x:Name="Face" CornerRadius="13" Background="{TemplateBinding Background}" />
-                            <Border x:Name="Fill" CornerRadius="13" Background="{DynamicResource Brush.Hover}" Opacity="0" />
-                            <Border x:Name="Edge" CornerRadius="13" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}" />
-                            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Fill" Property="Opacity" Value="1" />
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
-                                <Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-                                <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -911,7 +799,6 @@
              卡片外：发起人头像 + 名字 + 时间，与普通消息的标题行对齐；
              卡片：ChatCardFrame（卡片底 + 外框 + 柔和阴影）→ 顶部可点的着色标题条（种类、标题、状态，右侧折叠箭头）→ 可收起的正文。
              着色标题条是卡片分区底色：需要你决定 = 强调 / 警示浅底，已处理 = 中性浅底；状态本身仍是图标 + 彩色文字，不加胶囊。 -->
-        <CornerRadius x:Key="CardHeaderOpen">13,13,0,0</CornerRadius>
         <CornerRadius x:Key="CardHeaderClosed">13</CornerRadius>
 
         <!-- Harness 发来的提问 / 审批 / 验收：在卡片上答复；状态与回传以服务端为准。
@@ -1602,25 +1489,6 @@
                                 <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <!-- 药丸头像段（2026-11-10 Exia：“上下文区域鼠标移动上去时不用加背景圆，变大了之后反而不好看”）：
-             悬停 / 按下不画底色圆，只保留键盘焦点圈；点击仍打开运行卡，悬停仍显示上下文构成 -->
-        <Style x:Key="PillAvatarSegment" TargetType="Button">
-            <Setter Property="Cursor" Value="Hand" />
-            <!-- 2026-11-10 Exia：“这个部分不用考虑键盘，直接删掉”：头像不参与 Tab，也不画任何焦点圈 -->
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
-            <Setter Property="Focusable" Value="False" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Grid Background="Transparent">
-                            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Grid>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -2702,13 +2570,20 @@
                                             <TextBlock Text="{loc:T Chat.0433}" FontSize="12" FontWeight="Medium" Margin="5,0,0,0" VerticalAlignment="Center" />
                                         </StackPanel>
                                     </Button>
-                                    <StackPanel Orientation="Horizontal" Visibility="{Binding SelectedGroup.IsNewConversation, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}">
-                                    <Button x:Name="SessionPermissionsButton" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="0,0,4,0"
-                                            Click="OnOpenSessionPermissions" ToolTip="{loc:T Settings.0243}" AutomationProperties.Name="{loc:T Settings.0243}"
-                                            Visibility="{Binding SelectedGroup.Branches.IsSupported, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                    <Button x:Name="SessionPermissionsButton" Width="30" Height="30" Margin="0,0,4,0"
+                                            Click="OnOpenSessionPermissions" ToolTip="{loc:T Settings.0243}" AutomationProperties.Name="{loc:T Settings.0243}">
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
+                                                <Setter Property="Visibility" Value="{Binding SelectedGroup.Branches.IsSupported, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding SelectedGroup.IsNewConversation}" Value="True">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
                                         <controls:HubIcon Kind="Shield" Width="16" Height="16" />
                                     </Button>
-                                    </StackPanel>
                                     <Button x:Name="AttachFileButton" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="0,0,4,0"
                                             Click="OnAttachFileClick" IsEnabled="{Binding SelectedGroup.CanEditComposer, FallbackValue=False}"
                                             ToolTip="{loc:T Chat.Composer.AttachFile}" AutomationProperties.Name="{loc:T Chat.Composer.AttachFile}">

@@ -61,15 +61,6 @@
         <Setter Property="Margin" Value="0,6,0,0" />
     </Style>
 
-    <Style x:Key="Secondary.MetricValue" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="{DynamicResource Font.MenuDisplay}" />
-        <Setter Property="FontSize" Value="{DynamicResource Size.MenuMetric}" />
-        <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-        <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
-        <Setter Property="TextWrapping" Value="Wrap" />
-    </Style>
-
     <!-- ==================== 窗口结构与平面分区 ==================== -->
 
     <!-- 次级窗口不透明阅读底面（白底为主，与主聊天阅读区一致，不依赖桌面壁纸或玻璃透视） -->
@@ -273,39 +264,6 @@
                 <Setter Property="FontWeight" Value="SemiBold" />
             </Trigger>
         </Style.Triggers>
-    </Style>
-
-    <!-- 二级导航（2026-11-26 Decision API）：分组标题按钮（点击进入第一个子页，Tag=True 表示当前在组内）与缩进子项 -->
-    <Style x:Key="Secondary.NavGroupButton" TargetType="Button">
-        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-        <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
-        <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
-        <Setter Property="FontWeight" Value="Normal" />
-        <Setter Property="Padding" Value="10,7" />
-        <Setter Property="Margin" Value="0,0,0,2" />
-        <Setter Property="Cursor" Value="Hand" />
-        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-        <Setter Property="FocusVisualStyle" Value="{DynamicResource FocusRing}" />
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="Button">
-                    <Grid>
-                        <Border x:Name="Frame" CornerRadius="8" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" />
-                        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Stretch" VerticalAlignment="Center" />
-                    </Grid>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Frame" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                        </Trigger>
-                        <Trigger Property="Tag" Value="True">
-                            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                            <Setter Property="FontWeight" Value="Medium" />
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
     </Style>
 
     <Style x:Key="Secondary.NavSubItem" TargetType="RadioButton" BasedOn="{StaticResource Secondary.NavItem}">
@@ -841,65 +799,6 @@
                             <Setter Property="Opacity" Value="0.55" />
                         </Trigger>
                     </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-
-    <!-- 通用分段切换项样式（通过 ContentPresenter 显示，由调用端决定 DisplayMemberPath / ItemTemplate / UIA 名称） -->
-    <Style x:Key="Secondary.SegmentedListItem" TargetType="ListBoxItem">
-        <Setter Property="Cursor" Value="Hand" />
-        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-        <Setter Property="FontSize" Value="{DynamicResource Size.MenuCaption}" />
-        <Setter Property="Padding" Value="11,5" />
-        <Setter Property="FocusVisualStyle" Value="{DynamicResource FocusRing}" />
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="ListBoxItem">
-                    <Border x:Name="Pill" CornerRadius="5" Padding="{TemplateBinding Padding}" Background="Transparent"
-                            BorderBrush="Transparent" BorderThickness="1">
-                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
-                                          TextElement.Foreground="{TemplateBinding Foreground}"
-                                          TextElement.FontSize="{TemplateBinding FontSize}"
-                                          TextElement.FontWeight="{TemplateBinding FontWeight}" />
-                    </Border>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                        </Trigger>
-                        <Trigger Property="IsSelected" Value="True">
-                            <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-                            <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
-                            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                            <Setter Property="FontWeight" Value="SemiBold" />
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-
-    <!-- 通用分段切换列表（对齐 UsageDashboardWindow 的 NavSegmentGroup） -->
-    <Style x:Key="Secondary.SegmentedList" TargetType="ListBox">
-        <Setter Property="Background" Value="Transparent" />
-        <Setter Property="BorderThickness" Value="0" />
-        <Setter Property="Margin" Value="0,0,0,10" />
-        <Setter Property="ItemContainerStyle" Value="{DynamicResource Secondary.SegmentedListItem}" />
-        <Setter Property="ItemsPanel">
-            <Setter.Value>
-                <ItemsPanelTemplate>
-                    <WrapPanel />
-                </ItemsPanelTemplate>
-            </Setter.Value>
-        </Setter>
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="ListBox">
-                    <Border CornerRadius="7" Background="{DynamicResource Brush.Surface.Sunken}"
-                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
-                            Padding="2" HorizontalAlignment="Left">
-                        <ItemsPresenter />
-                    </Border>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>

@@ -16,56 +16,6 @@
     <views:VisibleWhenConverter x:Key="HoverCard.VisibleWhen" />
     <views:VisibleWhenConverter x:Key="HoverCard.CollapsedWhen" Invert="True" />
 
-    <!-- 共享卡片里的数值：缺失时显示“—”并转成次要色，未知永远不会看起来像 0。Tag 由每一行绑定到对应的 IsMissing。 -->
-    <Style x:Key="RuntimeCard.Value" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="{DynamicResource Size.MenuSub}" />
-        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-        <Setter Property="TextWrapping" Value="Wrap" />
-        <Setter Property="VerticalAlignment" Value="Center" />
-        <Style.Triggers>
-            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-                <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
-            </DataTrigger>
-        </Style.Triggers>
-    </Style>
-
-    <Style x:Key="RuntimeCard.BadgeText" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="{DynamicResource Size.MenuTiny}" />
-        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-        <Setter Property="TextWrapping" Value="NoWrap" />
-        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
-        <Setter Property="MaxWidth" Value="110" />
-        <Style.Triggers>
-            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-                <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
-            </DataTrigger>
-        </Style.Triggers>
-    </Style>
-
-    <Style x:Key="RuntimeCard.Metric" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="{DynamicResource Size.MenuKpiLarge}" />
-        <Setter Property="FontWeight" Value="Bold" />
-        <Setter Property="FontFamily" Value="{DynamicResource Font.MenuDisplay}" />
-        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-        <Setter Property="TextWrapping" Value="NoWrap" />
-        <Style.Triggers>
-            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-                <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
-            </DataTrigger>
-        </Style.Triggers>
-    </Style>
-
-    <Style x:Key="RuntimeCard.Footer" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="{DynamicResource Size.MenuSmall}" />
-        <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
-        <Setter Property="TextWrapping" Value="Wrap" />
-        <Style.Triggers>
-            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-                <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-            </DataTrigger>
-        </Style.Triggers>
-    </Style>
-
     <!-- 外壳：ToolTip 用 Template="{StaticResource HoverCardTemplate}"，并设 HasDropShadow=False / 透明底 / 无边框 -->
     <ControlTemplate x:Key="HoverCardTemplate" TargetType="ToolTip">
         <controls:LiquidBorder Margin="12" CornerRadius="16" Padding="14,12" MaxWidth="320" Background="{DynamicResource Brush.Tip}"

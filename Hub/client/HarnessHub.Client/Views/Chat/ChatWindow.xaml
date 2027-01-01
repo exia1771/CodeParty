@@ -26,43 +26,6 @@
         TextOptions.TextFormattingMode="Ideal">
     <Window.Resources>
         <Style TargetType="ScrollViewer" BasedOn="{StaticResource AutoHideScrollViewer}" />
-        <Style x:Key="SideResizeStrip" TargetType="Border">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="False" />
-            <Setter Property="Visibility" Value="Collapsed" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Normal">
-                    <Setter Property="Visibility" Value="Visible" />
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
-        <!-- 与主窗口相同的分隔条：1 px 细线，悬停 / 拖动时显出强调色把手；可键盘聚焦 -->
-        <Style x:Key="PaneSplitter" TargetType="GridSplitter">
-            <Setter Property="Width" Value="6" />
-            <Setter Property="HorizontalAlignment" Value="Center" />
-            <Setter Property="Margin" Value="-3,0" />
-            <Setter Property="ResizeBehavior" Value="PreviousAndNext" />
-            <Setter Property="ResizeDirection" Value="Columns" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Focusable" Value="True" />
-            <Setter Property="Cursor" Value="SizeWE" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="GridSplitter">
-                        <Grid Background="Transparent">
-                            <Border Width="1" Background="{DynamicResource Brush.Border}" />
-                            <Border x:Name="Grip" Width="3" Height="32" CornerRadius="1" Background="{DynamicResource Brush.Accent}" Opacity="0" />
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Opacity" Value="1" /></Trigger>
-                            <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Opacity" Value="1" /></Trigger>
-                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Cursor" Value="Arrow" /></Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
     </Window.Resources>
 
     <!-- 与主窗口相同：保留 SingleBorderWindow（系统的最小化 / 最大化过渡动画），WindowChrome 去掉标题栏，只留边缘缩放 -->

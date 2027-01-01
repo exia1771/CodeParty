@@ -377,34 +377,21 @@ internal static partial class UsageDashboardChecks
             Assert(vm.SummaryHasSplit && !vm.HasCompleteSplitPercent && vm.SummaryInputPercentText == "—" && vm.SummaryOutputPercentText == "—",
                 "partial split must keep honest '—' percentages while hiding standalone dash labels in UI");
 
-            var unsplitDate = hub.HighlightDay.AddDays(-9);
-            var stackedUnsplit = vm.DailyStackedColumns.Single(p => p.Date == unsplitDate);
-            Assert(stackedUnsplit.PrimaryValue is null && stackedUnsplit.SecondaryValue is null && stackedUnsplit.HasUnattributedTotal,
+            var unsplit = vm.TrendPoints.Single(p => p.Date == hub.HighlightDay.AddDays(-9));
+            Assert(unsplit is { PrimaryValue: null, SecondaryValue: null, TotalTokens: 40_000 },
                 "unsplit total day must not be attributed to Input/Output");
-            var oneSideDate = hub.HighlightDay.AddDays(-8);
-            var stackedOneSide = vm.DailyStackedColumns.Single(p => p.Date == oneSideDate);
-            Assert(stackedOneSide.PrimaryValue == 11_000d && stackedOneSide.SecondaryValue is null,
-                "single-side missing stacked point coerced missing Output to 0");
+            var oneSide = vm.TrendPoints.Single(p => p.Date == hub.HighlightDay.AddDays(-8));
+            Assert(oneSide is { PrimaryValue: 11_000, SecondaryValue: null },
+                "single-side missing trend point coerced missing Output to 0");
 
-            vm.IsDailyMetricRuns = true;
-            Drain();
-            Assert(vm.DailyActivityChartTitle == "每日运行"
-                && vm.DailyActivityColumns.First(p => p.Date == hub.HighlightDay).PrimaryValue == 10,
-                "daily vertical column chart did not switch to daily RunCount");
-            vm.IsDailyMetricTurns = true;
-            Drain();
-
-            // Clicking a trend / column point drills down to local single-day detail cleanly.
-            var peakPoint = vm.TrendPoints.First(p => p.Date == hub.HighlightDay);
+            var tokenPoints = vm.TrendPoints;
+            var peakPoint = tokenPoints.Single(p => p.Date == hub.HighlightDay);
+            Assert(peakPoint.RunCount == 10, "daily trend lost the run count");
             vm.SelectTrendPointCommand.Execute(peakPoint);
             Drain();
+            Assert(ReferenceEquals(tokenPoints, vm.TrendPoints), "day selection rebuilt the entire trend series");
             Assert(vm.SelectedDetail is { ScopeBadge: "单日明细" } && vm.SelectedDetail.Title.StartsWith(hub.HighlightDay.ToString("yyyy-MM-dd"), StringComparison.Ordinal),
-                "trend chart click did not drill down to selected local day");
-            var peakCol = vm.DailyStackedColumns.First(p => p.Date == hub.HighlightDay);
-            vm.SelectColumnPointCommand.Execute(peakCol);
-            Drain();
-            Assert(vm.SelectedDetail is { ScopeBadge: "单日明细" } && vm.SelectedDetail.Title.StartsWith(hub.HighlightDay.ToString("yyyy-MM-dd"), StringComparison.Ordinal),
-                "daily column click did not drill down to selected local day");
+                "trend point did not drill down to selected local day");
 
             var rowA = vm.TableRows.Single(r => r.Name == "小岚");
             var rowZero = vm.TableRows.Single(r => r.Name == "阿澈");
@@ -471,9 +458,13 @@ internal static partial class UsageDashboardChecks
             vm.IsOverviewTab = true;
             Drain();
 
-            // Heatmap metric toggle (Token <-> Turns) on Overview + day drill-down.
+            // The selected metric only changes the trend values, not the set of calendar days.
+            var weeks = vm.HeatmapWeeks;
             vm.IsMetricTurns = true;
             Drain();
+            var turnPoint = vm.TrendPoints.Single(p => p.Date == hub.HighlightDay);
+            Assert(ReferenceEquals(weeks, vm.HeatmapWeeks) && turnPoint.PrimaryValue == peakPoint.TurnCount
+                && turnPoint.SecondaryValue is null, "switching metrics rebuilt dates or retained token values");
             Assert(vm.IsMetricTurns && !vm.TrendShowSplitSeries && vm.TrendSectionTitle == "回合趋势",
                 "switching metric to Turns did not update trend/heatmap mode");
             vm.IsMetricTokens = true;
@@ -590,16 +581,16 @@ internal static partial class UsageDashboardChecks
             WaitFor(() => !vm.IsLoading && hub.LastQuery?.From is not null, "last 7 days reload");
             Assert(HasCalendarDays(hub.LastQuery, 7),
                 "last 7 days query did not span exact 7 local days");
-            Assert(vm.HeatmapChartWeeks.Count <= 2,
-                $"Last7Days heatmap should adapt to 1-2 weeks (got {vm.HeatmapChartWeeks.Count})");
+            Assert(vm.HeatmapWeeks.Count <= 2,
+                $"Last7Days heatmap should adapt to 1-2 weeks (got {vm.HeatmapWeeks.Count})");
             Assert(vm.SummaryLifetimeCosts.Count == 2, "lifetime cost should remain available when filtering time range");
 
             vm.IsAllHistory = true;
             WaitFor(() => !vm.IsLoading && hub.LastQuery is { From: null, To: null }, "all history reload");
             Assert(vm.DateUnknownCell is not null, "all-history query did not surface DateUnknown heatmap bucket");
             var earlyDay = hub.HighlightDay.AddDays(-240);
-            Assert(vm.HeatmapChartWeeks.Count >= 34 && vm.HeatmapChartWeeks[0].Days[0].Date <= earlyDay,
-                $"AllHistory heatmap silently truncated history older than 182 days (weeks={vm.HeatmapChartWeeks.Count})");
+            Assert(vm.HeatmapWeeks.Count >= 34 && vm.HeatmapWeeks[0].Days[0].Date <= earlyDay,
+                $"AllHistory heatmap silently truncated history older than 182 days (weeks={vm.HeatmapWeeks.Count})");
             Assert(vm.IsTrendAggregatedByWeek && vm.ChartRangeTooltip.Contains(earlyDay.ToString("yyyy-MM-dd"), StringComparison.Ordinal),
                 $"AllHistory trend charts did not cover full range: '{vm.ChartRangeTooltip}'");
 
@@ -636,7 +627,7 @@ internal static partial class UsageDashboardChecks
             var callsBeforeCustom = hub.QueriesCount;
             vm.ApplyCustomRangeCommand.Execute(null);
             WaitFor(() => !vm.IsLoading && hub.QueriesCount > callsBeforeCustom && !vm.HasValidationError, "valid 200-day custom query");
-            Assert(vm.HeatmapChartWeeks.Count >= 28 && vm.IsTrendAggregatedByWeek
+            Assert(vm.HeatmapWeeks.Count >= 28 && vm.IsTrendAggregatedByWeek
                 && vm.ChartRangeTooltip.Contains("2026-05-05 ~ 2026-11-20", StringComparison.Ordinal),
                 $"valid 200-day custom charts did not cover expected range: '{vm.ChartRangeTooltip}'");
 
@@ -982,8 +973,8 @@ internal static partial class UsageDashboardChecks
             PickPreset(UsageDashboardTimePreset.Last30Days);
             WaitFor(() => !vm.IsLoading && vm.IsLast30Days, "restore 30 days with picker");
             Assert(!vm.HasActiveFilterSummary && vm.SelectedDisplayCurrency == "CNY", "reset left currency active");
-            var tile = vm.HeatmapChartWeeks.SelectMany(w => w.Days).First(d => d.Date == hub.HighlightDay);
-            vm.SelectHeatmapTileCommand.Execute(tile);
+            var tile = vm.HeatmapWeeks.SelectMany(w => w.Days).First(d => d.Date == hub.HighlightDay);
+            vm.SelectHeatmapCellCommand.Execute(tile);
             Drain();
 
             vm.ViewPeriodCommand.Execute(null);

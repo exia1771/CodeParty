@@ -560,7 +560,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private static void OnGroupChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args) =>
         ((ChatListView)owner).BindGroup((GroupViewModel?)args.NewValue);
 
-    private void BindGroup(GroupViewModel? group)
+    private void DetachGroup()
     {
         if (observedGroup is not null)
         {
@@ -573,6 +573,10 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         observedGroup?.Work.SetWatched(this, false);
         Filter?.Dispose();
         Filter = null;
+    }
+
+    private void ClearTimelineRows()
+    {
         LocateFailure.Visibility = Visibility.Collapsed;
         phaseRows.Clear();
         collapsedPhaseRows.Clear();
@@ -584,9 +588,20 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         collapsedPhases.Clear();
         autoOpenedCards.Clear();
         RunSummary.Clear();
+    }
+
+    private void ResetTimeline()
+    {
+        ClearTimelineRows();
         ResetAttributions();
         ResetQuoteTargets();
         ResetThreadObservation();
+    }
+
+    private void BindGroup(GroupViewModel? group)
+    {
+        DetachGroup();
+        ResetTimeline();
 
         observedGroup = group;
         WatchThoughtPreferences(group?.Members ?? []);
@@ -676,21 +691,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     private void OnBranchChanged()
     {
-        // A branch switch replaces the group's timeline and its authoritative tasks/background rows.
-        LocateFailure.Visibility = Visibility.Collapsed;
-        phaseRows.Clear();
-        collapsedPhaseRows.Clear();
-        activityGroups.Clear();
-        composedRows = [];
-        additionalRows = 0;
-        ClearThoughtRows();
-        expandedPhases.Clear();
-        collapsedPhases.Clear();
-        autoOpenedCards.Clear();
-        RunSummary.Clear();
-        ResetAttributions();
-        ResetQuoteTargets();
-        ResetThreadObservation();
+        ResetTimeline();
         RefreshPendingScan();
         scrollPending = true;
         dirty = true;
@@ -699,26 +700,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     private void OnHistoryCleared(Guid branchId)
     {
-        // Hard reset: drop the DTO rows and both cursors, discard any in-flight page, then read the new first page.
-        LocateFailure.Visibility = Visibility.Collapsed;
-        phaseRows.Clear();
-        collapsedPhaseRows.Clear();
-        activityGroups.Clear();
-        composedRows = [];
-        additionalRows = 0;
-        ClearThoughtRows();
-        expandedPhases.Clear();
-        collapsedPhases.Clear();
-        autoOpenedCards.Clear();
-        RunSummary.Clear();
-        ResetAttributions();
-        ResetQuoteTargets();
-        ResetThreadObservation();
         offPagePendingError = null;
-        RefreshPendingScan();
-        scrollPending = true;
-        dirty = true;
-        if (IsVisible) RebuildVisibleRows();
+        OnBranchChanged();
     }
 
     private void WatchThoughtPreferences(IReadOnlyList<MemberViewModel> members)
@@ -793,17 +776,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     private void ReleaseFilter()
     {
-        if (observedGroup is not null)
-        {
-            observedGroup.PropertyChanged -= OnGroupPropertyChanged;
-            observedGroup.Work.Changed -= OnWorkChanged;
-            observedGroup.Background.PropertyChanged -= OnBackgroundPropertyChanged;
-            observedGroup.TimelineActivitiesChanged -= OnActivityFeedChanged;
-        }
-        DetachBranches();
-        observedGroup?.Work.SetWatched(this, false);
-        Filter?.Dispose();
-        Filter = null;
+        DetachGroup();
         WatchThoughtPreferences([]);
         observedGroup = null;
         attributionSource = null;
@@ -811,17 +784,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         quoteSource = null;
         quoteScope = null;
         ResetQuoteTargets();
-        LocateFailure.Visibility = Visibility.Collapsed;
-        phaseRows.Clear();
-        collapsedPhaseRows.Clear();
-        activityGroups.Clear();
-        composedRows = [];
-        additionalRows = 0;
-        ClearThoughtRows();
-        expandedPhases.Clear();
-        collapsedPhases.Clear();
-        autoOpenedCards.Clear();
-        RunSummary.Clear();
+        ClearTimelineRows();
         ResetThreadObservation();
     }
 

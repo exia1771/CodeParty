@@ -2,7 +2,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:sys="clr-namespace:System;assembly=System.Runtime">
-    <Color x:Key="Color.Accent">#427F70</Color>
     <Color x:Key="Color.Glass.Sheen">#B3FFFFFF</Color>
     <Color x:Key="Color.Shadow">#1E3A2F</Color>
 
@@ -50,8 +49,6 @@
     <SolidColorBrush x:Key="Brush.Presence.Working" Color="#26AE9C" />
     <SolidColorBrush x:Key="Brush.Presence.Waiting" Color="#F0A23B" />
     <SolidColorBrush x:Key="Brush.Presence.Idle" Color="#A6B3C0" />
-    <SolidColorBrush x:Key="Brush.Presence.Unavailable" Color="#E2737D" />
-
     <!-- 头像接入点：灰 = 没连上（空心圈），绿 = 已连上，暖橙红 = 忙，黄 = 等你决定，红 = 受阻，紫 = 待空闲切换模型；形状另有区分 -->
     <SolidColorBrush x:Key="Brush.Connection.Offline" Color="#9AA7B4" />
     <SolidColorBrush x:Key="Brush.Connection.Ready" Color="#2DB36A" />
@@ -70,15 +67,8 @@
     <SolidColorBrush x:Key="Brush.Info" Color="#245FA8" />
     <SolidColorBrush x:Key="Brush.InfoSoft" Color="#E2ECFA" />
 
-    <SolidColorBrush x:Key="Brush.Demo" Color="#FFE7D3" />
-    <SolidColorBrush x:Key="Brush.DemoText" Color="#8A3F10" />
-
     <SolidColorBrush x:Key="Brush.Meter.Track" Color="#DDE2DA" />
-    <SolidColorBrush x:Key="Brush.Ring.Input" Color="#427F70" />
-    <SolidColorBrush x:Key="Brush.Ring.Output" Color="#A17B57" />
     <SolidColorBrush x:Key="Brush.Ring.Track" Color="#DDE2DA" />
-    <!-- 左侧选中会话的主题色底纹强度（2026-11-10 第三轮：浅色下加深；高对比度不画） -->
-    <sys:Double x:Key="Opacity.RailWash">1.0</sys:Double>
     <SolidColorBrush x:Key="Brush.Tip" Color="#FFFFFF" />
     <!-- 提示文字单独一个键：局部配色（Palette.Mine / OnHero）会把 Brush.Text 换成白色，提示框却仍是白底（2026-11-09 Exia：图片悬停出现空白框） -->
     <SolidColorBrush x:Key="Brush.Tip.Text" Color="#262C28" />
@@ -125,7 +115,6 @@
         <GradientStop Offset="1" Color="#5F6A63" />
     </LinearGradientBrush>
     <SolidColorBrush x:Key="Brush.OnHero" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="Brush.OnHeroMuted" Color="#DDEDE6" />
     <SolidColorBrush x:Key="Brush.Usage.Input" Color="#2F8A72" />
     <SolidColorBrush x:Key="Brush.Usage.Output" Color="#E0943A" />
     <SolidColorBrush x:Key="Brush.Usage.CacheRead" Color="#5AAFD6" />
@@ -202,7 +191,6 @@
         <GradientStop Offset="0.45" Color="#14FFFFFF" />
         <GradientStop Offset="1" Color="#00FFFFFF" />
     </LinearGradientBrush>
-    <DropShadowEffect x:Key="Effect.Glow" BlurRadius="22" ShadowDepth="5" Direction="270" Opacity="0.42" Color="#2F8A72" RenderingBias="Performance" />
     <DropShadowEffect x:Key="Effect.GlowTight" BlurRadius="9" ShadowDepth="0" Opacity="0.7" Color="#2F8A72" RenderingBias="Performance" />
     <!-- 会话卡徽章（2026-11-09 Exia：“本次会话的图标感觉太扁平了”）：与用量条同色系的渐变方块 + 玻璃高光 + 白色魔晶 -->
     <LinearGradientBrush x:Key="Brush.Badge.Fill" StartPoint="0,0" EndPoint="1,1">
@@ -340,24 +328,7 @@
     <SolidColorBrush x:Key="Brush.Timeline.PlanSoft" Color="#DDEDE5" />
     <SolidColorBrush x:Key="Brush.Timeline.Plan" Color="#286653" />
     <SolidColorBrush x:Key="Brush.Data.Partial" Color="#E0A04A" />
-    <SolidColorBrush x:Key="Brush.Heatmap.0" Color="#F1F3EF" />
-    <SolidColorBrush x:Key="Brush.Heatmap.1" Color="#D9EAE1" />
-    <SolidColorBrush x:Key="Brush.Heatmap.2" Color="#A9CDBD" />
-    <SolidColorBrush x:Key="Brush.Heatmap.3" Color="#6FA893" />
-    <SolidColorBrush x:Key="Brush.Heatmap.4" Color="#2F7562" />
-    <SolidColorBrush x:Key="Brush.PendingCard.Border" Color="#F1D9B0" />
     <SolidColorBrush x:Key="Brush.PendingCard.Badge" Color="#F7E3BF" />
-    <SolidColorBrush x:Key="Brush.PendingCard.Subtext" Color="#7A6038" />
-    <SolidColorBrush x:Key="Brush.PendingCard.ButtonBorder" Color="#E6D6B8" />
     <SolidColorBrush x:Key="Brush.TextFaint" Color="#8C968F" />
     <SolidColorBrush x:Key="Brush.Bubble.MineMentionBg" Color="#CFE5DA" />
-    <!-- 思考级别档位渐进配色（low → ultra，2026-12-18）：模型选择器加速轨道上的档位由冷到暖逐级加深，
-         各档位靠色相一眼可辨，不再统一用强调色；节点本身不透明，连线从节点背后穿过而不压在节点上。 -->
-    <SolidColorBrush x:Key="Brush.Tier.0" Color="#5A6880" />
-    <SolidColorBrush x:Key="Brush.Tier.1" Color="#2F5FC0" />
-    <SolidColorBrush x:Key="Brush.Tier.2" Color="#0B7C87" />
-    <SolidColorBrush x:Key="Brush.Tier.3" Color="#237F45" />
-    <SolidColorBrush x:Key="Brush.Tier.4" Color="#8F6C00" />
-    <SolidColorBrush x:Key="Brush.Tier.5" Color="#B04E15" />
-    <SolidColorBrush x:Key="Brush.Tier.6" Color="#B02A36" />
 </ResourceDictionary>

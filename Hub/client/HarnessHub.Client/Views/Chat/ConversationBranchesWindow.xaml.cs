@@ -4,7 +4,6 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Data;
@@ -18,6 +17,7 @@ namespace HarnessHub.Client.Views.Chat;
 /// <summary>The main chat and its pop-out share a manager. A pinned chat owns a separate model.</summary>
 public partial class ConversationBranchesWindow : PopupSurface
 {
+    private readonly PopupSearch search;
     private static readonly Dictionary<ConversationBranchesViewModel, ConversationBranchesWindow> windows = [];
     private readonly ListCollectionView rows;
     private ContextMenu? memberMenu;
@@ -33,6 +33,7 @@ public partial class ConversationBranchesWindow : PopupSurface
     {
         Model = model;
         InitializeComponent();
+        search = new PopupSearch(SearchSlot, Heading, SearchField, SearchText, SearchButton);
         paneSplit = new PopupPaneSplit(Panes, "branch_manager", .372, 264, 440);
         BranchCard.SizeChanged += (_, _) => UpdatePaneSpacing();
         DetailsPane.SizeChanged += (_, _) => UpdatePaneSpacing();
@@ -258,28 +259,12 @@ public partial class ConversationBranchesWindow : PopupSurface
         if (Model.IsSelecting && Model.IsBusy) return;
         Model.IsSelecting = false;
         if (showDetails) ShowList();
-        if (!SearchField.IsVisible)
-        {
-            Heading.Visibility = Visibility.Hidden;
-            SearchField.Visibility = Visibility.Visible;
-            if (!Motion.IsReduced && SearchSlot.ActualWidth > 32)
-            {
-                SearchField.BeginAnimation(WidthProperty, new DoubleAnimation(32, SearchSlot.ActualWidth, Motion.Expand)
-                    { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop });
-            }
-        }
-        SearchText.Focus();
-        SearchText.SelectAll();
+        search.Open();
     }
 
     private bool EndSearch()
     {
-        if (SearchField.Visibility != Visibility.Visible) return false;
-        SearchField.BeginAnimation(WidthProperty, null);
-        SearchText.Clear();
-        SearchField.Visibility = Visibility.Collapsed;
-        Heading.Visibility = Visibility.Visible;
-        SearchButton.Focus();
+        if (!search.Close()) return false;
         RevealPreview();
         return true;
     }

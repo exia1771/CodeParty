@@ -95,8 +95,6 @@
     <views:NotConverter x:Key="Not" />
     <views:TintConverter x:Key="Tint" />
     <views:IdentityStrokeConverter x:Key="IdentityStroke" />
-    <views:CaptionSpacerConverter x:Key="CaptionSpacer" />
-
     <Style TargetType="controls:LiquidBorder">
         <Setter Property="Background" Value="{DynamicResource Brush.Liquid.Panel}" />
         <Setter Property="BorderBrush" Value="{DynamicResource Brush.Liquid.Rim}" />
@@ -949,14 +947,6 @@
         </Setter>
     </Style>
 
-    <!-- 状态行：只有图标 + 文字，不加底色或描边（胶囊背景用户不要） -->
-    <Style x:Key="StatusPill" TargetType="Border">
-        <Setter Property="Background" Value="Transparent" />
-        <Setter Property="BorderThickness" Value="0" />
-        <Setter Property="Padding" Value="0" />
-        <Setter Property="HorizontalAlignment" Value="Left" />
-    </Style>
-
     <CornerRadius x:Key="MemberPanelRadius">16</CornerRadius>
     <Style x:Key="MemberPanelWindow" TargetType="Window">
         <Setter Property="WindowStyle" Value="SingleBorderWindow" />
@@ -1270,37 +1260,6 @@
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.4" />
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-
-    <!-- 竖排选项：一行一个选择，左对齐，选中有描边（高对比度下同样可见） -->
-    <Style x:Key="ChoiceRow" TargetType="RadioButton">
-        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-        <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
-        <Setter Property="Padding" Value="12,8" />
-        <Setter Property="Margin" Value="0,0,0,4" />
-        <Setter Property="Cursor" Value="Hand" />
-        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="RadioButton">
-                    <Grid>
-                        <Border x:Name="Fill" CornerRadius="5" Background="{DynamicResource Brush.Surface.Card}" Opacity="0"
-                                BorderThickness="0" />
-                        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Stretch" VerticalAlignment="Center" />
-                    </Grid>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                        </Trigger>
-                        <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Fill" Property="Opacity" Value="1" />
-                            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -1622,33 +1581,6 @@
         </Setter>
     </Style>
 
-    <!-- 密钥输入：和 FormTextBox 同一套外观；PasswordBox 只写不读，不回显 -->
-    <Style x:Key="FormPasswordBox" TargetType="PasswordBox">
-        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-        <Setter Property="CaretBrush" Value="{DynamicResource Brush.AccentStrong}" />
-        <Setter Property="SelectionBrush" Value="{DynamicResource Brush.Accent}" />
-        <Setter Property="FontSize" Value="{DynamicResource Size.MenuMedium}" />
-        <Setter Property="Padding" Value="12,8" />
-        <Setter Property="MinHeight" Value="40" />
-        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="PasswordBox">
-                    <Border x:Name="Frame" CornerRadius="5" Background="{DynamicResource Brush.Surface.Card}"
-                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Padding="{TemplateBinding Padding}">
-                        <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="Center" />
-                    </Border>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                            <Setter TargetName="Frame" Property="BorderThickness" Value="1.5" />
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-
     <!-- 好友多选：头像 + 名字的圆角卡片，选中后描边并打勾 -->
     <Style x:Key="FriendChoiceToggle" TargetType="CheckBox">
         <Setter Property="Cursor" Value="Hand" />
@@ -1680,49 +1612,6 @@
             </Setter.Value>
         </Setter>
     </Style>
-
-    <!-- 好友选择：头像 + 名字，下面一行是接入状态；角色名只在资料页等处出现，这里不显示 -->
-    <DataTemplate x:Key="FriendChoiceTemplate">
-        <CheckBox Style="{StaticResource FriendChoiceToggle}" IsChecked="{Binding IsSelected}"
-                  AutomationProperties.Name="{Binding Friend.Name}" AutomationProperties.HelpText="{Binding Friend.ConnectionText}">
-            <StackPanel Orientation="Horizontal">
-                <controls:Avatar Size="42" Initial="{Binding Friend.Initial}" StartColor="{Binding Friend.StartColor}" EndColor="{Binding Friend.EndColor}"
-                                 ImageSource="{Binding Friend.AvatarImage}" />
-                <StackPanel Margin="8,0,0,0" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding Friend.Name}" FontSize="{DynamicResource Size.Menu}"
-                               Foreground="{DynamicResource Brush.Text}" MaxWidth="140" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Text="{Binding Friend.ConnectionText}" FontSize="{DynamicResource Size.MenuSmall}" Foreground="{DynamicResource Brush.TextMuted}"
-                               MaxWidth="140" TextTrimming="CharacterEllipsis"
-                               Visibility="{Binding Friend.ConnectionText, Converter={StaticResource VisibleWhen}}" />
-                </StackPanel>
-            </StackPanel>
-        </CheckBox>
-    </DataTemplate>
-
-    <!-- 角色选择（RolePicker）：不超过 4 个角色用分段按钮，更多时用下拉框；角色来自“全部设置 → 角色管理” -->
-    <DataTemplate x:Key="RolePickerTemplate">
-        <Grid>
-            <Border CornerRadius="5" Background="{DynamicResource Brush.Hover}" Padding="3"
-                    Visibility="{Binding UsesSegments, Converter={StaticResource VisibleWhen}}">
-                <ItemsControl ItemsSource="{Binding Choices}" Focusable="False" AutomationProperties.Name="{loc:T Ui.0126}">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <UniformGrid Rows="1" />
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <RadioButton Style="{StaticResource Segment}" GroupName="{Binding GroupName}" IsChecked="{Binding IsSelected}" AutomationProperties.Name="{Binding AccessibleName}">
-                                <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
-                            </RadioButton>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </Border>
-            <ComboBox Style="{DynamicResource Secondary.ComboBox}" ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected}" DisplayMemberPath="DisplayName" MinHeight="34"
-                      AutomationProperties.Name="{loc:T Ui.0126}" Visibility="{Binding UsesComboBox, Converter={StaticResource VisibleWhen}}" />
-        </Grid>
-    </DataTemplate>
 
     <!-- @ 提及候选：浮在输入框光标上方的小卡片 -->
     <Style x:Key="MentionPopupCard" TargetType="Border">
@@ -2201,10 +2090,6 @@
         </DataTemplate.Triggers>
     </DataTemplate>
 
-    <ItemsPanelTemplate x:Key="WrapItems">
-        <WrapPanel />
-    </ItemsPanelTemplate>
-
     <!-- 细滚动条：不占布局，只在鼠标进入所在滚动区域时淡入，离开后淡出 -->
     <Style x:Key="ScrollPageButton" TargetType="RepeatButton">
         <Setter Property="Focusable" Value="False" />
@@ -2378,44 +2263,6 @@
         </Setter>
     </Style>
 
-    <!-- 活动状态点（2026-11-07 用户：“现在的波纹扩散特效太卡了，就是只使用状态点表示就可以，包括空闲显示等全部的状态文字全部改成状态点”）：
-         静态、不做动画。DataContext 提供 Status：thinking 实心绿 / retrying 实心橙 / waiting（等你决定、停止请求中）实心橙 / paused 空心橙 / stopped 实心灰 / idle 空心灰 / last 空心灰虚线。
-         外圈用卡片色描边，压在头像右下角也分得清；文字说明在提示与读屏名称里。 -->
-    <Style x:Key="ActivityStatusDot" TargetType="Ellipse">
-        <Setter Property="Width" Value="10" />
-        <Setter Property="Height" Value="10" />
-        <Setter Property="IsHitTestVisible" Value="False" />
-        <Setter Property="StrokeThickness" Value="2" />
-        <Setter Property="Stroke" Value="{DynamicResource Brush.Surface.Card}" />
-        <Setter Property="Fill" Value="{DynamicResource Brush.Presence.Idle}" />
-        <Style.Triggers>
-            <DataTrigger Binding="{Binding Status}" Value="thinking">
-                <Setter Property="Fill" Value="{DynamicResource Brush.Presence.Working}" />
-            </DataTrigger>
-            <DataTrigger Binding="{Binding Status}" Value="processing">
-                <Setter Property="Fill" Value="{DynamicResource Brush.Connection.Busy}" />
-            </DataTrigger>
-            <DataTrigger Binding="{Binding Status}" Value="retrying">
-                <Setter Property="Fill" Value="{DynamicResource Brush.Presence.Waiting}" />
-            </DataTrigger>
-            <DataTrigger Binding="{Binding Status}" Value="waiting">
-                <Setter Property="Fill" Value="{DynamicResource Brush.Presence.Waiting}" />
-            </DataTrigger>
-            <DataTrigger Binding="{Binding Status}" Value="paused">
-                <Setter Property="Fill" Value="{DynamicResource Brush.Surface.Card}" />
-                <Setter Property="Stroke" Value="{DynamicResource Brush.Presence.Waiting}" />
-            </DataTrigger>
-            <DataTrigger Binding="{Binding Status}" Value="idle">
-                <Setter Property="Fill" Value="{DynamicResource Brush.Surface.Card}" />
-                <Setter Property="Stroke" Value="{DynamicResource Brush.Presence.Idle}" />
-            </DataTrigger>
-            <DataTrigger Binding="{Binding Status}" Value="last">
-                <Setter Property="Fill" Value="{DynamicResource Brush.Surface.Card}" />
-                <Setter Property="Stroke" Value="{DynamicResource Brush.Presence.Idle}" />
-                <Setter Property="StrokeDashArray" Value="1.2,1" />
-            </DataTrigger>
-        </Style.Triggers>
-    </Style>
     <views:FriendBubbleTintConverter x:Key="FriendBubbleTint" />
     <Style x:Key="ChatFriendBubble" TargetType="Border">
         <Setter Property="HorizontalAlignment" Value="Left" />
@@ -2484,4 +2331,42 @@
         </Border>
     </DataTemplate>
 
+    <!-- 窗口缩放边缘与可键盘聚焦的双栏分隔条 -->
+    <Style x:Key="SideResizeStrip" TargetType="Border">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="False" />
+        <Setter Property="Visibility" Value="Collapsed" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Normal">
+                <Setter Property="Visibility" Value="Visible" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="PaneSplitter" TargetType="GridSplitter">
+        <Setter Property="Width" Value="6" />
+        <Setter Property="HorizontalAlignment" Value="Center" />
+        <Setter Property="Margin" Value="-3,0" />
+        <Setter Property="ResizeBehavior" Value="PreviousAndNext" />
+        <Setter Property="ResizeDirection" Value="Columns" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Focusable" Value="True" />
+        <Setter Property="Cursor" Value="SizeWE" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="GridSplitter">
+                    <Grid Background="Transparent">
+                        <Border Width="1" Background="{DynamicResource Brush.Border}" />
+                        <Border x:Name="Grip" Width="3" Height="32" CornerRadius="1" Background="{DynamicResource Brush.Accent}" Opacity="0" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Opacity" Value="1" /></Trigger>
+                        <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Opacity" Value="1" /></Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter Property="Cursor" Value="Arrow" /></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 </ResourceDictionary>

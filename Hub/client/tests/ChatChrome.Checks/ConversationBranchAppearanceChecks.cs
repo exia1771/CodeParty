@@ -514,6 +514,27 @@ internal static partial class ConversationBranchChecks
         Assert(Bounds(list).Right < Bounds(memberScroll).Left && Bounds(memberScroll).Top < Bounds(list).Bottom &&
             Descendants<Avatar>(members).Count() == model.Members.Count,
             "default branch manager did not place members beside the branch list");
+        void CheckProgressLayout(bool wide)
+        {
+            var status = dialog.ProgressText;
+            const string pending = "启动中（2/3），等待接入端确认";
+            status.DataContext = new { HasProgress = true, ProgressText = pending, ProgressTone = "pending", ReadySummary = "" };
+            try
+            {
+                dialog.UpdateLayout();
+                var sample = new TextBlock { Text = pending, FontFamily = status.FontFamily, FontSize = status.FontSize };
+                sample.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                Assert(status.Text == pending && Equals(status.ToolTip, pending) && status.ActualWidth > 0
+                    && status.TextWrapping == TextWrapping.NoWrap && status.TextTrimming == TextTrimming.CharacterEllipsis
+                    && status.ActualHeight <= sample.DesiredSize.Height + 1
+                    && (!wide || status.ActualWidth >= sample.DesiredSize.Width - 1)
+                    && Bounds(dialog.MembersHeading).Right < Bounds(status).Left
+                    && (!dialog.CloneButton.IsVisible || Bounds(status).Right < Bounds(dialog.CloneButton).Left),
+                    $"branch progress must use the free header space on one line ({status.RenderSize}, text {sample.DesiredSize})");
+            }
+            finally { status.ClearValue(FrameworkElement.DataContextProperty); }
+        }
+        CheckProgressLayout(wide: true);
         var viewed = model.ViewedBranchId;
         TextBlock Status() => Descendants<TextBlock>(members).First(text => text.Name == "MemberStatus");
         var initialStatus = Status().Text;
@@ -623,6 +644,7 @@ internal static partial class ConversationBranchChecks
         WaitFor(() => !list.IsVisible && memberScroll.IsVisible, "narrow detail page");
         Assert(memberScroll.ViewportHeight > 0 && Bounds(memberScroll).Bottom <= dialog.ActualHeight && memberScroll.ScrollableHeight > 0,
             "narrow member list was not reachable");
+        CheckProgressLayout(wide: false);
         memberScroll.ScrollToBottom();
         Drain();
         Assert(memberScroll.VerticalOffset > 0 && Bounds(Descendants<Border>(members).Last(b => b.Name == "MemberRow")).Bottom

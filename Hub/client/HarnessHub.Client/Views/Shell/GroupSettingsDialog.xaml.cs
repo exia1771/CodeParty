@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Data;
@@ -16,6 +15,7 @@ namespace HarnessHub.Client.Views.Shell;
 
 public partial class GroupSettingsDialog : PopupSurface
 {
+    private readonly PopupSearch search;
     private const double SplitWidth = 708;
     private readonly PopupPaneSplit split;
     private MainWindowViewModel? shell;
@@ -31,6 +31,7 @@ public partial class GroupSettingsDialog : PopupSurface
     public GroupSettingsDialog()
     {
         InitializeComponent();
+        search = new PopupSearch(SearchSlot, Heading, SearchField, SearchText, SearchButton);
         Motion.AttachDialog(Discard, DiscardDialog);
         split = new PopupPaneSplit(Panes, "group-management", .35, 234, 400);
         var layout = new PopupCardLayout(new Size(341, 330),
@@ -176,32 +177,12 @@ public partial class GroupSettingsDialog : PopupSurface
     {
         if (form?.ShowsPolicies != true) return;
         if (!MembersPane.IsVisible) OnShowMembers(sender, args);
-        if (!SearchField.IsVisible)
-        {
-            Heading.Visibility = Visibility.Hidden;
-            SearchField.Visibility = Visibility.Visible;
-            if (!Motion.IsReduced && SearchSlot.ActualWidth > 32)
-            {
-                SearchField.BeginAnimation(WidthProperty, new DoubleAnimation(32, SearchSlot.ActualWidth, Motion.Expand)
-                    { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop });
-            }
-        }
-        SearchText.Focus();
-        SearchText.SelectAll();
+        search.Open();
     }
 
     private void OnClear(object sender, RoutedEventArgs args) => EndSearch();
 
-    private bool EndSearch()
-    {
-        if (SearchField.Visibility != Visibility.Visible) return false;
-        SearchField.BeginAnimation(WidthProperty, null);
-        SearchText.Clear();
-        SearchField.Visibility = Visibility.Collapsed;
-        Heading.Visibility = Visibility.Visible;
-        SearchButton.Focus();
-        return true;
-    }
+    private bool EndSearch() => search.Close();
 
     private bool HasChanges => form?.Group is { ProjectId: not null } group && form.BuildUpdateCommand(group)
         is not { Name: null, Repository: null, IdleCloseMinutes: null, AvatarRef: null };
