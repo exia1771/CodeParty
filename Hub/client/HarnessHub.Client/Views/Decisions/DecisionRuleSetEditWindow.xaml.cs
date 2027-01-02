@@ -23,6 +23,7 @@ public partial class DecisionRuleSetEditWindow : SettingsEditorPopup
         };
         model.CloseRequested += Close;
         model.RowAdded += OnRowAdded;
+        model.RowRemoved += OnRowRemoved;
         Closing += (_, args) =>
         {
             if (!model.TryClose()) args.Cancel = true;
@@ -31,6 +32,7 @@ public partial class DecisionRuleSetEditWindow : SettingsEditorPopup
         {
             model.CloseRequested -= Close;
             model.RowAdded -= OnRowAdded;
+            model.RowRemoved -= OnRowRemoved;
             model.Closed();
         };
     }
@@ -66,6 +68,16 @@ public partial class DecisionRuleSetEditWindow : SettingsEditorPopup
     private void OnRowAdded(DecisionRuleEditRow row)
     {
         if (IsLoaded) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => FocusTask(row));
+    }
+
+    private void OnRowRemoved(DecisionRuleEditRow? next)
+    {
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (!IsOpen) return;
+            if (next is null) AddRuleButton.Focus();
+            else FocusTask(next);
+        });
     }
 
     private void FocusTask(DecisionRuleEditRow? row)

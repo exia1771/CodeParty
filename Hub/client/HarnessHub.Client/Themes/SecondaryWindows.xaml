@@ -531,6 +531,11 @@
                         <Trigger Property="controls:ComboBoxFilter.HasNoMatches" Value="True">
                             <Setter TargetName="FilterNoMatches" Property="Visibility" Value="Visible" />
                         </Trigger>
+                        <Trigger Property="HasItems" Value="False">
+                            <Setter TargetName="DropScroll" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="FilterNoMatches" Property="Text" Value="{loc:T Picker.NoOptions}" />
+                            <Setter TargetName="FilterNoMatches" Property="Visibility" Value="Visible" />
+                        </Trigger>
                         <Trigger SourceName="DropToggle" Property="IsMouseOver" Value="True">
                             <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
                         </Trigger>
@@ -776,13 +781,21 @@
                             <Border x:Name="DropDownFrame" Width="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
                                     CornerRadius="0,0,5,5" Background="{DynamicResource Brush.Surface.Card}" Cursor="Arrow"
                                     BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1,0,1,1" Padding="2">
-                                <ScrollViewer SnapsToDevicePixels="True" VerticalScrollBarVisibility="Auto">
-                                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
-                                </ScrollViewer>
+                                <Grid>
+                                    <ScrollViewer x:Name="DropScroll" SnapsToDevicePixels="True" VerticalScrollBarVisibility="Auto">
+                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
+                                    </ScrollViewer>
+                                    <TextBlock x:Name="NoOptions" Visibility="Collapsed" Text="{loc:T Picker.NoOptions}"
+                                               Margin="8,6" TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextMuted}" />
+                                </Grid>
                             </Border>
                         </Popup>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="HasItems" Value="False">
+                            <Setter TargetName="DropScroll" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="NoOptions" Property="Visibility" Value="Visible" />
+                        </Trigger>
                         <Trigger Property="IsKeyboardFocusWithin" Value="True">
                             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
                         </Trigger>

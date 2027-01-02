@@ -22,6 +22,7 @@ using HarnessHub.Client.ViewModels.KeyVault;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Members;
+using HarnessHub.Client.Views.Shell;
 using HarnessHub.Client.Views.Preview;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
@@ -134,12 +135,12 @@ internal static class BrowserSitesChecks
                 var row = model.Rows.Single(item => item.AgentId == connector.AgentId);
                 Assert(row.HasDeviceWarning && row.DeviceWarningText == Loc.T("Preview.0324"), "unbound grant must report missing binding, not missing pairing");
                 row.EditCommand.Execute(null);
-                WaitFor(() => model.SiteEditor is not null && window.OwnedWindows.OfType<BrowserSiteEditorWindow>().Any(), 4000, () => "open discovered friend site editor");
+                WaitFor(() => model.SiteEditor is not null && PopupSurface.Find<BrowserSiteEditorWindow>(window) is not null, 4000, () => "open discovered friend site editor");
                 var editor = model.SiteEditor!;
                 Assert(editor.DeviceRows.Count(item => item.IsSelectable) == 1 && editor.DeviceRows.Single(item => item.IsSelectable).ConnectorId == connector.ConnectorId,
                     "site editor must show only the selected friend's paired device, irrespective of harness entry_type");
                 Assert(editor.ShowsPendingDeviceBindingHint && editor.SelectedDevicesCount == 0, "existing grant must not be silently bound");
-                var dialog = window.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
+                var dialog = SettingsEditorChecks.Require<BrowserSiteEditorWindow>(window);
                 dialog.UpdateLayout();
                 Drain();
                 Save(dialog, screenshots, $"browser-site-discovered-{connector.EntryType}.png");
@@ -621,11 +622,14 @@ internal static class BrowserSitesChecks
             // Open Add popup -> validates path & HTTP/intranet rejections client-side without RPC, filters active HTTPS accounts only, binds grant + prefStore, handles CAS.
             InvokeButton(addBtn);
             WaitFor(() => fullVm.IsEditorOpen, 4000, () => "Add opened BrowserSiteEditorWindow");
-            var editorWindow = fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
-            editorWindow.Left = -16000;
-            editorWindow.Top = -16000;
+            var editorWindow = SettingsEditorChecks.Require<BrowserSiteEditorWindow>(fullWindow);
+
+
             var editorVm = fullVm.SiteEditor!;
-            var editorSaveBtn = (Button)editorWindow.FindName("SaveButton");
+            var editorSaveBtn = SettingsEditorChecks.ActionButton(editorWindow, "SaveButton");
+            fullVm.OpenAddSiteEditor();
+            Assert(ReferenceEquals(fullVm.SiteEditor, editorVm) && ReferenceEquals(editorWindow.DataContext, editorVm),
+                "reopening the editor must keep the active draft");
 
             editorVm.Origin = "https://app.example.com/login?foo=1";
             InvokeButton(editorSaveBtn);
@@ -658,7 +662,7 @@ internal static class BrowserSitesChecks
             Assert(fullVm.IsEditorOpen && editorWindow.IsVisible, "CAS failure keeps editor dialog open for user");
 
             // Cancel closes editor, reload fetches rev 2 cleanly.
-            InvokeButton((Button)editorWindow.FindName("CancelButton"));
+            InvokeButton(SettingsEditorChecks.ActionButton(editorWindow, "CloseButton"));
             WaitFor(() => !fullVm.IsEditorOpen && !editorWindow.IsVisible, 4000, () => "Cancel closed editor");
             var rev2CallsBefore = sitesSource.GetCalls;
             InvokeButton(reloadBtn);
@@ -668,9 +672,9 @@ internal static class BrowserSitesChecks
             // Re-open Add and save https://app.example.com + linked account + device-bound branch grant + ResourceOrigins = [].
             InvokeButton(addBtn);
             WaitFor(() => fullVm.IsEditorOpen, 4000, () => "Add reopened");
-            editorWindow = fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
-            editorWindow.Left = -16000;
-            editorWindow.Top = -16000;
+            editorWindow = SettingsEditorChecks.Require<BrowserSiteEditorWindow>(fullWindow);
+
+
             editorVm = fullVm.SiteEditor!;
             editorVm.Origin = "https://app.example.com";
             editorVm.SelectedAccount = editorVm.AvailableAccounts.First(option => option.EntryId == activeHttpsEntryId);
@@ -689,7 +693,7 @@ internal static class BrowserSitesChecks
             Save(editorWindow, screenshots, "browser-site-editor-linked-dark.png");
             SwitchPalette("Light");
             Drain();
-            InvokeButton((Button)editorWindow.FindName("SaveButton"));
+            InvokeButton(SettingsEditorChecks.ActionButton(editorWindow, "SaveButton"));
             WaitFor(() => !fullVm.IsSaving && !fullVm.IsEditorOpen && fullVm.Rows.Count == 4,
                 4000, () => $"saved new site with linked account (rows={fullVm.Rows.Count})");
 
@@ -779,7 +783,7 @@ internal static class BrowserSitesChecks
             WaitFor(() => fullVm.IsEditorOpen, 4000, () => "editor open during partial load failure");
             Assert(fullVm.SiteEditor!.MemberChoices.All(member => member.MembershipId == codexMemberId),
                 "failed friend must not be selectable for writes");
-            InvokeButton((Button)fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single().FindName("CancelButton"));
+            InvokeButton(SettingsEditorChecks.ActionButton(SettingsEditorChecks.Require<BrowserSiteEditorWindow>(fullWindow), "CloseButton"));
             WaitFor(() => !fullVm.IsEditorOpen, 4000, () => "editor closed after partial load check");
             var callsBeforeRecoveredLoad = sitesSource.GetCalls;
             sitesSource.FailLoadMembers.Clear();
@@ -819,11 +823,11 @@ internal static class BrowserSitesChecks
             var editTarget = fullVm.Rows.Single(r => r.Origin == "https://app.example.com");
             editTarget.EditCommand.Execute(null);
             WaitFor(() => fullVm.IsEditorOpen, 4000, () => "edit opened BrowserSiteEditorWindow");
-            var editDialog = fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
-            editDialog.Left = -16000;
-            editDialog.Top = -16000;
+            var editDialog = SettingsEditorChecks.Require<BrowserSiteEditorWindow>(fullWindow);
+
+
             fullVm.SiteEditor!.SelectedAccount = BrowserSiteAccountOption.None();
-            InvokeButton((Button)editDialog.FindName("SaveButton"));
+            InvokeButton(SettingsEditorChecks.ActionButton(editDialog, "SaveButton"));
             WaitFor(() => !fullVm.IsSaving && !fullVm.IsEditorOpen && sitesSource.RevokedGrants.Count == 1,
                 4000, () => "unlinking account in Edit revoked matching branch grant");
             Assert(fullVm.Rows.Single(r => r.Origin == "https://app.example.com").BoundAccount is null
@@ -834,9 +838,9 @@ internal static class BrowserSitesChecks
             editTarget = fullVm.Rows.Single(r => r.Origin == "https://app.example.com");
             editTarget.EditCommand.Execute(null);
             WaitFor(() => fullVm.IsEditorOpen, 4000, () => "edit reopened for cancel/close check");
-            editDialog = fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
-            editDialog.Left = -16000;
-            editDialog.Top = -16000;
+            editDialog = SettingsEditorChecks.Require<BrowserSiteEditorWindow>(fullWindow);
+
+
             fullVm.SiteEditor!.RequestCancel();
             Drain();
             Assert(!fullVm.IsEditorOpen && !editDialog.IsVisible, "RequestCancel when idle must close BrowserSiteEditorWindow");
@@ -873,9 +877,9 @@ internal static class BrowserSitesChecks
                 4000, () => "reloaded existing narrow grant before link-reuse test");
             fullVm.Rows.Single(r => r.Origin == "https://app.example.com").EditCommand.Execute(null);
             WaitFor(() => fullVm.IsEditorOpen, 4000, () => "edit reopened for narrow-grant reuse check");
-            var reuseDialog = fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
-            reuseDialog.Left = -16000;
-            reuseDialog.Top = -16000;
+            var reuseDialog = SettingsEditorChecks.Require<BrowserSiteEditorWindow>(fullWindow);
+
+
             Assert(fullVm.SiteEditor!.DeviceRows.Count == 2
                 && fullVm.SiteEditor.DeviceRows.Single(row => row.ConnectorId == codexDeviceId).IsSelected
                 && !fullVm.SiteEditor.DeviceRows.Single(row => row.ConnectorId == extraDeviceId).IsSelected
@@ -885,7 +889,7 @@ internal static class BrowserSitesChecks
                 && fullVm.SiteEditor.ExistingGrantScopeNotice == Loc.T("Preview.0326"),
                 "BrowserSiteEditorWindow did not surface Project scope notice or preserve exact bound device selection on existing narrow grant");
             fullVm.SiteEditor!.SelectedAccount = fullVm.SiteEditor.AvailableAccounts.First(option => option.EntryId == activeHttpsEntryId);
-            InvokeButton((Button)reuseDialog.FindName("SaveButton"));
+            InvokeButton(SettingsEditorChecks.ActionButton(reuseDialog, "SaveButton"));
             WaitFor(() => !fullVm.IsSaving && !fullVm.IsEditorOpen, 4000, () => "saved link while reusing narrow grant");
             Assert(sitesSource.SavedGrants.Count == grantsCountBeforeReuse,
                 "saving site link must reuse existing active grant without overwriting device bindings, expiry, or extra purposes");
@@ -922,9 +926,9 @@ internal static class BrowserSitesChecks
                 4000, () => "unbound active grant surfaced device warning");
             fullVm.Rows.Single(r => r.Origin == "https://app.example.com").EditCommand.Execute(null);
             WaitFor(() => fullVm.IsEditorOpen, 4000, () => "edit opened to bind devices for pending grant");
-            var bindDialog = fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
-            bindDialog.Left = -16000;
-            bindDialog.Top = -16000;
+            var bindDialog = SettingsEditorChecks.Require<BrowserSiteEditorWindow>(fullWindow);
+
+
             Assert(fullVm.SiteEditor!.ShowDeviceBindingsSection
                 && fullVm.SiteEditor.ShowsPendingDeviceBindingHint
                 && fullVm.SiteEditor.SelectedDevicesCount == 0
@@ -945,7 +949,7 @@ internal static class BrowserSitesChecks
                 && confirmScopeBox.IsVisible,
                 "toggling paired device on a broad grant did not reveal scope confirmation check");
 
-            InvokeButton((Button)bindDialog.FindName("SaveButton"));
+            InvokeButton(SettingsEditorChecks.ActionButton(bindDialog, "SaveButton"));
             Drain();
             Assert(fullVm.SiteEditor.HasError
                 && fullVm.SiteEditor.Error == Loc.T("Preview.0329")
@@ -958,7 +962,7 @@ internal static class BrowserSitesChecks
             Drain();
             Assert(fullVm.SiteEditor.ConfirmBroadScopeDeviceChange && !fullVm.SiteEditor.HasError,
                 "toggling broad scope confirmation check did not clear validation error");
-            InvokeButton((Button)bindDialog.FindName("SaveButton"));
+            InvokeButton(SettingsEditorChecks.ActionButton(bindDialog, "SaveButton"));
             WaitFor(() => !fullVm.IsSaving && !fullVm.IsEditorOpen && sitesSource.SavedGrants.Count == grantsCountBeforePendingBind + 1,
                 4000, () => "binding device from BrowserSiteEditorWindow updated existing grant");
             var boundGrantCmd = sitesSource.SavedGrants[^1].Command;
@@ -1057,11 +1061,11 @@ internal static class BrowserSitesChecks
 
             InvokeButton(addBtn);
             WaitFor(() => vm.IsEditorOpen, 4000, () => "add opened editor");
-            var dialog = sitesWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
-            dialog.Left = -16000;
-            dialog.Top = -16000;
+            var dialog = SettingsEditorChecks.Require<BrowserSiteEditorWindow>(sitesWindow);
+
+
             vm.SiteEditor!.Origin = "https://gateway-test.example.com";
-            InvokeButton((Button)dialog.FindName("SaveButton"));
+            InvokeButton(SettingsEditorChecks.ActionButton(dialog, "SaveButton"));
             WaitFor(() => !vm.IsSaving && !vm.IsEditorOpen && vm.Rows.Count == 1, 4000, () => "gateway saved rev 1");
             Assert(backing.SetCalls[^1].Command.Sites[0].ResourceOrigins.Count == 0, "gateway save sent empty resource origins");
 

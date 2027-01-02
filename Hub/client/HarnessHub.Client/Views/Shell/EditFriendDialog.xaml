@@ -41,8 +41,7 @@
 
     <Grid DataContext="{Binding EditFriend}" Background="{DynamicResource Brush.Surface.Card}">
         <DockPanel IsEnabled="{Binding IsExtraPromptExpanded, Converter={StaticResource Not}}">
-            <!-- The standalone window already supplies its own title and close button. -->
-            <Border x:Name="ProfileHeader" DockPanel.Dock="Top" Style="{StaticResource Friends.Header}" Visibility="Collapsed" Padding="0">
+            <Border x:Name="ProfileHeader" DockPanel.Dock="Top" Style="{StaticResource Friends.Header}" Padding="0">
                 <Grid>
                     <Thumb x:Name="ProfileMove" Style="{StaticResource Popup.MoveHandle}" />
                     <DockPanel VerticalAlignment="Center" Margin="25,0,22,0">
@@ -75,14 +74,14 @@
                                     </controls:HubIcon.Style>
                                 </controls:HubIcon>
                             </Button>
-                            <Border Style="{StaticResource Friends.ActionDivider}" />
+                            <Border x:Name="ProfileActionDivider" Style="{StaticResource Friends.ActionDivider}" />
                             <Button x:Name="CloseButton" Style="{StaticResource Friends.Icon}" Click="OnClose"
                                     ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}"
                                     AutomationProperties.AcceleratorKey="Esc">
                                 <controls:HubIcon Kind="Close" Width="21" Height="21" />
                             </Button>
                         </StackPanel>
-                        <Grid VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,6,0">
+                        <Grid x:Name="ProfileTitle" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,6,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
@@ -97,28 +96,6 @@
                 </Grid>
             </Border>
 
-            <Border x:Name="StandaloneFooter" DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                    <Button Style="{StaticResource GhostButton}" Content="{loc:T Common.Cancel}" Margin="0,0,8,0"
-                            Command="{Binding DataContext.CloseEditFriendCommand, ElementName=Root}" />
-                    <Button Style="{StaticResource ProfileRefresh}" />
-                    <Button Style="{StaticResource CardPrimaryButton}" MinWidth="88"
-                            Command="{Binding SubmitCommand}" AutomationProperties.Name="{Binding SaveText}">
-                        <TextBlock>
-                            <TextBlock.Style>
-                                <Style TargetType="TextBlock">
-                                    <Setter Property="Text" Value="{Binding SaveText}" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsBusy}" Value="True">
-                                            <Setter Property="Text" Value="{loc:T Settings.0119}" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </TextBlock.Style>
-                        </TextBlock>
-                    </Button>
-                </StackPanel>
-            </Border>
             <TextBlock DockPanel.Dock="Top" behaviors:LiveRegion.IsLive="True" Text="{Binding Error}"
                        Style="{StaticResource Secondary.FieldError}" Margin="26,10,26,0"
                        Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />

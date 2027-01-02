@@ -3,6 +3,7 @@
         xmlns:members="clr-namespace:HarnessHub.Client.Views.Members"
         xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
         Title="{loc:T Member.0486}" Width="460" Height="440" MinWidth="360" MinHeight="280" ResizeMode="CanResize"
         behaviors:HubWindowChrome.TitleIcon="Desktop"
@@ -12,21 +13,31 @@
         TextOptions.TextFormattingMode="Ideal">
     <Border Style="{StaticResource Secondary.CanvasSurface}">
         <DockPanel>
-            <Border DockPanel.Dock="Top" Style="{StaticResource Secondary.HeaderBar}">
-                <TextBlock Text="{Binding ConversationMember}" Style="{StaticResource Secondary.SectionTitle}" TextWrapping="Wrap" />
-            </Border>
-
-            <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
+            <Border DockPanel.Dock="Top" Style="{StaticResource Friends.Header}" Height="Auto" MinHeight="54" Padding="22,8">
                 <DockPanel>
-                    <Button Style="{StaticResource GhostButton}" Content="{loc:T Common.Refresh}" Command="{Binding ReloadCommand}"
-                            DockPanel.Dock="Left" AutomationProperties.Name="{loc:T Member.0487}" />
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Common.Close}" Click="OnCloseClick" Margin="0,0,8,0"
-                                IsEnabled="{Binding IsSaving, Converter={StaticResource Not}}" />
-                        <Button x:Name="ApplyReceiverButton" Style="{StaticResource CardPrimaryButton}" Content="{loc:T Chat.0359}" Command="{Binding ApplyCommand}" IsDefault="True"
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="10,0,0,0" VerticalAlignment="Center">
+                        <Button Style="{StaticResource Friends.Icon}" Command="{Binding ReloadCommand}" Margin="0,0,6,0"
+                                ToolTip="{loc:T Member.0487}" AutomationProperties.Name="{loc:T Member.0487}">
+                            <controls:HubIcon Kind="Refresh" Width="17" Height="17" />
+                        </Button>
+                        <Button x:Name="ApplyReceiverButton" Style="{StaticResource Friends.PrimaryIcon}" Command="{Binding ApplyCommand}" IsDefault="True"
                                 Visibility="{Binding IsLocked, Converter={StaticResource CollapsedWhen}}"
-                                AutomationProperties.Name="{loc:T Member.0488}" />
+                                ToolTip="{loc:T Member.0488}" AutomationProperties.Name="{loc:T Member.0488}">
+                            <controls:HubIcon Width="20" Height="20">
+                                <controls:HubIcon.Style>
+                                    <Style TargetType="controls:HubIcon">
+                                        <Setter Property="Kind" Value="Check" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsSaving}" Value="True">
+                                                <Setter Property="Kind" Value="Clock" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </controls:HubIcon.Style>
+                            </controls:HubIcon>
+                        </Button>
                     </StackPanel>
+                    <TextBlock Text="{Binding ConversationMember}" Style="{StaticResource Secondary.SectionTitle}" VerticalAlignment="Center" TextWrapping="Wrap" />
                 </DockPanel>
             </Border>
 

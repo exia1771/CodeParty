@@ -12,6 +12,7 @@ public partial class EditFriendDialog : UserControl
     public EditFriendDialog()
     {
         InitializeComponent();
+        IsEmbedded = false;
         ModelSettings.RefreshButton.Visibility = Visibility.Collapsed;
         ReceiverSettings.RefreshReceiversButton.Visibility = Visibility.Collapsed;
     }
@@ -22,11 +23,13 @@ public partial class EditFriendDialog : UserControl
 
     public bool IsEmbedded
     {
-        get => ProfileHeader.Visibility == Visibility.Visible;
+        get => ProfileTitle.Visibility == Visibility.Visible;
         set
         {
-            ProfileHeader.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
-            StandaloneFooter.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
+            ProfileTitle.Visibility = ProfileMove.Visibility = ProfileActionDivider.Visibility = CloseButton.Visibility =
+                value ? Visibility.Visible : Visibility.Collapsed;
+            if (value) ProfileHeader.ClearValue(HeightProperty);
+            else ProfileHeader.Height = 48;
         }
     }
 

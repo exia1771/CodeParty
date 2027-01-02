@@ -78,8 +78,6 @@ public partial class ConversationReceiverWindow : Window
             : null;
     }
 
-    private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
-
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         base.OnPreviewKeyDown(e);

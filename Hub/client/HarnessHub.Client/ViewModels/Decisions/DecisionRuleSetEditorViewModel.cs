@@ -11,6 +11,9 @@ public sealed class DecisionRuleRow(DecisionRuleView view)
 {
     public DecisionRuleView View => view;
     public string TaskText => view.TaskText;
+    public string AgentNames => view.AdditionalAgents is not { Count: > 0 }
+        ? DecisionText.AgentName(view)
+        : string.Join(Loc.T("Decision.Multi.Separator"), DecisionText.Targets(view).Select(agent => agent.AgentDisplayName ?? Loc.T("Decision.0090")));
     public string AgentName => view.AdditionalAgents is not { Count: > 0 }
         ? DecisionText.AgentName(view)
         : string.Join(Loc.T("Decision.Multi.Separator"), DecisionText.Targets(view).Select(agent =>
@@ -122,6 +125,7 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
 
     /// <summary>Raised after a row is added so the view can focus its task box.</summary>
     public event Action<DecisionRuleEditRow>? RowAdded;
+    public event Action<DecisionRuleEditRow?>? RowRemoved;
 
     public string Name
     {
@@ -165,8 +169,11 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
     internal void Remove(DecisionRuleEditRow row)
     {
         if (busy) return;
-        Rows.Remove(row);
+        var index = Rows.IndexOf(row);
+        if (index < 0) return;
+        Rows.RemoveAt(index);
         Changed();
+        RowRemoved?.Invoke(Rows.Count == 0 ? null : Rows[Math.Min(index, Rows.Count - 1)]);
     }
 
     private void AddRow()

@@ -204,6 +204,12 @@
                                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5"
                                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
                                         </Button>
+                                        <Button x:Name="RefreshDecisionRulesButton" Style="{StaticResource Friends.Icon}" Margin="0,0,5,0"
+                                                Command="{Binding Content.DataContext.RefreshCommand, ElementName=RulesHost}"
+                                                Visibility="{Binding Content, ElementName=RulesHost, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
+                                                ToolTip="{loc:T Decision.0119}" AutomationProperties.Name="{loc:T Decision.0119}">
+                                            <controls:HubIcon Kind="Refresh" Width="17" Height="17" />
+                                        </Button>
                                         <Button x:Name="SaveButton" Style="{StaticResource Friends.PrimaryIcon}" Command="{Binding SubmitCommand}"
                                                 ToolTip="{loc:T Common.Save}" AutomationProperties.Name="{loc:T Common.Save}" AutomationProperties.AcceleratorKey="Ctrl+Enter">
                                             <controls:HubIcon Width="20" Height="20">
@@ -420,13 +426,12 @@
 
                                 <Border Grid.Row="1" x:Name="DeleteArea" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Brush.BorderHairline}" Padding="0,17,0,19">
                                     <DockPanel>
-                                        <Button x:Name="DeleteButton" DockPanel.Dock="Right" Style="{StaticResource DangerGhostButton}" VerticalAlignment="Center"
+                                        <Button x:Name="DeleteButton" DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" VerticalAlignment="Center"
+                                                Foreground="{DynamicResource Brush.Danger}" Width="32" Height="32" Padding="0" Margin="2"
+                                                ToolTip="{loc:T Settings.0535}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
                                                 Command="{Binding DataContext.DeleteGroupCommand, ElementName=Root}" CommandParameter="{Binding Group}"
                                                 AutomationProperties.Name="{loc:T Settings.0535}">
-                                            <StackPanel Orientation="Horizontal">
-                                                <controls:HubIcon Kind="Trash" Width="16" Height="16" Margin="0,0,5,0" />
-                                                <TextBlock Text="{loc:T Shell.0086}" FontSize="13" />
-                                            </StackPanel>
+                                            <controls:HubIcon Kind="Trash" Width="17" Height="17" />
                                         </Button>
                                         <TextBlock Text="{loc:T Settings.0536}" Style="{StaticResource Secondary.Hint}" VerticalAlignment="Center" Margin="0,0,8,0" />
                                     </DockPanel>

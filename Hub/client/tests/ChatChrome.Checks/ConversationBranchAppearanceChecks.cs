@@ -8,9 +8,11 @@ using System.Windows.Threading;
 using HarnessHub.Client.Appearance;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Shell;
@@ -176,6 +178,12 @@ internal static partial class ConversationBranchChecks
     private static void CheckRailActions(string? screenshots)
     {
         using var hub = new BranchHub();
+        hub.ScopeClone("木木", hub.Agent("阿澈"), hub.B1);
+        var sourceTurn = new ReceiverActiveTurn
+        {
+            ExecutionId = Guid.NewGuid(), ActionId = "running-in-source", StartedAt = DateTimeOffset.UtcNow.AddSeconds(-5)
+        };
+        hub.ReportBranch(hub.B1, ReceiverActivities.Responding, BranchRuntime(160, 1, "1"), sourceTurn);
         var directory = System.IO.Directory.CreateTempSubdirectory("branch-rail-");
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var held = false;
@@ -255,12 +263,36 @@ internal static partial class ConversationBranchChecks
             var before = list.Items.Count;
             var original = branches.ViewedBranchId;
             var originalMessages = hub.Messages[original!.Value].Count;
+            var memberPanel = chat.MemberPanel!;
+            var memberToggle = (Button)chat.FindName("MembersAndTasksButton");
+            if (!memberPanel.IsVisible) Invoke(memberToggle);
+            var draftMembers = (ItemsControl)memberPanel.FindName("DraftMemberItems");
+            var activeMembers = (ItemsControl)memberPanel.FindName("OverflowItems");
+            WaitFor(() => memberPanel.IsVisible && activeMembers.IsVisible
+                && activeMembers.Items.OfType<ActivityRowViewModel>().Any(row => row.Member?.IsClone == true)
+                && activeMembers.Items.OfType<ActivityRowViewModel>().Any(row => row.Name == "小岚" && row.IsWorking),
+                "source branch member panel with a running turn and a temporary friend");
+            void AssertDraftMembers()
+            {
+                var expected = new[] { "小岚", "阿澈", "老周", "青禾" };
+                var names = draftMembers.Items.OfType<MemberViewModel>().Select(member => member.Name);
+                Assert(draftMembers.IsVisible && !activeMembers.IsVisible && memberPanel.MemberRows is null
+                    && names.ToHashSet().SetEquals(expected) && draftMembers.Items.Count == expected.Length
+                    && memberPanel.HeadingText == Loc.F("Chat.0068", expected.Length)
+                    && !((FrameworkElement)memberPanel.FindName("OverflowSessionBanner")).IsVisible,
+                    "draft member panel inherited a temporary friend, runtime row or banner from the source branch");
+            }
             group.Draft = "原会话的草稿";
             Assert(create.Focus(), "new conversation button did not take focus");
             Invoke(create);
             WaitFor(() => group.IsNewConversation && composer.IsKeyboardFocused, "local draft focused");
             Assert(!chat.ReadingArea.IsVisible && chat.NewConversationHint.IsVisible && composer.Text.Length == 0
                 && !chat.SendButton.IsEnabled && !listTookFocus && list.Items.Count == before, "draft exposed previous chat or empty row");
+            AssertDraftMembers();
+            hub.ReportBranch(hub.B1, ReceiverActivities.Responding, BranchRuntime(300, 2, "2"), sourceTurn);
+            Pump(branches.RefreshSessionsAsync());
+            AssertDraftMembers();
+            Save(main, screenshots, "rail-new-draft-members.png");
             Invoke(create);
             Drain();
             Assert(hub.CreateCalls.Count == 0 && hub.Sends.Count == 0 && branches.ViewedBranchId == original,
@@ -295,9 +327,13 @@ internal static partial class ConversationBranchChecks
             composer.Text = "继续编辑";
             Invoke(Existing());
             WaitFor(() => !group.IsNewConversation && composer.Text == "原会话的草稿", "return to existing draft");
+            Assert(!draftMembers.IsVisible && activeMembers.IsVisible
+                && activeMembers.Items.OfType<ActivityRowViewModel>().Any(row => row.Member?.IsClone == true),
+                "returning to the source branch did not restore its member list");
             group.Draft = "";
             Invoke(create);
             WaitFor(() => composer.Text == "继续编辑", "resume unsent new chat");
+            AssertDraftMembers();
             Assert(chat.FindName("CancelNewConversation") is null && chat.ModelButton.IsVisible
                 && !chat.SessionPermissionsButton.IsVisible, "wrong actions on the draft page");
             Assert(OpenDraftModels().ActivePicker?.NewBranchModel?.ReasoningEffort == "high", "switch lost the saved choice");
@@ -342,6 +378,11 @@ internal static partial class ConversationBranchChecks
                 && hub.CreateCalls.Count == 0 && !listTookFocus, "wrong first message identity, attachments or target");
             Assert(PopupSurface.Find<ConversationBranchesWindow>(main) is null && chat.ReadingArea.IsVisible
                 && !chat.NewConversationHint.IsVisible && composer.Text.Length == 0, "first send should open only the new chat");
+            WaitFor(() => activeMembers.IsVisible && !draftMembers.IsVisible && activeMembers.Items.OfType<ActivityRowViewModel>().Count() == 4,
+                "new branch member panel replaces the draft roster after first send");
+            Assert(activeMembers.Items.OfType<ActivityRowViewModel>().All(row => row.Member?.IsClone == false
+                && row.Member.Receiver.ActiveTurn?.ExecutionId != sourceTurn.ExecutionId),
+                "the new branch showed members or activity from the original branch");
             Save(main, screenshots, "rail-after-create.png");
             Assert(rail.DetailScroll.MoveFocus(new TraversalRequest(FocusNavigationDirection.First)),
                 "no keyboard target in the conversation list");

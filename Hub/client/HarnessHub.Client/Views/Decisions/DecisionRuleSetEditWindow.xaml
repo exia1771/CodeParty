@@ -10,6 +10,17 @@
         xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
         AutomationProperties.Name="{Binding Title}">
     <settings:SettingsEditorPopup.Resources>
+        <Style x:Key="RuleTaskInput" TargetType="TextBox" BasedOn="{StaticResource Editor.Multiline}">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="MaxHeight" Value="320" />
+            <Setter Property="VerticalContentAlignment" Value="Top" />
+            <Style.Triggers>
+                <Trigger Property="Height" Value="32">
+                    <Setter Property="VerticalContentAlignment" Value="Center" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
         <DataTemplate x:Key="MultipleFriendInput">
             <decisions:DecisionFriendPicker />
         </DataTemplate>
@@ -94,10 +105,18 @@
                                         </ContextMenu>
                                     </Border.ContextMenu>
                                     <StackPanel>
-                                        <TextBlock Text="{loc:T Decision.0162}" Style="{StaticResource Editor.Label}" />
-                                        <TextBox x:Name="TaskBox" Style="{StaticResource Editor.Multiline}" MaxLength="1000" Tag="RuleTask" Margin="0,5,0,0"
-                                                 AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
-                                                 Padding="9,2" Height="32" MinHeight="32" MaxHeight="320" VerticalContentAlignment="Top"
+                                        <DockPanel>
+                                            <Button x:Name="RemoveRuleButton" DockPanel.Dock="Right" Style="{StaticResource Editor.Danger}"
+                                                    Width="30" Height="28" Margin="6,0,0,0" Command="{Binding RemoveCommand}"
+                                                    Foreground="{DynamicResource Brush.Danger}"
+                                                    ToolTip="{Binding RemoveName}" AutomationProperties.Name="{Binding RemoveName}"
+                                                    AutomationProperties.AcceleratorKey="Alt+Delete">
+                                                <controls:HubIcon Kind="Trash" Width="16" Height="16" />
+                                            </Button>
+                                            <TextBlock Text="{loc:T Decision.0162}" Style="{StaticResource Editor.Label}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        </DockPanel>
+                                        <TextBox x:Name="TaskBox" Style="{StaticResource RuleTaskInput}" MaxLength="1000" Tag="RuleTask" Margin="0,5,0,0"
+                                                 Padding="9,2"
                                                  Text="{Binding TaskText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{loc:T Decision.0162}" />
                                         <Thumb x:Name="TaskResizeGrip" Height="9" Margin="0,1,0,5" Cursor="SizeNS"
                                                Tag="{Binding ElementName=TaskBox}" DragDelta="OnTaskResizeDragDelta"

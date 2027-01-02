@@ -32,8 +32,8 @@ public sealed partial class GroupViewModel
     public bool IsStartingConversation => firstMessage is not null;
     public bool IsAsking => firstMessage?.Start is not null;
     public bool IsNewConversation => firstMessage is { Start: null };
-    public IReadOnlyList<MemberViewModel> ComposerMembers => IsNewConversation
-        ? MentionMembers.Where(member => !member.IsClone).ToArray() : MentionMembers;
+    public IReadOnlyList<MemberViewModel> NewConversationMembers => Members.Where(member => !member.IsClone).ToArray();
+    public IReadOnlyList<MemberViewModel> ComposerMembers => IsNewConversation ? NewConversationMembers : MentionMembers;
     public bool CanEditComposer => CanSend && firstMessage is not { Locked: true }
         && (!IsNewConversation || newConversation?.Owner.SupportsNewBranchStart == true);
     public bool CanCancelFirstMessage => firstMessage is not { Sending: true } || firstMessage.Request?.CanCancelAttachmentUpload == true;
@@ -238,10 +238,17 @@ public sealed partial class GroupViewModel
             }
             if (newConversation == pending) DiscardNewConversation();
             if (firstMessage != pending) return;
-            SetFirstMessage(null);
-            if (pending.Start is not null) pending.Owner.OpenSentSideQuestion(id);
-            else if (pending.Owner.OrdinaryBranches.FirstOrDefault(row => row.BranchId == id) is { } created)
-                pending.Owner.ViewFromRail(created);
+            if (pending.Start is not null)
+            {
+                SetFirstMessage(null);
+                pending.Owner.OpenSentSideQuestion(id);
+            }
+            else
+            {
+                if (pending.Owner.OrdinaryBranches.FirstOrDefault(row => row.BranchId == id) is { } created)
+                    pending.Owner.ViewFromRail(created);
+                if (firstMessage == pending) SetFirstMessage(null);
+            }
         }
         catch (ComposerAttachmentException error)
         {

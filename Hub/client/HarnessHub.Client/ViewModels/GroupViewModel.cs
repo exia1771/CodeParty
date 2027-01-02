@@ -1747,6 +1747,7 @@ public sealed partial class GroupViewModel : ObservableObject
     internal void RefreshMentionScope()
     {
         OnPropertyChanged(nameof(MentionMembers));
+        OnPropertyChanged(nameof(NewConversationMembers));
         OnPropertyChanged(nameof(ComposerMembers));
     }
 

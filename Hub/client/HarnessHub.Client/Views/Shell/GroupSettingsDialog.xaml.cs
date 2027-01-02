@@ -26,7 +26,6 @@ public partial class GroupSettingsDialog : PopupSurface
     private bool showMembers;
 
     internal PopupCardPlacement Placement { get; }
-    internal Action<Window>? ApplyTitleBar { get; init; }
 
     public GroupSettingsDialog()
     {
@@ -77,7 +76,7 @@ public partial class GroupSettingsDialog : PopupSurface
     private void UpdateRules()
     {
         RulesHost.Content = form?.Conversation is { ProjectId: not null } group && shell?.CreateDecisionProjectRules(group) is { } rules
-            ? new Decisions.DecisionProjectRulesPanel(rules, ApplyTitleBar)
+            ? new Decisions.DecisionProjectRulesPanel(rules)
             : null;
     }
 

@@ -411,7 +411,8 @@
                     <Rectangle DockPanel.Dock="Top" Height="1" Fill="{DynamicResource Brush.BorderHairline}" />
 
                     <!-- 会话与停止/继续操作反馈条（键盘操作后的确认、撤销/继续及失败原位反馈） -->
-                    <StackPanel x:Name="OverflowSessionBanner" DockPanel.Dock="Top" Margin="12,6,12,2">
+                    <StackPanel x:Name="OverflowSessionBanner" DockPanel.Dock="Top" Margin="12,6,12,2"
+                                Visibility="{Binding EffectiveGroup.IsNewConversation, ElementName=Root, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}">
                         <DockPanel x:Name="WorkspaceErrorRow" Margin="0,0,0,4"
                                    Visibility="{Binding EffectiveGroup.WorkspaceSessions.Error, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                             <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" Style="{StaticResource Text.Icon}" VerticalAlignment="Center" Margin="0,0,6,0"
@@ -456,9 +457,30 @@
 
                     <ScrollViewer x:Name="OverflowScroll" Style="{StaticResource DialogScrollViewer}" MaxHeight="360" Margin="8,4,6,8"
                                   ScrollChanged="OnOverflowScrollChanged">
-                        <ItemsControl x:Name="OverflowItems" ItemsSource="{Binding GroupedMemberItems, ElementName=Root}"
-                                      ItemTemplateSelector="{StaticResource MemberSectionSelector}"
-                                      Focusable="False" AutomationProperties.Name="{loc:Fallback Value={Binding HeadingText, ElementName=Root}, FallbackKey=Chat.0522}" />
+                        <Grid>
+                            <ItemsControl x:Name="OverflowItems" ItemsSource="{Binding GroupedMemberItems, ElementName=Root}"
+                                          Visibility="{Binding EffectiveGroup.IsNewConversation, ElementName=Root, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}"
+                                          ItemTemplateSelector="{StaticResource MemberSectionSelector}"
+                                          Focusable="False" AutomationProperties.Name="{loc:Fallback Value={Binding HeadingText, ElementName=Root}, FallbackKey=Chat.0522}" />
+                            <!-- 草稿未关联分支，只展示常驻成员身份。 -->
+                            <ItemsControl x:Name="DraftMemberItems" ItemsSource="{Binding EffectiveGroup.NewConversationMembers, ElementName=Root}"
+                                          Visibility="{Binding EffectiveGroup.IsNewConversation, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
+                                          Focusable="False" AutomationProperties.Name="{Binding HeadingText, ElementName=Root}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Margin="2,3" Padding="10,8" CornerRadius="12"
+                                                Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
+                                            <DockPanel>
+                                                <controls:Avatar DockPanel.Dock="Left" Size="36" Margin="0,0,10,0" Initial="{Binding Initial}"
+                                                                 StartColor="{Binding StartColor}" EndColor="{Binding EndColor}" ImageSource="{Binding AvatarImage}" />
+                                                <TextBlock Text="{Binding Name}" Style="{StaticResource Text.Body}" FontWeight="SemiBold"
+                                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                            </DockPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </Grid>
                     </ScrollViewer>
                 </DockPanel>
 

@@ -3,60 +3,74 @@
         xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+        xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+        xmlns:settings="clr-namespace:HarnessHub.Client.Views.Settings"
         AutomationProperties.Name="{Binding Title}">
-    <Border Style="{StaticResource Secondary.SectionPanel}" Margin="0,0,0,12">
+    <UserControl.Resources>
+        <Style x:Key="RuleAction" TargetType="Button" BasedOn="{StaticResource CardSecondaryButton}">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="6,0,0,0" />
+            <Setter Property="ToolTipService.ShowsToolTipOnKeyboardFocus" Value="True" />
+        </Style>
+        <Style x:Key="ImportRuleAction" TargetType="Button" BasedOn="{StaticResource RuleAction}">
+            <Setter Property="Background" Value="{DynamicResource Brush.InfoSoft}" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Info}" />
+        </Style>
+        <Style x:Key="EditRuleAction" TargetType="Button" BasedOn="{StaticResource RuleAction}">
+            <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+        </Style>
+    </UserControl.Resources>
+    <Border Style="{StaticResource Secondary.SectionPanel}" Padding="16,12" Margin="0,0,0,12">
         <StackPanel>
             <DockPanel>
-                <Button DockPanel.Dock="Right" Content="{loc:T Common.Refresh}" Style="{StaticResource GhostButton}"
-                        Command="{Binding RefreshCommand}" AutomationProperties.Name="{loc:T Decision.0119}" />
-                <TextBlock Text="{loc:T Chat.0524}" Style="{StaticResource Secondary.SectionTitle}" VerticalAlignment="Center" />
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,2,2,2">
+                    <Button x:Name="ImportPresetButton" Style="{StaticResource ImportRuleAction}" Command="{Binding ImportCommand}"
+                            ToolTip="{loc:T Decision.0037}" AutomationProperties.Name="{loc:T Decision.0037}">
+                        <controls:HubIcon Kind="Download" Width="17" Height="17" />
+                    </Button>
+                    <Button x:Name="EditRulesButton" Style="{StaticResource EditRuleAction}" Command="{Binding EditCommand}"
+                            ToolTip="{loc:T Decision.0122}" AutomationProperties.Name="{loc:T Decision.0122}">
+                        <controls:HubIcon Kind="Edit" Width="17" Height="17" />
+                    </Button>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="{loc:T Chat.0524}" Style="{StaticResource Secondary.SectionTitle}" TextWrapping="Wrap" />
+                    <DockPanel Margin="0,2,0,0">
+                        <TextBlock x:Name="RulesSummary" DockPanel.Dock="Left" Text="{Binding SummaryText}" Style="{StaticResource Text.Caption}"
+                                   VerticalAlignment="Center" behaviors:LiveRegion.IsLive="True" />
+                        <settings:SettingsHint x:Name="AvailabilityWarning" Text="&#xE7BA;" Foreground="{DynamicResource Brush.Warning}"
+                                               HorizontalAlignment="Left" Margin="2,0,0,0"
+                                               Visibility="{Binding AvailabilityWarning, Converter={StaticResource VisibleWhen}}"
+                                               AutomationProperties.Name="{Binding AvailabilityWarning}" ToolTip="{Binding AvailabilityWarning}" />
+                    </DockPanel>
+                </StackPanel>
             </DockPanel>
-            <TextBlock Text="{Binding BranchNote}" Style="{StaticResource Secondary.Hint}" TextWrapping="Wrap" Margin="0,0,0,6" />
-            <TextBlock x:Name="RulesSummary" Text="{Binding SummaryText}" Style="{StaticResource Text.Body}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True" />
-            <TextBlock x:Name="RulesNotice" Text="{Binding Notice}" Style="{StaticResource Text.Caption}" Foreground="{DynamicResource Brush.Work.Done}" TextWrapping="Wrap" Margin="0,0,0,8"
+            <TextBlock x:Name="RulesNotice" Text="{Binding Notice}" Style="{StaticResource Text.Caption}" Foreground="{DynamicResource Brush.Work.Done}"
+                       TextWrapping="Wrap" Margin="0,6,0,0"
                        Visibility="{Binding Notice, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
-            <TextBlock x:Name="ProjectRulesError" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" TextWrapping="Wrap" Margin="0,0,0,8"
+            <TextBlock x:Name="ProjectRulesError" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" TextWrapping="Wrap" Margin="0,6,0,0"
                        Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
-            <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
-            <TextBlock Text="{loc:T Decision.0125}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
-                       Visibility="{Binding IsEmpty, Converter={StaticResource VisibleWhen}}" />
             <ItemsControl x:Name="ProjectRuleList" ItemsSource="{Binding Rules}" Focusable="False" AutomationProperties.Name="{loc:T Decision.0126}">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
-                        <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1" Padding="0,8" AutomationProperties.Name="{Binding AccessibleName}">
+                        <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,0" Margin="0,6,0,0" Padding="0,6,0,0"
+                                AutomationProperties.Name="{Binding AccessibleName}">
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="3*" />
+                                    <ColumnDefinition Width="2*" />
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Text="{Binding TaskText}" Style="{StaticResource Text.Body}" TextWrapping="Wrap" Margin="0,0,12,0" />
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
-                                    <TextBlock Text="{Binding AgentName}" ToolTip="{Binding AgentName}" TextWrapping="Wrap" MaxWidth="180" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
-                                    <TextBlock Text="{Binding StateGlyph}" FontSize="12" Margin="8,2,4,0">
-                                        <TextBlock.Style>
-                                            <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
-                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding IsAvailable}" Value="True">
-                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Work.Done}" />
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </TextBlock.Style>
-                                    </TextBlock>
-                                    <TextBlock Text="{Binding StateText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
-                                </StackPanel>
+                                <TextBlock Grid.Column="1" Text="{Binding AgentNames}" ToolTip="{Binding AccessibleName}" TextWrapping="Wrap"
+                                           HorizontalAlignment="Right" TextAlignment="Right" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
                             </Grid>
                         </Border>
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
-            <WrapPanel Margin="0,8,0,0">
-                <Button x:Name="ImportPresetButton" Style="{StaticResource CardSecondaryButton}" Command="{Binding ImportCommand}"
-                        Content="{loc:T Decision.0120}" Margin="0,0,8,0" AutomationProperties.Name="{loc:T Decision.0037}" />
-                <Button x:Name="EditRulesButton" Style="{StaticResource CardSecondaryButton}" Command="{Binding EditCommand}"
-                        Content="{loc:T Decision.0123}" AutomationProperties.Name="{loc:T Decision.0122}" />
-            </WrapPanel>
         </StackPanel>
     </Border>
 </UserControl>

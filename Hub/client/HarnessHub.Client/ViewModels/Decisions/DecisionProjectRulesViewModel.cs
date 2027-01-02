@@ -53,15 +53,17 @@ public sealed class DecisionProjectRulesViewModel : ObservableObject
     public event Action? WindowClosed;
 
     public bool IsLoading => loading && view is null;
-    public bool IsEmpty => view is not null && Rules.Count == 0;
-    public int InvalidCount => Rules.Count(rule => !rule.IsAvailable);
-    public bool HasInvalid => InvalidCount > 0;
     public string SummaryText => view is null
-        ? string.Empty
-        : HasInvalid
-            ? Loc.F("Decision.0030", Rules.Count, InvalidCount)
-            : Loc.F("Decision.0025", Rules.Count);
-    public string BranchNote => Loc.T("Decision.0031");
+        ? IsLoading ? Loc.T("Common.Loading") : string.Empty
+        : Loc.F("Decision.0025", Rules.Count);
+    public string? AvailabilityWarning
+    {
+        get
+        {
+            var count = Rules.Count(rule => !rule.IsAvailable);
+            return count == 0 ? null : Loc.F("Decision.Group.AvailabilityWarning", count);
+        }
+    }
 
     public string? Error
     {
@@ -186,7 +188,7 @@ public sealed class DecisionProjectRulesViewModel : ObservableObject
 
     private void Changed()
     {
-        foreach (var name in new[] { nameof(IsLoading), nameof(IsEmpty), nameof(InvalidCount), nameof(HasInvalid), nameof(SummaryText) })
+        foreach (var name in new[] { nameof(IsLoading), nameof(SummaryText), nameof(AvailabilityWarning) })
         {
             OnPropertyChanged(name);
         }
@@ -243,6 +245,7 @@ public sealed class DecisionImportViewModel : ObservableObject
     public bool IsLoading => loading;
     public bool IsBusy => busy;
     public bool HasNoPresets => !loading && Presets.Count == 0 && Error is null;
+    public bool ShowsOptions => !loading && !done && Presets.Count > 0;
     public bool IsDone => done;
     public bool CanImport => !busy && !loading && !done && selected is not null && (!replace || replaceConfirmed);
     public string ImportText => busy ? Loc.T("Decision.0038") : replace ? Loc.T("Decision.0039") : Loc.T("Decision.0040");
@@ -433,7 +436,7 @@ public sealed class DecisionImportViewModel : ObservableObject
 
     private void Changed()
     {
-        foreach (var name in new[] { nameof(IsLoading), nameof(IsBusy), nameof(HasNoPresets), nameof(IsDone), nameof(CanImport), nameof(ImportText) })
+        foreach (var name in new[] { nameof(IsLoading), nameof(IsBusy), nameof(HasNoPresets), nameof(ShowsOptions), nameof(IsDone), nameof(CanImport), nameof(ImportText) })
         {
             OnPropertyChanged(name);
         }

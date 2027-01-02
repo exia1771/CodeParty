@@ -12,66 +12,64 @@
         TextOptions.TextFormattingMode="Ideal">
     <Border Style="{StaticResource Secondary.CanvasSurface}">
         <DockPanel>
-            <Border DockPanel.Dock="Top" Style="{StaticResource Secondary.HeaderBar}">
+            <Border DockPanel.Dock="Top" Style="{StaticResource Friends.Header}" Height="Auto" MinHeight="54" Padding="22,8">
                 <DockPanel>
-                    <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="32" Height="32"
-                            VerticalAlignment="Top" Margin="12,0,0,0"
-                            ToolTip="{loc:T Settings.0272}" Command="{Binding RefreshCommand}" AutomationProperties.Name="{loc:T Settings.0273}">
-                        <controls:HubIcon Kind="Refresh" />
-                    </Button>
-                    <StackPanel>
-                        <ComboBox Style="{StaticResource Secondary.ComboBox}"
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="10,0,0,0" VerticalAlignment="Center">
+                        <Button Style="{StaticResource Friends.Icon}" Command="{Binding RefreshCommand}" Margin="0,0,6,0"
+                                ToolTip="{loc:T Settings.0272}" AutomationProperties.Name="{loc:T Settings.0273}">
+                            <controls:HubIcon Kind="Refresh" Width="17" Height="17" />
+                        </Button>
+                        <Button x:Name="ApplyExtensionsButton" Style="{StaticResource Friends.PrimaryIcon}" Command="{Binding ApplyCommand}"
+                                ToolTip="{loc:T Settings.0277}" AutomationProperties.Name="{loc:T Settings.0277}">
+                            <controls:HubIcon Kind="Check" Width="20" Height="20" />
+                        </Button>
+                    </StackPanel>
+                    <StackPanel VerticalAlignment="Center">
+                        <ComboBox Style="{StaticResource Settings.ComboBox}"
                                   ItemsSource="{Binding Members}" SelectedItem="{Binding SelectedMember}" DisplayMemberPath="Name"
                                   Visibility="{Binding HasMemberChoices, Converter={StaticResource VisibleWhen}}"
                                   AutomationProperties.Name="{loc:T Settings.0274}" />
-                        <TextBlock Text="{Binding Status}" Style="{StaticResource Secondary.PageLead}" Margin="0,8,0,0"
+                        <TextBlock Text="{Binding Status}" Style="{StaticResource Secondary.Hint}" Margin="0,4,0,0"
                                    behaviors:LiveRegion.IsLive="True" />
                     </StackPanel>
                 </DockPanel>
             </Border>
 
-            <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
-                <StackPanel>
-                    <TextBlock Text="{loc:T Settings.0275}" Style="{StaticResource Secondary.Hint}" />
-                    <TextBlock Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" Margin="0,6,0,0"
-                               Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
-                        <Button x:Name="ApplyExtensionsButton" Content="{loc:T Settings.0276}" Style="{StaticResource CardPrimaryButton}"
-                                Command="{Binding ApplyCommand}" IsEnabled="{Binding CanApply}"
-                                AutomationProperties.Name="{loc:T Settings.0277}" />
-                    </StackPanel>
-                </StackPanel>
-            </Border>
+            <TextBlock DockPanel.Dock="Bottom" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" Margin="22,0,22,16"
+                       Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
 
             <ScrollViewer Style="{StaticResource DialogScrollViewer}" Padding="22,14,22,16">
-                <Border Style="{StaticResource Secondary.SectionFlushPanel}">
-                    <StackPanel>
-                        <Border Padding="16,12" Visibility="{Binding EmptyText, Converter={StaticResource VisibleWhen}}">
-                            <TextBlock Text="{Binding EmptyText}" Style="{StaticResource Secondary.Hint}" />
-                        </Border>
-                        <ItemsControl ItemsSource="{Binding Entries}" IsEnabled="{Binding CanEdit}" AutomationProperties.Name="{loc:T Settings.0278}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <Border Style="{StaticResource Secondary.FlatRow}" Padding="14,11">
-                                        <CheckBox IsChecked="{Binding IsSelected}" HorizontalContentAlignment="Stretch" AutomationProperties.Name="{Binding Name}">
-                                            <StackPanel>
-                                                <DockPanel>
-                                                    <Border DockPanel.Dock="Right" Style="{StaticResource Secondary.Badge}" Margin="10,0,0,0">
-                                                        <TextBlock Text="{Binding Kind}" FontSize="10.5" Foreground="{DynamicResource Brush.TextMuted}" />
-                                                    </Border>
-                                                    <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" TextWrapping="Wrap"
-                                                               Foreground="{DynamicResource Brush.Text}" />
-                                                </DockPanel>
-                                                <TextBlock Text="{Binding Description}" Style="{StaticResource Secondary.Hint}" Margin="0,3,0,0"
-                                                           Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
-                                            </StackPanel>
-                                        </CheckBox>
-                                    </Border>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </StackPanel>
-                </Border>
+                <StackPanel>
+                    <TextBlock Text="{loc:T Settings.0275}" Style="{StaticResource Secondary.Hint}" Margin="0,0,0,10" />
+                    <Border Style="{StaticResource Secondary.SectionFlushPanel}">
+                        <StackPanel>
+                            <Border Padding="16,12" Visibility="{Binding EmptyText, Converter={StaticResource VisibleWhen}}">
+                                <TextBlock Text="{Binding EmptyText}" Style="{StaticResource Secondary.Hint}" />
+                            </Border>
+                            <ItemsControl ItemsSource="{Binding Entries}" IsEnabled="{Binding CanEdit}" AutomationProperties.Name="{loc:T Settings.0278}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource Secondary.FlatRow}" Padding="14,11">
+                                            <CheckBox IsChecked="{Binding IsSelected}" HorizontalContentAlignment="Stretch" AutomationProperties.Name="{Binding Name}">
+                                                <StackPanel>
+                                                    <DockPanel>
+                                                        <Border DockPanel.Dock="Right" Style="{StaticResource Secondary.Badge}" Margin="10,0,0,0">
+                                                            <TextBlock Text="{Binding Kind}" FontSize="10.5" Foreground="{DynamicResource Brush.TextMuted}" />
+                                                        </Border>
+                                                        <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" TextWrapping="Wrap"
+                                                                   Foreground="{DynamicResource Brush.Text}" />
+                                                    </DockPanel>
+                                                    <TextBlock Text="{Binding Description}" Style="{StaticResource Secondary.Hint}" Margin="0,3,0,0"
+                                                               Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
+                                                </StackPanel>
+                                            </CheckBox>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
             </ScrollViewer>
         </DockPanel>
     </Border>

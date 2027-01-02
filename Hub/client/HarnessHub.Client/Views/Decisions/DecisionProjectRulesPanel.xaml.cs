@@ -6,15 +6,13 @@ namespace HarnessHub.Client.Views.Decisions;
 
 public partial class DecisionProjectRulesPanel : UserControl
 {
-    private readonly Action<Window>? applyTitleBar;
     private DecisionRuleSetEditWindow? editorWindow;
-    private Window? importWindow;
+    private DecisionImportWindow? importWindow;
     private Window owner = null!;
 
-    public DecisionProjectRulesPanel(DecisionProjectRulesViewModel model, Action<Window>? applyTitleBar)
+    public DecisionProjectRulesPanel(DecisionProjectRulesViewModel model)
     {
         InitializeComponent();
-        this.applyTitleBar = applyTitleBar;
         DataContext = model;
         Loaded += (_, _) =>
         {
@@ -53,19 +51,11 @@ public partial class DecisionProjectRulesPanel : UserControl
 
     private void ShowImport(DecisionImportViewModel import)
     {
-        if (importWindow is not null)
+        if (importWindow is null)
         {
-            Restore(importWindow);
-            return;
+            importWindow = new DecisionImportWindow(import);
+            importWindow.Closed += (_, _) => importWindow = null;
         }
-
-        var window = new DecisionImportWindow(import) { Owner = owner, ShowActivated = owner.ShowActivated };
-        window.SourceInitialized += (_, _) => applyTitleBar?.Invoke(window);
-        window.Closed += (_, _) => importWindow = null;
-        importWindow = window;
-        window.Show();
-        OwnedWindowFocus.ActivateAndFocus(window, owner);
+        importWindow.Show(owner);
     }
-
-    private void Restore(Window window) => OwnedWindowFocus.ActivateAndFocus(window, owner);
 }

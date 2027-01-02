@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Views.Shell;
 
 namespace HarnessHub.Client.Views.Members;
 
@@ -75,20 +76,14 @@ public partial class BrowserSitesWindow : Window
     private void OnEditorRequested(BrowserSiteEditorViewModel editor)
     {
         if (!IsLoaded) return;
-        if (OwnedWindows.OfType<BrowserSiteEditorWindow>().FirstOrDefault(window => window.IsVisible) is { } existing)
-        {
-            OwnedWindowFocus.ActivateAndFocus(existing, this, existing.FocusDefaultField);
-            return;
-        }
-
-        var dialog = new BrowserSiteEditorWindow(editor) { Owner = this };
-        dialog.Show();
-        OwnedWindowFocus.ActivateAndFocus(dialog, this, dialog.FocusDefaultField);
+        var dialog = PopupSurface.Find<BrowserSiteEditorWindow>(this) ?? new BrowserSiteEditorWindow(editor);
+        dialog.Show(this);
     }
 
     private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.Escape) return;
+        if (PopupSurface.Find<BrowserSiteEditorWindow>(this) is not null) return;
         if (IsInsideOpenComboBox(e.OriginalSource as DependencyObject)) return;
         if (model.IsSaving)
         {
@@ -109,11 +104,7 @@ public partial class BrowserSitesWindow : Window
             return;
         }
 
-        foreach (var child in OwnedWindows.OfType<BrowserSiteEditorWindow>().ToArray())
-        {
-            if (child.IsVisible) child.Close();
-        }
-
+        PopupSurface.Find<BrowserSiteEditorWindow>(this)?.Close();
         model.EditorRequested -= OnEditorRequested;
         if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
     }
@@ -135,7 +126,9 @@ public partial class BrowserSitesWindow : Window
 
     private void FocusDefaultTarget()
     {
-        if (AddSiteButton.IsVisible && AddSiteButton.IsEnabled)
+        if (PopupSurface.Find<BrowserSiteEditorWindow>(this) is { } editor)
+            editor.FocusDefaultField();
+        else if (AddSiteButton.IsVisible && AddSiteButton.IsEnabled)
             AddSiteButton.Focus();
         else if (ReloadButton.IsVisible && ReloadButton.IsEnabled)
             ReloadButton.Focus();

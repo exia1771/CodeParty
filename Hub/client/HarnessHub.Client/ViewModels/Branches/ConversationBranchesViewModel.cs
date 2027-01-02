@@ -1136,7 +1136,6 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     private void View(ConversationBranchItemViewModel target)
     {
         if (!Branches.Contains(target)) return;
-        group.LeaveNewConversation();
         if (IsPinned)
         {
             if (target.BranchId != pinnedBranchId) OpenWindowRequested?.Invoke(target.BranchId);
@@ -1145,6 +1144,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         viewChosen = true;
         viewSelectionSerial++;
         SetViewed(target.BranchId);
+        group.LeaveNewConversation();
         // Remembered on this computer: the next start opens this branch again (main window only, never a branch window).
         group.PreferredBranchId = target.BranchId;
         Notice = null;
@@ -1342,8 +1342,8 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     public void ViewFromRail(ConversationBranchItemViewModel item)
     {
         if (Branches.FirstOrDefault(row => row.BranchId == item.BranchId) is not { } live) return;
-        group.LeaveNewConversation();
         if (CanView(live)) View(live);
+        else group.LeaveNewConversation();
     }
 
     /// <summary>"设为主分支" (BS-3): only friends whose receiver cannot run several branches move; the service gates it as a switch.</summary>

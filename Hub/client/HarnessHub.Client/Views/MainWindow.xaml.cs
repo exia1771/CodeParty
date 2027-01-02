@@ -677,7 +677,7 @@ public partial class MainWindow : Window
         }
 
         var owner = requestedOwner ?? this;
-        var popup = new Shell.GroupSettingsDialog { ApplyTitleBar = appearance.ApplyTitleBar };
+        var popup = new Shell.GroupSettingsDialog();
         GroupManagementSurface = popup;
         popup.Closed += (_, _) =>
         {

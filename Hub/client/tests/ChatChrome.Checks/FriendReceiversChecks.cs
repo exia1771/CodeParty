@@ -3191,8 +3191,9 @@ internal static class FriendReceiversChecks
                 "avatar, name and role are not aligned or usable on the narrow editor");
             Assert(prompt.IsVisible && prompt.AcceptsReturn && prompt.MaxLength == EditFriendViewModel.ExtraPromptLimit
                 && expand.Focusable && !large.IsVisible, "the inline multiline prompt must be editable without expanding it");
-            Assert(!dialog.IsEmbedded && !((FrameworkElement)dialog.FindName("ProfileHeader")).IsVisible
-                && ((FrameworkElement)dialog.FindName("StandaloneFooter")).IsVisible,
+            Assert(!dialog.IsEmbedded && !((FrameworkElement)dialog.FindName("ProfileTitle")).IsVisible
+                && ((Button)dialog.FindName("SaveButton")) is { IsVisible: true, Content: HubIcon { Kind: "Check" } }
+                && !((Button)dialog.FindName("CloseButton")).IsVisible,
                 "the standalone editor duplicated the window title or hid its actions");
             ModelPickerWindowChecks.Save(window, screenshots, $"friend-editor-{palette}.png");
 
@@ -3208,7 +3209,7 @@ internal static class FriendReceiversChecks
             dialog.CloseRequested += (_, _) => closeRequested = true;
             Drain();
             Assert(!reset.IsVisible && saveButton.IsVisible && saveButton.Command == editFriend.SubmitCommand
-                && !((FrameworkElement)dialog.FindName("StandaloneFooter")).IsVisible,
+                && ((FrameworkElement)dialog.FindName("ProfileTitle")).IsVisible,
                 "embedded editor should show header actions and hide the clean reset action");
             dialog.HasChanges = true;
             Drain();

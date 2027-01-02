@@ -1,39 +1,20 @@
-using System.ComponentModel;
-using System.Windows;
-using System.Windows.Input;
 using HarnessHub.Client.ViewModels.Decisions;
+using HarnessHub.Client.Views.Settings;
 
 namespace HarnessHub.Client.Views.Decisions;
 
-/// <summary>「从预设导入」 window: loads the team's presets on open; Esc / 取消 / 完成 close it.</summary>
-public partial class DecisionImportWindow : Window
+public partial class DecisionImportWindow : SettingsEditorPopup
 {
     public DecisionImportWindow(DecisionImportViewModel model)
     {
         InitializeComponent();
         DataContext = model;
-        Height = Math.Min(600, SystemParameters.WorkArea.Height - 48);
-        Loaded += (_, _) =>
+        Loaded += async (_, _) =>
         {
-            _ = model.LoadAsync();
-            ImportPresetPicker.Focus();
+            await model.LoadAsync();
+            if (IsOpen && ImportPresetPicker.IsVisible && !IsKeyboardFocusWithin)
+                ImportPresetPicker.Focus();
         };
         Closed += (_, _) => model.Closed();
-        PreviewKeyDown += (_, args) =>
-        {
-            if (args.Key == Key.Escape)
-            {
-                args.Handled = true;
-                Close();
-            }
-        };
     }
-
-    protected override void OnClosing(CancelEventArgs e)
-    {
-        base.OnClosing(e);
-        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
-    }
-
-    private void OnClose(object sender, RoutedEventArgs args) => Close();
 }

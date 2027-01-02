@@ -46,6 +46,7 @@ internal static class DecisionChecks
         CheckPresetNameFilter(screenshots);
         CheckPresetFreeTextAlignmentAndLegacyHub(screenshots);
         CheckServerProxy();
+        CheckEmptyComboBox();
         CheckGroupRulesAndImport(screenshots);
         Console.WriteLine("PASS: settings search/collapsible navigation/persistent lab gate (Decision API + Browser Use), provider type picker, Decision old-Hub degradation, Provider CRUD/test/single-active, multiple friends per task, vertical presets & legacy suggestions, proxy, group rules/SSE & import preview");
     }
@@ -507,7 +508,7 @@ internal static class DecisionChecks
 
     private static void CheckPresetFreeTextAlignmentAndLegacyHub(string? screenshots)
     {
-        // 1. Modern Hub: multiline task, compact single-line friend input, no arrow/remove buttons, suggestions and free text.
+        // Modern Hub: multiline task, compact friend suggestions and a remove action above each row.
         using (var f = new Fixture(supportsDecisionApi: true, supportsRuleTargets: true))
         {
             f.Main.AllSettings.IsDecisionApiEnabled = true;
@@ -547,9 +548,12 @@ internal static class DecisionChecks
                         $"[{stage}] row {i} fields must be stacked at the same width");
                     Assert(friendBox.Template.FindName("DropToggle", friendBox) is null,
                         $"[{stage}] friend suggestion field must not render a dropdown button");
+                    var remove = IconAction(ruleRows, editor.Rows[i].RemoveCommand, "Trash");
+                    var removeEnd = remove.TranslatePoint(new Point(remove.ActualWidth, remove.ActualHeight), taskBox);
+                    Assert(Math.Abs(removeEnd.X - taskBox.ActualWidth) <= 1 && removeEnd.Y <= 0
+                        && Equals(remove.Foreground, editWindow.FindResource("Brush.Danger")),
+                        $"[{stage}] rule {i} remove action lost its position or danger color");
                 }
-                Assert(!Descendants<Button>(ruleRows).Any(b => editor.Rows.Any(r => r.RemoveCommand == b.Command)),
-                    $"[{stage}] remove button still occupies a rule row");
             }
 
             SettingsUsabilityChecks.CheckHint(editWindow, "PresetNameHelp", "Decision.0160");
@@ -562,12 +566,21 @@ internal static class DecisionChecks
             var grip = Descendants<Thumb>((ItemsControl)editWindow.FindName("RuleRows")).Single(b => b.Name == "TaskResizeGrip");
             Assert(Math.Abs(firstTask.ActualHeight - 32) <= 1 && grip.Cursor == Cursors.SizeNS,
                 "task input should start at one compact line with a resize grip");
+            void AssertCenteredCaret()
+            {
+                var caret = firstTask.GetRectFromCharacterIndex(0);
+                Assert(!caret.IsEmpty && Math.Abs(caret.Top + caret.Height / 2 - firstTask.ActualHeight / 2) <= 2,
+                    $"single-line task caret is not centered ({caret}, height {firstTask.ActualHeight})");
+            }
+            AssertCenteredCaret();
             grip.RaiseEvent(new DragDeltaEventArgs(0, 80) { RoutedEvent = Thumb.DragDeltaEvent });
             Drain();
-            Assert(Math.Abs(firstTask.ActualHeight - 112) <= 1, "dragging down must enlarge the task input");
+            Assert(Math.Abs(firstTask.ActualHeight - 112) <= 1 && firstTask.VerticalContentAlignment == VerticalAlignment.Top,
+                "dragging down must enlarge the task input and align content to the top");
             grip.RaiseEvent(new DragDeltaEventArgs(0, -1000) { RoutedEvent = Thumb.DragDeltaEvent });
             Drain();
             Assert(Math.Abs(firstTask.ActualHeight - 32) <= 1, "dragging up must clamp at one line");
+            AssertCenteredCaret();
             Save(settingsWindow, screenshots, "decision-preset-vertical-empty.png");
 
             // Fill multiline task + free text + second free text + explicit dropdown pick.
@@ -1219,10 +1232,34 @@ internal static class DecisionChecks
         Assert(f.ServerProxy.Mode == "http" && f.ServerProxy.Address == "http://127.0.0.1:7890", "normalized server proxy is saved");
     }
 
+    private static void CheckEmptyComboBox()
+    {
+        var picker = new ComboBox { Width = 200, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        picker.SetResourceReference(FrameworkElement.StyleProperty, "Settings.ComboBox");
+        PickerDropDown.SetIsJoined(picker, true);
+        var window = new Window { Width = 360, Height = 250, Content = picker, ShowActivated = false, ShowInTaskbar = false };
+        window.Show();
+        try
+        {
+            picker.ApplyTemplate();
+            picker.IsDropDownOpen = true;
+            Drain();
+            var message = (TextBlock)picker.Template.FindName("FilterNoMatches", picker);
+            Assert(message.IsVisible && message.Text == Loc.T("Picker.NoOptions") && message.ActualHeight > 0,
+                "an empty dropdown displayed a blank frame");
+            picker.IsDropDownOpen = false;
+            picker.Items.Add("测试选项");
+            picker.IsDropDownOpen = true;
+            Drain();
+            Assert(!message.IsVisible && picker.ItemContainerGenerator.ContainerFromIndex(0) is ComboBoxItem { IsVisible: true },
+                "adding an item did not restore the dropdown options");
+        }
+        finally { window.Close(); }
+    }
+
     private static void CheckGroupRulesAndImport(string? screenshots)
     {
         using var f = new Fixture(supportsDecisionApi: true, multi: true);
-        f.SeedPresetForImport();
 
         var direct = CreateSyntheticGroup(f.Team, isDirect: true);
         f.Main.SelectedGroup = direct;
@@ -1252,11 +1289,48 @@ internal static class DecisionChecks
         var popOutRules = (DecisionProjectRulesViewModel)rules.DataContext;
         Until(() => f.ProjectRulesReads >= 1 && !popOutRules.IsLoading);
         Assert(popOutRules.Rules.Count == 1 && Window.GetWindow(rules) == rulesWindow, "group rules did not load inline");
-        rules.BringIntoView();
+        Assert(popOutRules.SummaryText == Loc.F("Decision.0025", 1) && popOutRules.AvailabilityWarning is null,
+            "available rules should have a compact count with no warning");
+        var profileScroll = (ScrollViewer)settings.FindName("ProfileScroll");
+        profileScroll.ScrollToEnd();
+        Drain();
+        var refresh = IconAction(settings, popOutRules.RefreshCommand, "Refresh");
+        Assert(((FrameworkElement)settings.FindName("ProfileHeading")).IsAncestorOf(refresh),
+            "Decision refresh should be in the group settings title bar");
+        var readsBeforeRefresh = f.ProjectRulesReads;
+        Invoke(refresh);
+        Until(() => f.ProjectRulesReads > readsBeforeRefresh);
+        var importAction = IconAction(rules, popOutRules.ImportCommand, "Download");
+        var editAction = IconAction(rules, popOutRules.EditCommand, "Edit");
+        Assert(Equals(importAction.Background, rules.FindResource("Brush.InfoSoft"))
+            && Equals(editAction.Background, rules.FindResource("Brush.AccentSoft")),
+            "Decision import and edit should be distinguished by theme colors");
+        Button[] actions =
+        [
+            importAction,
+            editAction,
+            IconAction(settings, f.Main.DeleteGroupCommand, "Trash")
+        ];
+        foreach (var action in actions)
+        {
+            var edge = (Border)action.Template.FindName("Edge", action);
+            var start = edge.TranslatePoint(new Point(), profileScroll);
+            var end = edge.TranslatePoint(new Point(edge.ActualWidth, edge.ActualHeight), profileScroll);
+            Assert(edge.BorderThickness == new Thickness(1) && start.X >= 0 && start.Y >= 0
+                && end.X <= profileScroll.ViewportWidth + 1 && end.Y <= profileScroll.ViewportHeight + 1,
+                $"the outline for {AutomationProperties.GetName(action)} is outside the settings viewport");
+        }
         Save(rulesWindow, screenshots, "decision-project-rules.png");
         Invoke((Button)rules.FindName("EditRulesButton"));
         var editor = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(rulesWindow);
         Assert(editor.IsVisible && !settings.IsEnabled, "rule editor did not open over group settings");
+        var editorVm = (DecisionRuleSetEditorViewModel)editor.DataContext;
+        Invoke((Button)editor.FindName("AddRuleButton"));
+        Drain();
+        var added = editorVm.Rows[1];
+        Invoke(IconAction(editor, added.RemoveCommand, "Trash"));
+        Assert(editorVm.Rows.Count == 1 && f.ProjectRules.Rules.Count == 1,
+            "delete icon should immediately remove the selected draft row");
         SettingsUsabilityChecks.CheckHint(editor, "CandidateHelp", "Decision.Multi.GroupHelp");
         var groupPicker = Descendants<DecisionFriendPicker>(editor).Single();
         OpenPicker(groupPicker);
@@ -1276,9 +1350,23 @@ internal static class DecisionChecks
         group.NotifyDecisionRulesChanged(popOutRules.Version + 1);
         Until(() => f.ProjectRulesReads > readsBeforeSse);
 
-        // Import window: previews unavailable group member + enforces replace confirmation.
-        Invoke((Button)rules.FindName("ImportPresetButton"));
-        var importWindow = rulesWindow.OwnedWindows.OfType<DecisionImportWindow>().Single();
+        var importButton = (Button)rules.FindName("ImportPresetButton");
+        Invoke(importButton);
+        var emptyImport = SettingsEditorChecks.Require<DecisionImportWindow>(rulesWindow);
+        var emptyVm = (DecisionImportViewModel)emptyImport.DataContext;
+        Until(() => emptyVm.HasNoPresets);
+        Assert(((TextBlock)emptyImport.FindName("NoPresets")).IsVisible
+            && !((ComboBox)emptyImport.FindName("ImportPresetPicker")).IsVisible
+            && !SettingsEditorChecks.ActionButton(emptyImport, "SaveButton").IsEnabled,
+            "an empty preset catalog still presents import inputs");
+        Save(rulesWindow, screenshots, "decision-import-empty.png");
+        Invoke(SettingsEditorChecks.ActionButton(emptyImport, "CloseButton"));
+        Assert(!emptyImport.IsOpen && settings.IsEnabled, "empty import did not return to group settings");
+
+        // Import previews unavailable group members and enforces replace confirmation.
+        f.SeedPresetForImport();
+        Invoke(importButton);
+        var importWindow = SettingsEditorChecks.Require<DecisionImportWindow>(rulesWindow);
         var importVm = (DecisionImportViewModel)importWindow.DataContext;
         Until(() => !importVm.IsLoading && importVm.PreviewRules.Count == 2);
         Assert(importVm.PreviewRules.Any(r => r.View.AgentId == f.AgentB && !r.IsAvailable),
@@ -1292,19 +1380,31 @@ internal static class DecisionChecks
         Assert(!importVm.CanImport, "replace mode stays disabled until explicitly confirmed");
         importVm.IsReplaceConfirmed = true;
         Assert(importVm.CanImport, "confirming replace enables import");
-        SecondaryWindowsChecks.AssertCaption(importWindow, importVm.Title, "Copy");
-        Save(importWindow, screenshots, "decision-import.png");
+        Save(rulesWindow, screenshots, "decision-import.png");
 
         importVm.IsMerge = true;
-        importVm.ImportCommand.Execute(null);
+        Invoke(SettingsEditorChecks.ActionButton(importWindow, "SaveButton"));
         Until(() => importVm.IsDone);
         Assert(importVm.Result?.Contains("已导入 1 条，跳过 1 条", StringComparison.Ordinal) == true, "import reports imported and skipped counts");
 
-        importWindow.Close();
+        Invoke(SettingsEditorChecks.ActionButton(importWindow, "CloseButton"));
+        var warning = (SettingsHint)rules.FindName("AvailabilityWarning");
+        Assert(popOutRules.SummaryText == Loc.F("Decision.0025", 2) && warning.IsVisible
+            && Equals(warning.ToolTip, Loc.F("Decision.Group.AvailabilityWarning", 1)),
+            "unavailable rules must leave the count compact and expose an icon tooltip");
+        Invoke((Button)rules.FindName("EditRulesButton"));
+        editor = SettingsEditorChecks.Require<DecisionRuleSetEditWindow>(rulesWindow);
+        editorVm = (DecisionRuleSetEditorViewModel)editor.DataContext;
+        var unavailable = editorVm.Rows.Single(row => row.TaskText == "服务端契约与存储");
+        Invoke(IconAction(editor, unavailable.RemoveCommand, "Trash"));
+        Assert(editorVm.Rows.Count == 1 && f.ProjectRules.Rules.Count == 2, "the delete icon should change the draft immediately");
+        Invoke(SettingsEditorChecks.ActionButton(editor, "SaveButton"));
+        Until(() => !editor.IsOpen);
+        Assert(f.ProjectRules.Rules.Count == 1 && popOutRules.AvailabilityWarning is null, "saving did not remove the persisted rule");
         f.Main.AllSettings.IsDecisionApiEnabled = false;
         Drain();
         Assert(!f.Main.ShowsDecisionGroupTool && !popOutVm.ShowsDecisionGroupTool
-            && host.Content is null,
+            && host.Content is null && !refresh.IsVisible,
             "disabling Lab did not immediately hide main and pop-out group entry points");
         rulesWindow.Close();
         popOutVm.Detach();

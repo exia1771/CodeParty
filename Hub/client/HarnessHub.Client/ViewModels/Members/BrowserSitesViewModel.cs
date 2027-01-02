@@ -696,7 +696,7 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
 
     public void OpenAddSiteEditor()
     {
-        if (!CanAddSite || !EnsureCurrentContext()) return;
+        if (IsEditorOpen || !CanAddSite || !EnsureCurrentContext()) return;
         Error = null;
         Feedback = null;
         var loadedMembers = MemberChoices.Where(member => memberStates.TryGetValue(member.MembershipId, out var state) && state.Loaded).ToArray();
@@ -713,7 +713,7 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
 
     public void OpenEditSiteEditor(BrowserSiteRowViewModel? row)
     {
-        if (row is null || IsSaving || !EnsureCurrentContext()) return;
+        if (IsEditorOpen || row is null || IsSaving || !EnsureCurrentContext()) return;
         Error = null;
         Feedback = null;
         if (!memberStates.TryGetValue(row.MembershipId, out var currentState) || !currentState.Loaded)

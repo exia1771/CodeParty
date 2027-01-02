@@ -119,6 +119,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     private Point dragOrigin;
     private FrameworkElement? dragHeader;
     private ICommand? popOutMemberCommand;
+    private bool showingDraftMembers;
 
     public ActivityOverflowView()
     {
@@ -666,7 +667,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
     private void SyncBackgroundAttachment()
     {
-        var next = EffectiveGroup?.Background;
+        var next = showingDraftMembers ? null : EffectiveGroup?.Background;
         if (!ReferenceEquals(observedBackground, next))
         {
             DetachBackgroundViewer();
@@ -770,21 +771,24 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     {
         var host = Host ?? DataContext as IChatHost;
         var layout = Layout ?? DataContext as ActivityBarLayout;
-        var group = Group ?? layout?.Group ?? host?.SelectedGroup;
+        var group = Group ?? (host is null ? layout?.Group : host.SelectedGroup);
+        var draft = group?.IsNewConversation == true;
 
         ObserveHost(host as INotifyPropertyChanged);
         ObserveLayout(layout);
+        if (layout?.Group is { } layoutGroup && !ReferenceEquals(layoutGroup, group)) layout = null;
         ObserveGroup(group);
-        ObserveWorkspaceSessions(group?.WorkspaceSessions);
-        ObserveTurnControls(group?.TurnControls);
+        ObserveWorkspaceSessions(draft ? null : group?.WorkspaceSessions);
+        ObserveTurnControls(draft ? null : group?.TurnControls);
 
         if (!ReferenceEquals(EffectiveHost, host))
         {
             EffectiveHost = host;
         }
 
-        if (!ReferenceEquals(EffectiveGroup, group))
+        if (!ReferenceEquals(EffectiveGroup, group) || showingDraftMembers != draft)
         {
+            showingDraftMembers = draft;
             CloseAvatarHoverCard();
             CloseTaskDetailPopup(restoreFocus: false);
             CloseMemberDetailPopup(restoreFocus: false);
@@ -798,6 +802,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             if (SessionFeedback is not null) SessionFeedback.Visibility = Visibility.Collapsed;
             BackgroundTasksView.DataContext = null;
             SyncBackgroundAttachment();
+            if (draft) OverflowScroll.ScrollToTop();
         }
 
         // Resolve once per context change. A PriorityBinding between two properties of this same root
@@ -807,7 +812,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         // A standalone member host may load before the conversation list.
         if (group is not null) _ = group.ChatStream;
 
-        var rows = (IReadOnlyCollection<ActivityRowViewModel>?)(layout?.AllMemberRows ?? group?.Activity.AllRows);
+        var rows = draft ? null : (IReadOnlyCollection<ActivityRowViewModel>?)(layout?.AllMemberRows ?? group?.Activity.AllRows);
         ObserveRows(rows as INotifyCollectionChanged);
         if (!ReferenceEquals(MemberRows, rows))
         {
@@ -815,7 +820,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         }
 
         RebuildGroupedItems(rows);
-        UpdateHeadingAndTools(host, layout, group, rows);
+        UpdateHeadingAndTools(host, group, rows);
         UpdateTurnFeedback();
     }
 
@@ -986,7 +991,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
     private void UpdateTurnFeedback()
     {
-        var error = !dismissedTurnError ? EffectiveGroup?.TurnControls?.Error : null;
+        var error = !showingDraftMembers && !dismissedTurnError ? EffectiveGroup?.TurnControls?.Error : null;
         if (!string.IsNullOrWhiteSpace(error))
         {
             TurnFeedbackText = error;
@@ -1056,7 +1061,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         args.Handled = true;
     }
 
-    private void UpdateHeadingAndTools(object? host, ActivityBarLayout? layout, GroupViewModel? group, IReadOnlyCollection<ActivityRowViewModel>? rows)
+    private void UpdateHeadingAndTools(object? host, GroupViewModel? group, IReadOnlyCollection<ActivityRowViewModel>? rows)
     {
         var showsTools = host switch
         {
@@ -1069,8 +1074,8 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             EffectiveShowsGroupTools = showsTools;
         }
 
-        var count = rows?.Count ?? group?.Members.Count ?? 0;
-        var heading = count > 0 || layout is null ? Loc.F("Chat.0068", count) : layout.OverflowHeading;
+        var count = group?.IsNewConversation == true ? group.NewConversationMembers.Count : rows?.Count ?? group?.Members.Count ?? 0;
+        var heading = Loc.F("Chat.0068", count);
         if (HeadingText != heading)
         {
             HeadingText = heading;
@@ -1190,26 +1195,32 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             _ = Dispatcher.BeginInvoke(() => OnGroupPropertyChanged(sender, args));
             return;
         }
-        if (args.PropertyName is null or "" or nameof(GroupViewModel.WorkspaceSessions))
+        if (!ReferenceEquals(sender, observedGroup)) return;
+        if (args.PropertyName is null or "" or nameof(GroupViewModel.IsNewConversation))
         {
-            ObserveWorkspaceSessions(EffectiveGroup?.WorkspaceSessions);
+            SyncContext();
+            return;
         }
-        if (args.PropertyName is null or "" or nameof(GroupViewModel.TurnControls))
+        if (args.PropertyName == nameof(GroupViewModel.WorkspaceSessions))
         {
-            ObserveTurnControls(EffectiveGroup?.TurnControls);
+            ObserveWorkspaceSessions(showingDraftMembers ? null : EffectiveGroup?.WorkspaceSessions);
+        }
+        if (args.PropertyName == nameof(GroupViewModel.TurnControls))
+        {
+            ObserveTurnControls(showingDraftMembers ? null : EffectiveGroup?.TurnControls);
             UpdateTurnFeedback();
         }
-        if (args.PropertyName is null or "" or nameof(GroupViewModel.Members) or nameof(GroupViewModel.MemberSummary)
+        if (args.PropertyName is nameof(GroupViewModel.Members) or nameof(GroupViewModel.MemberSummary)
             or nameof(GroupViewModel.DirectFriend))
         {
-            UpdateHeadingAndTools(EffectiveHost, Layout ?? DataContext as ActivityBarLayout, EffectiveGroup, MemberRows as IReadOnlyCollection<ActivityRowViewModel>);
+            UpdateHeadingAndTools(EffectiveHost, EffectiveGroup, MemberRows as IReadOnlyCollection<ActivityRowViewModel>);
         }
     }
 
     private void OnRowsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs args)
     {
         RebuildGroupedItems(MemberRows);
-        UpdateHeadingAndTools(EffectiveHost, Layout ?? DataContext as ActivityBarLayout, EffectiveGroup, MemberRows as IReadOnlyCollection<ActivityRowViewModel>);
+        UpdateHeadingAndTools(EffectiveHost, EffectiveGroup, MemberRows as IReadOnlyCollection<ActivityRowViewModel>);
     }
 
     private ICommand? ResolveOpenMemberCommand() => EffectiveHost switch
