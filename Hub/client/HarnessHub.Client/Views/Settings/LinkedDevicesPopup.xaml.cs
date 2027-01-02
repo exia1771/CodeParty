@@ -101,7 +101,7 @@ public partial class LinkedDevicesPopup : SettingsEditorPopup
             var list = await remote.GetLinkedDevicesAsync(lifetime.Token);
             if (!IsOpen) return;
             if (list.Scope != LinkedDevices.Scope) { Notice.Text = Loc.T("Devices.Unsupported"); return; }
-            Devices.ItemsSource = list.Devices;
+            Devices.DataContext = list;
             Empty.Visibility = list.Devices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             supportsDevices = true;
             Notice.Text = string.Empty;
@@ -109,6 +109,7 @@ public partial class LinkedDevicesPopup : SettingsEditorPopup
         catch (Exception error) { if (IsOpen) Notice.Text = Explain(error); }
         finally
         {
+            if (!supportsDevices) Devices.DataContext = null;
             if (IsOpen) UpdateActions();
         }
     }
@@ -292,6 +293,26 @@ public partial class LinkedDevicesPopup : SettingsEditorPopup
         ClearInvitation();
         await DiscardAsync(id);
         if (IsOpen) await RefreshAsync();
+    }
+
+    private async void OnChatSend(object sender, RoutedEventArgs e)
+    {
+        if (!IsOpen || Devices.DataContext is not DeviceList { SupportsChatSend: true } list ||
+            sender is not CheckBox { IsEnabled: true, IsVisible: true, DataContext: LinkedDevice device, IsChecked: bool enabled } ||
+            enabled == device.ChatSend || !list.Devices.Contains(device)) return;
+        Overview.IsEnabled = false;
+        Notice.Text = string.Empty;
+        string? failure = null;
+        try { await remote.SetDeviceChatSendAsync(device.ClientId, enabled, lifetime.Token); }
+        catch (Exception error) { failure = Explain(error); }
+        // Reconcile with the current list even when the response was lost.
+        if (!IsOpen) return;
+        await RefreshAsync();
+        if (!IsOpen || Devices.DataContext is not DeviceList current) return;
+        if (current.SupportsChatSend && current.Devices.Any(d => d.ClientId == device.ClientId && d.ChatSend == enabled))
+            return;
+        Notice.Text = failure ?? Loc.F("Devices.ChatSendUnconfirmed", device.Name);
+        Notice.BringIntoView();
     }
 
     private async void OnRevoke(object sender, RoutedEventArgs e)

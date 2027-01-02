@@ -56,6 +56,7 @@ internal static class ServerConnectionChecks
             AppLocalization.Current.Apply(LanguageChoice.ZhCn);
             CheckAddressRule();
             CheckPairingCode();
+            WifiBridgeChecks.CheckDeviceChatRoutes();
             CheckStore(directory);
             CheckNotConfigured(Path.Combine(directory, "empty"));
             CheckStatesAndSwitching(Path.Combine(directory, "live"));
@@ -1458,7 +1459,7 @@ internal static class ServerConnectionChecks
                     return;
                 }
 
-                if (path == LinkedDevices.Path)
+                if (path == LinkedDevices.Path + "?chat_send=1")
                 {
                     if (!authorized) { await RespondAsync(stream, 401, "{}"); return; }
                     await RespondAsync(stream, 200, JsonSerializer.Serialize(

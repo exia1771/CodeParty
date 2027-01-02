@@ -164,6 +164,7 @@ public static class DesktopEndpointExtensions
         var desktop = endpoints.MapGroup(DesktopProtocol.Path);
         desktop.AddEndpointFilter<DesktopAuthenticationFilter>();
         desktop.MapAttachmentUploads();
+        desktop.MapDeviceChat();
         desktop.MapPost("/session/renew", (HttpContext context) =>
         {
             RequireSession(context);
@@ -350,7 +351,10 @@ public static class DesktopEndpointExtensions
         var method = contract.GetMethods().SingleOrDefault(candidate =>
             DesktopProtocol.IsDesktopMethod(candidate) && DesktopProtocol.MethodKey(candidate) == call.Method)
             ?? throw new BusinessException(BusinessErrorCodes.UnsupportedCapability, "The desktop method is not supported.");
-        if (context.Features.Get<LinkedDeviceRead>() is not null &&
+        var linked = context.Features.Get<LinkedDeviceRead>() is not null;
+        var deviceMembers = linked && context.Features.Get<LinkedDeviceChat>() is { ChatSend: true } &&
+            contract == typeof(IQueryService) && method.Name == nameof(IQueryService.GetBranchMembersAsync);
+        if (linked && !deviceMembers &&
             (contract != typeof(IQueryService) || method.Name is not (
                 nameof(IQueryService.GetProjectsAsync) or nameof(IQueryService.GetConversationBranchesAsync) or
                 nameof(IQueryService.GetMessageAsync) or nameof(IQueryService.GetMessagesAsync) or
@@ -383,6 +387,19 @@ public static class DesktopEndpointExtensions
                  !parameter.ParameterType.IsValueType && nullability.Create(parameter).ReadState == NullabilityState.NotNull))
                 throw Fail.Validation("A required desktop argument is null.", parameter.Name);
             arguments[index] = argument.Deserialize(parameter.ParameterType, HarnessJson.Options);
+        }
+
+        if (deviceMembers)
+        {
+            // The picker needs only the branch's names and agent IDs. Never return
+            // full desktop MemberView fields such as workspace, receiver or quota.
+            var rows = await context.RequestServices.GetRequiredService<IQueryService>()
+                .GetBranchMembersAsync((Guid)arguments[0]!, (Guid)arguments[1]!, context.RequestAborted);
+            return Results.Json(new
+            {
+                Members = rows.Members.Where(member => !member.Archived)
+                    .Select(member => new { member.AgentId, member.Name })
+            }, HarnessJson.Options);
         }
 
         var supportsNewConversationSpeed = SupportsModelServiceTiers(context) &&

@@ -21,7 +21,7 @@ internal sealed partial class TenantGateway(NativeCredentialResolver credentials
     private static readonly HashSet<string> HopHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "TE", "Trailer",
-        "Transfer-Encoding", "Upgrade", "Host", "Content-Length", TenantCredential.WorkerHeader, TenantCredential.LinkedHeader,
+        "Transfer-Encoding", "Upgrade", "Host", "Content-Length", TenantCredential.WorkerHeader, TenantCredential.LinkedHeader, TenantCredential.ChatSendHeader,
         "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"
     };
 
@@ -126,12 +126,13 @@ internal sealed partial class TenantGateway(NativeCredentialResolver credentials
         if (!desktop && !native) throw new GatewayFailure(404, "NOT_FOUND", "The requested endpoint does not exist.");
         var token = Bearer(context);
         CancellationToken revoked = default;
+        var chatSend = false;
         TenantRecord? tenant;
         if (desktop)
         {
             RequireVersion(context);
             var clientId = ClientId(context);
-            tenant = registry.AuthenticateDesktop(token, clientId) ?? devices.Authenticate(token, clientId, out revoked);
+            tenant = registry.AuthenticateDesktop(token, clientId) ?? devices.Authenticate(token, clientId, out revoked, out chatSend);
             if (revoked.CanBeCanceled && context.WebSockets.IsWebSocketRequest)
                 throw new GatewayFailure(403, "FORBIDDEN", "Device access is read-only.");
         }
@@ -168,7 +169,10 @@ internal sealed partial class TenantGateway(NativeCredentialResolver credentials
             request.Content.Headers.ContentLength = length;
         request.Headers.TryAddWithoutValidation(TenantCredential.WorkerHeader, worker.InternalKey);
         if (revoked.CanBeCanceled)
+        {
             request.Headers.Add(TenantCredential.LinkedHeader, ClientId(context).ToString("D"));
+            if (chatSend) request.Headers.Add(TenantCredential.ChatSendHeader, "1");
+        }
         using var response = await worker.Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation.Token);
         context.Response.StatusCode = (int)response.StatusCode;
         var responseConnection = response.Headers.TryGetValues("Connection", out var values)

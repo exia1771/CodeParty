@@ -20,6 +20,39 @@ internal static class WifiBridgeChecks
     private static string Token(string prefix) => $"{prefix}.{Tenant:N}.{new string('x', 64)}";
     private static void Require(bool ok) { if (!ok) throw new InvalidOperationException("Wi-Fi check failed."); }
 
+    // In-memory checks run with --server-connection-only and do not open a LAN listener.
+    internal static void CheckDeviceChatRoutes()
+    {
+        const string chat = DesktopProtocol.Path + "/device-chat";
+        bool Allowed(string method, string path = chat, string prefix = "hhd", int length = 0, string query = "")
+        {
+            var input = new DefaultHttpContext().Request;
+            input.Method = method;
+            input.Path = path;
+            input.QueryString = new QueryString(query);
+            input.ContentLength = length;
+            input.ContentType = "application/json";
+            input.Headers[DesktopProtocol.VersionHeader] = DesktopProtocol.Version;
+            input.Headers[DesktopProtocol.ClientIdHeader] = Client.ToString();
+            input.Headers.Authorization = "Bearer " + Token(prefix);
+            input.Headers[DesktopProtocol.SessionHeader] = "untrusted";
+            using var request = WifiBridge.MakeRequest(input, Tenant);
+            if (request is null) return false;
+            Require(request.Method.Method == method && request.RequestUri?.OriginalString == path &&
+                request.Headers.Authorization?.Parameter == Token("hhd") &&
+                !request.Headers.Contains(DesktopProtocol.SessionHeader) &&
+                (request.Content?.Headers.ContentLength ?? 0) == length);
+            return true;
+        }
+        Require(Allowed("GET") && Allowed("POST", length: 131072));
+        Require(!Allowed("GET", length: 1) && !Allowed("GET", query: "?other=1") &&
+            !Allowed("DELETE") && !Allowed("POST") && !Allowed("POST", length: 131073));
+        Require(!Allowed("GET", prefix: "hht") && !Allowed("POST", prefix: "hhi", length: 1));
+        Require(!Allowed("POST", $"{LinkedDevices.Path}/{Client}/chat-send/true", length: 1) &&
+            !Allowed("POST", DesktopProtocol.Path + "/rpc/queries", length: 65537) &&
+            !Allowed("POST", DesktopProtocol.Path + "/rpc/commands", length: 1));
+    }
+
     internal static async Task<int> RunAsync(string[] args)
     {
         var address = WifiBridge.Addresses().First();

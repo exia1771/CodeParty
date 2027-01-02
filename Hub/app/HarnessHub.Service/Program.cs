@@ -137,6 +137,8 @@ try
                     return;
                 }
                 context.Features.Set(new LinkedDeviceRead());
+                context.Features.Set(new LinkedDeviceChat(linkedId,
+                    context.Request.Headers[TenantCredential.ChatSendHeader] == "1"));
             }
             else if (context.Request.Path.StartsWithSegments("/desktop/v1"))
                 valid &= Guid.TryParse(context.Request.Headers[HarnessHub.Contracts.Desktop.DesktopProtocol.ClientIdHeader], out var suppliedClient) && suppliedClient == clientId;

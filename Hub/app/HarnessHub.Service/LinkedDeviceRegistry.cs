@@ -107,7 +107,7 @@ internal sealed class LinkedDeviceRegistry(TenantRegistry tenants, TimeProvider 
             if (state.Invitation?.ExpiresAt <= clock.GetUtcNow()) state.Invitation = null;
             return new DeviceList(LinkedDevices.Scope,
                 state.Devices.Values.Select(d => d.Entry.Device).OrderByDescending(d => d.ApprovedAt).ToArray(),
-                state.Invitation?.Pending);
+                state.Invitation?.Pending, SupportsChatSend: true);
         }
         finally { state.Gate.Release(); }
     }
@@ -135,6 +135,25 @@ internal sealed class LinkedDeviceRegistry(TenantRegistry tenants, TimeProvider 
         finally { state.Gate.Release(); }
     }
 
+    public async Task SetChatSendAsync(TenantRecord tenant, Guid clientId, bool enabled)
+    {
+        var state = Get(tenant);
+        await state.Gate.WaitAsync();
+        try
+        {
+            if (!state.Devices.TryGetValue(clientId, out var old))
+                throw new GatewayFailure(404, "NOT_FOUND", "Device not found.");
+            if (old.Entry.Device.ChatSend == enabled) return;
+            var entry = old.Entry with { Device = old.Entry.Device with { ChatSend = enabled } };
+            await SaveAsync(tenant, state.Devices.Values.Select(d =>
+                d.Entry.Device.ClientId == clientId ? entry : d.Entry));
+            // Replace the authorization snapshot and interrupt requests using the old one.
+            state.Devices[clientId] = new Active(entry, new());
+            await old.Revoked.CancelAsync();
+        }
+        finally { state.Gate.Release(); }
+    }
+
     public async Task RevokeAsync(TenantRecord tenant, Guid clientId)
     {
         var state = Get(tenant);
@@ -148,13 +167,15 @@ internal sealed class LinkedDeviceRegistry(TenantRegistry tenants, TimeProvider 
         finally { state.Gate.Release(); }
     }
 
-    public TenantRecord? Authenticate(string token, Guid clientId, out CancellationToken revoked)
+    public TenantRecord? Authenticate(string token, Guid clientId, out CancellationToken revoked, out bool chatSend)
     {
         revoked = default;
+        chatSend = false;
         if (!TenantCredential.TryRead(token, LinkedDevices.TokenPrefix, out var id) ||
             tenants.Find(id) is not { } tenant || !Get(tenant).Devices.TryGetValue(clientId, out var device) ||
             !TenantCredential.Matches(token, device.Entry.TokenHash)) return null;
         revoked = device.Revoked.Token;
+        chatSend = device.Entry.Device.ChatSend;
         return tenant;
     }
 }

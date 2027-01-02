@@ -17,7 +17,24 @@ internal sealed partial class TenantGateway
         }
 
         group.MapGet("", async (HttpContext context, TenantRegistry registry, LinkedDeviceRegistry devices) =>
-            Results.Json(await devices.ListAsync(Owner(context, registry)), HarnessJson.Options));
+        {
+            var list = await devices.ListAsync(Owner(context, registry));
+            if (context.Request.Query["chat_send"] == "1")
+                return Results.Json(list, HarnessJson.Options);
+            // Older desktops use strict JSON and cannot parse additional members.
+            return Results.Json(new
+            {
+                list.Scope,
+                Devices = list.Devices.Select(d => new { d.ClientId, d.Name, d.ApprovedAt }),
+                list.Pending
+            }, HarnessJson.Options);
+        });
+        group.MapPost("/{deviceId:guid}/chat-send/{enabled:bool}", async (Guid deviceId, bool enabled,
+            HttpContext context, TenantRegistry registry, LinkedDeviceRegistry devices) =>
+        {
+            await devices.SetChatSendAsync(Owner(context, registry), deviceId, enabled);
+            return Results.NoContent();
+        });
         group.MapPost("/invitations", async (HttpContext context, TenantRegistry registry, LinkedDeviceRegistry devices) =>
             Results.Json(await devices.CreateAsync(Owner(context, registry)), HarnessJson.Options));
         group.MapPost("/claim", async (HttpContext context, LinkedDeviceRegistry devices) =>

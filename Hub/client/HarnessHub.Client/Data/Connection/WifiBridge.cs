@@ -20,6 +20,7 @@ namespace HarnessHub.Client.Data.Connection;
 internal sealed class WifiBridge(string directory)
 {
     internal const int Port = 5647;
+    private const int MaxChatBytes = 128 * 1024;
     private readonly SemaphoreSlim gate = new(1, 1);
     private WebApplication? server;
     private X509Certificate2? certificate;
@@ -150,7 +151,7 @@ internal sealed class WifiBridge(string directory)
         builder.WebHost.UseSockets().UseKestrelCore().UseKestrelHttpsConfiguration().ConfigureKestrel(server =>
         {
             server.AddServerHeader = false;
-            server.Limits.MaxRequestBodySize = 64 * 1024;
+            server.Limits.MaxRequestBodySize = MaxChatBytes;
             server.Limits.MaxConcurrentConnections = 48;
             server.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(10);
             server.Listen(ip, Port, listener =>
@@ -208,11 +209,12 @@ internal sealed class WifiBridge(string directory)
         var post = HttpMethods.IsPost(input.Method);
         var claim = path == LinkedDevices.Path + "/claim" && post;
         var query = path == DesktopProtocol.Path + "/rpc/queries" && post;
+        var deviceChat = path == DesktopProtocol.Path + "/device-chat" && (get || post);
         var stream = false;
         if (input.ContentLength > 0 && !post || input.Headers.ContainsKey("Transfer-Encoding")) return null;
         if (get && path == "/api/v1/meta" && !input.QueryString.HasValue && !input.Headers.ContainsKey("Authorization"))
             return new HttpRequestMessage(HttpMethod.Get, path);
-        if (!query && !claim && !(get && path == DesktopProtocol.Path + "/connection"))
+        if (!query && !claim && !deviceChat && !(get && path == DesktopProtocol.Path + "/connection"))
         {
             if (!get || path.Split('/') is not ["", "desktop", "v1", "projects", var id, "events"] ||
                 !Guid.TryParseExact(id, "D", out var project) || project == Guid.Empty ||
@@ -226,7 +228,8 @@ internal sealed class WifiBridge(string directory)
             !auth.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) ||
             !TenantProtocol.TryReadTenantId(auth.Parameter, claim ? LinkedDevices.InvitationPrefix : LinkedDevices.TokenPrefix,
                 out var space) || space != tenant) return null;
-        if (post && (input.ContentLength is null or < 1 || input.ContentLength > (claim ? 4096 : 65536) ||
+        var limit = claim ? 4096 : deviceChat ? MaxChatBytes : 65536;
+        if (post && (input.ContentLength is null or < 1 || input.ContentLength > limit ||
             !input.HasJsonContentType())) return null;
         var clientId = Guid.Empty;
         if (!claim && (!Guid.TryParseExact(input.Headers[DesktopProtocol.ClientIdHeader].ToString(), "D", out clientId)

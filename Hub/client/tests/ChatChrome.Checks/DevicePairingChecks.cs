@@ -2,6 +2,8 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Media;
 using HarnessHub.Client.Data.Connection;
@@ -36,9 +38,32 @@ internal static class DevicePairingChecks
         click(popup.Approve);
         wait(() => popup.Devices.Items.Count == 1);
         Require(handler.Approved && popup.Digits.Text.Length == 0, "Approval did not clear the pending request.");
-        popup.UpdateLayout();
-        var row = (ContentPresenter)popup.Devices.ItemContainerGenerator.ContainerFromIndex(0);
-        click(((DockPanel)VisualTreeHelper.GetChild(row, 0)).Children.OfType<Button>().Single());
+        DockPanel Row()
+        {
+            popup.UpdateLayout();
+            var row = (ContentPresenter)popup.Devices.ItemContainerGenerator.ContainerFromIndex(0);
+            return (DockPanel)VisualTreeHelper.GetChild(row, 0);
+        }
+        CheckBox Permission() => Row().Children.OfType<StackPanel>().Single().Children.OfType<CheckBox>().Single();
+        void Toggle()
+        {
+            var permission = Permission();
+            Require(permission.IsEnabled && permission.IsVisible && permission.IsTabStop, "Missing send permission.");
+            ((IToggleProvider)new CheckBoxAutomationPeer(permission).GetPattern(PatternInterface.Toggle)!).Toggle();
+        }
+        Require(!handler.ChatSend && Permission().IsChecked == false, "Pairing enabled sending without consent.");
+        Toggle();
+        wait(() => handler.ChatSend && popup.Overview.IsEnabled && popup.Devices.Items[0] is LinkedDevice { ChatSend: true });
+        Require(Permission().IsChecked == true, "Granted send permission was not displayed.");
+        save("pairing-send-narrow.png");
+        Toggle();
+        wait(() => !handler.ChatSend && popup.Overview.IsEnabled && popup.Devices.Items[0] is LinkedDevice { ChatSend: false });
+        Require(handler.Approved && Permission().IsChecked == false, "Revoking send access should preserve read access.");
+        handler.RejectSend = true;
+        Toggle();
+        wait(() => popup.Overview.IsEnabled && popup.Notice.Text.Length > 0);
+        Require(!handler.ChatSend && Permission().IsChecked == false, "Failed grant left a stale switch.");
+        click(Row().Children.OfType<Button>().Single());
         var confirmation = PopupSurface.Find<BranchForm>(window) ?? throw new InvalidOperationException("Missing unlink confirmation");
         Require(handler.Approved, "Unlink bypassed confirmation.");
         click(confirmation.SubmitButton);
@@ -48,6 +73,12 @@ internal static class DevicePairingChecks
         popup.Close();
         wait(() => handler.Cancelled);
         Require(popup.Code.Source == null, "Closing the dialog retained a pairing code.");
+        handler.Legacy = handler.Approved = true;
+        popup = new LinkedDevicesPopup(server, target, client);
+        popup.Show(window);
+        wait(() => popup.Devices.Items.Count == 1);
+        Require(Permission().Visibility == Visibility.Collapsed, "Legacy server exposed send permission.");
+        popup.Close();
     }
 
     private static void Require(bool ok, string message)
@@ -63,6 +94,9 @@ internal static class DevicePairingChecks
         public volatile bool Scanned;
         public volatile bool Approved;
         public volatile bool Cancelled;
+        public volatile bool ChatSend;
+        public volatile bool RejectSend;
+        public volatile bool Legacy;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -71,15 +105,30 @@ internal static class DevicePairingChecks
             var invitations = LinkedDevices.Path + "/invitations";
             var now = DateTimeOffset.UtcNow;
             if (request.Method == HttpMethod.Get && path == LinkedDevices.Path)
+            {
+                Require(request.RequestUri!.Query == "?chat_send=1", "Missing permission capability negotiation.");
+                if (Legacy) return Ok(new
+                {
+                    scope = LinkedDevices.Scope,
+                    devices = new[] { new { client_id = id, name = "Test tablet", approved_at = now } },
+                    pending = (PendingDevice?)null
+                });
                 return Ok(new DeviceList(LinkedDevices.Scope,
-                    Approved ? [new LinkedDevice(id, "Test tablet", now)] : [],
-                    Scanned && !Approved ? new PendingDevice(invitation, id, "Test tablet", "012345", now.AddSeconds(90)) : null));
+                    Approved ? [new LinkedDevice(id, "Test tablet", now, ChatSend)] : [],
+                    Scanned && !Approved ? new PendingDevice(invitation, id, "Test tablet", "012345", now.AddSeconds(90)) : null, true));
+            }
             if (request.Method == HttpMethod.Post && path == invitations)
             {
                 Scanned = false;
                 return Ok(new DeviceInvitation(invitation, $"hhi.{Token.Split('.')[1]}.{new string('y', 64)}", now.AddSeconds(90)));
             }
             if (request.Method == HttpMethod.Post && path == $"{invitations}/{invitation}/approve/{id}") Approved = true;
+            else if (request.Method == HttpMethod.Post && path == $"{LinkedDevices.Path}/{id}/chat-send/true")
+            {
+                if (RejectSend) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+                ChatSend = true;
+            }
+            else if (request.Method == HttpMethod.Post && path == $"{LinkedDevices.Path}/{id}/chat-send/false") ChatSend = false;
             else if (request.Method == HttpMethod.Delete && path == $"{LinkedDevices.Path}/{id}") Approved = false;
             else if (request.Method == HttpMethod.Delete && path == $"{invitations}/{invitation}") Cancelled = true;
             else throw new InvalidOperationException("Unexpected pairing request.");

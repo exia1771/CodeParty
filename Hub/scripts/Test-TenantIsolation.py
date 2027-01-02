@@ -396,6 +396,10 @@ METHODS = {
     "message": "GetMessageAsync(System.Guid,System.Guid)",
     "snapshot": "GetSnapshotAsync(System.Guid)",
     "branches": "GetConversationBranchesAsync(System.Guid)",
+    "branch_members": "GetBranchMembersAsync(System.Guid,System.Guid)",
+    "members": "GetMembersAsync(System.Guid)",
+    "branch_create": "CreateConversationBranchAsync(System.Guid,HarnessHub.Contracts.Branches.CreateConversationBranchCommand,HarnessHub.Contracts.Commands.CommandOptions)",
+    "timeline": "GetTimelineMessagesAsync(System.Guid,System.Nullable`1[System.Guid],System.String)",
     "sessions": "GetBranchSessionsAsync(System.Guid)",
     "connector_create": "CreateConnectorAsync(System.Guid,HarnessHub.Contracts.Admin.CreateConnectorCommand,HarnessHub.Contracts.Commands.CommandOptions)",
     "token_issue": "IssueAccessTokenAsync(System.Guid,HarnessHub.Contracts.Admin.IssueAccessTokenCommand,HarnessHub.Contracts.Commands.CommandOptions)",
@@ -692,6 +696,126 @@ def run_scenarios(gateway: Gateway, record, check_expiry: bool = False) -> None:
                 "A foreign tenant revoked another tenant's device.")
     record("one_time_pairing_requires_owner_approval_and_grants_only_chat_reads", link_device)
 
+    permission = f"/devices/{paired.client_id}/chat-send/"
+    text = {"project_id": a.project_id, "body": "Synthetic tablet text\n第二行",
+            "client_message_id": str(uuid.uuid4()), "idempotency_key": str(uuid.uuid4())}
+    receipt = {}
+    directed = {}
+
+    def check_permission(enabled: bool):
+        legacy = desktop(api, a, "GET", "/devices").json()
+        require("supports_chat_send" not in legacy and "chat_send" not in legacy["devices"][0],
+                "An old desktop received unknown linked-device fields.")
+        listing = desktop(api, a, "GET", "/devices?chat_send=1").json()
+        require(listing.get("supports_chat_send") is True and listing["devices"][0].get("chat_send") is enabled,
+                "Desktop permission listing did not reflect the linked device grant.")
+        probe = desktop(api, paired, "GET", "/device-chat")
+        require(probe.status == 200 and probe.json().get("chat_send") is enabled,
+                "Device permission did not agree with the owner.")
+        require(probe.json().get("supports_targets") is True, "Target support was not advertised.")
+
+    def device_grant():
+        check_permission(False)
+        branches = rpc(api, paired, "queries", "branches", [a.project_id])
+        # A desktop may be on a different branch while the tablet is composing.
+        created = rpc(api, a, "admin", "branch_create", [a.project_id, {
+            "expected_branch_revision": branches["branch_revision"],
+            "expected_active_branch_id": branches["active_branch_id"], "create_only": True}, options()])["data"]
+        text["branch_id"] = next(row["branch_id"] for row in created["branches"]
+                                 if row["branch_id"] != created["active_branch_id"])
+        expect_denied(desktop(api, paired, "POST", permission + "true"))
+        expect_denied(desktop(api, b, "POST", permission + "true"))
+        rpc(api, paired, "queries", "branch_members", [a.project_id, text["branch_id"]], expected=403)
+        require(desktop(api, paired, "POST", "/device-chat", body=text).status == 403,
+                "A new or self-authorized device could send.")
+        require(desktop(api, a, "POST", permission + "true").status == 204, "Owner failed to grant chat send.")
+        check_permission(True)
+        rpc(api, paired, "commands", "message_send", [a.project_id,
+            {"body": "Blocked desktop command", "client_message_id": str(uuid.uuid4())}, options()], expected=403)
+        rpc(api, paired, "admin", "teams", [], expected=403)
+        rpc(api, paired, "queries", "members", [a.project_id], expected=403)
+        foreign = rpc(api, b, "queries", "branches", [b.project_id])["active_branch_id"]
+        rpc(api, paired, "queries", "branch_members", [b.project_id, foreign], expected=404)
+        rpc(api, paired, "queries", "branch_members", [a.project_id, foreign], expected=404)
+        expect_denied(desktop(api, paired, "POST", "/device-chat", body={
+            **text, "project_id": b.project_id, "branch_id": foreign, "idempotency_key": str(uuid.uuid4())}))
+        for invalid in (dict(text, mentions=[b.agent_id]), dict(text, mentions=[str(uuid.UUID(int=0))]),
+                        dict(text, attachments=[]), dict(text, start_new_branch=True),
+                        dict(text, body="   "), {k: v for k, v in text.items() if k != "branch_id"}):
+            invalid.update(client_message_id=str(uuid.uuid4()), idempotency_key=str(uuid.uuid4()))
+            require(desktop(api, paired, "POST", "/device-chat", body=invalid).status in (400, 422),
+                    "Device endpoint accepted a non-text command or an implicit destination.")
+    record("only_owner_can_grant_device_text_send_without_other_rpc_or_tenant_access", device_grant)
+
+    def verify_device_text():
+        for reader in (a, paired):
+            page = rpc(api, reader, "queries", "timeline", [a.project_id, text["branch_id"], None])
+            rows = [row for row in page["items"] if row["body"] == text["body"]]
+            original = rpc(api, reader, "queries", "message", [a.project_id, a.message_id])
+            require(len(rows) == 1 and rows[0]["message_id"] == receipt["message_id"] and
+                    rows[0]["branch_id"] == text["branch_id"] and not rows[0]["mentions"] and
+                    not rows[0]["attachments"] and rows[0]["author_principal_id"] == original["author_principal_id"],
+                    "Tablet and desktop did not see exactly one user text on the chosen branch.")
+        require(rpc(api, a, "queries", "branches", [a.project_id])["active_branch_id"] != text["branch_id"],
+                "Sending changed the desktop's active branch.")
+
+    def device_text():
+        sent = desktop(api, paired, "POST", "/device-chat", body=text)
+        require(sent.status == 200, "An authorized device could not send text.")
+        receipt.update(sent.json())
+        require(receipt.get("message_id") and receipt.get("client_message_id") == text["client_message_id"],
+                "Device receipt did not identify the submitted message.")
+        for retry in (text, dict(text, idempotency_key=str(uuid.uuid4()))):
+            replay = desktop(api, paired, "POST", "/device-chat", body=retry)
+            require(replay.status == 200 and replay.json() == receipt, "Retry did not return the original receipt.")
+        conflict = desktop(api, paired, "POST", "/device-chat", body=dict(text, body="Changed text"))
+        require(conflict.status == 409, "Reusing the same keys for different text did not conflict.")
+        verify_device_text()
+    record("device_sends_one_text_to_explicit_branch_and_replays_both_receipt_keys", device_text)
+
+    def device_targets():
+        branch_id = text["branch_id"]
+        roster = rpc(api, paired, "queries", "branch_members", [a.project_id, branch_id])
+        require(roster == {"members": [{"agent_id": a.agent_id, "name": "A friend"}]},
+                "Device roster included extra desktop data or missed a branch member.")
+
+        def payload(body, **targets):
+            return dict(text, body=body, client_message_id=str(uuid.uuid4()),
+                        idempotency_key=str(uuid.uuid4()), **targets)
+
+        def send_once(request):
+            first = desktop(api, paired, "POST", "/device-chat", body=request)
+            require(first.status == 200 and first.json()["client_message_id"] == request["client_message_id"],
+                    "Directed message could not be sent.")
+            retry = desktop(api, paired, "POST", "/device-chat", body=request)
+            require(retry.status == 200 and retry.json() == first.json(),
+                    "Directed retry did not return its original receipt.")
+            return first.json()["message_id"]
+
+        cross = payload("Cross-branch reply", parent_message_id=a.message_id)
+        require(desktop(api, paired, "POST", "/device-chat", body=cross).status in (404, 409, 422),
+                "A tablet replied to a message outside its selected branch.")
+        mentioned = payload("Mention", mentions=[a.agent_id])
+        root_id = send_once(mentioned)
+        reply = payload("Reply", parent_message_id=root_id)
+        reply_id = send_once(reply)
+        directed.update(payload("Reply to reply", parent_message_id=reply_id, mentions=[a.agent_id]))
+        nested_id = send_once(directed)
+        for changed in (dict(directed, mentions=[]), dict(directed, parent_message_id=root_id)):
+            require(desktop(api, paired, "POST", "/device-chat", body=changed).status == 409,
+                    "A directed retry changed its intended recipient or reply target.")
+        for reader in (a, paired):
+            rows = rpc(api, reader, "queries", "timeline", [a.project_id, branch_id, None])["items"]
+            require(not any(row["body"] == cross["body"] for row in rows), "Rejected reply was stored.")
+            for request, identity in ((mentioned, root_id), (reply, reply_id), (directed, nested_id)):
+                matches = [row for row in rows if row["body"] == request["body"]]
+                require(len(matches) == 1 and matches[0]["message_id"] == identity and
+                        matches[0]["branch_id"] == branch_id and matches[0]["mentions"] == request.get("mentions", []) and
+                        matches[0]["reply_to_message_id"] == request.get("parent_message_id") and
+                        matches[0]["parent_message_id"] == (root_id if identity != root_id else None),
+                        "A device mention or reply was duplicated, lost, or linked to the wrong target.")
+    record("device_sees_only_branch_names_and_ids_and_retries_mentions_and_nested_replies", device_targets)
+
     def isolated_lists():
         for tenant, other in ((a, b), (b, a)):
             projects = rpc(api, tenant, "queries", "projects", [False])["projects"]
@@ -826,6 +950,20 @@ def run_scenarios(gateway: Gateway, record, check_expiry: bool = False) -> None:
                 verify_opaque_projects(api, tenant, other)
         isolated_lists()
     record("restart_rejects_forged_native_tokens_before_worker_start_and_preserves_each_tenants_own_state", restart_state)
+
+    def revoke_device_send():
+        check_permission(True)
+        replay = desktop(api, paired, "POST", "/device-chat", body=text)
+        require(replay.status == 200 and replay.json() == receipt, "Restart lost the device send receipt.")
+        require(desktop(api, a, "POST", permission + "false").status == 204, "Owner failed to revoke chat send.")
+        check_permission(False)
+        rpc(api, paired, "queries", "branch_members", [a.project_id, text["branch_id"]], expected=403)
+        fresh = dict(text, client_message_id=str(uuid.uuid4()), idempotency_key=str(uuid.uuid4()))
+        for request in (text, fresh, directed):
+            require(desktop(api, paired, "POST", "/device-chat", body=request).status == 403,
+                    "A revoked send permission still allowed a retry or new message.")
+        verify_device_text()
+    record("restart_preserves_chat_grant_and_receipt_then_revocation_keeps_device_reads", revoke_device_send)
 
     def device_stream():
         probe = desktop(api, paired, "GET", "/connection")

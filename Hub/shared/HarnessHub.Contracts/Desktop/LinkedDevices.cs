@@ -20,5 +20,5 @@ public sealed record DeviceClaimResult(Guid TenantId, Guid ClientId, string Acce
 }
 
 public sealed record PendingDevice(Guid InvitationId, Guid ClientId, string Name, string Code, DateTimeOffset ExpiresAt);
-public sealed record LinkedDevice(Guid ClientId, string Name, DateTimeOffset ApprovedAt);
-public sealed record DeviceList(string Scope, IReadOnlyList<LinkedDevice> Devices, PendingDevice? Pending);
+public sealed record LinkedDevice(Guid ClientId, string Name, DateTimeOffset ApprovedAt, bool ChatSend = false);
+public sealed record DeviceList(string Scope, IReadOnlyList<LinkedDevice> Devices, PendingDevice? Pending, bool SupportsChatSend = false);

@@ -6,7 +6,7 @@ public sealed partial class RemoteServiceFactory
 {
     public async Task<DeviceList> GetLinkedDevicesAsync(CancellationToken cancellationToken)
     {
-        using var response = await SendAsync(HttpMethod.Get, LinkedDevices.Path, null, cancellationToken);
+        using var response = await SendAsync(HttpMethod.Get, LinkedDevices.Path + "?chat_send=1", null, cancellationToken);
         return await ReadJsonAsync<DeviceList>(response, cancellationToken);
     }
 
@@ -26,6 +26,12 @@ public sealed partial class RemoteServiceFactory
     {
         using var response = await SendAsync(HttpMethod.Delete,
             $"{LinkedDevices.Path}/invitations/{invitationId:D}", null, cancellationToken);
+    }
+
+    public async Task SetDeviceChatSendAsync(Guid clientId, bool enabled, CancellationToken cancellationToken)
+    {
+        using var response = await SendAsync(HttpMethod.Post,
+            $"{LinkedDevices.Path}/{clientId:D}/chat-send/{(enabled ? "true" : "false")}", null, cancellationToken);
     }
 
     public async Task RevokeDeviceAsync(Guid clientId, CancellationToken cancellationToken)

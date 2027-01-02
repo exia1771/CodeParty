@@ -44,15 +44,23 @@
                                 Click="OnStopWifi" Margin="0,4,0,12" Visibility="Collapsed" />
                     </WrapPanel>
                     <TextBlock x:Name="Empty" Text="{loc:T Devices.Empty}" Style="{StaticResource Text.Caption}" Visibility="Collapsed" />
-                    <ItemsControl x:Name="Devices">
+                    <ItemsControl x:Name="Devices" DataContext="{x:Null}" ItemsSource="{Binding Devices}">
+                        <ItemsControl.Resources>
+                            <BooleanToVisibilityConverter x:Key="ShowIfSupported" />
+                        </ItemsControl.Resources>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <DockPanel Margin="0,6">
                                     <Button DockPanel.Dock="Right" Content="{loc:T Devices.Revoke}" Style="{StaticResource GhostButton}"
-                                            Click="OnRevoke" Margin="8,0,0,0" />
+                                            Click="OnRevoke" VerticalAlignment="Top" Margin="8,0,0,0" />
                                     <StackPanel>
                                         <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
                                         <TextBlock Text="{Binding ApprovedAt, StringFormat={}{0:g}}" Style="{StaticResource Text.Caption}" />
+                                        <CheckBox Content="{loc:T Devices.ChatSend}" Style="{StaticResource ToggleSwitch}" Margin="0,4,0,0"
+                                                  AutomationProperties.Name="{loc:F Devices.ChatSendFor, Path=Name}"
+                                                  Visibility="{Binding DataContext.SupportsChatSend, RelativeSource={RelativeSource AncestorType=ItemsControl},
+                                                                       Converter={StaticResource ShowIfSupported}, FallbackValue=Collapsed}"
+                                                  IsChecked="{Binding ChatSend, Mode=OneWay}" Checked="OnChatSend" Unchecked="OnChatSend" />
                                     </StackPanel>
                                 </DockPanel>
                             </DataTemplate>
