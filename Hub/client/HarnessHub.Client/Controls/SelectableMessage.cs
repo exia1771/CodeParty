@@ -512,7 +512,10 @@ public sealed class SelectableMessage : RichTextBox
         {
             var inset = Padding.Left + Padding.Right + BorderThickness.Left + BorderThickness.Right
                 + Document.PagePadding.Left + Document.PagePadding.Right;
-            constraint.Width = Math.Min(constraint.Width, Math.Ceiling(cached.Width + inset));
+            // At fractional DPI the bubble can round the measured width down on its next layout pass.
+            // Reserve one physical pixel for that rounding, never exceeding the available column.
+            var naturalWidth = Math.Ceiling(cached.Width + inset) + 1 / pixelsPerDip;
+            constraint.Width = Math.Min(constraint.Width, naturalWidth);
         }
         return base.MeasureOverride(constraint);
         }

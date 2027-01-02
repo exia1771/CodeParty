@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
@@ -28,6 +29,7 @@ internal static class Program
                 Pump(ProgressiveMarkdownChecks.RunAsync(folder));
                 return 0;
             }
+            CheckBubbleRounding();
             Pump(CheckAsync(folder));
             Pump(MarkdownChecks.RunAsync(folder));
             Pump(ProgressiveMarkdownChecks.RunAsync(folder));
@@ -43,6 +45,43 @@ internal static class Program
         finally
         {
             Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    private static void CheckBubbleRounding()
+    {
+        foreach (var scale in new[] { 1.25, 1.0, 1.5 })
+        foreach (var text in new[] { "这份模拟数据已加载至预览区，Y700 正在检查页面的布局和横向滚动。", "@Codex 一起讨论下这个 Wifi 方案吧" })
+        {
+            var body = new SelectableMessage
+            {
+                HorizontalAlignment = HorizontalAlignment.Left,
+                FontFamily = (FontFamily)Application.Current.FindResource("Font.ChatBody"),
+                FontSize = 14.5,
+                LineHeight = 23
+            };
+            // The bubble grid measures the stack again at its pixel-rounded desired width.
+            var bubble = new Border
+            {
+                UseLayoutRounding = true, HorizontalAlignment = HorizontalAlignment.Left,
+                BorderThickness = new Thickness(1), Padding = new Thickness(16, 11, 16, 12),
+                Child = new Grid { Children = { new StackPanel { Children = { body } } } }
+            };
+            VisualTreeHelper.SetRootDpi(bubble, new DpiScale(scale, scale));
+            RichText.SetIsPlainText(body, text.StartsWith('@'));
+            RichText.SetSelfName(body, "Codex");
+            RichText.SetText(body, text);
+
+            foreach (var width in new[] { 970, 200, 970 })
+            {
+                bubble.Measure(new Size(width, double.PositiveInfinity));
+                bubble.Arrange(new Rect(bubble.DesiredSize));
+                bubble.UpdateLayout();
+                var end = body.Document.ContentEnd.GetInsertionPosition(LogicalDirection.Backward);
+                var lastLine = new TextRange(end.GetLineStartPosition(0), end).Text;
+                Assert(width == 200 ? lastLine != text && body.ActualWidth <= width - 32 : lastLine == text,
+                    $"Unexpected wrapping at {scale:P0}, available={width}, body={body.ActualWidth}, last line='{lastLine}'");
+            }
         }
     }
 
