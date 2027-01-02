@@ -451,7 +451,8 @@ public sealed partial class AdminService : IAdminService
                     throw Fail.Validation("members must not contain the same agent twice.", "members");
                 }
 
-                var project = Project.Create(Guid.NewGuid(), team.Id, name, repository, defaultBranch, context.Now, command.LockReceivers);
+                var project = Project.Create(Guid.NewGuid(), team.Id, name, repository, defaultBranch, context.Now,
+                    command.LockReceivers, command.DeferInitialBranch);
                 context.Session.Add(project);
                 context.EmitFor(
                     project.Id,

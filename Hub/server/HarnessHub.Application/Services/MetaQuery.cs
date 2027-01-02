@@ -73,6 +73,7 @@ public sealed class MetaQuery : IMetaQuery
                 SideQuestions = true,
                 SideQuestionStart = true,
                 NewBranchStart = true,
+                DeferredGroupBranch = true,
                 NewBranchModels = true,
                 ReceiverModelSettings = true,
                 ReceiverModelSettingsIntentRead = true,

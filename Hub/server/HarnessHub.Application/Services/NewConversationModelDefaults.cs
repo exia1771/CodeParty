@@ -25,7 +25,7 @@ internal static class NewConversationModelDefaults
 
     internal static void Initialize(IDataSession session, Project project, ProjectMember member)
     {
-        if (member.ParticipationConnectorId is not { } connectorId) return;
+        if (!project.HasActiveBranch || member.ParticipationConnectorId is not { } connectorId) return;
         // A new instance can hold the lease before it has published its own model capabilities.
         var settings = (from item in session.QueryNoTracking<ReceiverModelSettings>()
                         join lease in session.QueryNoTracking<ReceiverLease>() on item.ConnectorId equals lease.ConnectorId

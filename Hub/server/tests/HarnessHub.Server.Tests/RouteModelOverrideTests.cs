@@ -620,6 +620,41 @@ public sealed class RouteModelOverrideTests(ServerTestFixture fixture) : IClassF
         new() { ExpectedCatalogVersion = catalog.Version, ExpectedRevision = 0, ModelId = null,
             ExpectedNewConversationServiceTierRevision = revision, NewConversationServiceTier = tier };
 
+    [Theory]
+    [InlineData(false, "fast")]
+    [InlineData(true, "ultrafast")]
+    public async Task Deferred_group_first_message_preserves_default_speed_or_explicit_choice(bool explicitChoice, string expectedTier)
+    {
+        var setup = await SetupAsync();
+        using var client = setup.Client;
+        var catalog = SpeedCatalog() with
+        {
+            NativeDefault = new ReceiverNativeModelDefault { ModelId = "fixed-model", ReasoningEffort = "high" }
+        };
+        await AcceptSyncAsync(setup, catalog, true, speedSupports: true);
+        await Admin.RequestReceiverModelSettingsAsync(setup.ConnectorId, SpeedCommand(catalog, "fast"), fixture.Options());
+        var agent = setup.World.Developer.Agent.AgentId;
+        var project = (await Admin.CreateProjectWithInvitesAsync(setup.World.Team.TeamId, new CreateProjectWithInvitesCommand
+        {
+            Name = "Deferred group with default speed", LockReceivers = true, DeferInitialBranch = true,
+            Members = [new InviteMemberSelection { AgentId = agent, ConnectorId = setup.ConnectorId }]
+        }, fixture.Options())).Data;
+        var member = Assert.Single((await fixture.GetService<IQueryService>().GetMembersAsync(project.ProjectId)).Members);
+        Assert.Equal(Guid.Empty, project.ActiveBranchId);
+        var choice = Request(setup, catalog, 0, "fixed-model", "high") with
+        {
+            MembershipId = member.MembershipId, BranchId = null, ServiceTier = "ultrafast"
+        };
+        var sent = (await fixture.GetService<ICommandService>().SendMessageAsync(project.ProjectId, new SendMessageCommand
+        {
+            Body = "First message", ClientMessageId = Guid.NewGuid().ToString("N"),
+            StartNewBranch = true, Mentions = [agent], NewBranchModels = explicitChoice ? [choice] : null
+        }, fixture.Options())).Data;
+        var settings = await Admin.GetRouteModelSettingsAsync(project.ProjectId, member.MembershipId, sent.BranchId);
+        Assert.Equal(1, settings.RouteRevision);
+        Assert.Equal(expectedTier, settings.Effective.ServiceTier);
+    }
+
     private async Task<RouteModelSettingsView> CreateLockedGroupAsync(Setup setup)
     {
         var group = (await Admin.CreateProjectWithInvitesAsync(setup.World.Team.TeamId, new CreateProjectWithInvitesCommand

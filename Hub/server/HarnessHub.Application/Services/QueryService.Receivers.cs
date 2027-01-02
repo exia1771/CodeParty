@@ -176,7 +176,8 @@ public sealed partial class QueryService
             route.ParticipationConnectorId is not null && (principal.IsAdmin || principal.ConnectorId == route.ParticipationConnectorId)
                 ? member with
                 {
-                    Workspace = WorkspaceBindings.ToView(session, route, scope),
+                    // A receiver can discover the group before the first branch exists. An empty branch ID is not a base session.
+                    Workspace = principal.IsAdmin || scope.HasActiveBranch ? WorkspaceBindings.ToView(session, route, scope) : null,
                     HistoricalRuntime = snapshots is null ? null
                         : ReceiverRuntimeSnapshots.Read(route, route, BranchSessions.BaseBranch(route, scope), snapshots)
                 }

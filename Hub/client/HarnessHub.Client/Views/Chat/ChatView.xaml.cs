@@ -354,6 +354,15 @@ public partial class ChatView : UserControl
         if (IsVisible) OpenBranches();
     }
 
+    private void OnStartEmptyConversation(object sender, RoutedEventArgs args)
+    {
+        if (ObservedGroup is not { Branches: { HasNoBranches: true } branches } group) return;
+        if (branches.SupportsNewBranchStart)
+            group.BeginNewConversation(branches);
+        else if (branches.CreateCommand.CanExecute(null))
+            branches.CreateCommand.Execute(null);
+    }
+
     private void OnObservedBranchesChanged(object? sender, PropertyChangedEventArgs args)
     {
         ObserveBranches(ObservedGroup);

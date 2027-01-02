@@ -62,6 +62,7 @@ public static class DesktopProtocol
     public const string MemorySettingsHeader = "X-HarnessHub-Memory-Settings";
     public const string SideQuestionStartHeader = "X-HarnessHub-Side-Question-Start";
     public const string NewBranchStartHeader = "X-HarnessHub-New-Branch-Start";
+    public const string DeferredGroupBranchHeader = "X-HarnessHub-Deferred-Group-Branch";
     public const string NewBranchModelsHeader = "X-HarnessHub-New-Branch-Models";
     public const string UpdatesVersion = "1";
     public const string ModelServiceTiersVersion = "1";

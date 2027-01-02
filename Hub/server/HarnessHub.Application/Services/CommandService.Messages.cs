@@ -57,6 +57,7 @@ public sealed partial class CommandService
                 EnsureParticipationRoute(context, projectId, command.MembershipId);
                 var startSideQuestion = command.SideQuestion;
                 var startNewBranch = command.StartNewBranch == true;
+                var firstProjectBranch = startNewBranch && project.BranchRevision == 0;
                 if (command.NewBranchModels is { } models && (!startNewBranch || models.Count == 0))
                     throw Fail.Validation("Model choices require a new conversation.", "new_branch_models");
                 var createsBranch = startNewBranch || startSideQuestion is not null;
@@ -408,6 +409,8 @@ public sealed partial class CommandService
                     ? (context.Principal.IsAdmin ? mentions : Array.Empty<Guid>())
                     : ResolveMessageRecipients(context, project, branch.BranchId, replyTarget, threadId, mentions, effectiveTaskId);
                 ConversationReceivers.PrepareDelivery(context, project, branch, recipients);
+                if (firstProjectBranch)
+                    AdminService.InitializeFirstBranchModelDefaults(context, project, command.NewBranchModels);
                 if (command.NewBranchModels is { } selections)
                     AdminService.ApplyNewBranchModels(context, project, targetBranch, selections);
 

@@ -70,6 +70,8 @@
 
 桌面通过 `X-HarnessHub-New-Branch-Start: 1` 协商 `meta.entries.new_branch_start=true`。侧栏“+”只打开本地草稿。首发用 `SendMessageCommand.start_new_branch=true`，不带 `branch_id`、`expected_branch_id`、`side_question`、`parent_message_id`、`task_id` 或 `membership_id`，也不启用 `steer_active_turn`。分阶段上传在登记和提交消息时都带相同的 `start_new_branch`，登记和上传期间不创建分支。已有分支内发送时省略该字段，旧请求的幂等哈希不变。
 
+桌面通过 `X-HarnessHub-Deferred-Group-Branch: 1` 协商 `meta.entries.deferred_group_branch=true`。同时支持首发创建时，建群请求设置 `defer_initial_branch=true`，仅创建群和成员绑定。此时无分支，主分支 ID 为零 UUID，分支版本为 0。首条消息在同一事务中创建并激活第一个会话，沿用建群时的接收端和工作目录。未协商时，建群保留原先创建初始会话的行为。
+
 桌面另通过 `X-HarnessHub-New-Branch-Models: 1` 协商 `meta.entries.new_branch_models=true`。新建会话草稿用 `GetNewBranchModelSettingsAsync` 读取普通成员的接收端目录与好友默认值，不读取当前分支覆盖或回执。关闭选择器只保留本地选择，Esc 放弃本次弹窗编辑。首发时仅为显式选择的好友附带 `new_branch_models`，每位成员一项 `RequestRouteModelOverrideCommand`，其中 `branch_id` 为空、预期路由版本为 0。服务端按投递路由校验成员、接收端、目录版本、模型、思考级别及速度，在同一事务中为新分支写入覆盖。模型选择不改变收件人。分阶段上传只在最终提交消息中携带选择。未选择时省略字段，未协商时仍可按原能力首发。
 
 服务端在同一事务内校验新分支成员范围、检查 200 个分支的上限、创建普通分支、写入消息并向收件人投递。已有活动分支时保留原活动分支和 revision，否则按首次创建流程激活新分支。成功回执包含 `branch_id` 和 `branch`，以原 `client_message_id` 和幂等键重试可获取相同回执。校验或投递失败整笔回滚，不能在其他分支重发。

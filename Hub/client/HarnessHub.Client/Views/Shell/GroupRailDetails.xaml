@@ -260,7 +260,7 @@
                 <DockPanel>
                     <Button x:Name="CreateBranchButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="4,0,0,0"
                             Click="OnCreateBranch" ToolTip="{loc:T Shell.0120}" AutomationProperties.Name="{loc:T Shell.0120}"
-                            Visibility="{Binding SelectedRailEntry.Conversation.HasRailBranches, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                            Visibility="{Binding SelectedRailEntry.Conversation, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                         <controls:HubIcon Kind="Add" Width="15" Height="15" />
                     </Button>
                     <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="4,0,0,0"
@@ -304,9 +304,6 @@
                                                       Foreground="{DynamicResource Brush.TextMuted}" />
                                     <TextBlock Text="{loc:T Shell.0197}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
                                 </StackPanel>
-                                <Button x:Name="EmptyCreateBranchButton" Style="{StaticResource CardSecondaryButton}" Margin="0,9,0,0"
-                                        HorizontalAlignment="Stretch" Click="OnCreateBranch" Content="{loc:T Shell.0120}"
-                                        AutomationProperties.Name="{loc:T Shell.0120}" />
                             </StackPanel>
                         </Border>
                         <Button x:Name="ShowMoreBranchesButton" Style="{StaticResource DetailRowButton}" Height="32" Margin="0,1,0,0" Click="OnShowMoreBranches"

@@ -80,16 +80,16 @@ internal static class FlatShellChecks
             Assert(navigation.FindName("WindowMenuButton") is null, "obsolete bottom window menu remains");
 
             // UX-03.02/03 & v9: the second-level list shows a compact medium-weight header (not a display heading),
-            // the empty list is a compact action instead of a blank column, and collapse lives on the left rail's double-bubble brand toggle.
+            // the empty list keeps only the header action, and collapse lives on the left rail's double-bubble brand toggle.
             var detailsPane = (HarnessHub.Client.Views.Shell.GroupRailDetails)window.FindName("RailDetails");
             var detailsTitle = (TextBlock)detailsPane.FindName("DetailsTitle");
             Assert(detailsTitle.FontSize <= 14.5 && detailsTitle.FontWeight == FontWeights.Medium,
                 $"rail details header should stay compact at {detailsTitle.FontSize} DIP / {detailsTitle.FontWeight}");
             var emptyBranches = (FrameworkElement)detailsPane.FindName("EmptyBranches");
-            var emptyCreate = (Button)detailsPane.FindName("EmptyCreateBranchButton");
-            Assert(emptyBranches.IsVisible && emptyBranches.ActualHeight <= 110 && emptyCreate.IsVisible
-                && Equals(emptyCreate.Content, "新建会话"),
-                $"the empty branch list is not a compact action (height={emptyBranches.ActualHeight:0}, create={emptyCreate.IsVisible})");
+            var emptyCreate = (Button)detailsPane.FindName("CreateBranchButton");
+            Assert(emptyBranches.IsVisible && emptyBranches.ActualHeight <= 60 && emptyCreate.IsVisible
+                && detailsPane.FindName("EmptyCreateBranchButton") is null,
+                $"the empty branch list should use only the header add button (height={emptyBranches.ActualHeight:0}, create={emptyCreate.IsVisible})");
             var composer = (TextBox?)chat.FindName("Composer");
             var target = model.SelectedRailEntry?.Conversation ?? model.SelectedGroup;
             Assert(composer is not null && target is not null, "the shell has no composer or selected conversation for the focus guard");

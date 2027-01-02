@@ -1677,7 +1677,8 @@
                                 Visibility="{Binding SelectedGroup.Branches.HasNoBranches, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                         <TextBlock Text="{loc:T Chat.0648}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" />
                         <Button Style="{StaticResource SoftButton}" Content="{loc:T Shell.0120}" Margin="0,12,0,0" HorizontalAlignment="Center"
-                                Command="{Binding SelectedGroup.Branches.CreateCommand}" />
+                                IsEnabled="{Binding SelectedGroup.Branches.CanCreate}"
+                                Click="OnStartEmptyConversation" />
                     </StackPanel>
 
                     <!-- 还没连上服务、也没有可显示的群（2026-11-08 服务端 / 客户端拆分）：说明原因，直接去 全部设置 → 连接服务 -->

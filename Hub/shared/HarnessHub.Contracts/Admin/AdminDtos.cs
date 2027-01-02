@@ -160,6 +160,10 @@ public sealed record CreateProjectWithInvitesCommand
     [JsonPropertyName("lock_receivers")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool LockReceivers { get; init; }
+
+    [JsonPropertyName("defer_initial_branch")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DeferInitialBranch { get; init; }
 }
 
 public sealed record SetAgentProjectAccessCommand

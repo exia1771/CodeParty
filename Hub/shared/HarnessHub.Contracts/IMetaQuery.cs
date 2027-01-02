@@ -226,6 +226,9 @@ public sealed record MetaEntriesView
     [JsonPropertyName("new_branch_start")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool NewBranchStart { get; init; }
+    [JsonPropertyName("deferred_group_branch")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DeferredGroupBranch { get; init; }
     [JsonPropertyName("new_branch_models")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool NewBranchModels { get; init; }

@@ -20,6 +20,61 @@ public sealed class LockedGroupReceiverTests(ServerTestFixture fixture) : IClass
     private ICommandService Commands => fixture.GetService<ICommandService>();
 
     [Fact]
+    public async Task Deferred_locked_group_activates_its_first_branch_with_the_first_message()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        using var client = world.Lead.Client;
+        var lease = await RenewAsync(client);
+        await RegisterProfileAsync(world.Lead.Connector.ConnectorId, lease, @"D:\Lead\Default", "windows");
+        const string workspace = @"D:\Lead\NewGroup";
+        var create = new CreateProjectWithInvitesCommand
+        {
+            Name = "Deferred locked group", LockReceivers = true, DeferInitialBranch = true,
+            Members = [Selection(world.Lead, workspace)]
+        };
+        var created = (await Admin.CreateProjectWithInvitesAsync(world.Team.TeamId, create, fixture.Options())).Data;
+        var project = created.ProjectId;
+        Assert.Equal(Guid.Empty, created.ActiveBranchId);
+        Assert.Equal(0, created.BranchRevision);
+        Assert.Empty((await Queries.GetConversationBranchesAsync(project)).Branches);
+        Assert.Empty((await Queries.GetMessagesAsync(project, null, null)).Items);
+        using (var before = await fixture.GetJsonAsync(client, $"/api/v1/projects/{project:D}/members"))
+        {
+            var bound = Assert.Single(before.RootElement.GetProperty("data").GetProperty("members").EnumerateArray());
+            Assert.True(!bound.TryGetProperty("workspace", out var pendingWorkspace) || pendingWorkspace.ValueKind == JsonValueKind.Null);
+        }
+
+        var send = new SendMessageCommand
+        {
+            StartNewBranch = true, ClientMessageId = Guid.NewGuid().ToString("N"), Body = "First group message",
+            Mentions = [world.Lead.Agent.AgentId]
+        };
+        var options = fixture.Options();
+        var rejected = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(project,
+            send with { ContextBranchIds = [Guid.NewGuid()] }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, rejected.Code);
+        Assert.Empty((await Queries.GetConversationBranchesAsync(project)).Branches);
+        var sent = (await Commands.SendMessageAsync(project, send, options)).Data;
+        var list = await Queries.GetConversationBranchesAsync(project);
+        var branch = Assert.Single(list.Branches);
+        Assert.True(branch.IsActive);
+        Assert.Equal(sent.BranchId, list.ActiveBranchId);
+        Assert.Equal(1, branch.Ordinal);
+        Assert.Equal(1, list.BranchRevision);
+        Assert.Equal(sent.MessageId, Assert.Single((await Queries.GetMessagesAsync(project, null, null)).Items).MessageId);
+        var member = Assert.Single((await Queries.GetMembersAsync(project)).Members);
+        Assert.Equal(world.Lead.Connector.ConnectorId, member.ParticipationConnectorId);
+        Assert.Equal(0, member.Workspace!.Generation);
+        await AssertReceiverWorkspaceAsync(client, project, member, workspace);
+        Assert.Equal(sent.MessageId, (await Commands.SendMessageAsync(project, send, options)).Data.MessageId);
+        Assert.Single((await Queries.GetConversationBranchesAsync(project)).Branches);
+
+        var legacy = (await Admin.CreateProjectWithInvitesAsync(world.Team.TeamId,
+            create with { Name = "Legacy locked group", DeferInitialBranch = false }, fixture.Options())).Data;
+        Assert.Equal(legacy.ActiveBranchId, Assert.Single((await Queries.GetConversationBranchesAsync(legacy.ProjectId)).Branches).BranchId);
+    }
+
+    [Fact]
     public async Task Locked_group_uses_each_receivers_directory_without_inheriting_the_group_repository()
     {
         var world = await fixture.CreateWorldAsync();

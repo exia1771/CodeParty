@@ -144,7 +144,7 @@ public sealed class Project
     /// </summary>
     public DateTimeOffset? HiddenAt { get; private set; }
 
-    /// <summary>The primary branch. Guid.Empty represents a conversation whose last branch was deleted.</summary>
+    /// <summary>The primary branch. Guid.Empty represents a project without a conversation branch.</summary>
     public Guid ActiveBranchId { get; private set; }
 
     public bool HasActiveBranch => ActiveBranchId != Guid.Empty;
@@ -159,7 +159,7 @@ public sealed class Project
 
     public bool IsDirect => DirectAgentId is not null;
 
-    /// <summary>Every new conversation starts with branch ordinal 1, active, in the same transaction.</summary>
+    /// <summary>Adds an active conversation with ordinal 1 in the project creation transaction.</summary>
     private Project WithInitialBranch()
     {
         var branch = ConversationBranch.Create(Guid.NewGuid(), Id, 1, null, "system", CreatedAt);
@@ -202,9 +202,9 @@ public sealed class Project
     public const string DefaultReviewPolicy = "flexible";
 
     public static Project Create(Guid id, Guid teamId, string name, string? repository, string? defaultBranch, DateTimeOffset createdAt,
-        bool receiversLocked = false)
+        bool receiversLocked = false, bool deferInitialBranch = false)
     {
-        return new Project
+        var project = new Project
         {
             Id = id,
             TeamId = teamId,
@@ -218,7 +218,8 @@ public sealed class Project
             ReviewPolicy = DefaultReviewPolicy,
             Version = 1,
             CreatedAt = createdAt
-        }.WithInitialBranch();
+        };
+        return deferInitialBranch ? project : project.WithInitialBranch();
     }
 
     /// <summary>One direct conversation per (team, friend); the database also keeps a unique index.</summary>

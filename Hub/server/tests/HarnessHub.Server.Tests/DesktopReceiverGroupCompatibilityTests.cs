@@ -40,7 +40,9 @@ public sealed class DesktopReceiverGroupCompatibilityTests(ServerTestFixture fix
         Assert.True(project.ReceiversLocked);
         await SeedReceiverDataAsync(project, world.Lead);
 
-        Assert.True((await remote.ProbeAsync()).Meta.Entries.ReceiverEndpointProfiles);
+        var modernMeta = (await remote.ProbeAsync()).Meta.Entries;
+        Assert.True(modernMeta.ReceiverEndpointProfiles);
+        Assert.True(modernMeta.DeferredGroupBranch);
         var projects = await queries.GetProjectsAsync();
         Assert.True(Assert.Single(projects.Projects, item => item.ProjectId == project.ProjectId).ReceiversLocked);
         var receiver = Assert.Single((await admin.GetTeamConnectorsAsync(world.Team.TeamId)).Connectors,
@@ -52,8 +54,11 @@ public sealed class DesktopReceiverGroupCompatibilityTests(ServerTestFixture fix
         using var probe = DesktopRequest(HttpMethod.Get, "/connection");
         var legacyProbe = await ReadAsync(desktop, probe);
         Assert.False(legacyProbe.GetProperty("meta").GetProperty("entries").TryGetProperty("receiver_endpoint_profiles", out _));
+        Assert.False(legacyProbe.GetProperty("meta").GetProperty("entries").TryGetProperty("deferred_group_branch", out _));
         using var meta = RpcRequest("meta", nameof(IMetaQuery.GetMeta));
-        Assert.False((await ReadAsync(desktop, meta)).GetProperty("entries").TryGetProperty("receiver_endpoint_profiles", out _));
+        var legacyEntries = (await ReadAsync(desktop, meta)).GetProperty("entries");
+        Assert.False(legacyEntries.TryGetProperty("receiver_endpoint_profiles", out _));
+        Assert.False(legacyEntries.TryGetProperty("deferred_group_branch", out _));
         using var list = RpcRequest("queries", nameof(IQueryService.GetProjectsAsync), false);
         var legacyProject = Assert.Single((await ReadAsync(desktop, list)).GetProperty("projects").EnumerateArray(),
             item => item.GetProperty("project_id").GetGuid() == project.ProjectId);

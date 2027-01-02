@@ -577,6 +577,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             // The selected conversation lost its live connection (e.g. a project-list refresh): follow it again.
             Connect(group);
         }
+        else if (live.TryGetValue(group, out var entry))
+        {
+            _ = EnterEmptyGroupDraftAsync(group, entry);
+        }
     }
 
     /// <summary>
@@ -3474,6 +3478,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         }
 
         ScheduleForegroundReport();
+        if (live.TryGetValue(group, out var entry)) _ = EnterEmptyGroupDraftAsync(group, entry);
+    }
+
+    private async Task EnterEmptyGroupDraftAsync(GroupViewModel group, LiveConnection entry)
+    {
+        if (group.IsDirect || group.IsTaskConversation || !gateway.SupportsNewBranchStart) return;
+        var navigation = railBranchNavigationSerial;
+        var generation = gateway.Generation;
+        await entry.Ready;
+        if (live.GetValueOrDefault(group) == entry && entry.Connection.IsLoaded
+            && group.Branches is { HasNoBranches: true, CanCreate: true } branches
+            && IsRailBranchActionCurrent(group, branches, navigation, generation, expectedActionSerial: null))
+        {
+            group.BeginNewConversation(branches);
+        }
     }
 
     /// <summary>
@@ -3751,7 +3770,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                     Name = name,
                     Repository = string.IsNullOrWhiteSpace(folder) ? null : folder,
                     Members = selections,
-                    LockReceivers = true
+                    LockReceivers = true,
+                    DeferInitialBranch = gateway.SupportsDeferredGroupBranch
                 },
                 new CommandOptions { IdempotencyKey = $"group-{key}" }));
             if (!IsDialogScopeCurrent(scope)) return DialogScopeChanged;

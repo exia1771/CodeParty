@@ -37,11 +37,11 @@ internal static class NewSessionLatencyChecks
     private const int StallMs = 1200;
     private const double FastReadyBudgetMs = 700.0;
 
-    public static int Run(bool assertBudgets, bool includeBranch = true, bool includeRail = false)
+    public static int Run(bool assertBudgets, bool includeBranch = true, bool includeRail = false, bool deferInitialBranch = false)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var frame = new DispatcherFrame();
-        var task = RunAsync(assertBudgets, includeBranch, includeRail);
+        var task = RunAsync(assertBudgets, includeBranch, includeRail, deferInitialBranch);
         _ = task.ContinueWith(_ => Dispatcher.CurrentDispatcher.BeginInvoke(() => frame.Continue = false),
             TaskScheduler.FromCurrentSynchronizationContext());
         Dispatcher.PushFrame(frame);
@@ -52,10 +52,11 @@ internal static class NewSessionLatencyChecks
         return 0;
     }
 
-    private static async Task RunAsync(bool assertBudgets, bool includeBranch, bool includeRail)
+    private static async Task RunAsync(bool assertBudgets, bool includeBranch, bool includeRail, bool deferInitialBranch)
     {
         if (includeBranch) await RunInConversationBranchScenariosAsync(assertBudgets);
-        if (includeRail) await RunLeftRailCreateConversationScenarioAsync(assertBudgets);
+        if (includeRail && deferInitialBranch) await RunLeftRailCreateConversationScenarioAsync(assertBudgets: false, deferInitialBranch: false);
+        if (includeRail) await RunLeftRailCreateConversationScenarioAsync(assertBudgets, deferInitialBranch);
     }
 
     // ---- Path 1: 群/私聊内「新建会话」(CreateAndViewAsync -> ReloadForBranchAsync) ----
@@ -252,12 +253,17 @@ internal static class NewSessionLatencyChecks
 
     // ---- Path 2: 左栏创建对话 (MainWindowViewModel.SubmitCreateGroupAsync) ----
 
-    private static async Task RunLeftRailCreateConversationScenarioAsync(bool assertBudgets)
+    private static async Task RunLeftRailCreateConversationScenarioAsync(bool assertBudgets, bool deferInitialBranch)
     {
         var dir = Path.Combine(Path.GetTempPath(), "HarnessHub-new-conv-latency-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         var fixture = new CreateProjectFixture();
-        var model = new MainWindowViewModel(new AppInfoStub(), fixture.Queries, fixture.Commands, fixture.Admin, fixture.Events, new AvatarStore(dir));
+        var model = new MainWindowViewModel(new AppInfoStub(), fixture.Queries, fixture.Commands, fixture.Admin, fixture.Events, new AvatarStore(dir),
+            entries: new MetaEntriesView
+            {
+                Http = true, Mcp = true, A2a = true, EventStream = true, ConversationBranches = true,
+                NewBranchStart = true, DeferredGroupBranch = deferInitialBranch
+            });
         var window = new MainWindow(model) { Width = 1120, Height = 760, ShowActivated = false, ShowInTaskbar = false };
         window.Show();
         try
@@ -319,6 +325,34 @@ internal static class NewSessionLatencyChecks
             await Task.Delay(120);
             Assert(model.SelectedGroup?.ProjectId == createdId && model.Groups.Any(g => g.ProjectId == createdId),
                 "delayed GetProjectsAsync lost or deselected the newly created conversation");
+            var created = model.SelectedGroup!;
+            Assert(fixture.DeferredBranchRequested == deferInitialBranch, "desktop must gate deferred creation on the Hub capability");
+            if (deferInitialBranch)
+            {
+                var details = (HarnessHub.Client.Views.Shell.GroupRailDetails)window.FindName("RailDetails");
+                Assert(created.IsNewConversation && created.Branches is { HasNoBranches: true }
+                    && !created.HasRailBranches && chat.NewConversationHint.IsVisible
+                    && details.FindName("EmptyCreateBranchButton") is null
+                    && ((Button)details.FindName("CreateBranchButton")).Visibility == Visibility.Visible,
+                    "creating a group should open its draft with no branch row and only the header add button");
+                composer.Text = "合成首发草稿";
+                created.LeaveNewConversation();
+                Assert(!created.IsNewConversation, "leaving the draft should not reopen it automatically");
+                model.OpenConversation(model.Groups.Single(group => group.ProjectId != createdId));
+                model.OpenConversation(created);
+                await UntilAsync(() => created.IsNewConversation && composer.Text == "合成首发草稿", 10000, "empty group reopens its draft");
+                Assert(!created.HasRailBranches, "reopening the draft should not publish an empty branch");
+                Assert(created.SendCommand.CanExecute(null), "the empty group draft cannot send");
+                created.SendCommand.Execute(null);
+                await UntilAsync(() => !created.IsNewConversation && !created.IsHistoryLoading && created.RailBranchesShown.Count == 1
+                    && created.Items.OfType<MessageItemViewModel>().Any(message => message.Body == "合成首发草稿"), 10000, "first sent message opens the new branch");
+                Console.WriteLine("PASS: group creation and re-entry open a local draft; only the first send publishes a branch and its message");
+            }
+            else
+            {
+                Assert(!created.IsNewConversation && created.Branches?.HasNoBranches == false,
+                    "a legacy Hub keeps the eagerly created initial branch");
+            }
 
             if (assertBudgets)
             {
@@ -719,6 +753,7 @@ internal static class NewSessionLatencyChecks
         public TaskCompletionSource? NextGetProjectsGate { get; set; }
         public TaskCompletionSource? NextGetTeamAgentsGate { get; set; }
         public Guid? LastCreatedProjectId { get; private set; }
+        public bool DeferredBranchRequested { get; private set; }
 
         public IQueryService Queries { get; }
         public ICommandService Commands { get; }
@@ -750,8 +785,8 @@ internal static class NewSessionLatencyChecks
             {
                 nameof(IQueryService.GetProjectsAsync) => GetProjectsAsync((CancellationToken)args![0]!),
                 nameof(IQueryService.GetSnapshotAsync) => Task.FromResult(Entry((Guid)args![0]!).Snapshot()),
-                nameof(IQueryService.GetBranchMessagesAsync) => Task.FromResult(new PageResult<MessageView> { Items = [], NextCursor = null, EventCursor = 10 }),
-                nameof(IQueryService.GetMessagesAsync) => Task.FromResult(new PageResult<MessageView> { Items = [], NextCursor = null, EventCursor = 10 }),
+                nameof(IQueryService.GetBranchMessagesAsync) or nameof(IQueryService.GetMessagesAsync)
+                    or nameof(IQueryService.GetTimelineMessagesAsync) => Task.FromResult(Entry((Guid)args![0]!).History()),
                 nameof(IQueryService.GetConversationBranchesAsync) => Task.FromResult(Entry((Guid)args![0]!).Branches()),
                 _ => throw new NotSupportedException(method.Name)
             });
@@ -799,7 +834,9 @@ internal static class NewSessionLatencyChecks
                 _ => throw new NotSupportedException(method.Name)
             });
 
-            Commands = SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name));
+            Commands = SearchChecksProxy.Make<ICommandService>((method, args) => method.Name == nameof(ICommandService.SendMessageAsync)
+                ? Task.FromResult(Entry((Guid)args![0]!).SendFirst((SendMessageCommand)args[1]!))
+                : throw new NotSupportedException(method.Name));
             Events = SearchChecksProxy.Make<IEventStreamService>((method, args) => method.Name switch
             {
                 nameof(IEventStreamService.ReadAsync) => ReadEventsAsync((CancellationToken)args![2]!),
@@ -886,7 +923,8 @@ internal static class NewSessionLatencyChecks
             lock (gate)
             {
                 var projectId = Guid.NewGuid();
-                var branchId = Guid.NewGuid();
+                DeferredBranchRequested = command.DeferInitialBranch;
+                var branchId = command.DeferInitialBranch ? Guid.Empty : Guid.NewGuid();
                 created = new ProjectView
                 {
                     ProjectId = projectId,
@@ -899,7 +937,7 @@ internal static class NewSessionLatencyChecks
                     CreatedAt = DateTimeOffset.UtcNow,
                     UserCallName = "Exia",
                     ActiveBranchId = branchId,
-                    BranchRevision = 1,
+                    BranchRevision = command.DeferInitialBranch ? 0 : 1,
                     ReceiversLocked = command.LockReceivers
                 };
                 projects.Add(new ProjectEntry(created, branchId, CreateMember()));
@@ -927,14 +965,44 @@ internal static class NewSessionLatencyChecks
 
         private sealed class ProjectEntry(ProjectView project, Guid branchId, MemberView member)
         {
-            public ProjectView Project { get; } = project;
+            private MessageView? firstMessage;
+            public ProjectView Project { get; private set; } = project;
+
+            public PageResult<MessageView> History() => new()
+            {
+                Items = firstMessage is { } message ? [message] : [], EventCursor = 10
+            };
+
+            public CommandResult<SendMessageResult> SendFirst(SendMessageCommand command)
+            {
+                Assert(branchId == Guid.Empty && command.StartNewBranch == true && command.BranchId is null,
+                    "first send must create the branch atomically");
+                branchId = Guid.NewGuid();
+                Project = Project with { ActiveBranchId = branchId, BranchRevision = 1, Version = 2, MessageCount = 1 };
+                var id = Guid.NewGuid();
+                firstMessage = new MessageView
+                {
+                    ProjectId = Project.ProjectId, BranchId = branchId, MessageId = id, ThreadId = id,
+                    ClientMessageId = command.ClientMessageId, Body = command.Body, Kind = "text",
+                    AuthorPrincipalId = "synthetic-user", Mentions = [], CreatedAt = DateTimeOffset.UtcNow
+                };
+                return new CommandResult<SendMessageResult>
+                {
+                    RequestId = "first", CommandId = Guid.NewGuid(), EventCursor = 10,
+                    Data = new SendMessageResult
+                    {
+                        MessageId = id, ThreadId = id, CreatedAt = firstMessage.CreatedAt,
+                        BranchId = branchId, Branch = Branches().Branches.Single()
+                    }
+                };
+            }
 
             public ProjectSnapshotView Snapshot() => new()
             {
                 Project = Project,
                 Members = [member],
                 Tasks = [],
-                RecentMessages = [],
+                RecentMessages = History().Items,
                 ActiveRuns = [],
                 Usage = EmptyUsage(),
                 EventCursor = 10,
@@ -946,7 +1014,7 @@ internal static class NewSessionLatencyChecks
                 ProjectId = Project.ProjectId,
                 ActiveBranchId = branchId,
                 BranchRevision = Project.BranchRevision,
-                Branches =
+                Branches = branchId == Guid.Empty ? [] :
                 [
                     new ConversationBranchView
                     {
@@ -955,7 +1023,7 @@ internal static class NewSessionLatencyChecks
                         Ordinal = 1,
                         Title = "会话 1",
                         IsActive = true,
-                        MessageCount = 0,
+                        MessageCount = firstMessage is null ? 0 : 1,
                         CreatedAt = Project.CreatedAt,
                         LastActiveAt = Project.CreatedAt,
                         Version = 1

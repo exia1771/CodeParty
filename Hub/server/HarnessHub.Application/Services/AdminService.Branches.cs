@@ -3,6 +3,7 @@ using HarnessHub.Application.Errors;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
+using HarnessHub.Contracts.Receivers;
 using HarnessHub.Domain;
 using HarnessHub.Application.Validation;
 
@@ -353,16 +354,29 @@ public sealed partial class AdminService
     private static async Task<ConversationBranchesView> ActivateBranchAsync(CommandContext context, Project project,
         ConversationBranch branch, bool created, CancellationToken cancellationToken)
     {
+        var firstProjectBranch = project.BranchRevision == 0;
         ActivateBranch(context, project, branch, created);
+        if (firstProjectBranch) InitializeFirstBranchModelDefaults(context, project, null);
         await context.Session.SaveChangesAsync(cancellationToken);
         return ConversationBranches.ListView(context.Session, project, context.Now);
+    }
+
+    internal static void InitializeFirstBranchModelDefaults(CommandContext context, Project project,
+        IReadOnlyList<RequestRouteModelOverrideCommand>? choices)
+    {
+        var chosenMembers = choices?.OfType<RequestRouteModelOverrideCommand>().Select(choice => choice.MembershipId).ToHashSet();
+        foreach (var member in AutomaticRoutes(context, project))
+            if (member.ScopeBranchId is null && chosenMembers?.Contains(member.MembershipId) != true)
+                NewConversationModelDefaults.Initialize(context.Session, project, member);
     }
 
     /// <summary>§5.3: one branch-bound generation per automatic route, then one branch_changed event for the desktop.</summary>
     internal static void ActivateBranch(CommandContext context, Project project, ConversationBranch branch, bool created)
     {
         var previous = project.ActiveBranchId;
-        var routes = AutomaticRoutes(context, project).Where(route => route.ScopeBranchId is null).ToList();
+        // A new group's generation-zero bindings follow its first branch, just like an eagerly created group.
+        List<ProjectMember> routes = project.BranchRevision == 0 ? []
+            : AutomaticRoutes(context, project).Where(route => route.ScopeBranchId is null).ToList();
         // Pin even generation-zero base sessions before moving the primary;
         // otherwise null session_branch_id would start following the new primary.
         var independent = routes.Where(route => BranchSessions.Supports(context.Session, route)).ToHashSet();
