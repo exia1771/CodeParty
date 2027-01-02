@@ -47,6 +47,8 @@
 
 ## 发布包下载
 
+手机和平板可从 [Code Party for Android](https://github.com/exia1771/CodeParty-Android) 下载 APK，按说明扫码连接已有空间。
+
 从 [GitHub Releases](https://github.com/exia1771/CodeParty/releases) 下载独立的自包含发布包：
 
 | 文件 | 用途 |

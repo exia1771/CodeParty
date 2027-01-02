@@ -45,6 +45,8 @@ These integrations rely on experimental upstream interfaces (requiring confirmat
 
 ## Release downloads
 
+For phones and tablets, get [Code Party for Android](https://github.com/exia1771/CodeParty-Android) and follow the pairing guide to connect to your existing workspace.
+
 Download the independent self-contained archives from [GitHub Releases](https://github.com/exia1771/CodeParty/releases):
 
 | File | Use |
