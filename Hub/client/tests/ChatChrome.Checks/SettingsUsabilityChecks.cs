@@ -1126,6 +1126,8 @@ internal static class SettingsUsabilityChecks
                 var proxySummary = (TextBlock)window.FindName("ClientProxySummary");
                 var editProxy = (Button)window.FindName("EditClientProxy");
                 var initButton = (Button)window.FindName("InitializeServerToken");
+                var manage = (Button)window.FindName("ManageDevices");
+                Assert(!manage.IsEnabled, "Device management must not open before enrollment.");
                 var testButton = (Button)window.FindName("TestServer");
                 var saveButton = (Button)window.FindName("SaveServer");
                 var initNotice = (TextBlock)window.FindName("ServerInitNotice");
@@ -1224,6 +1226,19 @@ internal static class SettingsUsabilityChecks
                     "identity controls and placeholder should remain usable at minimum width in English");
                 CheckIconRows(window, 2);
                 Save(window, screenshots, "server-connected-en-narrow560.png");
+                Assert(Equals(manage.Content, Loc.T("Devices.Title")), "Device management label did not switch language.");
+                Invoke(manage);
+                var linked = PopupSurface.Find<LinkedDevicesPopup>(window) ??
+                    throw new InvalidOperationException("Device management did not open.");
+                WaitUntil(() => linked.Notice.Text.Length > 0);
+                Assert(linked.Notice.Text == Loc.T("Devices.Local") && !linked.AddDevice.IsEnabled &&
+                    linked.Empty.IsVisible && linked.Code.Source is null && linked.ActualWidth <= window.ActualWidth,
+                    "Loopback should show linked devices without offering an unreachable QR code.");
+                Save(window, screenshots, "linked-devices-local-narrow.png");
+                linked.Close();
+                Drain();
+                Assert(PopupSurface.Find<LinkedDevicesPopup>(window) is null, "Device management did not close.");
+                DevicePairingChecks.Run(window, model.AllSettings.Server, Invoke, ready => WaitUntil(ready), name => Save(window, screenshots, name));
 
                 string? copied = null;
                 window.CopyIdentityText = id => { copied = id; return true; };

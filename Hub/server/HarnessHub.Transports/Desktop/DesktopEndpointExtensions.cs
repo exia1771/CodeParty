@@ -180,9 +180,9 @@ public static class DesktopEndpointExtensions
                 new DesktopProbeResult(DesktopMeta(context, meta.GetMeta()), info.GetApplicationInfo())
                 {
                     TenantId = context.RequestServices.GetService<DesktopTenantContext>()?.TenantId
-                }, ResponseOptions(context)))));
+                }, ResponseOptions(context))))).WithMetadata(new LinkedDeviceRead());
         desktop.MapPost("/rpc/{service}", (string service, HttpContext context) =>
-            ApiResults.RunAsync(context, () => InvokeAsync(service, context)));
+            ApiResults.RunAsync(context, () => InvokeAsync(service, context))).WithMetadata(new LinkedDeviceRead());
         desktop.MapGet("/projects/{projectId:guid}/events", (Guid projectId, long? after, HttpContext context,
             IQueryService queries, IEventStreamService events) => ApiResults.RunAsync(context, async () =>
             {
@@ -191,7 +191,7 @@ public static class DesktopEndpointExtensions
                 await queries.GetConversationBranchesAsync(projectId, context.RequestAborted);
                 await StreamAsync(context, projectId, after ?? 0, events);
                 return Results.Empty;
-            }));
+            })).WithMetadata(new LinkedDeviceRead());
         desktop.MapGet("/projects/{projectId:guid}/branches/{branchId:guid}/browser-previews/{previewId:guid}/stream",
             (Guid projectId, Guid branchId, Guid previewId, HttpContext context, HarnessHub.Application.Services.BrowserPreviewService previews) =>
                 BrowserPreviewWebSockets.HandleDesktopAsync(projectId, branchId, previewId, context, previews));
@@ -348,6 +348,13 @@ public static class DesktopEndpointExtensions
         var method = contract.GetMethods().SingleOrDefault(candidate =>
             DesktopProtocol.IsDesktopMethod(candidate) && DesktopProtocol.MethodKey(candidate) == call.Method)
             ?? throw new BusinessException(BusinessErrorCodes.UnsupportedCapability, "The desktop method is not supported.");
+        if (context.Features.Get<LinkedDeviceRead>() is not null &&
+            (contract != typeof(IQueryService) || method.Name is not (
+                nameof(IQueryService.GetProjectsAsync) or nameof(IQueryService.GetConversationBranchesAsync) or
+                nameof(IQueryService.GetMessageAsync) or nameof(IQueryService.GetMessagesAsync) or
+                nameof(IQueryService.GetBranchMessagesAsync) or nameof(IQueryService.GetTimelineMessagesAsync) or
+                nameof(IQueryService.GetMessagesByIdsAsync) or nameof(IQueryService.GetMessageContextAsync))))
+            throw Fail.Forbidden("This device can only read conversations.");
         // Only canonical names from the validated contract enter diagnostics; raw route values and
         // the caller-supplied method string never do.
         context.RequestServices.GetRequiredService<RequestDiagnostics>().SetOperation(service, method.Name);
@@ -700,6 +707,17 @@ public static class DesktopEndpointExtensions
                 heartbeat.Cancel();
                 if (!await moveNext) break;
                 var item = iterator.Current;
+                if (context.Features.Get<LinkedDeviceRead>() is not null)
+                {
+                    // Device events are invalidations only. Never forward runtime or command payloads.
+                    if (!item.Type.StartsWith("message.", StringComparison.Ordinal) &&
+                        !item.Type.StartsWith("conversation.branch_", StringComparison.Ordinal))
+                    {
+                        moveNext = iterator.MoveNextAsync().AsTask();
+                        continue;
+                    }
+                    item = item with { Payload = JsonSerializer.SerializeToElement(new { }) };
+                }
                 await context.Response.WriteAsync($"id: {item.Seq}\nevent: {item.Type}\ndata: {JsonSerializer.Serialize(item, HarnessJson.Options)}\n\n", lifetime.Token);
                 await context.Response.Body.FlushAsync(lifetime.Token);
                 moveNext = iterator.MoveNextAsync().AsTask();
@@ -721,6 +739,10 @@ public static class DesktopEndpointExtensions
     }
 }
 
+/// <summary>Only the authenticated worker gateway may establish this feature.
+/// Endpoints also opt in explicitly. RPC calls additionally check the resolved method.</summary>
+public sealed class LinkedDeviceRead;
+
 internal sealed record DesktopCredential(byte[] Hash);
 
 internal sealed class DesktopAuthenticationFilter : IEndpointFilter
@@ -736,16 +758,24 @@ internal sealed class DesktopAuthenticationFilter : IEndpointFilter
         try
         {
             TransportGuards.ValidateHostAndOrigin(context, context.RequestServices.GetRequiredService<HarnessHubServerOptions>());
-            string token;
-            try { token = TransportGuards.RequireBearer(context); }
-            catch (BusinessException) { throw Unauthorized(); }
-            var expected = context.RequestServices.GetRequiredService<DesktopCredential>();
-            if (!CryptographicOperations.FixedTimeEquals(expected.Hash, SHA256.HashData(Encoding.UTF8.GetBytes(token))))
-                throw Unauthorized();
+            var linked = context.Features.Get<LinkedDeviceRead>() is not null;
+            if (linked)
+            {
+                if (context.GetEndpoint()?.Metadata.GetMetadata<LinkedDeviceRead>() is null) throw Unauthorized();
+            }
+            else
+            {
+                string token;
+                try { token = TransportGuards.RequireBearer(context); }
+                catch (BusinessException) { throw Unauthorized(); }
+                var expected = context.RequestServices.GetRequiredService<DesktopCredential>();
+                if (!CryptographicOperations.FixedTimeEquals(expected.Hash, SHA256.HashData(Encoding.UTF8.GetBytes(token))))
+                    throw Unauthorized();
+            }
             if (context.Request.Headers[DesktopProtocol.VersionHeader] != DesktopProtocol.Version)
                 throw new BusinessException(BusinessErrorCodes.UnsupportedContractVersion, "The desktop protocol version is incompatible.");
             RequestBodyLimit.Apply(context);
-            if (context.Request.Headers.ContainsKey(DesktopProtocol.SessionHeader))
+            if (!linked && context.Request.Headers.ContainsKey(DesktopProtocol.SessionHeader))
                 await context.RequestServices.GetRequiredService<DesktopSessionPresence>()
                     .TouchAsync(DesktopEndpointExtensions.RequireSession(context), context.RequestAborted);
             // Authentication is the only path to the default local administrator. Connector

@@ -1125,6 +1125,9 @@
                                 <StackPanel>
                                     <Border Style="{StaticResource CatalogHeader}">
                                         <DockPanel>
+                                            <Button x:Name="ManageDevices" DockPanel.Dock="Right" Content="{loc:T Devices.Title}"
+                                                    Style="{StaticResource CardSecondaryButton}" Click="OnManageDevices"
+                                                    IsEnabled="{Binding Connection.IsConnected}" Margin="8,0,0,0" />
                                             <DockPanel>
                                                 <controls:HubIcon Kind="Person" Style="{StaticResource SectionIcon}" />
                                                 <TextBlock Text="{loc:T Settings.0407}" Style="{StaticResource SettingPrimaryTitle}" Margin="0,0,12,0" />

@@ -13,7 +13,8 @@ internal sealed class NativeCredentialResolver(TenantRegistry registry) : IDispo
 
     public async Task<TenantRecord?> ResolveAsync(string token, PathString path, CancellationToken cancellationToken)
     {
-        if (registry.IsEnrollmentToken(token) || token.StartsWith("hht.", StringComparison.Ordinal)) return null;
+        if (registry.IsEnrollmentToken(token) || token.StartsWith("hht.", StringComparison.Ordinal) ||
+            TenantCredential.TryRead(token, "hhd", out _) || TenantCredential.TryRead(token, "hhi", out _)) return null;
         var prefixed = token.StartsWith("hhr_", StringComparison.Ordinal) ? token[4..] : token;
         IReadOnlyList<TenantRecord> candidates;
         if (TenantCredential.TryRead(prefixed, "hhc", out var tenantId))

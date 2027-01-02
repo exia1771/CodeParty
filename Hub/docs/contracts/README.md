@@ -8,6 +8,7 @@
 
 | 文件 | 用途 |
 | --- | --- |
+| [linked-devices.md](linked-devices.md) | 已连接设备、一次性邀请、原空间只读会话、即时撤销与兼容 |
 | [friend-usage-dashboard.md](friend-usage-dashboard.md) | 好友完成轮用量与独立的部分覆盖请求明细、去重、查询与兼容 |
 | [receiver-memory-management.md](receiver-memory-management.md) | Receiver 本地 Memory 总开关与三级范围、设置同步、旧目录/正文读取退场和旧端降级 |
 | decision-api.md | Hub Decision API v1：租户单活 Provider、命名预设、群规则与独立代理、桌面管理/RPC、MCP 封闭判定及兼容/错误语义 |

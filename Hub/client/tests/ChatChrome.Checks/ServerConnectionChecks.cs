@@ -10,6 +10,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Data.Connection;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.Views.Settings;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Desktop;
 using HarnessHub.Contracts.Errors;
@@ -54,6 +55,7 @@ internal static class ServerConnectionChecks
             AppLocalization.Current.SetSystemCultureForTesting(CultureInfo.GetCultureInfo("zh-CN"));
             AppLocalization.Current.Apply(LanguageChoice.ZhCn);
             CheckAddressRule();
+            CheckPairingCode();
             CheckStore(directory);
             CheckNotConfigured(Path.Combine(directory, "empty"));
             CheckStatesAndSwitching(Path.Combine(directory, "live"));
@@ -77,6 +79,28 @@ internal static class ServerConnectionChecks
 
         Console.WriteLine("PASS: server connection address rule, DPAPI store, test/save/reconnect states and generation switching");
         Console.WriteLine("PASS: connection method (direct / HTTP proxy): legacy files, unreadable settings held, proxy kept through enrollment and proxy-only changes, 407/TLS held, draft test cancellation");
+    }
+
+    private static void CheckPairingCode()
+    {
+        const string address = "https://hub.example.test";
+        Assert(LinkedDevicesPopup.CanInvite(address), "A remote HTTPS endpoint should support pairing.");
+        foreach (var url in new[] { "http://192.168.1.2", "https://127.0.0.1", "https://[::1]", "https://localhost",
+                     "https://user@hub.example.test", address + "/path", address + "?secret=x", address + "#x" })
+            Assert(!LinkedDevicesPopup.CanInvite(url), "Unsafe or local-only pairing endpoint accepted.");
+        var code = LinkedDevicesPopup.RenderCode(address, $"hhi.{TenantA:N}.{new string('b', 64)}");
+        var width = code.PixelWidth;
+        var pixels = new byte[width * width];
+        code.CopyPixels(pixels, width, 0);
+        Assert(width == code.PixelHeight && code.IsFrozen && pixels.Contains((byte)0) &&
+            pixels.All(p => p is 0 or 255), "QR code should be a frozen black-on-white matrix.");
+        for (var y = 0; y < width; y++)
+            for (var x = 0; x < width; x++)
+                if (Math.Min(Math.Min(x, y), Math.Min(width - x - 1, width - y - 1)) < 4)
+                    Assert(pixels[y * width + x] == 255, "QR quiet zone was lost.");
+        try { LinkedDevicesPopup.RenderCode(address, TokenA); }
+        catch (ArgumentException) { return; }
+        throw new InvalidOperationException("A desktop token could be embedded in a device code.");
     }
 
     private static void CheckAddressRule()
@@ -1412,6 +1436,13 @@ internal static class ServerConnectionChecks
                     return;
                 }
 
+                if (path == LinkedDevices.Path)
+                {
+                    if (!authorized) { await RespondAsync(stream, 401, "{}"); return; }
+                    await RespondAsync(stream, 200, JsonSerializer.Serialize(
+                        new DeviceList(LinkedDevices.Scope, [], null), HarnessJson.Options));
+                    return;
+                }
                 if (path == DesktopProtocol.Path + "/connection")
                 {
                     Interlocked.Increment(ref probeCount);

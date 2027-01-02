@@ -45,7 +45,8 @@
           "HarnessHub.Remote": "[1.0.0, )",
           "Markdig": "[1.5.1, )",
           "Microsoft.Data.Sqlite": "[10.0.13, )",
-          "Microsoft.Web.WebView2": "[1.0.4370.26, )"
+          "Microsoft.Web.WebView2": "[1.0.4370.26, )",
+          "QRCoder": "[1.7.0, )"
         }
       },
       "harnesshub.contracts": {
@@ -85,6 +86,12 @@
         "requested": "[1.0.4370.26, )",
         "resolved": "1.0.4370.26",
         "contentHash": "fCmdjhw8Gg+cbvEkyF+ygObcByFk35WVxTUmLkjSwjhDuLg4V9P7EVPn3rj3g9M2I3WHes/efHS2tIpGX/NCEA=="
+      },
+      "QRCoder": {
+        "type": "CentralTransitive",
+        "requested": "[1.7.0, )",
+        "resolved": "1.7.0",
+        "contentHash": "6R3hQkayihGIDjp3F1nLRDBWG+nqahGyOY2+fH4Rll16Vad67oaUUfHkOiMWKiJFnGh+PIGDfUos+0R9m54O1g=="
       }
     }
   }

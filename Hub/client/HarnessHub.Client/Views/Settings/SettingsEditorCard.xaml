@@ -133,7 +133,7 @@
                                                     ToolTipService.ShowOnDisabled="True">
                                                 <controls:HubIcon x:Name="SaveIcon" Kind="Check" Width="20" Height="20" />
                                             </Button>
-                                            <Border Style="{StaticResource Friends.ActionDivider}" />
+                                            <Border x:Name="SaveDivider" Style="{StaticResource Friends.ActionDivider}" />
                                             <Button x:Name="CloseButton" Style="{StaticResource Friends.Icon}" Command="{x:Static ApplicationCommands.Close}"
                                                     ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}"
                                                     AutomationProperties.AcceleratorKey="Esc">
@@ -150,6 +150,10 @@
                         </Border>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="SaveCommand" Value="{x:Null}">
+                            <Setter TargetName="SaveButton" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="SaveDivider" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
                         <Trigger Property="IsBusy" Value="True">
                             <Setter TargetName="SaveIcon" Property="Kind" Value="Clock" />
                         </Trigger>

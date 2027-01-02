@@ -1,0 +1,49 @@
+<settings:SettingsEditorPopup x:Class="HarnessHub.Client.Views.Settings.LinkedDevicesPopup"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:settings="clr-namespace:HarnessHub.Client.Views.Settings"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
+        xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+        AutomationProperties.Name="{loc:T Devices.Title}">
+    <settings:SettingsEditorCard MaxWidth="460" MaxHeight="570">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="22,12,22,20">
+                <TextBlock x:Name="Address" FontWeight="SemiBold" TextWrapping="Wrap" />
+                <TextBlock Text="{loc:T Devices.Access}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,4,0,12" />
+                <TextBlock x:Name="Notice" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True" Foreground="{DynamicResource Brush.Warning}" />
+                <StackPanel x:Name="Pair" Visibility="Collapsed" HorizontalAlignment="Center">
+                    <Image x:Name="Code" Width="224" Height="224" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor"
+                           AutomationProperties.Name="{loc:T Devices.Pairing}" />
+                    <TextBlock x:Name="Remaining" TextAlignment="Center" Style="{StaticResource Text.Caption}" Margin="0,6" />
+                    <StackPanel x:Name="Check" Visibility="Collapsed">
+                        <TextBlock x:Name="DeviceName" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" />
+                        <TextBlock x:Name="Digits" FontWeight="SemiBold" FontSize="28" TextAlignment="Center" Margin="0,6" />
+                        <TextBlock Text="{loc:T Devices.Check}" TextWrapping="Wrap" TextAlignment="Center" />
+                        <Button x:Name="Approve" Content="{loc:T Devices.Approve}" Style="{StaticResource CardPrimaryButton}"
+                                Click="OnApprove" Margin="0,12,0,0" />
+                    </StackPanel>
+                    <Button Content="{loc:T Devices.Cancel}" Style="{StaticResource GhostButton}" Click="OnCancel" Margin="0,8" />
+                </StackPanel>
+                <StackPanel x:Name="Overview">
+                    <Button x:Name="AddDevice" Content="{loc:T Devices.Add}" Style="{StaticResource CardPrimaryButton}" Click="OnAdd"
+                            HorizontalAlignment="Left" Margin="0,4,0,12" IsEnabled="False" />
+                    <TextBlock x:Name="Empty" Text="{loc:T Devices.Empty}" Style="{StaticResource Text.Caption}" Visibility="Collapsed" />
+                    <ItemsControl x:Name="Devices">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel Margin="0,6">
+                                    <Button DockPanel.Dock="Right" Content="{loc:T Devices.Revoke}" Style="{StaticResource GhostButton}"
+                                            Click="OnRevoke" Margin="8,0,0,0" />
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding ApprovedAt, StringFormat={}{0:g}}" Style="{StaticResource Text.Caption}" />
+                                    </StackPanel>
+                                </DockPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </settings:SettingsEditorCard>
+</settings:SettingsEditorPopup>

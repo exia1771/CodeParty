@@ -78,6 +78,8 @@ bash scripts/update-server.sh
 3. 填入服务端地址（非本机回环地址需配置 HTTPS）以及服务端数据根目录下生成的 `desktop-access-token` 初始化令牌内容，先点击「测试连接」，通过后点击「保存并连接」。
    - `desktop-access-token` 仅用于授权客户端注册租户，请勿外泄；每台注册后的电脑拥有独立的 `tenants/<tenant-id>/` 数据库与工作进程，不跨设备同步聊天记录。
 
+Windows 客户端的「全部设置 → 连接服务 → 已连接设备」可为原空间添加只读设备。需要设备可访问的 HTTPS 地址。详见[配对契约](docs/contracts/linked-devices.md)。本次只包含 Hub 侧支持。
+
 ### 4. 数据目录与部署文档
 
 - **服务端数据根目录**：由 `--data-dir` 或 `HARNESSHUB_DATA_DIR` 指定（Windows 交互运行默认 `%LOCALAPPDATA%\HarnessHub`，Linux / WSL2 前台运行默认 `~/.local/state/harnesshub`），各租户数据位于 `tenants/<tenant-id>/`。

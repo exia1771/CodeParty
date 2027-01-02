@@ -15,13 +15,13 @@ using HarnessHub.Transports;
 
 namespace HarnessHub.Service;
 
-internal sealed class TenantGateway(NativeCredentialResolver credentials)
+internal sealed partial class TenantGateway(NativeCredentialResolver credentials, LinkedDeviceRegistry devices)
 {
     private const long BodyLimit = 64L * 1024 * 1024;
     private static readonly HashSet<string> HopHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "TE", "Trailer",
-        "Transfer-Encoding", "Upgrade", "Host", "Content-Length", TenantCredential.WorkerHeader,
+        "Transfer-Encoding", "Upgrade", "Host", "Content-Length", TenantCredential.WorkerHeader, TenantCredential.LinkedHeader,
         "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"
     };
 
@@ -114,6 +114,7 @@ internal sealed class TenantGateway(NativeCredentialResolver credentials)
             var result = await registry.EnrollAsync(request, Bearer(context), context.RequestAborted);
             await Results.Json(result, HarnessJson.Options).ExecuteAsync(context);
         });
+        MapDevices(host);
         host.MapFallback("/{**path}", async (HttpContext context, TenantRegistry registry, TenantWorkers workers, TenantGateway gateway) =>
             await gateway.RouteAsync(context, registry, workers, host.Lifetime));
     }
@@ -124,11 +125,15 @@ internal sealed class TenantGateway(NativeCredentialResolver credentials)
         var native = context.Request.Path.StartsWithSegments("/api/v1") || context.Request.Path.StartsWithSegments("/mcp");
         if (!desktop && !native) throw new GatewayFailure(404, "NOT_FOUND", "The requested endpoint does not exist.");
         var token = Bearer(context);
+        CancellationToken revoked = default;
         TenantRecord? tenant;
         if (desktop)
         {
             RequireVersion(context);
-            tenant = registry.AuthenticateDesktop(token, ClientId(context));
+            var clientId = ClientId(context);
+            tenant = registry.AuthenticateDesktop(token, clientId) ?? devices.Authenticate(token, clientId, out revoked);
+            if (revoked.CanBeCanceled && context.WebSockets.IsWebSocketRequest)
+                throw new GatewayFailure(403, "FORBIDDEN", "Device access is read-only.");
         }
         else
         {
@@ -136,8 +141,9 @@ internal sealed class TenantGateway(NativeCredentialResolver credentials)
         }
         if (tenant is null)
             throw new GatewayFailure(401, desktop ? "DESKTOP_UNAUTHORIZED" : "UNAUTHENTICATED", "The credential does not authorize this tenant route.");
-        var worker = await workers.GetAsync(tenant, context.RequestAborted);
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping);
+        using var disconnect = revoked.Register(context.Abort);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping, revoked);
+        var worker = await workers.GetAsync(tenant, cancellation.Token);
         if (context.WebSockets.IsWebSocketRequest)
         {
             await ProxyWebSocketAsync(context, worker, cancellation.Token);
@@ -153,6 +159,7 @@ internal sealed class TenantGateway(NativeCredentialResolver credentials)
         var connectionHeaders = context.Request.Headers.Connection.ToString().Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         foreach (var header in context.Request.Headers)
         {
+            if (revoked.CanBeCanceled && header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)) continue;
             if (HopHeaders.Contains(header.Key) || connectionHeaders.Contains(header.Key, StringComparer.OrdinalIgnoreCase)) continue;
             if (!request.Headers.TryAddWithoutValidation(header.Key, header.Value.ToArray()) && request.Content is not null)
                 request.Content.Headers.TryAddWithoutValidation(header.Key, header.Value.ToArray());
@@ -160,6 +167,8 @@ internal sealed class TenantGateway(NativeCredentialResolver credentials)
         if (request.Content is not null && context.Request.ContentLength is { } length)
             request.Content.Headers.ContentLength = length;
         request.Headers.TryAddWithoutValidation(TenantCredential.WorkerHeader, worker.InternalKey);
+        if (revoked.CanBeCanceled)
+            request.Headers.Add(TenantCredential.LinkedHeader, ClientId(context).ToString("D"));
         using var response = await worker.Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation.Token);
         context.Response.StatusCode = (int)response.StatusCode;
         var responseConnection = response.Headers.TryGetValues("Connection", out var values)

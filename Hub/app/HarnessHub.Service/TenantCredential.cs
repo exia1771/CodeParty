@@ -6,6 +6,7 @@ namespace HarnessHub.Service;
 
 internal static class TenantCredential
 {
+    public const string LinkedHeader = "X-HarnessHub-Worker-Linked-Device";
     public const string WorkerHeader = "X-HarnessHub-Worker-Key";
     public const string WorkerKeyEnvironment = "HARNESSHUB_WORKER_KEY";
 

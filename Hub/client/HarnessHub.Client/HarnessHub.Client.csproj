@@ -8,6 +8,7 @@
   <ItemGroup>
     <PackageReference Include="AngleSharp" />
     <PackageReference Include="Markdig" />
+    <PackageReference Include="QRCoder" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="Microsoft.Web.WebView2" />
     <ProjectReference Include="../../shared/HarnessHub.Contracts/HarnessHub.Contracts.csproj" />

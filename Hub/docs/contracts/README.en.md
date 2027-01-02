@@ -8,6 +8,7 @@ When adding or modifying MCP tools, read the [MCP Tool Design & Context Budget G
 
 | File | Purpose |
 | --- | --- |
+| [linked-devices.md](linked-devices.md) | Linked devices, one-time pairing, read-only chat access and revocation |
 | [friend-usage-dashboard.md](friend-usage-dashboard.md) | Completed-turn ledger and independent, partial-coverage request usage |
 | [receiver-memory-management.md](receiver-memory-management.md) | Receiver-owned Memory master/scope switches, settings sync, retirement of directory/body reads, and old-version downgrade |
 | [decision-api.md](decision-api.md) | Hub Decision API v1: single-active tenant Provider, named presets, group rules and standalone proxy, desktop admin/RPC, MCP closed evaluation, and compatibility/error semantics |

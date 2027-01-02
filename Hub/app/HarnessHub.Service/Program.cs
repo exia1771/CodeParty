@@ -108,6 +108,8 @@ try
         builder.Services.AddSingleton<TenantWorkers>();
         builder.Services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<TenantWorkers>());
         builder.Services.AddSingleton<NativeCredentialResolver>();
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<LinkedDeviceRegistry>();
         builder.Services.AddSingleton<TenantGateway>();
         if (OperatingSystem.IsWindows()) builder.Services.AddHostedService<ServerStopSignal>();
     }
@@ -122,7 +124,21 @@ try
         host.Use(async (context, next) =>
         {
             var valid = TenantCredential.Matches(context.Request.Headers[TenantCredential.WorkerHeader].ToString(), expectedWorkerKeyHash);
-            if (context.Request.Path.StartsWithSegments("/desktop/v1"))
+            // The gateway strips this internal header on every public route, authorizes
+            // each device request, and never forwards a desktop bearer on its behalf.
+            if (context.Request.Headers.ContainsKey(TenantCredential.LinkedHeader))
+            {
+                if (!valid || !Guid.TryParse(context.Request.Headers[TenantCredential.LinkedHeader], out var linkedId) ||
+                    !Guid.TryParse(context.Request.Headers[HarnessHub.Contracts.Desktop.DesktopProtocol.ClientIdHeader], out var suppliedId) ||
+                    suppliedId != linkedId || linkedId == Guid.Empty || linkedId == clientId ||
+                    context.GetEndpoint()?.Metadata.GetMetadata<LinkedDeviceRead>() is null)
+                {
+                    context.Response.StatusCode = 403;
+                    return;
+                }
+                context.Features.Set(new LinkedDeviceRead());
+            }
+            else if (context.Request.Path.StartsWithSegments("/desktop/v1"))
                 valid &= Guid.TryParse(context.Request.Headers[HarnessHub.Contracts.Desktop.DesktopProtocol.ClientIdHeader], out var suppliedClient) && suppliedClient == clientId;
             if (!valid)
             {

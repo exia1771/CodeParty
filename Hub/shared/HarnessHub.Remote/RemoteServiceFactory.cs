@@ -120,11 +120,12 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         if (result.Meta.ContractVersion != ContractInfo.Version || result.ApplicationInfo.ContractVersion != ContractInfo.Version)
             throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedContractVersion,
                 HarnessLanguage.Pick(language, "服务端契约版本与当前客户端不兼容。", "The server contract version is incompatible with this client."));
-        if (TenantProtocol.TryReadTenantId(options.AccessToken, TenantProtocol.DesktopPrefix, out var tenantId) && result.TenantId != tenantId)
+        var device = TenantProtocol.TryReadTenantId(options.AccessToken, LinkedDevices.TokenPrefix, out var tenantId);
+        if ((device || TenantProtocol.TryReadTenantId(options.AccessToken, TenantProtocol.DesktopPrefix, out tenantId)) && result.TenantId != tenantId)
             throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedContractVersion,
                 HarnessLanguage.Pick(language, "服务端未确认当前凭据所选的租户。", "The server did not confirm the tenant selected by this credential."));
         probe = result;
-        lock (heartbeatGate) heartbeat ??= Task.Run(RenewSessionAsync);
+        if (!device) lock (heartbeatGate) heartbeat ??= Task.Run(RenewSessionAsync);
         return result;
     }
 

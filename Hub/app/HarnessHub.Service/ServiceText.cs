@@ -64,6 +64,15 @@ internal static class ServiceText
         if (!HarnessLanguage.IsChinese(requestLanguage)) return message;
         return message switch
         {
+            "This device invitation is unavailable." => "设备邀请已失效，请重新添加。",
+            "Remove an existing device before pairing another." => "设备已满，请先解绑一台。",
+            "Try again shortly." => "请稍后再试。",
+            "Invalid device name." => "设备名称无效。",
+            "A device name is required." => "请填写设备名称。",
+            "Device not found." => "找不到已连接的设备。",
+            "The original desktop credential is required." => "需要原桌面端的凭据。",
+            "A device claim of at most 4 KiB is required." => "需要提交不超过 4 KiB 的设备申请。",
+            "Device access is read-only." => "此设备只能读取会话。",
             "The server has reached its configured tenant capacity." => "服务端已达到配置的租户数量上限。",
             "The enrollment request exceeds 4 KiB." => "注册请求体积超过 4 KiB 限制。",
             "The request body is not valid contract JSON." => "请求体不是有效的契约 JSON。",

@@ -11,6 +11,8 @@ from __future__ import annotations
 import argparse
 import base64
 import ctypes
+from concurrent.futures import ThreadPoolExecutor
+import http.client
 import hashlib
 import json
 import os
@@ -568,7 +570,7 @@ def inspect_databases(gateway: Gateway, tenants: list[Tenant]) -> None:
             connection.close()
 
 
-def run_scenarios(gateway: Gateway, record) -> None:
+def run_scenarios(gateway: Gateway, record, check_expiry: bool = False) -> None:
     api = gateway.api
     tenants = [Tenant(str(uuid.uuid4()), secrets.token_hex(32), "Synthetic device A"),
                Tenant(str(uuid.uuid4()), secrets.token_hex(32), "Synthetic device B")]
@@ -602,6 +604,12 @@ def run_scenarios(gateway: Gateway, record) -> None:
         require(a.tenant_id != b.tenant_id and a.token != b.token, "Separate devices received a shared tenant credential.")
     record("devices_enroll_into_distinct_stable_tenants", enroll_two)
 
+    if check_expiry:
+        expiring = desktop(api, b, "POST", "/devices/invitations").json()
+        expiring_claim = api.request("POST", DESKTOP + "/devices/claim",
+                                     token=expiring["invitation_token"], body={"name": "Expired tablet"}).json()
+        expiry_deadline = time.monotonic() + 91
+
     def reject_impersonation():
         for key in (None, secrets.token_hex(32)):
             response = enrollment(api, root, a, key)
@@ -632,6 +640,57 @@ def run_scenarios(gateway: Gateway, record) -> None:
     record("both_tenants_commit_separate_teams_groups_messages_and_attachments",
            lambda: [seed(api, tenant, label, body, image) for tenant, label, body, image in
                     zip(tenants, ("A", "B"), (CANARY_A, CANARY_B), images)])
+
+    paired = Tenant("", "", "Synthetic tablet")
+
+    def link_device():
+        invite = desktop(api, a, "POST", "/devices/invitations").json()
+        ticket = invite["invitation_token"]
+        path = "/devices/invitations/" + invite["invitation_id"]
+
+        def claim(_):
+            return api.request("POST", DESKTOP + "/devices/claim", token=ticket, body={"name": paired.name})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(claim, range(2)))
+        require(sorted(r.status for r in results) == [200, 404], "An invitation was not single-use.")
+        result = next(r.json() for r in results if r.status == 200)
+        paired.client_id, paired.token = result["client_id"], result["access_token"]
+        require(paired.token != a.token and paired.client_id != a.client_id, "Device reused desktop identity.")
+        expect_denied(desktop(api, paired, "GET", "/connection"))
+        pending = desktop(api, a, "GET", "/devices").json()["pending"]
+        require(pending["code"] == result["code"] and pending["name"] == paired.name, "Wrong pairing challenge.")
+        approval = path + "/approve/" + paired.client_id
+        require(desktop(api, b, "POST", approval).status == 404, "Foreign tenant approved invitation.")
+        require(desktop(api, a, "POST", approval).status == 204, "Device approval failed.")
+        require(desktop(api, a, "POST", approval).status == 404, "Approval replay succeeded.")
+        require(desktop(api, paired, "GET", "/connection").json()["tenant_id"] == a.tenant_id,
+                "Device did not connect to the original tenant.")
+        listing = desktop(api, a, "GET", "/devices").json()
+        require(listing["pending"] is None and [d["client_id"] for d in listing["devices"]] == [paired.client_id],
+                "Approved devices did not match.")
+        storage = gateway.data / "tenants" / uuid.UUID(a.tenant_id).hex / "linked-devices.json"
+        require(all(secret not in storage.read_text() for secret in (ticket, paired.token, a.token)),
+                "A raw credential leaked to linked device storage.")
+        expect_denied(api.request("GET", DESKTOP + "/connection", token=paired.token, client_id=a.client_id))
+        expect_denied(desktop(api, paired, "GET", "/devices"))
+        expect_denied(desktop(api, paired, "POST", "/devices/invitations"))
+        expect_denied(desktop(api, paired, "POST", "/session/renew", session_id=str(uuid.uuid4())))
+        expect_denied(api.request("GET", "/api/v1/projects", token=paired.token))
+        rpc(api, paired, "admin", "teams", [], expected=403)
+        expect_denied(desktop(api, paired, "GET", "/files?storage_ref=unavailable"))
+        expect_denied(desktop(api, paired, "DELETE", "/session", session_id=str(uuid.uuid4())))
+        expect_denied(api.request("POST", "/mcp", token=paired.token, body={}))
+        require([p["project_id"] for p in rpc(api, paired, "queries", "projects", [False])["projects"]] == [a.project_id],
+                "Linked device could not list the original tenant's conversations.")
+        rpc(api, paired, "queries", "branches", [a.project_id])
+        rpc(api, paired, "commands", "message_send", [a.project_id, {"body": "blocked"}, options()], expected=403)
+        rpc(api, paired, "queries", "message", [b.project_id, b.message_id], expected=404)
+        require(rpc(api, paired, "queries", "message", [a.project_id, a.message_id])["body"] == CANARY_A,
+                "A linked device could not read the original message.")
+        require(desktop(api, b, "DELETE", "/devices/" + paired.client_id).status == 404,
+                "A foreign tenant revoked another tenant's device.")
+    record("one_time_pairing_requires_owner_approval_and_grants_only_chat_reads", link_device)
 
     def isolated_lists():
         for tenant, other in ((a, b), (b, a)):
@@ -728,6 +787,17 @@ def run_scenarios(gateway: Gateway, record) -> None:
             expect_denied(internal.request("GET", DESKTOP + "/connection", token=a.token, client_id=a.client_id))
     record("gateway_registry_protects_credentials_and_worker_ports_reject_direct_bypass", private_registry)
 
+    if check_expiry:
+        def expired_approval():
+            time.sleep(max(0, expiry_deadline - time.monotonic()))
+            path = f"/devices/invitations/{expiring['invitation_id']}/approve/{expiring_claim['client_id']}"
+            require(desktop(api, b, "POST", path).status == 404, "An expired device request was approved.")
+            expect_denied(api.request("GET", DESKTOP + "/connection", token=expiring_claim["access_token"],
+                                      client_id=expiring_claim["client_id"]))
+            require(desktop(api, b, "GET", "/devices").json()["pending"] is None,
+                    "An expired request remained pending.")
+        record("expired_device_claim_cannot_be_approved", expired_approval)
+
     record("gateway_shutdown_reaps_workers_and_releases_their_listener_ports", lambda: gateway.stop(verify=True))
 
     def restart_state():
@@ -757,6 +827,41 @@ def run_scenarios(gateway: Gateway, record) -> None:
         isolated_lists()
     record("restart_rejects_forged_native_tokens_before_worker_start_and_preserves_each_tenants_own_state", restart_state)
 
+    def device_stream():
+        probe = desktop(api, paired, "GET", "/connection")
+        require(probe.status == 200 and probe.json()["meta"]["hub_instance_id"] == a.hub_id,
+                "Linked device identity did not survive restart.")
+        cursor = rpc(api, a, "queries", "snapshot", [a.project_id])["event_cursor"]
+        request = urllib.request.Request(api.url + DESKTOP + f"/projects/{a.project_id}/events?after={cursor}",
+            headers={VERSION_HEADER: "1", CLIENT_HEADER: paired.client_id, "Authorization": "Bearer " + paired.token})
+        with api.opener.open(request, timeout=8) as stream:
+            require(stream.readline().startswith(b": connected"), "Linked stream did not open.")
+            sent = rpc(api, a, "commands", "message_send",
+                       [a.project_id, {"body": "Synthetic followup", "client_message_id": uuid.uuid4().hex}, options()])
+            for _ in range(20):
+                line = stream.readline()
+                if line.startswith(b"data: "):
+                    event = json.loads(line[6:])
+                    if event["entity_id"] == sent["data"]["message_id"]:
+                        require(event["seq"] > cursor and event["payload"] == {} and event["type"] == "message.created",
+                                "Device event was not a bounded message reference.")
+                        break
+            else:
+                raise TestFailure("Device missed a new message event.")
+            require(desktop(api, a, "DELETE", "/devices/" + paired.client_id).status == 204, "Revoke failed.")
+            try:
+                require(not stream.read(32).strip(), "Revoked stream still delivering.")
+            except (http.client.IncompleteRead, ConnectionResetError):
+                pass
+        expect_denied(desktop(api, paired, "GET", "/connection"))
+        require(desktop(api, a, "GET", "/connection").status == 200, "Revocation disconnected the desktop.")
+        invite = desktop(api, a, "POST", "/devices/invitations").json()
+        require(desktop(api, a, "DELETE", "/devices/invitations/" + invite["invitation_id"]).status == 204,
+                "Could not cancel invitation.")
+        require(api.request("POST", DESKTOP + "/devices/claim", token=invite["invitation_token"],
+                            body={"name": "cancelled"}).status == 404, "Cancelled invitation accepted.")
+    record("restart_preserves_link_and_revocation_closes_active_stream_only_for_that_device", device_stream)
+
     def persistent_mapping_and_assets():
         require(gateway.root_token() == root, "The service unexpectedly replaced its bootstrap credential.")
         for index, tenant in enumerate(tenants):
@@ -771,6 +876,16 @@ def run_scenarios(gateway: Gateway, record) -> None:
         check_native_projects(api, a, b)
         gateway.observe_workers()
     record("restart_preserves_device_mapping_private_assets_and_database_separation", persistent_mapping_and_assets)
+
+    def revocation_restart():
+        gateway.stop(verify=True)
+        gateway.start()
+        expect_denied(desktop(api, paired, "GET", "/connection"))
+        require(desktop(api, a, "GET", "/devices").json()["devices"] == [],
+                "Revoked device reappeared after restart.")
+        require(gateway.process is not None and tenant_worker_count(gateway.process.pid) == 0,
+                "A revoked device started a worker.")
+    record("revoked_device_stays_revoked_after_gateway_restart", revocation_restart)
 
     def final_shutdown():
         gateway.stop(verify=True)
@@ -900,6 +1015,7 @@ def main() -> int:
     parser.add_argument("--executable", required=True, type=Path, help="Built HarnessHub.Service executable or DLL")
     parser.add_argument("--dotnet", help="dotnet executable used when --executable names a DLL")
     parser.add_argument("--output-dir", type=Path, help="Parent directory for a unique private test run; default artifacts/tenant-isolation")
+    parser.add_argument("--check-invite-expiry", action="store_true", help="Include the real 90-second device invitation timeout")
     parser.add_argument("--decision-only", action="store_true", help="Exercise Decision settings and credential isolation/restart without contacting a provider")
     args = parser.parse_args()
     executable = args.executable.expanduser().resolve()
@@ -938,7 +1054,7 @@ def main() -> int:
         if args.decision_only:
             run_decision_scenarios(gateway, record)
         else:
-            run_scenarios(gateway, record)
+            run_scenarios(gateway, record, args.check_invite_expiry)
     except Exception:
         failed = True
     finally:

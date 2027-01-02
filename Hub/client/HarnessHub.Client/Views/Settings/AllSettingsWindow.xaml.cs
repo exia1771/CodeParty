@@ -342,6 +342,13 @@ public partial class AllSettingsWindow : Window
             ShowEditor(keyVault, () => new KeyVaultEntryEditorWindow(keyVault));
     }
 
+    private void OnManageDevices(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: ServerConnectionViewModel server } &&
+            server.Connection.IsConnected && server.Connection.Endpoint is { HasProxyProblem: false } endpoint)
+            ShowEditor(server, () => new LinkedDevicesPopup(server, endpoint));
+    }
+
     private void ShowEditor<T>(object model, Func<T> create) where T : SettingsEditorPopup
     {
         if (!IsLoaded) return;
