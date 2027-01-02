@@ -400,13 +400,14 @@ public partial class ChatView : UserControl
         modelPickerHost.Closed += () => IsModelPickerOpen = false;
         InitializeRunningIndicator();
         InitializeWebDraftObservation();
-        // Esc in the composer (or on its cancel-reply button) drops a pending 回复 (bubbling, so the @ picker gets Esc first).
+        // Handle Esc after the @ picker so closing suggestions cannot also exit the composer mode.
         KeyDown += (_, args) =>
         {
             if (args.Key == Key.Escape && (Composer.IsKeyboardFocusWithin || CancelReplyButton.IsKeyboardFocusWithin || CancelQuestionButton.IsKeyboardFocusWithin)
                 && !ChatInput.GetIsComposing(Composer) && ObservedGroup is { } group && (group.IsStartingConversation || group.ReplyTarget is not null))
             {
-                group.CancelReplyCommand.Execute(null);
+                if (group.IsNewConversation) group.LeaveNewConversation();
+                else group.CancelReplyCommand.Execute(null);
                 FocusComposer();
                 args.Handled = true;
             }

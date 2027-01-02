@@ -322,10 +322,21 @@ internal static partial class ConversationBranchChecks
             Assert(hub.RouteModelRequests.Count == 0 && hub.Sends.Count == 0 && list.Items.Count == before,
                 "choosing a model wrote to the source or created a conversation");
             Save(main, screenshots, "rail-new-draft.png");
-            Button Existing() => Descendants<Button>(rail).Single(b => b.Name == "BranchMain"
-                && b.DataContext is ConversationBranchItemViewModel entry && entry.BranchId == original);
+            Button BranchButton(Guid id) => Descendants<Button>(rail).Single(b => b.Name == "BranchMain"
+                && b.DataContext is ConversationBranchItemViewModel entry && entry.BranchId == id);
+            bool ShowsMessage(Guid id) => chat.ReadingArea.IsVisible && !chat.MessageHistory.IsPreparing
+                && chat.MessageHistory.ActiveList is { IsVisible: true } history
+                && history.Items.OfType<MessageItemViewModel>().Any(message => message.MessageId == id);
+            void PressComposerEscape()
+            {
+                Assert(composer.Focus(), "Escape test did not focus the composer");
+                var key = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(composer)!,
+                    Environment.TickCount, Key.Escape) { RoutedEvent = Keyboard.KeyDownEvent };
+                composer.RaiseEvent(key);
+                Assert(key.Handled, "composer did not handle Escape");
+            }
             composer.Text = "继续编辑";
-            Invoke(Existing());
+            Invoke(BranchButton(original.Value));
             WaitFor(() => !group.IsNewConversation && composer.Text == "原会话的草稿", "return to existing draft");
             Assert(!draftMembers.IsVisible && activeMembers.IsVisible
                 && activeMembers.Items.OfType<ActivityRowViewModel>().Any(row => row.Member?.IsClone == true),
@@ -338,23 +349,30 @@ internal static partial class ConversationBranchChecks
                 && !chat.SessionPermissionsButton.IsVisible, "wrong actions on the draft page");
             Assert(OpenDraftModels().ActivePicker?.NewBranchModel?.ReasoningEffort == "high", "switch lost the saved choice");
             chat.CloseModelPickerPopup(false);
-            composer.Focus();
-            composer.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(composer)!,
-                Environment.TickCount, Key.Escape) { RoutedEvent = Keyboard.KeyDownEvent });
-            WaitFor(() => !group.IsNewConversation && list.Items.Count == before, "dismiss draft");
-            Invoke(create);
-            WaitFor(() => group.IsNewConversation && composer.Text.Length == 0, "new empty draft after cancellation");
+            composer.Text = "";
             var attachment = System.IO.Path.Combine(directory.FullName, "first.txt");
             System.IO.File.WriteAllText(attachment, "Synthetic attachment");
-            group.ActiveComposer.AddFiles([attachment]);
-            WaitFor(() => group.ActiveComposer.HasReady && chat.SendButton.IsEnabled, "attachment-only first message");
+            var draftAttachments = group.ActiveComposer;
+            draftAttachments.AddFiles([attachment]);
+            WaitFor(() => draftAttachments.HasReady && chat.SendButton.IsEnabled, "attachment-only first message");
             var source = branches.ReferenceCandidates.Single(entry => entry.BranchId == original);
             Assert(group.AddBranchReference(source.BranchId, source.Title)
                 && group.AddExtensionReference(ExtensionReferenceViewModel.BuiltinCandidates().First()),
                 "new conversation could not reference the source or an extension");
             composer.Text = "@小岚 检查第一条消息";
+            PressComposerEscape();
+            var originalMessage = hub.Messages[original.Value].Last(message => message.ParentMessageId is null).MessageId;
+            WaitFor(() => !group.IsNewConversation && ShowsMessage(originalMessage), "Escape returns to the original conversation history");
+            Assert(branches.ViewedBranchId == original && composer.Text.Length == 0 && !group.ActiveComposer.HasItems
+                && list.Items.Count == before && hub.CreateCalls.Count == 0 && hub.Sends.Count == 0,
+                "Escape changed the viewed branch, mixed drafts, or created a conversation before sending");
+            Invoke(create);
+            WaitFor(() => group.IsNewConversation && composer.Text == "@小岚 检查第一条消息", "reopen the draft after Escape");
+            Assert(ReferenceEquals(group.ActiveComposer, draftAttachments) && draftAttachments.HasReady
+                && group.BranchReferences.Single().BranchId == original && group.HasExtensionReferences,
+                "Escape lost the draft attachments or references");
             models = OpenDraftModels();
-            Assert(models.ActivePicker?.NewBranchModel is null, "cancelled draft leaked its selection");
+            Assert(models.ActivePicker?.NewBranchModel?.ReasoningEffort == "high", "Escape lost the draft model choice");
             models.ProviderGroups.SelectMany(item => item.Models).Single().SelectCommand.Execute(null);
             models.EffortSteps.Single(step => step.Value == "high").SelectCommand.Execute(null);
             chat.CloseModelPickerPopup(false);
@@ -398,13 +416,21 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => held && !chat.SendButton.IsEnabled, "first send in flight");
             Assert(list.Items.Count == before + 1 && !chat.ModelButton.IsEnabled,
                 "pending send published an empty row or left the model editable");
-            Invoke(Existing());
-            WaitFor(() => branches.ViewedBranchId == original && !group.IsNewConversation, "leave while sending");
+            var previousBranch = hub.Created;
+            var previousMessage = hub.Messages[previousBranch].Single(message => message.Body.Contains("第一条")).MessageId;
+            PressComposerEscape();
+            WaitFor(() => branches.ViewedBranchId == previousBranch && !group.IsNewConversation && ShowsMessage(previousMessage),
+                "Escape during first send restores the previous conversation history");
             release.SetResult();
             WaitFor(() => list.Items.Count == before + 2, "background receipt published");
-            Assert(branches.ViewedBranchId == original && hub.Sends.Count == 3, "late receipt stole selection");
+            Assert(branches.ViewedBranchId == previousBranch && hub.Sends.Count == 3, "late receipt stole selection");
             Assert(hub.Sends.Last().NewBranchModels is null, "a new draft inherited the previous selection");
-            Console.WriteLine("PASS: draft, cancel, switch, first send, retry, late receipt and keyboard focus");
+            var backgroundBranch = hub.Created;
+            var backgroundMessage = hub.Messages[backgroundBranch].Single(message => message.Body == "后台首发").MessageId;
+            Invoke(BranchButton(backgroundBranch));
+            WaitFor(() => branches.ViewedBranchId == backgroundBranch && ShowsMessage(backgroundMessage),
+                "the conversation completed after Escape contains its first message");
+            Console.WriteLine("PASS: draft, Escape preservation, history restore, first send, retry, late receipt and keyboard focus");
         }
         finally
         {
