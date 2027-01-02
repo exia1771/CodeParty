@@ -17,8 +17,9 @@ const WEB_RULES = [
   '.hhweb 用 web_artifact_receive 恢复已校验相对文件，勿贴 base64；修订沿用 artifact_id、parent_revision=前一 revision。',
   '授权本地 UI 用 browser_open 等工具（独立隔离 Browser Use 窗口）；仅共享/操作所选目录，不可用如实说明。',
 ];
-const TOOL_HELP_RULE = '低频能力（web/browser/decision/friends_clone/branch_context/memory/extensions/cards）：需要时先调用 tool_help(topic) 取当前指引，再按真实工具 schema 调用；不要用正文或通用执行代理代替。';
-const TOOL_HELP_RULE_EXPLICIT = '低频能力（browser/decision/friends_clone/branch_context/memory/extensions/cards）：需要时先调用 tool_help(topic) 取当前指引，再按真实工具 schema 调用；不要用正文或通用执行代理代替。';
+const TOOL_HELP_RULE = '低频能力（web/browser/decision/friends_clone/branch_context/memory/extensions）：需要时先调用 tool_help(topic) 取当前指引，再按真实工具 schema 调用；不要用正文或通用执行代理代替。';
+const TOOL_HELP_RULE_EXPLICIT = '低频能力（browser/decision/friends_clone/branch_context/memory/extensions）：需要时先调用 tool_help(topic) 取当前指引，再按真实工具 schema 调用；不要用正文或通用执行代理代替。';
+const CARD_HINT = '选方案或确认下一步时可发卡片，也可用文字。可注明推荐理由，用 allow_text=true 允许补充。';
 const WEB_RULES_EXPLICIT = ['网页草稿与作品仅在用户明确请求时，按本轮 Skill 提示使用显式 CLI；普通聊天不查找、不加载、不调用，也不把旧工具名当作可用入口。'];
 
 export function actionIdOf(eventId) {
@@ -38,7 +39,7 @@ function cardRules(project, entries, followup = false, toolHelp = false) {
             : '成果验收卡只用于已有任务/成果；先读真实任务版本，不猜版本。'
         : '当前 Hub 未提供成果验收卡，不发送 task_acceptance；普通卡不代表完成。';
     return [
-      'interactions_create：按真实工具 schema 填 kind/title/options/membership_id 等；完整字段、选项与验收语义用 tool_help("cards")。',
+      'interactions_create 按工具 schema 填 kind/title/options/membership_id 等，详细规则见 tool_help("cards")。',
       ...(entries?.interaction_markdown === true ? ['可设 body_format="markdown"。'] : ['卡片 body 用纯文本，不发送 body_format。']),
       ...(retired ? [acceptance] : ['关联委托的卡片带 task_id。', acceptance]),
       '普通卡非原生授权（禁 action/approval_options/receiver_context/operation_context 请求 grant）。',
@@ -116,6 +117,7 @@ function outputRules(actionId, membershipId, project, includeTaskHistory = false
       '唤醒好友：payload.mentions 必须填写真实 Agent ID 数组（team_list_members.agent_id），或回复其消息 parent_message_id；正文 @名字 不定向。VALIDATION_ERROR(field=mentions) 核对 details.missing_mentions 的目标/重名，补正后原两键重试；成功才算交回。',
     ]),
     ...(entries?.delegation_retired === true ? [] : taskContextLines(project, { includeTaskHistory, associatedTaskId })),
+    ...(followup ? [] : [CARD_HINT]),
     ...cardRules(project, entries, followup, toolHelp),
   ];
 }
@@ -196,8 +198,8 @@ export function userAddressRules(project) {
   // A private chat has no other friend to mention: the mentions note only matters in groups and tasks.
   const note = project?.conversation_kind === 'direct' ? '' : '不放进 payload.mentions。';
   return name
-    ? [`称呼用户「${name}」；需其回答/确认/处理时，在消息正文里写 @${name}。${note}`]
-    : [`需用户回答、确认或亲自处理时，在消息正文里写 @用户。${note}`];
+    ? [`称呼用户「${name}」；用文字请其答复或处理时，在消息正文里写 @${name}。${note}`]
+    : [`用文字请用户答复或处理时，在消息正文里写 @用户。${note}`];
 }
 
 function sharedRules(project, entries = {}) {

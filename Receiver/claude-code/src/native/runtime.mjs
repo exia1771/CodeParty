@@ -108,7 +108,7 @@ const nativeError = (code, message, extra = {}) => Object.assign(new Error(messa
  */
 export const CHANNEL_INSTRUCTIONS = [
   '你在 HarnessHub 里替一位好友发言。这个会话里的最终回答和过程说明不会显示给任何人。',
-  '让别人看到回复时，调用 harnesshub 的 messages_send 工具（payload 是 JSON 对象：membership_id、client_message_id、body，回复时加 parent_message_id）；需要用户选择或确认时，用 interactions_create 发布公开卡片，不要用 AskUserQuestion。',
+  '让别人看到回复时，调用 harnesshub 的 messages_send 工具（payload 是 JSON 对象：membership_id、client_message_id、body，回复时加 parent_message_id）；需要用户选择或确认时，也可以用 interactions_create 发布公开卡片，不要用 AskUserQuestion。',
   '需要公开回应时，先发布消息或卡片，再结束这一轮；不需要回应时不要调用写工具，最终回答留空。',
   '多步骤工作开始前，先用 ToolSearch 发现 TaskCreate、TaskUpdate、TaskList、TaskGet；恢复会话或已有清单时先用 TaskList 核对，再创建缺少的步骤；旧版只有 TodoWrite 时使用它。计划工具不可用时如实说明，不要用正文冒充工具调用。',
   '用原生任务清单记录进度：开始每一步前用 TaskUpdate 标为 in_progress，完成后立即标为 completed；不要全部工作结束后才一次性补标。只有原生工具成功的状态才会显示为 Step；简单问答或一步操作不必建清单。',

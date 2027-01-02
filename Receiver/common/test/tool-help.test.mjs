@@ -39,6 +39,20 @@ test('tool_help prompt is only used when both Hub and native are confirmed', () 
   assert.ok(answer.includes('普通卡非原生授权'));
 });
 
+test('choice cards and plain text both remain options in full and compact prompts', () => {
+  for (const conversation_kind of ['direct', 'group']) {
+    for (const [toolHelp, explicitWebCli] of [[false, false], [true, false], [true, true]]) {
+      const prompt = directedMessagePrompt({ binding, project: { ...binding.project, conversation_kind },
+        message, eventId: 'event', entries, toolHelp, explicitWebCli });
+      assert.match(prompt, /选方案或确认下一步.*可发卡片，也可用文字/);
+      assert.match(prompt, /推荐理由.*allow_text=true/);
+      assert.doesNotMatch(prompt, /低频能力（[^）]*cards/);
+      assert.match(prompt, /interactions_create/);
+      assert.equal(prompt.includes('tool_help("cards")'), toolHelp);
+    }
+  }
+});
+
 test('compact cards preserve retired and old-Hub acceptance conditions', () => {
   const base = { binding, project: binding.project, message, eventId: 'event', persona: null, harnessKind: 'codex', toolHelp: true };
   const retired = directedMessagePrompt({ ...base, entries: { ...entries, delegation_retired: true } });

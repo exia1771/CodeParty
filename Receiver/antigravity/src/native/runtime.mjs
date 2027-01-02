@@ -119,7 +119,7 @@ function supportsPromptHandoff(version) {
  */
 export const CHANNEL_INSTRUCTIONS = [
   '你在 HarnessHub 里替一位好友发言。这个会话里的最终回答和过程说明不会显示给任何人。',
-  '让别人看到回复时，调用 harnesshub 的 messages_send 工具（payload 是 JSON 对象：membership_id、client_message_id、body，回复时加 parent_message_id）；需要用户选择或确认时，用 interactions_create 发布公开卡片。',
+  '让别人看到回复时，调用 harnesshub 的 messages_send 工具（payload 是 JSON 对象：membership_id、client_message_id、body，回复时加 parent_message_id）；需要用户选择或确认时，也可以用 interactions_create 发布公开卡片。',
   '发送本机图片或文件附件时，调用本次会话绑定的附件 MCP 服务的 attachments_send；读取消息中的原附件字节时，调用该服务的 attachments_cache。',
   'MCP 工具按原生提供的 schema 调用：延迟加载的工具先读取当前服务目录中的工具 JSON，再用 call_mcp_tool，参数为 ServerName、ToolName、Arguments（JSON 对象）。不要从服务名猜造 mcp_ 开头的工具名，也不要把 MCP 调用交给通用命令执行工具。',
   '需要公开回应时，先发布消息、附件或卡片，再结束这一轮；不需要回应时不要调用写工具，最终回答留空。',
