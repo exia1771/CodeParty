@@ -4762,6 +4762,11 @@ export class Connector {
         const cwd = resolved?.nativePath ?? this.native.workspace;
         const permissionMode = route.binding.workspace?.permission_mode ?? this.runtime.getPermissionMode?.(currentThreadId) ?? undefined;
         const previousThreadId = currentThreadId;
+        // Extension remounts run after the model gate. Preserve the applied Codex selection
+        // so the replacement gets its per-model limits, even if a newer selection is queued.
+        const modelState = this.harness.kind === 'codex' ? this.modelSettings.states.get(route) : null;
+        const keepModel = modelState?.state === 'applied' && modelState.sessionId === previousThreadId && modelState.target.model_id != null;
+        const modelOptions = keepModel ? { settings: this.nativeModelSettings(modelState.target) } : this.openSettings(route);
         const confirmedNoHistory = this.runtime.hasThreadHistory?.(previousThreadId) === false
           || (this.branchesOn?.() && route.branch && this.store.binding?.(this.routeKey(route))?.branchSessions?.[route.branch.branchId]?.noHistory === true);
         let closedPrevious = false;
@@ -4782,7 +4787,7 @@ export class Connector {
               ...(permissionMode ? { permissionMode } : {}),
               extensions: intent,
               allowDynamicExtensions: true,
-              ...this.openSettings(route),
+              ...modelOptions,
               ...this.nativeRouteOptions(route),
             });
             if (!verifyAppliedReceipt(replacement)) {
@@ -4793,6 +4798,8 @@ export class Connector {
             closedPrevious = true;
             currentThreadId = replacement;
             route.threadId = replacement;
+            if (keepModel && this.modelSettings.states.get(route) === modelState)
+              this.modelSettings.states.set(route, { ...modelState, sessionId: replacement });
             route.settingsThreadId = replacement;
             route.threadResumed = null;
             const prev = this.store.binding?.(this.routeKey(route));
@@ -4808,7 +4815,7 @@ export class Connector {
             ...(permissionMode ? { permissionMode } : {}),
             extensions: intent,
             allowDynamicExtensions: true,
-            ...this.openSettings(route),
+            ...modelOptions,
             ...this.nativeRouteOptions(route),
           });
           const actuallyResumed = reopened === previousThreadId && (this.runtime.wasResumed?.(reopened) ?? true);

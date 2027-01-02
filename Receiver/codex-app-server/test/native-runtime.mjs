@@ -95,6 +95,47 @@ test('context follows model and provider on start, history switch and resume', a
   ]);
 });
 
+test('reopening a managed Codex session cannot confirm Standard speed before applying its context limits', async t => {
+  const { runtime } = await setup(t, 'settings-speed-route-empty', {
+    model: 'synthetic-local', reasoningEffort: 'high', defaultSpeed: 'default',
+    models: ['synthetic-local', 'synthetic-model'].map(model_id => ({
+      model_id, context_window_tokens: 500_000, auto_compact_token_limit: 450_000,
+    })),
+  });
+  const requests = [];
+  const request = runtime._request.bind(runtime);
+  runtime._request = (method, params, ...rest) => {
+    if (method === 'thread/start') requests.push([params.config.model_context_window, params.config.model_auto_compact_token_limit]);
+    return request(method, params, ...rest);
+  };
+  await runtime.start();
+  // The workspace opens on native defaults before the Hub's saved selection is applied.
+  const initial = await runtime.open({ settings: { model: null, reasoningEffort: null } });
+  const target = { model: 'synthetic-model', reasoningEffort: 'medium', serviceTier: 'default' };
+  assert.equal(runtime.getMetadata(initial).model, target.model);
+  assert.equal(runtime.trySetTurnSpeed(initial, target), false);
+  const ready = await runtime.reconfigure(initial, target);
+  assert.notEqual(ready, initial);
+  assert.deepEqual(requests, [[undefined, undefined], [500_000, 450_000]]);
+  assert.equal(runtime.trySetTurnSpeed(ready, { ...target, serviceTier: 'fast' }), true);
+});
+
+test('a resumed Codex session with only a different compaction limit keeps its history and inherited speed', async t => {
+  const { runtime } = await setup(t, 'settings-speed-route', {
+    contextWindowTokens: 500_000,
+    models: [{ model_id: 'synthetic-model', auto_compact_token_limit: 450_000 }],
+  });
+  await runtime.start();
+  const id = await runtime.open({ savedThreadId: 'synthetic-thread', settings: { model: null, reasoningEffort: null } });
+  const target = { model: 'synthetic-model', reasoningEffort: 'medium' };
+  assert.equal(runtime.trySetTurnSpeed(id, { ...target, serviceTier: 'fast' }), false);
+  const next = await runtime.reconfigure(id, target);
+  assert.notEqual(next, id);
+  assert.equal(runtime.hasThreadHistory(next), true);
+  assert.deepEqual(runtime.threads.get(next).context, { model_context_window: 500_000, model_auto_compact_token_limit: 450_000 });
+  assert.equal(runtime.threads.get(next).explicitServiceTier, null);
+});
+
 test('a slow prompt logs each waiting stage accurately and ignores non-progress notifications', async t => {
   const { runtime } = await setup(t, 'hold');
   await runtime.start();

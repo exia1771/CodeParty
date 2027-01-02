@@ -615,14 +615,17 @@ test('prepareUnifiedExtensionsForTurn fails closed on deferred disable and silen
   fakeConnector.store = { hubInstanceId: HUB_ID, dir: stateDir, binding: () => null, setBinding: async () => {} };
   fakeConnector.native = { workspace: stateDir };
   fakeConnector.hasBackgroundContinuation = () => hasBgTasks;
-  fakeConnector.openSettings = () => ({});
+  const model = { model_id: 'synthetic-astra', reasoning_effort: 'high' };
+  fakeConnector.modelIdentity = () => ({});
+  fakeConnector.modelSettings = { managed: () => true, states: new Map() };
   fakeConnector.nativeRouteOptions = () => ({});
   fakeConnector.runtime = {
     extensionsSupported: () => true,
     updateExtensions: () => {},
     getPermissionMode: () => 'workspace_write',
     close: async () => {},
-    open: async ({ savedThreadId, extensions }) => {
+    open: async ({ savedThreadId, extensions, settings }) => {
+      assert.deepEqual(settings, { model: model.model_id, reasoningEffort: 'high' });
       lastIntent = extensions;
       return resumeBehavior === 'fresh' ? 'brand-new-thread' : savedThreadId;
     },
@@ -636,6 +639,7 @@ test('prepareUnifiedExtensionsForTurn fails closed on deferred disable and silen
     workspaceResolved: { nativePath: stateDir },
   };
 
+  fakeConnector.modelSettings.states.set(route, { state: 'applied', sessionId: route.threadId, target: model });
   // Mount MCP initially
   const mounted = await fakeConnector.prepareUnifiedExtensionsForTurn(route, 'thread-1', {
     extension_mentions: [{ kind: 'mcp', id: MCP_ID, version: 1 }],
@@ -681,8 +685,9 @@ test('prepareUnifiedExtensionsForTurn fails closed on deferred disable and silen
     getPermissionMode: () => 'workspace_write',
     hasThreadHistory: id => id === 'empty-thread' ? false : true,
     close: async id => { closedIds.push(id); },
-    open: async ({ savedThreadId, extensions }) => {
-      assert.equal(savedThreadId, null, 'confirmed noHistory must start fresh rather than resume');
+    open: async ({ savedThreadId, extensions, settings }) => {
+      assert.equal(savedThreadId, closedIds.length ? 'mounted-empty-replacement' : null);
+      assert.deepEqual(settings, { model: model.model_id, reasoningEffort: 'high', serviceTier: 'default' });
       lastIntent = extensions;
       return 'mounted-empty-replacement';
     },
@@ -693,6 +698,8 @@ test('prepareUnifiedExtensionsForTurn fails closed on deferred disable and silen
     binding: { connectorId: CONNECTOR_ID, workspace: { permission_mode: 'workspace_write' } },
     workspaceResolved: { nativePath: stateDir },
   };
+  fakeConnector.modelSettings.states.set(emptyRoute, { state: 'applied', sessionId: emptyRoute.threadId,
+    target: { ...model, service_tier: 'default' } });
   const replaced = await fakeConnector.prepareUnifiedExtensionsForTurn(emptyRoute, 'empty-thread', {
     extension_mentions: [{ kind: 'mcp', id: MCP_ID, version: 1 }],
   });
@@ -702,4 +709,11 @@ test('prepareUnifiedExtensionsForTurn fails closed on deferred disable and silen
   assert.deepEqual(closedIds, ['empty-thread']);
   assert.ok(manager.sessions.has('mounted-empty-replacement'));
   assert.equal(manager.sessions.has('empty-thread'), false);
+  assert.equal(fakeConnector.modelSettings.states.get(emptyRoute).sessionId, replaced.threadId);
+
+  // The next remount must still use the same model after the empty thread acquired history.
+  mcpEnabled = false;
+  await control.sync({ hub: fakeHub, instanceId: INSTANCE_ID, renew: async () => true });
+  await fakeConnector.prepareUnifiedExtensionsForTurn(emptyRoute, replaced.threadId, { extension_mentions: [] });
+  assert.deepEqual(closedIds, ['empty-thread', replaced.threadId]);
 });

@@ -605,6 +605,12 @@ export class NativeRuntime extends EventEmitter {
     };
   }
 
+  _contextMatches(thread, model, provider) {
+    const desired = this._threadContext(model, provider ?? null);
+    return thread.context.model_context_window === desired.model_context_window
+      && thread.context.model_auto_compact_token_limit === desired.model_auto_compact_token_limit;
+  }
+
   async open({ savedThreadId = null, forkThreadId = null, cwd = null, settings = null, extensions = null, allowDynamicExtensions = false,
     permissionMode = null, attachment = null, restoreServiceTier = false } = {}) {
     const stage = async (name, operation) => {
@@ -981,6 +987,8 @@ export class NativeRuntime extends EventEmitter {
     const current = this.metadata.get(threadId);
     if (!this.ready || !thread || thread.closing || !current || !model || current.model !== model
       || current.modelProvider !== (modelProvider ?? this.defaultModelProvider ?? 'openai')
+      // A freshly reopened thread can report the right native model before its per-model limits are applied.
+      || !this._contextMatches(thread, model, modelProvider)
       || current.reasoningEffort !== reasoningEffort && !(reasoningEffort == null && thread.settings.reasoningEffort == null))
       return false;
     thread.explicitServiceTier = serviceTier;
@@ -1461,9 +1469,7 @@ export class NativeRuntime extends EventEmitter {
     // thread/settings/update has no context fields. A fork can apply the new
     // config while preserving history, even on builds that ignore model on resume.
     const model = settings?.model === undefined ? this.options.model : settings.model;
-    const context = this._threadContext(model, settings?.modelProvider ?? null);
-    const contextChanged = thread && (thread.context.model_context_window !== context.model_context_window
-      || thread.context.model_auto_compact_token_limit !== context.model_auto_compact_token_limit);
+    const contextChanged = thread && !this._contextMatches(thread, model, settings?.modelProvider);
     if (!contextChanged && thread && thread.hasHistory !== false && this.supportsThreadSettingsUpdate
       && await this._reconfigureInPlace(threadId, settings, thread, cwd, permissionMode)) return threadId;
     // Codex does not create a durable rollout for a brand-new empty thread, so

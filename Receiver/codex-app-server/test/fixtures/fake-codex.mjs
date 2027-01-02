@@ -228,7 +228,7 @@ input.on('line', line => {
       else if (mode === 'permission-reviewer-legacy') metadata.approvalsReviewer = 'guardian_subagent';
     }
     const openedThreadId = request.method === 'thread/fork' ? `synthetic-fork-${++forkCounter}`
-      : request.params.threadId ?? (mode === 'settings-empty-thread' ? `synthetic-empty-${++emptyThreadCounter}`
+      : request.params.threadId ?? (mode === 'settings-empty-thread' || mode === 'settings-speed-route-empty' ? `synthetic-empty-${++emptyThreadCounter}`
         : mode.startsWith('settings-config-null') && ++threadStartCounter > 1 ? `synthetic-new-${threadStartCounter}` : threadId);
     if (mode.startsWith('permission-')) permissionStates.set(openedThreadId, { ...metadata, sandboxPolicy: metadata.sandbox });
     threadSettings = { model: metadata.model ?? null, modelProvider: metadata.modelProvider ?? null,
