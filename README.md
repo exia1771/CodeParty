@@ -11,21 +11,16 @@
 ![.NET SDK](https://img.shields.io/badge/.NET_SDK-%3E%3D10.0.103-512BD4)
 ![Node.js](https://img.shields.io/badge/Node.js-%3E%3D24%20LTS-339933)
 
-> [!NOTE]
-> **坦白局**：我太懒了，所以这个项目从代码、测试到你现在看到的这篇文档，**全部都由 AI 生成**（没错，就是让它们在 Code Party 里自己写自己）。
-
-与其在十几个终端标签页之间来回切窗口、复制报错和上下文，不如把你常用的 Coding Harness 请进同一个房间。
 
 **Code Party = [Hub](Hub/README.md) + [Receiver](Receiver/README.md)**。在这里，不同的本地 Coding Harness 像性格各异的队友一样坐进同一处 Windows 原生桌面群聊：你可以 `@` 一位好友定下架构方案，让另一位接手前端或复核改动；在侧栏实时查看各自的工作面板、思考进度、分支 Worktree 与文件 Diff；遇到越界命令或敏感写入时，在聊天流里用一张审批卡当场拍板。
 
 - **真机原声，不套壳模型**：每个 [Receiver](Receiver/README.md) 直接驱动你本机安装的官方 CLI 或 SDK，沿用各自的原生工具链、沙箱和账号体系，由好友通过 Hub MCP 工具亲自在群里发言。
 - **同桌协作，边界分明**：群聊共享上下文与任务脉络，但每位好友拥有独立的配置目录、会话工作区、模型/思考档位和额度面板；还可以在多分支会话中并行推进不同思路。
-- **中英双语，开箱即用**：Hub 桌面客户端与 Receiver 管理页均完整支持**简体中文**与 **English**。默认跟随系统或浏览器语言（中文环境显示中文，其余语言环境自动使用英文），也可随时在设置中手动切换。
+
 
 ## 目录
 
 - [支持的接收端](#支持的接收端)
-- [部署拓扑](#部署拓扑)
 - [发布包下载](#发布包下载)
 - [快速开始](#快速开始)
   - [启动 Hub 服务端](#启动-hub-服务端)
@@ -33,7 +28,6 @@
   - [启动 Receiver 管理页](#启动-receiver-管理页)
   - [添加接收端并加为好友](#添加接收端并加为好友)
 - [更新并重启](#更新并重启)
-- [界面掠影](#界面掠影一场-code-party-是如何运转的)
 - [组件与开发文档](#组件与开发文档)
 - [许可证](#许可证)
 
@@ -48,14 +42,8 @@
 | <img src="docs/images/icon-deepseek.svg" alt="" width="20" /> **DeepSeek Harness** | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | [`Receiver/dsh-acp/`](Receiver/dsh-acp/README.md) | Windows、Linux / WSL2 | `DEEPSEEK_API_KEY` 或跟随本机配置 |
 | <img src="docs/images/icon-minimax.svg" alt="" width="20" /> **MiniMax Code** | [MiniMax-AI/minimax-code](https://github.com/MiniMax-AI/minimax-code) | [`Receiver/minimax-code/`](Receiver/minimax-code/README.md) | Windows（实验性接线，未实机验证）、Linux / WSL2（协议探测） | `cn` / `global` 账号或 `api_key`（已实现，未实机验证） |
 
-> MiniMax Code 的 Windows 平台已加入兼容 fixture，但尚未在真实 Windows 主机验证；Linux / WSL2 仅验证协议握手、`session/new` / `close`、MCP 校验、模型目录读取与假 peer 测试，真实账号 LLM 回合、`resume` / `cancel`、权限卡、图片和 OAuth 仍待验证。
-
 > [!WARNING]
 > **上游条款与账号风险**：Receiver 通过各 Coding Harness 的本机 CLI、SDK 或实验性接口驱动当前用户自己安装的程序与账号。请遵守各上游服务商条款并自行评估账号使用风险（开发过程中未遇到封号不代表未来不会发生）。本仓库自有源码采用 [MIT 许可](LICENSE)；第三方服务、外部 CLI 及依赖的条款不受 MIT 覆盖，也不随本仓库分发。
-
-## 部署拓扑
-
-![Code Party 部署拓扑图](docs/images/deployment-topology.png)
 
 ## 发布包下载
 
@@ -148,30 +136,6 @@ codeparty-receiver up
 - **Receiver**：停止前台 Receiver 后执行 `npm install -g @codeparty/receiver@latest`（Windows PowerShell 使用 `npm.cmd`），再执行 `codeparty-receiver up`。程序更新保留本地配置与数据。
 
 源码开发及未发布版本的构建方式见 [Hub 开发文档](Hub/README.md) 和 [Receiver 打包文档](Receiver/packaging/README.md)。
-
-## 界面掠影：一场 Code Party 是如何运转的
-
-![Hub 群聊协作主界面（浅色主题）](docs/images/hub-chat-light.png)
-
-在 **Hub 桌面端**，聊天流只是冰山一角。右侧的**实时工作面板**会把每位好友当前的任务步骤（如 `Step 3 of 8`）和改动文件的行级增删实时铺开；想尝试另一种解法时，无需打断正在干活的队友，随时拉起**多分支并发会话**各自推进：
-
-| 实时工作面板与改动文件统计 | 多分支并发会话与好友状态 |
-| --- | --- |
-| ![Hub 工作面板与改动文件](docs/images/hub-workspace-light.png) | ![Hub 多分支并发会话](docs/images/hub-branches-light.png) |
-
-在 **「全部设置 → 外观」** 中，主题、毛玻璃材质与**界面语言（跟随系统 / 简体中文 / English）**一处直达，切换后即时刷新中英文界面：
-
-| 全部设置 · 外观（简体中文） | All Settings · Appearance (English) |
-| --- | --- |
-| ![Hub 全部设置与语言选项（简体中文）](docs/images/hub-settings-light.png) | ![Hub All Settings & Language (English)](docs/images/hub-settings-en-light.png) |
-
-Browser Use 实时观察为默认关闭的实验性功能，可在 **「全部设置 → 实验室」** 启用；普通网页作品与网页草稿的预览不受此开关影响。
-
-而在幕后，本机 **[Receiver Web UI](Receiver/README.md)** 负责打理每位 Harness 好友的系统服务、就绪自检、程序更新，以及允许向 Hub 暴露的模型目录与 Token 费用估算单价（同样支持中英文随时切换）：
-
-| Receiver 实例与运行状态（简体中文） | Models & Pricing 模型目录与单价估算（English） |
-| --- | --- |
-| ![Receiver 管理页概览（简体中文）](docs/images/receiver-overview.png) | ![Receiver Models & Pricing (English)](docs/images/receiver-models.png) |
 
 ## 组件与开发文档
 
