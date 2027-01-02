@@ -67,6 +67,7 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
         TimeSpan.FromSeconds(30)
     ];
 
+    internal WifiBridge Wifi { get; }
     private readonly ServerConnectionStore store;
     private readonly Dispatcher dispatcher;
     private ServerEndpoint? endpoint;
@@ -87,6 +88,7 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
     public ServerConnection(ServerConnectionStore store, Dispatcher dispatcher, TenantEnroller? enroll = null)
     {
         this.store = store;
+        Wifi = new WifiBridge(System.IO.Path.GetDirectoryName(store.FilePath)!);
         this.dispatcher = dispatcher;
         this.enroll = enroll ?? EnrollWithServiceAsync;
         ClientId = store.ClientId;
@@ -415,6 +417,7 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
         }
 
         await store.SaveAsync(next);
+        if (endpoint != next) await Wifi.StopAsync();
         var serverChanged = endpoint is null || !next.IsSameServer(endpoint);
         // Same address, other proxy: serverChanged stays false — tenant, token and the views' content are kept, only the
         // generation (factory, connection pool, event stream) is rebuilt.
@@ -815,6 +818,7 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
     public async ValueTask DisposeAsync()
     {
         disposed = true;
+        await Wifi.StopAsync();
         CancelRetry();
         CancelStreamProbe();
         var old = current;

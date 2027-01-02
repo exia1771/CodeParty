@@ -31,6 +31,8 @@ public partial class LinkedDevicesPopup : SettingsEditorPopup
     private PendingDevice? pending;
     private bool polling;
     private bool submitting;
+    private bool supportsDevices;
+    private bool Local => ServerEndpoint.IsLoopbackServer(endpoint.ServerUrl);
 
     internal LinkedDevicesPopup(ServerConnectionViewModel server, ServerEndpoint endpoint, HttpClient? client = null)
     {
@@ -92,7 +94,8 @@ public partial class LinkedDevicesPopup : SettingsEditorPopup
 
     private async Task RefreshAsync()
     {
-        AddDevice.IsEnabled = false;
+        supportsDevices = false;
+        Overview.IsEnabled = false;
         try
         {
             var list = await remote.GetLinkedDevicesAsync(lifetime.Token);
@@ -100,11 +103,64 @@ public partial class LinkedDevicesPopup : SettingsEditorPopup
             if (list.Scope != LinkedDevices.Scope) { Notice.Text = Loc.T("Devices.Unsupported"); return; }
             Devices.ItemsSource = list.Devices;
             Empty.Visibility = list.Devices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            var available = CanInvite(endpoint.ServerUrl);
-            AddDevice.IsEnabled = available;
-            Notice.Text = available ? string.Empty : Loc.T("Devices.Local");
+            supportsDevices = true;
+            Notice.Text = string.Empty;
         }
         catch (Exception error) { if (IsOpen) Notice.Text = Explain(error); }
+        finally
+        {
+            if (IsOpen) UpdateActions();
+        }
+    }
+
+    private void UpdateActions()
+    {
+        Overview.IsEnabled = true;
+        var running = Local && connection.Wifi.Address is not null;
+        Address.Text = running ? connection.Wifi.Url ?? endpoint.ServerUrl : endpoint.ServerUrl;
+        StopWifi.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        var ready = Local ? running && connection.Wifi.CertificateDer is not null : CanInvite(endpoint.ServerUrl);
+        AddDevice.Visibility = !Local || ready ? Visibility.Visible : Visibility.Collapsed;
+        AddDevice.IsEnabled = supportsDevices && ready;
+        WifiSection.Visibility = Local && (supportsDevices || running) ? Visibility.Visible : Visibility.Collapsed;
+        if (!Local) return;
+        WifiSetup.Visibility = StartWifi.Visibility = Visibility.Collapsed;
+        TrustNetwork.IsChecked = false;
+        if (running || !supportsDevices) return;
+        try
+        {
+            var addresses = WifiBridge.Addresses();
+            if (addresses.Count == 0) { Notice.Text = Loc.T("Devices.Local"); return; }
+            WifiAddresses.ItemsSource = addresses;
+            WifiAddresses.SelectedIndex = 0;
+            WifiSetup.Visibility = StartWifi.Visibility = Visibility.Visible;
+        }
+        catch (System.Net.NetworkInformation.NetworkInformationException)
+        {
+            Notice.Text = Loc.T("Devices.Local");
+        }
+    }
+
+    private async void OnStartWifi(object sender, RoutedEventArgs e)
+    {
+        if (!Local || !StartWifi.IsEnabled || !supportsDevices || TrustNetwork.IsChecked != true ||
+            WifiAddresses.SelectedItem is not string address || connection.Endpoint != endpoint ||
+            !connection.IsConnected || connection.Wifi.Address is not null) return;
+        Overview.IsEnabled = false;
+        Notice.Text = string.Empty;
+        try { await connection.Wifi.StartAsync(endpoint, address, lifetime.Token); }
+        catch (Exception) { if (IsOpen) Notice.Text = Loc.T("Devices.StartFailed"); }
+        finally { if (IsOpen) UpdateActions(); }
+    }
+
+    private async void OnStopWifi(object sender, RoutedEventArgs e)
+    {
+        if (!Local || !StopWifi.IsEnabled || invitation.HasValue || connection.Wifi.Address is null) return;
+        Overview.IsEnabled = false;
+        Notice.Text = string.Empty;
+        try { await connection.Wifi.StopAsync(); }
+        catch (Exception) { if (IsOpen) Notice.Text = Loc.T("Devices.StopFailed"); }
+        finally { if (IsOpen) UpdateActions(); }
     }
 
     internal static bool CanInvite(string address) =>
@@ -112,11 +168,25 @@ public partial class LinkedDevicesPopup : SettingsEditorPopup
         !ServerEndpoint.IsLoopbackServer(address) && uri.UserInfo.Length == 0 &&
         uri.Query.Length == 0 && uri.Fragment.Length == 0 && uri.AbsolutePath == "/";
 
-    internal static BitmapSource RenderCode(string address, string invitationToken)
+    internal static string PairingPayload(string address, string invitationToken, string? certificateDer = null)
     {
         if (!CanInvite(address) || !TenantProtocol.TryReadTenantId(invitationToken, LinkedDevices.InvitationPrefix, out _))
             throw new ArgumentException("Invalid pairing data.");
-        var payload = JsonSerializer.Serialize(new { version = 1, server_url = address, invitation_token = invitationToken }, HarnessJson.Options);
+        if (certificateDer is null)
+            return JsonSerializer.Serialize(new { version = 1, server_url = address, invitation_token = invitationToken }, HarnessJson.Options);
+        if (certificateDer.Length == 0 || !WifiBridge.IsPrivateIPv4(new Uri(address).Host))
+            throw new ArgumentException("Invalid Wi-Fi pairing data.");
+        // The byte[] converter writes compact standard Base64 without escaping '+'.
+        return JsonSerializer.Serialize(new
+        {
+            version = 2, server_url = address, invitation_token = invitationToken,
+            certificate_der = Convert.FromBase64String(certificateDer)
+        }, HarnessJson.Options);
+    }
+
+    internal static BitmapSource RenderCode(string address, string invitationToken, string? certificateDer = null)
+    {
+        var payload = PairingPayload(address, invitationToken, certificateDer);
         using var data = QRCodeGenerator.GenerateQrCode(payload, QRCodeGenerator.ECCLevel.M);
         var size = data.ModuleMatrix.Count;
         var pixels = new byte[size * size];
@@ -130,8 +200,13 @@ public partial class LinkedDevicesPopup : SettingsEditorPopup
 
     private async void OnAdd(object sender, RoutedEventArgs e)
     {
-        if (!AddDevice.IsEnabled || invitation.HasValue || !CanInvite(endpoint.ServerUrl)) return;
-        AddDevice.IsEnabled = false;
+        if (!AddDevice.IsEnabled || invitation.HasValue) return;
+        // Never use the selected text as the QR endpoint. Only the listener that
+        // actually started can supply the device address and its trust anchor.
+        var address = Local ? connection.Wifi.Url : endpoint.ServerUrl;
+        var certificate = Local ? connection.Wifi.CertificateDer : null;
+        if (address is null || !CanInvite(address) || (Local && certificate is null)) return;
+        Overview.IsEnabled = false;
         Notice.Text = string.Empty;
         try
         {
@@ -139,7 +214,10 @@ public partial class LinkedDevicesPopup : SettingsEditorPopup
             if (!IsOpen) return;
             invitation = issued.InvitationId;
             expires = issued.ExpiresAt;
-            Code.Source = RenderCode(endpoint.ServerUrl, issued.InvitationToken);
+            if (Local && (connection.Wifi.Url != address || connection.Wifi.CertificateDer != certificate))
+                throw new InvalidOperationException("Wi-Fi listener changed.");
+            Code.Width = Code.Height = Local ? 310 : 224;
+            Code.Source = RenderCode(address, issued.InvitationToken, certificate);
             Code.Visibility = Pair.Visibility = Visibility.Visible;
             Overview.Visibility = Visibility.Collapsed;
             timer.Start();
@@ -149,8 +227,8 @@ public partial class LinkedDevicesPopup : SettingsEditorPopup
         {
             if (!IsOpen) return;
             Notice.Text = Explain(error);
-            AddDevice.IsEnabled = true;
             if (invitation is { } id) { ClearInvitation(); await DiscardAsync(id); }
+            if (IsOpen) UpdateActions();
         }
     }
 
@@ -162,7 +240,7 @@ public partial class LinkedDevicesPopup : SettingsEditorPopup
         {
             ClearInvitation();
             Notice.Text = Loc.T("Devices.Expired");
-            AddDevice.IsEnabled = true;
+            UpdateActions();
             return;
         }
         Remaining.Text = Loc.F(pending is null ? "Devices.Scan" : "Devices.Countdown", seconds);

@@ -78,7 +78,7 @@ When `HarnessHub.Service` is running on Linux / WSL2, another machine, or as a W
 3. Enter the server URL (HTTPS is required for non-loopback addresses) and the contents of the `desktop-access-token` file generated inside the server's data root directory. Click **Test Connection**, then **Save & Connect**.
    - Keep `desktop-access-token` private: it authorizes initial tenant enrollment. Each enrolled computer receives its own isolated `tenants/<tenant-id>/` database and worker process; chat history is not synchronized across computers.
 
-In **All Settings → Server → Linked devices**, add a read-only device to the existing space using a reachable HTTPS address. See the [pairing contract](docs/contracts/linked-devices.md). This change covers the Hub side only.
+In **All Settings → Server → Linked devices**, add a read-only device to the existing space using a reachable HTTPS address. For a loopback Hub, enable Wi-Fi on a trusted LAN and keep the desktop app running. See the [pairing contract](docs/contracts/linked-devices.md). This change covers the Hub side only.
 
 ### 4. Data Directories & Deployment Guides
 

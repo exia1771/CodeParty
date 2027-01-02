@@ -25,8 +25,24 @@
                     <Button Content="{loc:T Devices.Cancel}" Style="{StaticResource GhostButton}" Click="OnCancel" Margin="0,8" />
                 </StackPanel>
                 <StackPanel x:Name="Overview">
-                    <Button x:Name="AddDevice" Content="{loc:T Devices.Add}" Style="{StaticResource CardPrimaryButton}" Click="OnAdd"
-                            HorizontalAlignment="Left" Margin="0,4,0,12" IsEnabled="False" />
+                    <StackPanel x:Name="WifiSection" Visibility="Collapsed">
+                        <StackPanel x:Name="WifiSetup" Visibility="Collapsed">
+                            <TextBlock Text="{loc:T Devices.WifiAddress}" Style="{StaticResource Text.Caption}" />
+                            <ComboBox x:Name="WifiAddresses" Style="{StaticResource Settings.ComboBox}" Margin="0,4,0,8"
+                                      AutomationProperties.Name="{loc:T Devices.WifiAddress}" />
+                            <CheckBox x:Name="TrustNetwork" Style="{StaticResource ToggleSwitch}" Content="{loc:T Devices.TrustNetwork}" Margin="0,0,0,8" />
+                        </StackPanel>
+                        <TextBlock Text="{loc:T Devices.WifiHint}" TextWrapping="Wrap" Style="{StaticResource Text.Caption}" Margin="0,0,0,8" />
+                        <Button x:Name="StartWifi" Content="{loc:T Devices.StartWifi}" Click="OnStartWifi"
+                                HorizontalAlignment="Left" Style="{StaticResource CardPrimaryButton}" Margin="0,4,0,12"
+                                IsEnabled="{Binding IsChecked, ElementName=TrustNetwork}" />
+                    </StackPanel>
+                    <WrapPanel>
+                        <Button x:Name="AddDevice" Content="{loc:T Devices.Add}" Style="{StaticResource CardPrimaryButton}" Click="OnAdd"
+                                Margin="0,4,8,12" IsEnabled="False" />
+                        <Button x:Name="StopWifi" Content="{loc:T Devices.StopWifi}" Style="{StaticResource GhostButton}"
+                                Click="OnStopWifi" Margin="0,4,0,12" Visibility="Collapsed" />
+                    </WrapPanel>
                     <TextBlock x:Name="Empty" Text="{loc:T Devices.Empty}" Style="{StaticResource Text.Caption}" Visibility="Collapsed" />
                     <ItemsControl x:Name="Devices">
                         <ItemsControl.ItemTemplate>

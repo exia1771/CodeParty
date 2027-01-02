@@ -88,7 +88,29 @@ internal static class ServerConnectionChecks
         foreach (var url in new[] { "http://192.168.1.2", "https://127.0.0.1", "https://[::1]", "https://localhost",
                      "https://user@hub.example.test", address + "/path", address + "?secret=x", address + "#x" })
             Assert(!LinkedDevicesPopup.CanInvite(url), "Unsafe or local-only pairing endpoint accepted.");
-        var code = LinkedDevicesPopup.RenderCode(address, $"hhi.{TenantA:N}.{new string('b', 64)}");
+        var token = $"hhi.{TenantA:N}.{new string('b', 64)}";
+        using var direct = JsonDocument.Parse(LinkedDevicesPopup.PairingPayload(address, token));
+        Assert(direct.RootElement.GetProperty("version").GetInt32() == 1 &&
+            direct.RootElement.EnumerateObject().Count() == 3 && !direct.RootElement.TryGetProperty("certificate_der", out _),
+            "Direct HTTPS invitations must keep the original three-field format.");
+        const string wifi = "https://192.168.1.2:5631";
+        var certificate = Convert.ToBase64String(Enumerable.Repeat((byte)251, 420).ToArray());
+        var payload = LinkedDevicesPopup.PairingPayload(wifi, token, certificate);
+        using var paired = JsonDocument.Parse(payload);
+        var root = paired.RootElement;
+        Assert(root.EnumerateObject().Count() == 4 && root.GetProperty("version").GetInt32() == 2 &&
+            root.GetProperty("server_url").GetString() == wifi && root.GetProperty("invitation_token").GetString() == token &&
+            root.GetProperty("certificate_der").GetString() == certificate && payload.Contains(certificate, StringComparison.Ordinal),
+            "Wi-Fi invitations require the exact address, invitation and compact public certificate.");
+        var wifiCode = LinkedDevicesPopup.RenderCode(wifi, token, certificate);
+        Assert(wifiCode.IsFrozen && wifiCode.PixelWidth == wifiCode.PixelHeight, "Wi-Fi QR rendering failed.");
+        foreach (var invalid in new[] { (address, token), ("http://192.168.1.2", token), ("https://127.0.0.1", token), (wifi, TokenA) })
+        {
+            try { LinkedDevicesPopup.PairingPayload(invalid.Item1, invalid.Item2, certificate); }
+            catch (ArgumentException) { continue; }
+            throw new InvalidOperationException("Invalid Wi-Fi address or desktop token accepted.");
+        }
+        var code = LinkedDevicesPopup.RenderCode(address, token);
         var width = code.PixelWidth;
         var pixels = new byte[width * width];
         code.CopyPixels(pixels, width, 0);

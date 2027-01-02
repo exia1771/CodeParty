@@ -23,6 +23,8 @@ internal static class DevicePairingChecks
         var popup = new LinkedDevicesPopup(server, target, client);
         popup.Show(window);
         wait(() => popup.AddDevice.IsEnabled);
+        Require(!popup.WifiSection.IsVisible && !popup.StopWifi.IsVisible && popup.Address.Text == target.ServerUrl,
+            "A trusted HTTPS server should keep the direct invitation path.");
         click(popup.AddDevice);
         wait(() => popup.Code.Source != null);
         save("pairing-code-narrow.png");

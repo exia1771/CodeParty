@@ -1230,10 +1230,28 @@ internal static class SettingsUsabilityChecks
                 Invoke(manage);
                 var linked = PopupSurface.Find<LinkedDevicesPopup>(window) ??
                     throw new InvalidOperationException("Device management did not open.");
-                WaitUntil(() => linked.Notice.Text.Length > 0);
-                Assert(linked.Notice.Text == Loc.T("Devices.Local") && !linked.AddDevice.IsEnabled &&
-                    linked.Empty.IsVisible && linked.Code.Source is null && linked.ActualWidth <= window.ActualWidth,
-                    "Loopback should show linked devices without offering an unreachable QR code.");
+                WaitUntil(() => linked.WifiSection.IsVisible && linked.Empty.IsVisible);
+                Assert(!linked.AddDevice.IsEnabled && !linked.AddDevice.IsVisible && !linked.StopWifi.IsVisible &&
+                    linked.Code.Source is null && linked.ActualWidth <= window.ActualWidth && connection.Wifi.Address is null,
+                    "Opening the loopback dialog must not start Wi-Fi or issue an unreachable QR code.");
+                if (linked.WifiSetup.IsVisible)
+                {
+                    Assert(linked.WifiAddresses.SelectedItem is string ip && WifiBridge.IsPrivateIPv4(ip) &&
+                        linked.TrustNetwork.IsChecked == false && !linked.StartWifi.IsEnabled,
+                        "Wi-Fi needs a private address and explicit trust before starting.");
+                    linked.TrustNetwork.IsChecked = true;
+                    Drain();
+                    Assert(linked.StartWifi.IsEnabled && connection.Wifi.Address is null && !linked.AddDevice.IsEnabled,
+                        "Confirming trust must only enable the start action.");
+                    linked.TrustNetwork.IsChecked = false;
+                    // Do not capture an actual interface address in the synthetic screenshot.
+                    linked.WifiAddresses.ItemsSource = new[] { "192.168.1.2" };
+                    linked.WifiAddresses.SelectedIndex = 0;
+                    Drain();
+                }
+                else
+                    Assert(linked.Notice.Text == Loc.T("Devices.Local") && !linked.StartWifi.IsVisible,
+                        "Unavailable network must not offer a Wi-Fi listener.");
                 Save(window, screenshots, "linked-devices-local-narrow.png");
                 linked.Close();
                 Drain();
